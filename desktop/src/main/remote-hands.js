@@ -51,7 +51,7 @@ export const NO_MAC_SCRIPTS = 'They run on your Mac, and it isn’t connected to
  * How long Controls waits on the Mac for each thing it asks: a folder picked, or a yes, waits on the user there; a
  * draft on the talking model; a run on the script (a light's first connection takes a few seconds).
  */
-const SCRIPTS_MS = { choose: 10 * 60 * 1000, save: 10 * 60 * 1000, inspect: 3 * 60 * 1000, edit: 3 * 60 * 1000, run: 2 * 60 * 1000, 'scene-run': 2 * 60 * 1000, refresh: 2 * 60 * 1000, update: 2 * 60 * 1000 };
+const SCRIPTS_MS = { choose: 10 * 60 * 1000, save: 10 * 60 * 1000, inspect: 3 * 60 * 1000, edit: 3 * 60 * 1000, run: 2 * 60 * 1000, 'scene-run': 2 * 60 * 1000, refresh: 2 * 60 * 1000, update: 3 * 60 * 1000 };
 const SCRIPTS_QUICK_MS = 15000;
 /** Steps his brain asked for, each as long as its script allows (up to five minutes), one after another. */
 const SCRIPTS_RUN_MS = 10 * 60 * 1000;

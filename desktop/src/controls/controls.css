@@ -1061,6 +1061,21 @@ input[type='text']:focus {
   font-size: 12px;
 }
 
+.control-row.is-new {
+  border-color: var(--ring);
+}
+
+.new-tag {
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--ring-fill);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
 .kind {
   padding: 1px 7px;
   border-radius: 6px;

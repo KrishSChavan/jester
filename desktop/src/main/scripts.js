@@ -534,9 +534,12 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
   }
 
   /**
-   * ⋯ › Update: the folder's jester.json is read again now (not only when its file's time changed), the program is
-   * started afresh so what the script does now is what runs, and what's on is looked at again.
-   * @returns {Promise<{ok:boolean, text?:string, why?:string}>}
+   * ⋯ › Update from script: the folder's jester.json is read again now (not only when its file's time changed), and
+   * the scripts themselves are read again for anything they can do that no control there runs. What's found comes
+   * back as the block with those added, for the user to check and save (nothing is written here); it's the saving
+   * that gives the new controls to Jester, to press and to say aloud. Without a talking model, or with nothing new,
+   * it's the re-read alone, and what's on is looked at again.
+   * @returns {Promise<{ok:boolean, text?:string, why?:string, review?:boolean, manifest?:object, folder?:string, script?:string, added?:string[], problems?:string[]}>}
    */
   async function update(id) {
     await ready();
@@ -547,10 +550,23 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
     fresh(block);
     if (!block.manifest) return { ok: false, why: block.problems?.[0] || 'Its jester.json can’t be used.' };
     onChange({ script: block.id });
+    const name = block.manifest.name;
+    let found = null;
+    let trouble = '';
+    if (draft) {
+      found = await draft(block.folder, { existing: block.manifest }).catch((err) => ({ manifest: null, why: String(err?.message || err) }));
+      if (!found.manifest) trouble = found.why || found.problems?.[0] || '';
+    }
+    if (found?.manifest && found.added?.length) {
+      const count = found.newControls?.length || 0;
+      log(`scripts: ${name} has ${found.added.length} new thing${found.added.length === 1 ? '' : 's'} for review`);
+      return { ok: true, review: true, folder: block.folder, script: id, manifest: found.manifest, found: true, added: found.newControls || [], problems: found.problems || [], text: count ? `${count} new control${count === 1 ? '' : 's'} found in ${name}.` : `New choices found for ${name}.` };
+    }
     if (block.manifest.status) await refresh(id).catch(() => undefined);
     const after = block.manifest.controls.length;
-    log(`scripts: updated ${block.manifest.name} (${before} → ${after} controls)`);
-    return { ok: true, text: before === after ? `${block.manifest.name} is up to date.` : `${block.manifest.name} updated: ${after} control${after === 1 ? '' : 's'} now.` };
+    log(`scripts: updated ${name} (${before} → ${after} controls)${trouble ? `; couldn’t read its scripts for more: ${trouble.slice(0, 100)}` : ''}`);
+    const said = before === after ? `${name} is up to date.` : `${name} updated: ${after} control${after === 1 ? '' : 's'} now.`;
+    return { ok: true, text: trouble ? `${said} Jester couldn’t read the scripts for anything new (${trouble.replace(/[.\s]+$/, '')}).` : found?.problems?.[0] ? `${said} ${found.problems[0]}` : said };
   }
 
   /** Several steps, one after another; scenes by id. What's said is each one's, failures first. */

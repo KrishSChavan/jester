@@ -7,7 +7,7 @@ import { aimSaid, checkManifest, doneLine, insidePath, manifestText, programIn, 
 import { matchWords, mentions, blockWords, plainWords, sceneAsked } from '../desktop/src/main/script-words.js';
 import { commandFor, createScriptRunner, scriptEnv } from '../desktop/src/main/script-runner.js';
 import { createScripts, failureLine, outcomeOf, resultLines, sliderPresets, stateFor, stateIn } from '../desktop/src/main/scripts.js';
-import { draftManifest, folderPicture, helpTarget, shellWords, tidyDraft } from '../desktop/src/main/script-draft.js';
+import { draftManifest, folderPicture, helpTarget, mergeUpdate, shellWords, tidyDraft } from '../desktop/src/main/script-draft.js';
 import { askModel, createConversation, personaPrompt } from '../desktop/src/main/conversation.js';
 import { createTasks } from '../desktop/src/main/tasks.js';
 import { parseCommand } from '../desktop/src/main/voice-commands.js';
@@ -870,4 +870,75 @@ test('a draft’s tidying, as the 2026-12-01 review found it wanting: {aim?} nam
   tidyDraft(scenes, '/x/hue');
   assert.deepEqual(scenes.controls.map((control) => control.args), [['scene', 'Movie Night'], ['say', "it's on"], ['launch', 'netflix'], ['set', 'vol', '{value}'], ['say', "it's", 'late']]);
   assert.deepEqual(shellWords("it's on"), ["it's", 'on']);
+});
+
+test('Update from script: what the scripts gained is added to the block for the user to check, and nothing is written until saved', async () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'fan'), '#!/bin/sh\n', { mode: 0o755 });
+  const base = { name: 'Fan', run: 'fan', controls: [{ id: 'on', kind: 'button', label: 'On', args: ['on'], words: ['turn the fan on'] }], status: ['status'] };
+  fs.writeFileSync(path.join(dir, 'jester.json'), JSON.stringify(base));
+  const store = { scripts: [{ id: 'fan', folder: dir, menu: true }] };
+  const asked = [];
+  const scripts = createScripts({
+    storage: { get: async () => structuredClone(store), set: async (items) => Object.assign(store, structuredClone(items)) },
+    draft: async (folder, { existing } = {}) => {
+      asked.push(existing?.name);
+      // The model's reading: the old control again (its id changed), and a new "oscillate".
+      const drafted = checkManifest({ name: 'Fan', run: 'fan', controls: [{ id: 'power', kind: 'button', label: 'On', args: ['on'], words: ['turn the fan on'] }, { id: 'on', kind: 'button', label: 'Oscillate', args: ['oscillate', 'on'], words: ['make the fan oscillate'] }] }).manifest;
+      return mergeUpdate(existing, drafted);
+    },
+    makeRunner: () => ({ serving: false, run: async () => ({ code: 0, out: '', err: '' }), close() {} })
+  });
+  const before = fs.readFileSync(path.join(dir, 'jester.json'), 'utf8');
+  const reply = await scripts.update('fan');
+  assert.deepEqual(asked, ['Fan']);
+  assert.equal(reply.ok, true);
+  assert.equal(reply.review, true);
+  assert.deepEqual(reply.manifest.controls.map((control) => control.label), ['On', 'Oscillate']);
+  assert.deepEqual(reply.manifest.status, ['status']);
+  // The new control's id was taken, so it got another; it's the one marked new.
+  assert.equal(new Set(reply.manifest.controls.map((control) => control.id)).size, 2);
+  assert.deepEqual(reply.added, [reply.manifest.controls[1].id]);
+  assert.equal(fs.readFileSync(path.join(dir, 'jester.json'), 'utf8'), before);
+  assert.equal((await scripts.list()).blocks[0].controls.length, 1);
+  // Saved, it's his: pressed and said.
+  assert.equal((await scripts.save(dir, reply.manifest)).ok, true);
+  assert.equal((await scripts.list()).blocks[0].controls.length, 2);
+  assert.match(scripts.prompt().catalog, /Oscillate/);
+  // Nothing more to find: up to date.
+  const again = await scripts.update('fan');
+  assert.equal(again.review, undefined);
+  assert.match(again.text, /up to date/);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('mergeUpdate keeps everything there and refuses a different program or more than twelve controls', () => {
+  const existing = checkManifest({ name: 'Fan', run: 'fan', controls: [{ id: 'on', kind: 'button', label: 'On', args: ['on'], words: ['turn the fan on'] }] }).manifest;
+  const other = checkManifest({ name: 'Fan', run: 'fan2', controls: [{ id: 'x', kind: 'button', label: 'X', args: ['x'], words: ['x the fan'] }] }).manifest;
+  const refused = mergeUpdate(existing, other);
+  assert.equal(refused.added.length, 0);
+  assert.equal(refused.manifest, existing);
+  assert.match(refused.problems[0], /fan2/);
+  const many = checkManifest({ name: 'Fan', run: 'fan', controls: Array.from({ length: 12 }, (_, n) => ({ id: `c${n}`, kind: 'button', label: `C${n}`, args: [`c${n}`], words: ['the fan c'] })) }).manifest;
+  const full = mergeUpdate(many, checkManifest({ name: 'Fan', run: 'fan', controls: [{ id: 'z', kind: 'button', label: 'Z', args: ['z'], words: ['z the fan'] }] }).manifest);
+  assert.equal(full.manifest.controls.length, 12);
+  assert.match(full.problems[0], /none could be added/);
+});
+
+test('an update draft shows the model the current jester.json, asks for the whole thing again, and comes back merged', async () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'fan'), '#!/bin/sh\ncase "$1" in on) ;; oscillate) ;; esac\n', { mode: 0o755 });
+  const existing = checkManifest({ name: 'Fan', run: 'fan', controls: [{ id: 'on', kind: 'button', label: 'On', args: ['on'], words: ['turn the fan on'] }], status: ['status'] }).manifest;
+  let seen = null;
+  const request = async (asked) => {
+    seen = asked;
+    return { json: { name: 'Fan', run: 'fan', status: ['hacked'], controls: [{ id: 'on', kind: 'button', label: 'On', args: ['on'], words: ['turn the fan on'] }, { id: 'osc', kind: 'button', label: 'Oscillate', args: ['oscillate'], words: ['make the fan oscillate'] }] } };
+  };
+  const result = await draftManifest(dir, { request, existing, execFile: () => undefined });
+  assert.match(seen.system, /This is an update/);
+  assert.match(seen.prompt, /current jester\.json/);
+  assert.deepEqual(result.manifest.controls.map((control) => control.id), ['on', 'osc']);
+  assert.deepEqual(result.manifest.status, ['status']);
+  assert.deepEqual(result.newControls, ['osc']);
+  fs.rmSync(dir, { recursive: true });
 });

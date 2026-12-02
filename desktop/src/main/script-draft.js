@@ -18,7 +18,7 @@
 import { execFile as nodeExecFile } from 'node:child_process';
 import nodeFs from 'node:fs';
 import path from 'node:path';
-import { ICONS, KINDS, checkManifest } from './script-manifest.js';
+import { ICONS, KINDS, checkManifest, slug } from './script-manifest.js';
 import { commandFor, scriptEnv } from './script-runner.js';
 import { plainWords } from './script-words.js';
 
@@ -209,6 +209,48 @@ export function tidyDraft(raw, folder) {
   return told;
 }
 
+/** What the model is told when a block is already there and its scripts have grown. */
+const UPDATE_SYSTEM = `${SYSTEM}
+This is an update. The folder already has a jester.json (shown below) and its scripts may have gained things since. Write the whole jester.json again: keep "run" exactly as it is, keep every control already there exactly as it is, and add a control only for something the scripts do now that none of the current controls covers. Add nothing for what is already covered, and nothing the scripts don't show. Never reuse an existing control's id.`;
+
+const MOST_CONTROLS = 12;
+const argsKey = (control) => JSON.stringify(control?.args ?? []);
+
+/**
+ * A draft read against the block already there, as an update: everything the block has stays as it is (its controls,
+ * words, aim, status, serve, timeout), and only what the draft found that no control there runs is added. Nothing here
+ * writes anything: the user checks the result before it's saved.
+ * @returns {{manifest:object|null, added:string[], problems:string[]}}
+ */
+export function mergeUpdate(existing, drafted) {
+  const problems = [];
+  if (!existing || !drafted) return { manifest: null, added: [], problems };
+  if (drafted.run !== existing.run) {
+    problems.push(`The scripts now seem to start from ${drafted.run} rather than ${existing.run}, so nothing was added: use Edit controls if that’s right.`);
+    return { manifest: existing, added: [], problems };
+  }
+  const have = new Set(existing.controls.map(argsKey));
+  const ids = new Set(existing.controls.map((control) => control.id));
+  const room = MOST_CONTROLS - existing.controls.length;
+  const fresh = drafted.controls.filter((control) => !have.has(argsKey(control)));
+  if (fresh.length > room) problems.push(`Controls holds ${MOST_CONTROLS} controls a block at most: ${room > 0 ? `only the first ${room} new ones were added` : 'none could be added until one is removed'}.`);
+  const added = fresh.slice(0, Math.max(0, room)).map((control) => {
+    let id = control.id;
+    for (let n = 2; ids.has(id); n++) id = `${slug(control.id).slice(0, 28)}-${n}`;
+    ids.add(id);
+    return { ...control, id };
+  });
+  // Another target the scripts now take: added to the choices there, never replacing any.
+  let aim = existing.aim;
+  const known = new Set((existing.aim?.choices || []).map((choice) => choice.value));
+  const newTargets = existing.aim ? (drafted.aim?.choices || []).filter((choice) => choice.value && !known.has(choice.value)) : [];
+  if (newTargets.length) aim = { ...existing.aim, choices: [...existing.aim.choices, ...newTargets] };
+  if (!added.length && !newTargets.length) return { manifest: existing, added: [], problems };
+  const { manifest, problems: invalid } = checkManifest({ ...existing, ...(aim ? { aim } : {}), controls: [...existing.controls, ...added] });
+  if (!manifest) return { manifest: null, added: [], problems: [...problems, ...invalid] };
+  return { manifest, added: [...added.map((control) => control.id), ...newTargets.map((choice) => choice.value)], newControls: added.map((control) => control.id), problems: [...problems, ...invalid] };
+}
+
 const SCHEMA = {
   type: 'object',
   properties: {
@@ -228,9 +270,10 @@ const SCHEMA = {
  * @param {string} folder
  * @param {object} deps
  * @param {(request:object) => Promise<{json:any}>} deps.request  the talking model
+ * @param {object|null} [deps.existing]  the block's manifest as it is, when the scripts are being read again for more
  * @returns {Promise<{manifest:object|null, problems:string[], why?:string}>}
  */
-export async function draftManifest(folder, { request, fs = nodeFs, execFile = nodeExecFile, log = () => undefined, platform = process.platform }) {
+export async function draftManifest(folder, { request, existing = null, fs = nodeFs, execFile = nodeExecFile, log = () => undefined, platform = process.platform }) {
   const picture = folderPicture(folder, { fs });
   if (!picture.heads.length && !picture.readme) return { manifest: null, problems: [], why: 'There are no scripts in that folder for Jester to run.' };
   let help = '';
@@ -245,6 +288,7 @@ export async function draftManifest(folder, { request, fs = nodeFs, execFile = n
   }
   const prompt = [
     `The folder: ${path.basename(folder)}`,
+    existing && `The folder's current jester.json:\n${JSON.stringify(existing)}`,
     `What's in it:\n${picture.names.join('\n')}`,
     picture.readme && `Its README:\n${picture.readme}`,
     ...picture.heads.map((item) => `The start of ${item.rel}:\n${item.head}`),
@@ -255,7 +299,7 @@ export async function draftManifest(folder, { request, fs = nodeFs, execFile = n
   try {
     // A minute to read it all: in the ten seconds a reply gets, Claude Haiku ran out of time on a 31 KB script, and the
     // draft that was used was a fallback model's, which had every one of the faults tidyDraft now mends.
-    ({ json } = await request({ system: SYSTEM, prompt, schema: SCHEMA, plain: true, maxOutputTokens: 3000, maxElapsedMs: DRAFT_MS, timeoutMs: DRAFT_MS }));
+    ({ json } = await request({ system: existing ? UPDATE_SYSTEM : SYSTEM, prompt, schema: SCHEMA, plain: true, maxOutputTokens: existing ? 4500 : 3000, maxElapsedMs: DRAFT_MS, timeoutMs: DRAFT_MS }));
   } catch (err) {
     return { manifest: null, problems: [], why: `Jester couldn’t ask his model to read it: ${String(err?.message || err).slice(0, 160)}` };
   }
@@ -267,5 +311,9 @@ export async function draftManifest(folder, { request, fs = nodeFs, execFile = n
   }
   const tidied = tidyDraft(raw, folder);
   const { manifest, problems } = checkManifest(raw);
+  if (existing && manifest) {
+    const merged = mergeUpdate(existing, manifest);
+    return { manifest: merged.manifest, added: merged.added, newControls: merged.newControls || [], problems: [...tidied, ...problems, ...merged.problems] };
+  }
   return manifest ? { manifest, problems: [...tidied, ...problems] } : { manifest: null, problems, why: problems[0] ? `His draft didn’t work out: ${problems[0]}` : 'Jester couldn’t work out what those scripts do.' };
 }

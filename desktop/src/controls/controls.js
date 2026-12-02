@@ -517,10 +517,7 @@ async function onMenuClick(event) {
   closeMenu();
   if (!view) return;
   if (op === 'refresh') return void send({ op: 'refresh', script: view.id });
-  if (op === 'update') {
-    const reply = await send({ op: 'update', script: view.id });
-    return toast(reply.ok ? reply.text || `${view.name} is up to date.` : reply.why || 'That couldn’t be updated.', !reply.ok);
-  }
+  if (op === 'update') return void updateFromScript(view);
   if (op === 'menu') return void send({ op: 'menu', script: view.id, on: !view.menu });
   if (op === 'reveal') return void send({ op: 'reveal', script: view.id });
   if (op === 'remove') return askRemove(view);
@@ -529,6 +526,31 @@ async function onMenuClick(event) {
     if (!reply.ok) return toast(reply.why || 'That can’t be edited here.', true);
     openReview(reply);
   }
+}
+
+/**
+ * ⋯ › Update from script: the folder's scripts are read again for anything new. Found, it's the review with those
+ * marked New, to check and save (saving is what gives them to Jester, to press and to say); else a word in a toast.
+ */
+async function updateFromScript(view) {
+  const mine = ++reading;
+  $('reading-title').textContent = `Updating ${view.name}`;
+  $('reading-text').textContent = `Reading ${view.name}’s scripts again…`;
+  $('reading-detail').textContent = '';
+  show('reading');
+  const slow = setTimeout(() => {
+    if (mine === reading) $('reading-detail').textContent = 'Jester is looking through the scripts with your talking model for anything they can do now that the controls don’t run yet. This takes a few seconds.';
+  }, 700);
+  const reply = await send({ op: 'update', script: view.id });
+  clearTimeout(slow);
+  if (mine !== reading) return;
+  if (!reply.ok) {
+    show('main');
+    return toast(reply.why || 'That couldn’t be updated.', true);
+  }
+  if (reply.review && reply.manifest) return openReview(reply);
+  show('main');
+  toast(reply.text || `${view.name} is up to date.`);
 }
 
 async function askRemove(view) {
@@ -558,6 +580,7 @@ let reading = 0;
 async function inspect(folder) {
   const mine = ++reading;
   const name = folder.split(/[\\/]/).filter(Boolean).at(-1) || folder;
+  $('reading-title').textContent = 'Adding a script';
   $('reading-text').textContent = `Reading “${name}”…`;
   $('reading-detail').textContent = '';
   show('reading');
@@ -626,10 +649,12 @@ function onDrop(event) {
 let review = null;
 
 function openReview(reply) {
-  review = { folder: reply.folder, script: reply.script || '', found: !!reply.found, manifest: reply.manifest, removed: new Set(), labels: {}, ask: {}, name: reply.manifest.name, icon: reply.manifest.icon };
+  review = { added: new Set(reply.added || []), folder: reply.folder, script: reply.script || '', found: !!reply.found, manifest: reply.manifest, removed: new Set(), labels: {}, ask: {}, name: reply.manifest.name, icon: reply.manifest.icon };
   const editing = !!reply.script;
-  $('review-title').textContent = editing ? `Edit ${reply.manifest.name}` : `Add ${reply.manifest.name}`;
-  $('review-intro').textContent = editing
+  $('review-title').textContent = reply.review ? `Update ${reply.manifest.name}` : editing ? `Edit ${reply.manifest.name}` : `Add ${reply.manifest.name}`;
+  $('review-intro').textContent = review.added.size || reply.review
+    ? 'Jester read the scripts again and found things they can do that the controls didn’t run. The new ones are marked. Check them, rename or remove any, then save: that’s what gives them to Jester, to press and to say aloud.'
+    : editing
     ? 'Changes are saved to the folder’s jester.json.'
     : reply.found
       ? 'This folder comes with its own controls (its jester.json). Check them, then add it.'
@@ -670,7 +695,7 @@ function renderReviewControls() {
       } });
       const ask = h('input', { type: 'checkbox', disabled: removed, onchange: (event) => (review.ask[control.id] = event.target.checked) });
       ask.checked = review.ask[control.id] ?? control.askFirst;
-      return h('li', { class: `control-row${removed ? ' removed' : ''}` },
+      return h('li', { class: `control-row${removed ? ' removed' : ''}${review.added.has(control.id) ? ' is-new' : ''}` },
         label,
         h('label', { class: 'ask-toggle', title: 'Check with you first when someone asks out loud' }, 'Ask first', ask),
         h('button', { class: 'icon small', type: 'button', 'aria-label': removed ? `Keep ${control.label}` : `Remove ${control.label}`, title: removed ? 'Keep it' : 'Remove it', onclick: () => {
@@ -680,6 +705,7 @@ function renderReviewControls() {
           renderPreview();
         } }, icon(removed ? 'refresh' : 'trash')),
         h('div', { class: 'meta' },
+          review.added.has(control.id) ? h('span', { class: 'new-tag', text: 'New' }) : null,
           h('span', { class: 'kind', text: KIND_WORDS[control.kind] || control.kind }),
           h('code', { text: commandLine(manifest, control), title: commandLine(manifest, control) }),
           first ? h('span', { class: 'voice-note', title: (control.words || []).map((word) => word.say).join('\n') }, icon('mic'), `“${first.trim()}”${control.words.length > 1 ? ` +${control.words.length - 1}` : ''}`) : h('span', { text: 'No spoken phrases' })

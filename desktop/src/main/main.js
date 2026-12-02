@@ -3499,7 +3499,7 @@ async function start() {
   // the talking model, made a moment below, as are words no phrase of theirs fits.
   scripts = createScripts({
     storage: storage.local,
-    draft: (folder) => draftManifest(folder, { request: (request) => talking(request), log }),
+    draft: (folder, options = {}) => draftManifest(folder, { request: (request) => talking(request), log, ...options }),
     request: (request) => talking(request),
     log,
     onChange: (change) => {
