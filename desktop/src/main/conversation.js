@@ -1492,6 +1492,12 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         const task = taskIn(input);
         if (!tasks || !task) return { ok: false, text: 'That isn’t a change to their list.' };
         if (['add', 'timer'].includes(task.op) && !tasks.asked(said, lastHis, task.op, task.text)) {
+          // One of their scripts at a time, with no run given ("turn off the projector at 1.10am", 2026-12-02): it's
+          // asked for, but a reminder isn't what they want. The two go together, and he's told so, to call them again.
+          if (scripts && timedWords(said) && (scripts.mentions(said) || scripts.mentions(task.text || ''))) {
+            log('scripts: asked for at a time, with set_task alone: told to give run_scripts with it');
+            return { ok: false, text: 'Nothing set yet: they asked for one of their scripts at a time. Call run_scripts with its steps and set_task with that time together, in the same step, and it runs then. Don’t offer a reminder instead.' };
+          }
           log('a task nobody asked for wasn’t made');
           return { ok: false, text: 'The user didn’t ask for that, so nothing was set. Offer it instead of saying it’s done.' };
         }

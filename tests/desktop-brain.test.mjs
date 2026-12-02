@@ -293,6 +293,35 @@ test('asked what’s on, he runs the script that says and answers from it in his
   assert.equal(k.requests.length, 1);
 });
 
+test('a script at a time, given set_task alone, is not a reminder nobody asked for: he’s told to give run_scripts with it, and it’s kept for then (2026-12-02)', async () => {
+  const { createRemoteScripts, snapshotIn } = await import('../desktop/src/main/scripts.js');
+  const snapshot = snapshotIn({ blocks: [{ id: 'roku', manifest: { name: 'Roku', about: 'The projector.', run: 'roku.py', controls: [{ id: 'poweroff', kind: 'button', label: 'Power off', args: ['off'], words: ['turn off the projector', 'projector off'] }] } }] });
+  const runs = [];
+  const scripts = createRemoteScripts({ snapshot: () => snapshot, run: async (steps) => (runs.push(steps), { ok: true, text: 'Off.' }) });
+  const applied = [];
+  const tasks = {
+    wanted: () => true, direct: async () => '', touched: () => null, undone: () => '',
+    asked: (said) => /remind/i.test(said),
+    apply: async (task) => (applied.push(task), 'I’ll turn the projector off at 1:10 AM.')
+  };
+  const j = jester({
+    tasks, scripts,
+    script: [
+      says('', ['set_task', { op: 'add', text: 'turn off the projector', at: '2026-12-02 01:10' }]),
+      (request) => {
+        assert.match(results(request)[0].text, /Call run_scripts with its steps and set_task with that time together/);
+        return says('', ['run_scripts', { steps: [{ id: 'roku.poweroff' }] }], ['set_task', { op: 'add', text: 'turn off the projector', at: '2026-12-02 01:10' }]);
+      }
+    ]
+  });
+  await j.conversation.told('turn off the projector at 1.10am');
+  assert.deepEqual(runs, [], 'not run now');
+  assert.equal(applied.length, 1);
+  assert.deepEqual(applied[0].run, [{ script: 'roku', control: 'poweroff' }]);
+  assert.equal(applied[0].at, '2026-12-02 01:10');
+  assert.deepEqual(j.said, ['I’ll turn the projector off at 1:10 AM.']);
+});
+
 test('asked to look for a file, he searches the computer by name, hears what was found, and says where it is (2026-12-01)', async () => {
   const looked = [];
   const j = jester({

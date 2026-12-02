@@ -241,7 +241,7 @@ export function landingAddress(pasted, page) {
  * @param {(client:object, message:object) => void} [options.onOther]   anything else a client sends (the Mac's hands)
  * @param {(client:object) => void} [options.onVoiceClient]   the client being talked to changed
  */
-export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessage, onStorage, onConnect = () => undefined, onClose = () => undefined, onAudio = () => undefined, onVoiceStatus = () => undefined, onOther = () => undefined, onVoiceClient = () => undefined, onSeen = () => undefined, login = null, log = () => undefined }) {
+export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessage, onStorage, onConnect = () => undefined, onClose = () => undefined, onAudio = () => undefined, onVoiceStatus = () => undefined, onOther = () => undefined, onVoiceClient = () => undefined, onSeen = () => undefined, onZone = () => undefined, login = null, log = () => undefined }) {
   if (!key || key.length < 16) throw new Error('The web gateway needs a key of at least 16 characters');
   const clients = new Set();
   /** The client being talked to: the mic is theirs, and so is his voice. */
@@ -432,27 +432,13 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
     onVoiceClient(client);
   }
 
-  /** A zone name Intl knows, or ''. */
-  function validZone(name) {
-    const zone = String(name ?? '').slice(0, 64);
-    if (!/^[A-Za-z][A-Za-z0-9_+\-/]*$/.test(zone)) return '';
-    try {
-      new Intl.DateTimeFormat('en-US', { timeZone: zone });
-      return zone;
-    } catch {
-      return '';
-    }
-  }
-
   /**
-   * His server keeps UTC, so "what's the time" came back six hours out. The device being talked to says its zone, and
-   * the process keeps it: every time he tells, stamps or sets is then by that device's clock (Node reads TZ afresh).
+   * A device's words, or its taking the mic: his clock is that device's (device-zone.js). A page (a phone, a browser,
+   * the Mac's own window) also as it opens; a linked Mac only when it's talked to, not for being on.
    */
-  function keepTime(zone) {
-    if (!zone || process.env.TZ === zone) return;
-    process.env.TZ = zone;
-    log('web: clock now on', zone);
-  }
+  const keepTime = (client, { opened = false } = {}) => {
+    if (client.zone && (client.role === 'page' || !opened)) onZone(client.zone);
+  };
 
   function accept(ws, request) {
     clientCount += 1;
@@ -498,24 +484,24 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
             // Which of the user's devices it is (devices.js): an id it keeps, a computer's own name, his app or a tab.
             client.device = { id: String(frame.device?.id ?? '').slice(0, 64), name: String(frame.device?.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 40), app: frame.device?.app === true };
             if (typeof frame.visible === 'boolean') client.visible = frame.visible;
-            client.zone = validZone(frame.zone);
-            if (client.role === 'page' && !frame.macWindow) keepTime(client.zone);
             // His website in the Mac's own window (web/shim.js says so): the Mac answers where it is, not the page.
             client.macWindow = client.role === 'page' && frame.macWindow === true;
             // A Mac with his voice on it makes it there, when it's the one being talked to (createRemoteVoice).
             client.makesVoice = client.role === 'mac' && frame.makesVoice === true;
+            client.zone = String(frame.zone ?? '').slice(0, 64);
+            keepTime(client, { opened: true });
             onConnect(client);
             return;
           case 'msg':
             // Words from this device: its clock is the one the answer's times are told in.
-            if (client.role === 'page' && !client.macWindow) keepTime(client.zone);
+            if (client.role === 'page') keepTime(client);
             send(client, { t: 'reply', id: frame.id, reply: (await onMessage(client, frame.message)) ?? null });
             return;
           case 'storage':
             send(client, { t: 'reply', id: frame.id, reply: (await onStorage(String(frame.area), String(frame.op), frame.arg)) ?? null });
             return;
           case 'voice-claim':
-            if (client.role === 'page' && !client.macWindow) keepTime(client.zone);
+            keepTime(client);
             setVoiceClient(client);
             return;
           case 'voice-status':

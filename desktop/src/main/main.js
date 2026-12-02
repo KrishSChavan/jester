@@ -137,6 +137,7 @@ import { createVoiceRunner, runFile } from './voice-runner.js';
 import { createWindowShot } from './window-shot.js';
 import { backToCloud, closeSafely, cloudWindow, createEngineWindow, homeWindow, noteHomeScreen, onHomeVisibility, reopenHome, setCloudPage, showCalibration, showHome, showSettings, showTalk, talkWindow } from './windows.js';
 import { createScriptsRemote } from './script-remote.js';
+import { createDeviceZone } from './device-zone.js';
 
 const env = process.env;
 /** His brain on a server, his window a website: see JESTER_SERVER above. */
@@ -3019,9 +3020,13 @@ function startWebGateway() {
     onScriptsChanged: (change) => post({ type: 'jester/scripts-changed', ...change }),
     log
   });
+  // Its times are told by the clock of the device being talked to, not the server's UTC (device-zone.js).
+  const deviceZone = createDeviceZone({ file: path.join(app.getPath('userData'), 'time-zone'), log });
+  deviceZone.restore();
   webGateway = createWebGateway({
     key,
     login: webLogin,
+    onZone: (zone) => deviceZone.use(zone),
     port: Number(env.JESTER_WEB_PORT) || 8770,
     log,
     onConnect: (client) => {
@@ -3671,6 +3676,8 @@ async function start() {
   // In the cloud, the server reads their calendars.
   if (!cloudTarget) calendars.start().catch((err) => log('calendar: couldn’t start:', err.message));
   // His clock, and what's kept on it: the user's to-do list, reminders and timers.
+  // On his server, the zone the user's device last kept, before anything's on the clock (device-zone.js).
+  if (SERVER) createDeviceZone({ file: path.join(app.getPath('userData'), 'time-zone'), log }).restore();
   clock = createClock({ file: path.join(app.getPath('userData'), 'jobs.json'), log });
   tasks = createTasks({
     file: path.join(app.getPath('userData'), 'tasks.json'),

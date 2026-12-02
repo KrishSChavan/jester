@@ -228,3 +228,21 @@ test('behind tailscale serve, the browser\'s own host may come forwarded', async
   await connect(port, { Cookie: `jester_key=${KEY}`, Origin: 'https://jester.tail1234.ts.net', 'X-Forwarded-Host': 'jester.tail1234.ts.net' }).opened;
   await assert.rejects(connect(port, { Cookie: `jester_key=${KEY}`, Origin: 'https://evil.example', 'X-Forwarded-Host': 'jester.tail1234.ts.net' }).opened);
 });
+
+test('his clock is the device being talked to’s: a page as it opens and as it speaks; a linked Mac only when it takes the mic (2026-12-02)', async (t) => {
+  const zones = [];
+  const { g } = gateway({ onZone: (zone) => zones.push(zone) });
+  t.after(() => g.close());
+  const port = await g.ready;
+  const phone = connect(port);
+  const mac = connect(port);
+  await Promise.all([phone.opened, mac.opened]);
+  phone.ws.send(JSON.stringify({ t: 'hello', role: 'page', zone: 'America/Los_Angeles' }));
+  mac.ws.send(JSON.stringify({ t: 'hello', role: 'mac', zone: 'America/New_York' }));
+  phone.ws.send(JSON.stringify({ t: 'msg', id: 1, message: { type: 'jester/talk-type', text: 'what time is it' } }));
+  await phone.next((f) => f.id === 1);
+  assert.deepEqual(zones, ['America/Los_Angeles', 'America/Los_Angeles'], 'a Mac that’s merely on doesn’t move his clock');
+  mac.ws.send(JSON.stringify({ t: 'voice-claim' }));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(zones.at(-1), 'America/New_York');
+});

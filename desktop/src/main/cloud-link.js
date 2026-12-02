@@ -18,6 +18,15 @@
 
 import WebSocket from 'ws';
 
+/** The zone this Mac keeps time in: his server tells the time by it while the Mac's the one talked to (device-zone.js). */
+const zoneName = () => {
+  try {
+    return String(Intl.DateTimeFormat().resolvedOptions().timeZone || '');
+  } catch {
+    return '';
+  }
+};
+
 const RETRY_MS = [1000, 2000, 5000, 10000, 30000];
 /** How often what the hands are up to is looked at, and the user's idle time sent. */
 const STATE_MS = 200;
@@ -189,7 +198,7 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
       tries = 0;
       lastState = '';
       log('cloud: connected to', link.origin);
-      send({ t: 'hello', role: 'mac', device, ...(makesVoice() ? { makesVoice: true } : {}) });
+      send({ t: 'hello', role: 'mac', device, zone: zoneName(), ...(makesVoice() ? { makesVoice: true } : {}) });
       if (wantsClaim) send({ t: 'voice-claim' });
       send({ t: 'presence', idleSeconds: idleSeconds() });
       pushState();
