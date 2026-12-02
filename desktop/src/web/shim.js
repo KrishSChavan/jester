@@ -42,6 +42,15 @@
     }
   }
 
+  /** The IANA zone this device keeps time in ("America/New_York"): his server runs on UTC, so it's told. */
+  function zoneName() {
+    try {
+      return String(Intl.DateTimeFormat().resolvedOptions().timeZone || '');
+    } catch {
+      return '';
+    }
+  }
+
   function connect() {
     socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/socket`);
     socket.binaryType = 'arraybuffer';
@@ -49,7 +58,7 @@
       open = true;
       tries = 0;
       // The Mac's own window (his website in Electron) says so: the Mac says where it is for it (device-location.js).
-      socket.send(JSON.stringify({ t: 'hello', role: 'page', device: { id: deviceId(), app: standalone() }, visible: document.visibilityState !== 'hidden', ...(/\bElectron\//.test(navigator.userAgent) ? { macWindow: true } : {}) }));
+      socket.send(JSON.stringify({ t: 'hello', role: 'page', device: { id: deviceId(), app: standalone() }, zone: zoneName(), visible: document.visibilityState !== 'hidden', ...(/\bElectron\//.test(navigator.userAgent) ? { macWindow: true } : {}) }));
       if (claimed) socket.send(JSON.stringify({ t: 'voice-claim' }));
       for (const frame of queue) socket.send(frame);
       queue = [];

@@ -432,6 +432,28 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
     onVoiceClient(client);
   }
 
+  /** A zone name Intl knows, or ''. */
+  function validZone(name) {
+    const zone = String(name ?? '').slice(0, 64);
+    if (!/^[A-Za-z][A-Za-z0-9_+\-/]*$/.test(zone)) return '';
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: zone });
+      return zone;
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * His server keeps UTC, so "what's the time" came back six hours out. The device being talked to says its zone, and
+   * the process keeps it: every time he tells, stamps or sets is then by that device's clock (Node reads TZ afresh).
+   */
+  function keepTime(zone) {
+    if (!zone || process.env.TZ === zone) return;
+    process.env.TZ = zone;
+    log('web: clock now on', zone);
+  }
+
   function accept(ws, request) {
     clientCount += 1;
     const client = {
@@ -446,6 +468,7 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
       // Where it connects from, as `tailscale serve` says: a computer and the browsers on it share one.
       from: forwardedFrom(request),
       device: { id: '', name: '', app: false },
+      zone: '',
       visible: true,
       message: (message, sender) => send(client, { t: 'msg', message, sender }),
       storageChanged: (changes, area) => send(client, { t: 'storage-changed', changes, area }),
@@ -475,6 +498,8 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
             // Which of the user's devices it is (devices.js): an id it keeps, a computer's own name, his app or a tab.
             client.device = { id: String(frame.device?.id ?? '').slice(0, 64), name: String(frame.device?.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 40), app: frame.device?.app === true };
             if (typeof frame.visible === 'boolean') client.visible = frame.visible;
+            client.zone = validZone(frame.zone);
+            if (client.role === 'page' && !frame.macWindow) keepTime(client.zone);
             // His website in the Mac's own window (web/shim.js says so): the Mac answers where it is, not the page.
             client.macWindow = client.role === 'page' && frame.macWindow === true;
             // A Mac with his voice on it makes it there, when it's the one being talked to (createRemoteVoice).
@@ -482,12 +507,15 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
             onConnect(client);
             return;
           case 'msg':
+            // Words from this device: its clock is the one the answer's times are told in.
+            if (client.role === 'page' && !client.macWindow) keepTime(client.zone);
             send(client, { t: 'reply', id: frame.id, reply: (await onMessage(client, frame.message)) ?? null });
             return;
           case 'storage':
             send(client, { t: 'reply', id: frame.id, reply: (await onStorage(String(frame.area), String(frame.op), frame.arg)) ?? null });
             return;
           case 'voice-claim':
+            if (client.role === 'page' && !client.macWindow) keepTime(client.zone);
             setVoiceClient(client);
             return;
           case 'voice-status':
