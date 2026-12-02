@@ -1285,9 +1285,10 @@ if (process.argv[2] === 'serve') {
         }
       };
       await inPage(`await chrome.runtime.sendMessage({ type: 'jester/scripts', op: 'open' });`);
-      const controls = await until('the Controls window', () => BrowserWindow.getAllWindows().find((win) => /\/controls\/controls\.html/.test(win.webContents.getURL()) && !win.webContents.isLoading()));
-      const inControls = (code) => controls.webContents.executeJavaScript(`(async () => { ${code} })()`, true);
-      await until('its page', () => inControls(`return !!document.getElementById('welcome') && typeof chrome?.runtime?.sendMessage === 'function';`).catch(() => false));
+      // Controls is a screen of his window (since 739b634), in a shadow root: its page's code runs against that.
+      const controls = home;
+      const inControls = (code) => home.webContents.executeJavaScript(`(async () => { const document = window.document.getElementById('controls-host')?.shadowRoot; if (!document) return null; ${code} })()`, true);
+      await until('the Controls screen', () => inControls(`return !!document.getElementById('welcome') && location.hash === '#controls' && typeof chrome?.runtime?.sendMessage === 'function';`).catch(() => false));
       await until('its list, read', () => inControls(`return !document.getElementById('welcome').hidden;`));
       check('with nothing added, Controls says how to add a folder', true);
       await shotOf(controls, 'controls-empty');
@@ -1371,7 +1372,7 @@ if (process.argv[2] === 'serve') {
       check('removed from Controls, its folder and jester.json are left', fs.existsSync(path.join(folder, 'jester.json')) && !JSON.parse(fs.readFileSync(storageFile, 'utf8')).scripts.length);
       paid.answer = () => ({ say: 'Hello from paid.', do: '', new: false });
       free.answer = () => ({ say: 'Hello from free.', do: '', new: false });
-      controls.destroy();
+      await inPage(`location.hash = 'main';`);
     },
 
     async tools() {
