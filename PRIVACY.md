@@ -65,10 +65,16 @@ contain:
 - only when the command needs them: the titles and addresses of your open tabs,
   or up to ten matching history entries or bookmarks. Address parameters that
   look like tokens, keys or passwords are removed first;
-- only when the page text isn't enough, and only if the screenshot setting is
-  on: a screenshot of the tab with its controls numbered. It goes only to a
-  model that can read images, at most three times per task, never while a
-  password or payment field is on screen, and Jester doesn't keep it.
+- screenshots of the tab, only if the screenshot setting is on and only to a
+  model that can read images. With a model you've marked Paid (and "Paid
+  models work like Claude in Chrome" on), the task keeps one conversation with
+  that model while it runs: an outline of each page it works on (the names,
+  roles and state of the links, buttons, fields and text in view) and a
+  screenshot whenever it needs one. Otherwise a task gets at most three
+  screenshots, with its controls numbered. Password and payment fields, and
+  payment providers' frames, are greyed out of every screenshot first. Jester
+  doesn't keep screenshots or the conversation after the task (a paused task's
+  is held in memory for a few minutes, for "keep going").
 
 Camera images and audio are never sent. The provider processes what it
 receives under its own terms and privacy policy:

@@ -724,7 +724,7 @@ allSites.addEventListener('change', async () => {
         {
           id: ALL_SITES_SCRIPT_ID,
           matches: ['*://*/*'],
-          js: ['src/content/agent-page.js', 'src/content/content.js'],
+          js: ['src/content/agent-page.js', 'src/content/page-refs.js', 'src/content/content.js'],
           runAt: 'document_idle',
           allFrames: true
         }

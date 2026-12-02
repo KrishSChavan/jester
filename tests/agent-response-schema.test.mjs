@@ -53,9 +53,9 @@ test('Gemini action schema rejects malformed actions and unsafe or mixed groups 
   const invalid = [
     {action:'click'}, {action:{...click,selector:'#season'}}, {action:{...click,script:'alert(1)'}},
     {action:{action:'type',elementId:'page.1'}}, {action:{action:'select',elementId:'page.1',text:'3'}},
-    {action:click,actions:[click]}, {actions:[]}, {actions:[click,click,click,click]},
+    {action:click,actions:[click]}, {actions:[]}, {actions:Array(9).fill(click)},
     {actions:[{action:'finish',say:'Done',success:true}]}, {actions:[{action:'wait',ms:100}]},
-    {action:{action:'press_key',key:'F12'}}, {action:click,memory:{goal:'Different goal'}},
+    {action:{action:'press_key',key:'F12'}},
     {action:{action:'finish',say:'Done'}},
     {action:{action:'execute_js',code:'alert(1)'}}
   ];
@@ -63,6 +63,11 @@ test('Gemini action schema rejects malformed actions and unsafe or mixed groups 
     assert.equal(accepts(response),false,JSON.stringify(response));
     assert.throws(() => validateTurn(response));
   }
+  // Eight presses on controls already there are one reply (a word game's tiles); a goal in memory is still no part of
+  // the schema, and a reply that has one keeps its step with the note left out.
+  assert.equal(accepts({actions:Array(8).fill(click)}),true);
+  assert.equal(accepts({action:click,memory:{goal:'Different goal'}}),false);
+  assert.deepEqual(validateTurn({action:click,memory:{goal:'Different goal'}}).memory,{});
   // Too many notes, or one too long: the schema still says so to a model held to it, but from one that isn't the
   // step is kept and the notes are cut to what's kept, rather than the whole reply refused (2026-11-15).
   const wordy = {action:click,memory:{facts:[...Array.from({length:14},(_,i)=>`Fact ${i}`),'x'.repeat(400)],subgoal:'y'.repeat(600)}};

@@ -237,15 +237,18 @@
         <p class="small muted" id="modelEditNote" hidden>Enter the API key again to save changes. Saved keys are never shown here.</p>
         <div class="row model-form-actions"><button class="primary" id="connectModelBtn">Add model</button><button id="cancelModelEditBtn" hidden>Cancel edit</button><button id="loadModelsBtn">List models</button></div>
         <p class="small muted" id="modelStatus" role="status"></p>
-        <p class="small muted">Your keys stay in this browser profile and are only sent to their configured providers. Each model used for a task receives your command, your last few commands from the past two minutes, compact relevant page context, task memory and the last few actions — and, only when a request needs them, your open tabs’ titles and addresses or a few matching history and bookmark entries. Simple tab commands (“next tab”, “open Gmail”, “switch to YouTube”) are handled on this device. No raw HTML is sent, and a screenshot only when the setting below allows it. Model API usage may cost money.</p>
+        <p class="small muted">Your keys stay in this browser profile and are only sent to their configured providers. Each model used for a task receives your command, your last few commands from the past two minutes, compact relevant page context, task memory and the last few actions — and, only when a request needs them, your open tabs’ titles and addresses or a few matching history and bookmark entries. Simple tab commands (“next tab”, “open Gmail”, “switch to YouTube”) are handled on this device. No raw HTML is sent, and screenshots only when the setting below allows them. A paid model working like Claude in Chrome also gets an outline of each page it works on (names of links, buttons and text in view) for the length of the task. Model API usage may cost money.</p>
         <div class="field"><label for="agentPermissionBoundary">Permission boundary</label><select id="agentPermissionBoundary" data-setting="agentPermissionBoundary"></select><p class="small muted" id="permissionNote"></p></div>
         <p class="small muted">Tasks can open, switch and close tabs and move between sites. When a step needs your OK, the pill asks: say “yes” or “no”, or approve it in the toolbar popup. On Chrome’s own pages, where the pill can’t appear, the question and the answer arrive as notifications and on the toolbar badge.</p>
         <label class="row check"><input type="checkbox" data-setting="agentRealInput" />
           <span>Click and type with Chrome’s real mouse and keyboard during voice tasks</span></label>
         <p class="small muted">Sites treat it exactly like your own input, so hover menus and controls that ignore scripted clicks work. Chrome shows “Jester started debugging this browser” while a task runs; dismissing that bar switches the rest of the task back to scripted events.</p>
+        <label class="row check"><input type="checkbox" data-setting="agentLikeClaude" />
+          <span>Paid models work like Claude in Chrome</span></label>
+        <p class="small muted">A model marked Paid keeps one conversation for the whole task: it reads the page as an outline where every control has its own ref, looks at screenshots when it needs to, and does several steps at once (a word game’s tiles, a form). Faster and more capable, and it uses more of your API credit than the step-at-a-time way free models use. While it works, a lilac cursor shows each click and the page’s edge glows.</p>
         <label class="row check"><input type="checkbox" data-setting="agentScreenshots" />
-          <span>Let a task look at a screenshot when the page text isn’t enough</span></label>
-        <p class="small muted">One picture of the tab with every clickable control numbered, sent to a saved model that can read images, at most three times per task. Never taken while a password or payment field is on screen, and never kept after that step.</p>
+          <span>Let a task look at screenshots</span></label>
+        <p class="small muted">Sent only to a saved model that can read images. Paid models working like Claude in Chrome look whenever they need to; otherwise a task gets at most three pictures, with every clickable control numbered. Password and payment fields are greyed out first.</p>
       </section>
 
       <section class="card">

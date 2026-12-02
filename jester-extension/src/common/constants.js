@@ -349,11 +349,19 @@ export const DEFAULT_SETTINGS = {
    */
   agentRealInput: true,
   /**
-   * When the page text is not enough, the agent may look at one screenshot with
-   * numbered labels, at most three per task, never with a password or payment
-   * field visible, and only through a saved model that can read images.
+   * Screenshots for voice tasks. A paid model working like Claude in Chrome looks
+   * whenever it needs to; the bounded steps look at most three times a task. A
+   * password or payment field is greyed out, and only a saved model that can
+   * read images gets one.
    */
   agentScreenshots: true,
+  /**
+   * A paid model works voice tasks the way Claude in Chrome does (browser-agent.js):
+   * one conversation for the task, the page as an outline of refs, screenshots,
+   * several steps a turn. Off, or with only free models saved, every model takes
+   * the bounded steps rebuilt each turn (assistant.js). 2026-12-02, the user's choice.
+   */
+  agentLikeClaude: true,
   voicePillMode: 'gesture',
   voicePillPosition: 'bottom-center',
 
@@ -527,6 +535,7 @@ export function mergeSettings(stored) {
   merged.voiceEnabled = merged.voiceEnabled !== false;
   merged.agentRealInput = merged.agentRealInput !== false;
   merged.agentScreenshots = merged.agentScreenshots !== false;
+  merged.agentLikeClaude = merged.agentLikeClaude !== false;
   merged.voiceLanguage = typeof merged.voiceLanguage === 'string' && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(merged.voiceLanguage) ? merged.voiceLanguage : 'en-US';
   for (const key of ['pointerTolerance', 'pointerPinchDistance', 'pointerRangeX', 'pointerRangeY']) delete merged[key];
   for (const [key, [lo, hi]] of Object.entries({ headSpeed: [.4, 2.5], pointerArmMs: [250, 1500], pointerSmoothing: [0, 1], numHands: [1, 2] })) {

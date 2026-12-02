@@ -16,7 +16,9 @@ import { createBrowserWebReader } from './web-reader.js';
 import { loadConnection, loadConnections, connectionSummary, saveConnection, clearConnection, listConnectionModels, reorderConnections } from '../common/credentials.js';
 import { createPooledModelClient, nextModelCooldown } from './model-pool.js';
 import { createRealInput } from './real-input.js';
-import { abortableDelay, normalizeModelConfig, requestModel, supportsImages } from './model-client.js';
+import { abortableDelay, normalizeModelConfig, requestModel, supportsImages, agentToolsSupported } from './model-client.js';
+import { runBrowserAgent } from './browser-agent.js';
+import { createAgentHands } from './agent-hands.js';
 import { webPage, requiresConfirmation } from '../common/agent-permissions.js';
 import { BROWSER_READS } from '../common/agent-actions.js';
 import { createBrowserTools, publicAddress } from './browser-tools.js';
@@ -30,6 +32,13 @@ import { fromJester, fromEngine, fromPage } from '../common/senders.js';
 const OFFSCREEN_URL = 'src/offscreen/offscreen.html';
 const TARGET_CACHE_MS = 1500;
 const HISTORY_LIMIT = 20;
+/** What a page needs for Jester to read and act on it, in order: page-refs.js uses agent-page.js's rules. */
+const PAGE_SCRIPTS = ['src/content/agent-page.js', 'src/content/page-refs.js', 'src/content/content.js'];
+/** "Also run on every other site" was registered with the scripts of its day and keeps them: brought up to today's. */
+Promise.resolve(chrome.scripting?.getRegisteredContentScripts?.({ids:['jester-all-sites']})).then((list) => {
+  const script = Array.isArray(list) ? list[0] : null;
+  if (script && script.js?.join() !== PAGE_SCRIPTS.join()) return chrome.scripting.updateContentScripts([{id:'jester-all-sites',js:PAGE_SCRIPTS}]);
+}).catch(() => undefined);
 
 /** key `${tabId}:${frameId}` -> frame descriptor */
 const videoFrames = new Map();
@@ -503,7 +512,7 @@ async function sendToFrame(target, message) {
     try {
       await chrome.scripting.executeScript({
         target: { tabId: target.tabId, frameIds: [target.frameId] },
-        files: ['src/content/agent-page.js', 'src/content/content.js']
+        files: PAGE_SCRIPTS
       });
       return await chrome.tabs.sendMessage(target.tabId, message, { frameId: target.frameId });
     } catch (retryErr) {
@@ -1029,7 +1038,7 @@ function topFrameChannel(clearMessage) {
         try {
           await chrome.scripting.executeScript({
             target: { tabId, frameIds: [0] },
-            files: ['src/content/agent-page.js', 'src/content/content.js']
+            files: PAGE_SCRIPTS
           });
           await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
           delivered = true;
@@ -1272,6 +1281,7 @@ async function rememberCommand(said, result) {
 /** Forgets the paused task, in session storage too, or a worker restart would bring it back. */
 function dropTask() {
   pendingResume = null;
+  pausedConversation = null;
   clearTimeout(resumeExpiry);
   return chrome.storage.session.remove(TASK_KEY).catch(() => undefined);
 }
@@ -1513,6 +1523,8 @@ async function retarget(run, tabId) {
   run.tabId = tabId;
   await chrome.tabs.sendMessage(previous,{type:MSG.VOICE,voice:{active:false}},{frameId:0}).catch(() => undefined);
   await realInput.release(previous);
+  // The browser agent's glowing edge and cursor go with it.
+  if (run.agentic) { await agentHands.end(previous); await agentHands.begin(run); }
 }
 
 /**
@@ -1729,6 +1741,54 @@ const realInput = createRealInput({
   // Dismissing Chrome's debugging bar means "stop debugging": the run carries on with synthetic events.
   onUserCancel:tabId => { if (assistantRun?.tabId === tabId) assistantRun.syntheticOnly = true; }
 });
+
+// ---------------------------------------------------------------------------
+// The browser agent for paid models (browser-agent.js): Claude in Chrome's way of working, Jester's rules
+// ---------------------------------------------------------------------------
+
+const onMac = /mac/i.test(globalThis.navigator?.userAgentData?.platform || globalThis.navigator?.platform || '');
+
+/** Greys password and payment fields out of a screenshot before any model sees it. */
+async function coverFields(base64, rects, scale) {
+  if (typeof OffscreenCanvas !== 'function' || typeof createImageBitmap !== 'function') return base64;
+  const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(base64),char => char.charCodeAt(0))],{type:'image/jpeg'}));
+  try {
+    const canvas = new OffscreenCanvas(bitmap.width,bitmap.height);
+    const context = canvas.getContext('2d');
+    context.drawImage(bitmap,0,0);
+    context.fillStyle = '#808080';
+    for (const rect of rects) context.fillRect(rect.x*scale-2,rect.y*scale-2,rect.w*scale+4,rect.h*scale+4);
+    const bytes = new Uint8Array(await (await canvas.convertToBlob({type:'image/jpeg',quality:0.75})).arrayBuffer());
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i,i+0x8000));
+    return btoa(binary);
+  } finally { bitmap.close?.(); }
+}
+
+const agentHands = createAgentHands({
+  realInput,
+  pageScripts:PAGE_SCRIPTS,
+  boundary:async () => (await getSettings()).agentPermissionBoundary,
+  approve:(run,label) => assistantRun === run ? requestApproval(run,label) : Promise.resolve(false),
+  question:(run,asked,options) => assistantRun === run ? requestApproval(run,asked,{open:true,options}) : Promise.resolve(null),
+  execute:(run,action) => executeAgent(run,action),
+  observe:run => observeAgent(run,{}),
+  pageAccess,
+  cover:coverFields,
+  seen:(run,addresses) => noteHosts(run,addresses),
+  mac:onMac
+});
+
+/**
+ * A saved model the browser agent works with: one the user pays for (its plan in Settings) that can be given tools.
+ * Ollama never is. Free ones keep assistant.js's bounded steps (2026-12-02, the user's choice).
+ */
+function agentModel(connection) {
+  return connection?.plan === 'paid' && agentToolsSupported(connection);
+}
+
+/** A paused browser agent's conversation, kept in memory for "keep going": the same task carries on where it was. */
+let pausedConversation = null;
 
 /**
  * One action through real input. The page aims and confirms; the worker only
@@ -2022,6 +2082,40 @@ async function handleVoiceCommand(text, explicitResume = false, {fromDesktop = f
         },
         onUnavailable:cooldown => assistantRun === run && !run.signal.aborted ? showModelCooldown(run.tabId,cooldown) : undefined
       }) : undefined;
+      // A paid model works the page the way Claude in Chrome does (browser-agent.js), with one conversation for the
+      // task, refs, screenshots and batches; free ones keep assistant.js's bounded steps. Its local steps (a site
+      // opened, an episode found) still come first, costing nothing.
+      const saved = config && settings.agentLikeClaude !== false ? await loadConnections().catch(() => []) : [];
+      const paid = saved.find(connection => agentModel(connection) && !(connection.cooldownUntil > Date.now())) || saved.find(agentModel);
+      const agent = paid && pooledModel ? async ({goal:asked,meant:taken,previous:recent,ways:kept,trace,chose,signal}) => {
+        run.agentic = true;
+        Object.assign(run,{goal:asked,meant:taken,ways:[...kept],chose});
+        if (settings.agentRealInput === false) run.syntheticOnly = true;
+        const carried = pausedConversation?.goal === asked && pausedConversation.expiresAt > Date.now() ? pausedConversation.saved : null;
+        pausedConversation = null;
+        await agentHands.begin(run);
+        console.info('[jester] browser agent',JSON.stringify({provider:paid.provider,model:paid.model,carried:!!carried}));
+        try {
+          const outcome = await runBrowserAgent({goal:asked,meant:taken,previous:recent,ways:kept,trace,chose,signal,saved:carried,
+            vision:supportsImages(paid) && settings.agentScreenshots !== false,mac:onMac,
+            model:options => pooledModel({...options,accept:connection => connection.id === paid.id}),
+            host:{
+              act:(tool,input,extra) => agentHands.act(run,tool,input,extra),
+              ask:({question:asking,options}) => assistantRun === run ? requestApproval(run,asking,{open:true,options}) : Promise.resolve(null),
+              thinking:status => assistantRun === run ? showPill(run,{phase:'thinking',step:String(status || '')}) : Promise.resolve(),
+              log:line => console.info('[jester] agent',line)
+            }});
+          console.info('[jester] agent trace',trace.join(' | '));
+          // "Keep going" carries on in the same conversation, for a while after the pause: only while this is still the
+          // task, since a new command that stopped it has already let it go.
+          if (outcome?.saved && (outcome.paused || outcome.cancelled) && assistantRun === run) {
+            pausedConversation = {goal:asked,saved:outcome.saved,expiresAt:Math.max(Date.now(),outcome.retryAt || 0) + RESUME_TTL_MS + 60000};
+          }
+          return outcome;
+        } finally {
+          await agentHands.end(run.tabId);
+        }
+      } : null;
       // A continuation's goal is the paused one, so it carries no follow-up context.
       const previous = resume ? [] : await recentCommands();
       // What the user has answered before: Jester Desktop's memory of it when the task is its own, else this one's.
@@ -2030,7 +2124,7 @@ async function handleVoiceCommand(text, explicitResume = false, {fromDesktop = f
       result = await runAssistant({text:command,resume,previous,env:env||{},signal:controller.signal,
         ...(understood && !resume ? {meant:understood} : {}),
         ...(remembered.length ? {ways:remembered.slice(-12)} : {}),
-        ...(pooledModel ? {modelClient:pooledModel} : {}),host:{
+        ...(pooledModel ? {modelClient:pooledModel} : {}),...(agent ? {agent} : {}),host:{
         observe:options => observeAgent(run,options), execute:action => executeAgent(run,action), checkpoint:persist,
         // A question only the user can settle: asked as a step's approval is, and answered in their own words.
         ask:({question,options}) => assistantRun === run ? requestApproval(run,question,{open:true,options}) : Promise.resolve(null),

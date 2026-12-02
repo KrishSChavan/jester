@@ -6,7 +6,8 @@ function event() {
   return { listeners, addListener(fn) { listeners.push(fn); } };
 }
 
-const local = { settings: { enabled: false, voiceEnabled: true, agentPermissionBoundary: 'entertainment' } };
+// The bounded steps, as these tests' scripted models answer: paid models' Claude-style agent is tested in browser-agent.test.mjs.
+const local = { settings: { enabled: false, voiceEnabled: true, agentPermissionBoundary: 'entertainment', agentLikeClaude: false } };
 const session = {};
 const sent = [];
 const broadcasts = [];

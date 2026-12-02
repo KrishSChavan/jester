@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Jester \u2014 Hand Gesture Video Control",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Control YouTube, Netflix and more with hand gestures, an eye/head cursor and your voice. Camera and audio stay on your device.",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -98,6 +98,7 @@
       ],
       "js": [
         "src/content/agent-page.js",
+        "src/content/page-refs.js",
         "src/content/content.js"
       ],
       "run_at": "document_idle",

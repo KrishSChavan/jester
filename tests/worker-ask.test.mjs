@@ -13,7 +13,8 @@ function event() {
   return { listeners, addListener(fn) { listeners.push(fn); }, removeListener(fn) { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); },
     fire(...args) { for (const fn of [...listeners]) fn(...args); } };
 }
-const local = { settings: { enabled: true, voiceEnabled: true, agentPermissionBoundary: 'entertainment', agentRealInput: false } };
+// The bounded steps, as these tests' scripted models answer: paid models' Claude-style agent is tested in browser-agent.test.mjs.
+const local = { settings: { enabled: true, voiceEnabled: true, agentPermissionBoundary: 'entertainment', agentRealInput: false, agentLikeClaude: false } };
 const session = {};
 function area(data) {
   return { async get(key) { return typeof key === 'string' ? { [key]: structuredClone(data[key]) } : structuredClone(data); },

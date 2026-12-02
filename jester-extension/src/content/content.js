@@ -3105,6 +3105,28 @@
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (_sender?.id !== chrome.runtime.id || !String(_sender.url || '').startsWith(chrome.runtime.getURL(''))) return false;
     switch (message?.type) {
+      case 'jester/refs': {
+        // The page as the Claude-style agent reads and marks it: refs, points, fields, its cursor (page-refs.js).
+        const refs = globalThis.__jesterRefs;
+        if (!refs) { sendResponse({ok:false,code:'no_refs',detail:'The page tools aren’t loaded on this page.'}); return false; }
+        Promise.resolve().then(() => {
+          switch (message.op) {
+            case 'read': return refs.read(message.options || {});
+            case 'find': return refs.find(message.options || {});
+            case 'point': return refs.point(message.ref);
+            case 'pointForAgent': return refs.pointForAgent(message.id);
+            case 'about': return refs.about(message.where || {}, message.kind, message.extra || {});
+            case 'setValue': return refs.setValue(message.ref, message.value);
+            case 'text': return refs.text(message.options || {});
+            case 'view': return refs.view();
+            case 'scrollTo': return refs.scrollTo(message.ref);
+            case 'layer': return refs.layer(message.options || {});
+            default: return {ok:false,detail:'Unknown page tool.'};
+          }
+        }).then(result => sendResponse(result || {ok:false,detail:'The page gave no answer.'}),
+          err => sendResponse({ok:false,detail:String(err?.message || err).slice(0,300)}));
+        return true;
+      }
       case 'jester/agent-observe':
         (async () => {
           const startedAt = performance.now();

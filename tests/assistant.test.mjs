@@ -2,7 +2,7 @@ import nodeTest from 'node:test';
 import assert from 'node:assert/strict';
 import { runAssistant, validateTurn, compactObservation, localStages } from '../jester-extension/src/background/assistant.js';
 import { validateAction } from '../jester-extension/src/common/agent-actions.js';
-import { createMemory, updateMemory, recordResult } from '../jester-extension/src/common/task-memory.js';
+import { createMemory, updateMemory, recordResult, validateMemoryPatch } from '../jester-extension/src/common/task-memory.js';
 
 const test = (name, fn) => nodeTest(name, async (t) => { t.mock.method(console, 'info', () => {}); await fn(t); });
 const env = { provider: 'groq', model: 'my-model', key: 'user-key' };
@@ -55,16 +55,17 @@ test('entertainment task executes one validated action then observes before the 
 test('rejects arrays, unknown fields, selectors, scripts, and invalid action arguments', async () => {
   const invalid = [
     { actions: [] },
-    { actions: Array.from({length:4},()=>({action:'click',elementId:'e0'})) },
+    { actions: Array.from({length:9},()=>({action:'click',elementId:'e0'})) },
     { action:{action:'click',elementId:'e0'},actions:[{action:'click',elementId:'e0'}] },
     { action: [{ action: 'click', elementId: 'e0' }] },
     { action: { action: 'click', selector: '#play' } },
     { action: { action: 'evaluate', script: 'document.body.click()' } },
-    { action: { action: 'click', elementId: 'e0' }, memory: { goal: 'Different task' } },
     { action: { action: 'type', elementId: 'e0', text: 'x', submit: true } },
     { action: { action: 'wait', ms: 30001 } },
     { action: { action: 'press_key', key: 'Control+L' } }
   ];
+  // A note of a kind memory doesn't keep is left out, never a new goal: the step itself still runs.
+  assert.deepEqual(validateTurn({ action: { action: 'click', elementId: 'e0' }, memory: { goal: 'Different task' } }).memory, {});
   for (const value of invalid) {
     assert.throws(() => validateTurn(value));
     const h = harness([value, value]);
@@ -97,7 +98,9 @@ test('memory and history remain bounded across long runs and cannot replace the 
   assert.equal(memory.completed.length, 10);
   assert.equal(memory.recent.length, 5);
   assert.equal(memory.recent[0].action, 'click e195');
-  assert.throws(() => updateMemory(memory, { goal: 'tampered' }));
+  updateMemory(memory, validateMemoryPatch({ goal: 'tampered', facts: ['kept'] }));
+  assert.equal(memory.goal, goal, 'A note cannot replace the original goal');
+  assert.ok(memory.facts.includes('kept'));
   assert.ok(JSON.stringify(memory).length < 6000);
 });
 

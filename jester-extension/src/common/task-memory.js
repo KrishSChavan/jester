@@ -31,10 +31,9 @@ export function createMemory(goal, stored = null) {
  */
 export function validateMemoryPatch(patch) {
   if (patch === undefined) return {};
-  if (!isRecord(patch) || Object.keys(patch).some((key) => !['constraints', 'facts', 'subgoal'].includes(key))) {
-    throw new Error('Memory may update only constraints, facts, and subgoal.');
-  }
-  const kept = { ...patch };
+  if (!isRecord(patch)) throw new Error('Memory must be an object of constraints, facts and subgoal.');
+  // A note of another kind is left out, not the whole reply refused: 2026-12-02 a step was lost to one, mid-word.
+  const kept = Object.fromEntries(Object.entries(patch).filter(([key]) => ['constraints', 'facts', 'subgoal'].includes(key)));
   for (const field of ['constraints', 'facts']) {
     if (patch[field] === undefined) continue;
     if (!Array.isArray(patch[field]) || patch[field].some((item) => typeof item !== 'string')) {

@@ -21,10 +21,21 @@ export const FREE_TIER_LIMITS = Object.freeze({
 export const IMAGE_TOKENS = 1120;
 
 /** A conservative input-token estimate for a request that has not been sent. */
-export function estimateTokens({ system = '', prompt = '', images = [], history = [] } = {}) {
+export function estimateTokens({ system = '', prompt = '', images = [], history = [], conversation = null, tools = null } = {}) {
   const earlier = (Array.isArray(history) ? history : []).reduce((sum, message) => sum + String(message?.content ?? '').length, 0);
-  return Math.ceil((String(system).length + String(prompt).length + earlier) / 3.5) +
-    (Array.isArray(images) ? images.length : 0) * IMAGE_TOKENS;
+  // The browser agent's running conversation (model-client.js): its words, and a picture's worth for each image.
+  let said = 0;
+  let pictures = Array.isArray(images) ? images.length : 0;
+  for (const turn of Array.isArray(conversation) ? conversation : []) {
+    const blocks = [...(turn?.content || []), ...(turn?.results || []).flatMap((result) => result?.content || [])];
+    for (const block of blocks) {
+      if (block?.type === 'image') pictures++;
+      else said += String(block?.text ?? '').length;
+    }
+    said += String(turn?.text ?? '').length + JSON.stringify(turn?.calls ?? []).length;
+  }
+  const described = Array.isArray(tools) && conversation ? JSON.stringify(tools).length : 0;
+  return Math.ceil((String(system).length + String(prompt).length + earlier + said + described) / 3.5) + pictures * IMAGE_TOKENS;
 }
 
 /** Actual input tokens from any provider's usage block. */

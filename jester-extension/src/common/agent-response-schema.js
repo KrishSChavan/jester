@@ -23,7 +23,7 @@ const variants = (names) => ({ anyOf: names.map(ref) });
 export const AGENT_RESPONSE_SCHEMA = {
   anyOf: [
     object({ action: ref('action'), memory: ref('memory') }, ['action']),
-    object({ actions: { type: 'array', items: ref('control'), minItems: 1, maxItems: 3 },
+    object({ actions: { type: 'array', items: ref('control'), minItems: 1, maxItems: 8 },
       memory: ref('memory') }, ['actions'])
   ],
   $defs: {

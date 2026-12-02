@@ -13,7 +13,7 @@
  */
 (() => {
   'use strict';
-  if (globalThis.__jesterAgentPage?.version === 1) return;
+  if (globalThis.__jesterAgentPage?.version >= 2) return;
 
   const LIMITS = Object.freeze({ maxChars: 12000, maxElements: 100, maxText: 300, maxScan: 5000, maxRegistry: 1000 });
   const ACTIONABLE = 'a[href],button,input,textarea,select,summary,[contenteditable],'+
@@ -26,6 +26,7 @@
   const SECRET = /password|passcode|one.time.code|cc-number|cc-csc|cc-exp|credit.?card|api.?key|access.?token|authorization|secret|security.?code/i;
   const SENSITIVE = /\b(?:buy|purchase|checkout|payment|billing|subscribe|subscription|cancel membership|delete|remove account|sign ?out|log ?out|sign ?in|log ?in|password|account settings|send|post|publish|upload|transfer|donate)\b/i;
   const SEARCH = /\b(?:search|find|query|titles?|movies?|shows?|episodes?)\b/i;
+  const CLASS_STATE = /^(?:is-|has-|state-|--)?(used|active|selected|disabled|done|complete|completed|correct|incorrect|wrong|current|locked|filled|empty|checked|solved|revealed|found|present|absent)$/i;
   const READ = new Set(['observe', 'query', 'find_text', 'find_elements', 'read_element', 'read_nearby', 'inspect_section', 'get_form_fields', 'get_table', 'wait']);
   const TARGET = new Set(['click', 'focus', 'hover', 'type', 'clear', 'select', 'read_element', 'read_nearby', 'inspect_section', 'get_table']);
   const ALLOWED = new Set([...READ, ...TARGET, 'scroll', 'press_key']);
@@ -289,7 +290,12 @@
     if (el.disabled || attr(el, 'aria-disabled') === 'true') result.disabled = true;
     if (['true', 'false'].includes(attr(el, 'aria-selected'))) result.selected = attr(el, 'aria-selected') === 'true';
     if (['true', 'false'].includes(attr(el, 'aria-expanded'))) result.expanded = attr(el, 'aria-expanded') === 'true';
+    if (attr(el, 'aria-pressed') === 'true') result.pressed = true;
     if (el.checked !== undefined && /checkbox|radio|switch/.test(result.role)) result.checked = !!el.checked;
+    // How a control looks now, where its class is the only thing that says so: a tile already used.
+    const looks = String(typeof el.className === 'string' ? el.className : '').split(/\s+/)
+      .map((name) => CLASS_STATE.exec(name)?.[1]?.toLowerCase()).filter(Boolean);
+    if (looks.length) result.looks = [...new Set(looks)].slice(0, 2).join(', ');
     if (el.tagName === 'VIDEO') {
       result.playing = !el.paused && !el.ended;
       result.paused = !!el.paused;
@@ -362,9 +368,14 @@
       // Navigation/footer text rarely helps a title/episode task.
       if (!matches && el.closest?.('nav,header,footer') && !actionable) continue;
       if (actionable && nestedDuplicate(el, name)) continue;
-      const key = `${roleOf(el)}|${name}|${context}|${attr(el, 'href')}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
+      // Two links to one place in the same words are one; two buttons are two. 2026-12-02: Anagram Jam's two
+      // "Letter E" tiles were merged into one, and WESTERN was checked a tile short.
+      const href = attr(el, 'href');
+      if (!actionable || href) {
+        const key = `${roleOf(el)}|${name}|${context}|${href}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
       // A wide YouTube window shows ~30 sidebar links ahead of the results in
       // document order; ranked equally, they used to fill the element budget.
       const chrome = actionable && !matches && siteChrome(el) && !searchControl(el, name);
@@ -393,7 +404,7 @@
       result.text = [`Page: ${result.title}`, `URL: ${result.url}`, `Page ID: ${pageId}`,
         `Scroll: ${scroll.top}/${scroll.maxTop}px vertically; ${scroll.left}/${scroll.maxLeft}px horizontally`,
         ...entries.map((e) => `[${e.id}] ${e.role} ${JSON.stringify(e.name)}${e.context ? ` — ${e.context}` : ''}`+
-          `${e.disabled ? ' (disabled)' : ''}${e.offscreen ? ' (offscreen)' : ''}`+
+          `${e.disabled ? ' (disabled)' : ''}${e.offscreen ? ' (offscreen)' : ''}${e.pressed ? ' (pressed)' : ''}${e.looks ? ` (looks ${e.looks})` : ''}`+
           `${e.selected !== undefined ? ` (selected=${e.selected})` : ''}${e.expanded !== undefined ? ` (expanded=${e.expanded})` : ''}`+
           `${e.role === 'video' ? ` ${e.playing ? 'playing' : e.paused ? 'paused' : 'ended'} at ${e.currentTime}s${e.duration !== undefined ? `/${e.duration}s` : ''}` : ''}`+
           `${e.options ? ` options: ${e.options.map((o) => `${o.selected ? '*' : ''}${o.label}=${o.value}`).join('; ')}` : ''}`+
@@ -1099,6 +1110,27 @@
     return pageId;
   }
 
-  globalThis.__jesterAgentPage = Object.freeze({ version: 1, limits: LIMITS, observe, classify, execute, input, marks, targetAtPoint,
-    route: currentRoute });
+  /**
+   * What an action of this kind on this element would be, by the same rules as every other: for page-refs.js, whose
+   * targets are refs and points rather than this registry's IDs. `el` null: a key, landing where the focus is.
+   */
+  function classifyElement(kind, el, extra = {}) {
+    try {
+      syncRoute();
+      return readSnapshot(() => {
+        const result = classification({ ...extra, action: kind }, el || null);
+        return el ? { ...result, elementId: register(el) } : result;
+      });
+    } catch (err) { return { ok: false, detail: String(err.message || err), pageId }; }
+  }
+
+  function nodeOf(id) {
+    const record = byId.get(id);
+    return record?.node?.isConnected ? record.node : null;
+  }
+
+  globalThis.__jesterAgentPage = Object.freeze({ version: 2, limits: LIMITS, observe, classify, execute, input, marks, targetAtPoint,
+    route: currentRoute,
+    // The rules page-refs.js shares, run in this same isolated world.
+    tools: Object.freeze({ nameOf, secret, redact, safeUrl, readSnapshot, classifyElement, nodeOf, actionable: ACTIONABLE }) });
 })();

@@ -247,18 +247,214 @@ export class ToolsUnsupportedError extends Error {
   }
 }
 
+/**
+ * Whether a saved model can run the browser agent's conversation (browser-agent.js): tools called by name, their
+ * results and pictures given back, turn after turn. Claude, OpenAI's Responses API, any OpenAI-compatible
+ * endpoint and Gemini can. Kept apart from supportsTools, which is Jester Desktop's Claude-only tool mode.
+ */
+export function agentToolsSupported(connection) {
+  if (!connection || connection.provider === 'ollama') return false;
+  const protocol = connection.protocol || DEFAULTS[ALIASES[connection.provider] || connection.provider]?.[0] || '';
+  if (protocol === 'anthropic') return /claude/i.test(String(connection.model || ''));
+  return ['openai-responses', 'openai-compatible', 'gemini'].includes(protocol);
+}
+
+const agentText = (blocks) => (Array.isArray(blocks) ? blocks : []).filter((block) => block?.type === 'text').map((block) => block.text).join('\n');
+const agentImages = (blocks) => (Array.isArray(blocks) ? blocks : []).filter((block) => block?.type === 'image' && block.image?.data);
+const claudeBlock = (block) => block.type === 'image'
+  ? { type: 'image', source: { type: 'base64', media_type: block.image.mimeType, data: block.image.data } }
+  : { type: 'text', text: String(block.text ?? '') };
+
+/**
+ * The browser agent's conversation as this provider takes it. Turns are {role:'user', content:[blocks]},
+ * {role:'assistant', text, calls:[{id,name,input}], native?}, {role:'tool', results:[{id, name, content:[blocks],
+ * isError?}]}; a block is {type:'text', text} or {type:'image', image:{mimeType, data}}. An assistant turn's
+ * `native` (the provider's own reply) goes back unchanged to the model that wrote it: Claude's thinking and
+ * Gemini's thought signatures must come back as they were.
+ */
+function agentRequest(config, { system, tools, conversation, maxOutputTokens }) {
+  const headers = { 'content-type': 'application/json' };
+  const turns = conversation.filter((turn) => turn && typeof turn === 'object');
+  const replay = (turn) => turn.native?.protocol === config.protocol && turn.native?.model === config.model ? structuredClone(turn.native.value) : null;
+  const calls = (turn) => Array.isArray(turn.calls) ? turn.calls : [];
+  let body;
+  if (config.protocol === 'anthropic') {
+    headers['x-api-key'] = config.key;
+    headers['anthropic-version'] = '2023-06-01';
+    headers['anthropic-dangerous-direct-browser-access'] = 'true';
+    const thinks = claudeThinksByDefault(config.model);
+    const messages = [];
+    const push = (role, content) => {
+      const last = messages.at(-1);
+      if (last?.role === role) last.content.push(...content); else messages.push({ role, content: [...content] });
+    };
+    for (const turn of turns) {
+      if (turn.role === 'user') push('user', (turn.content || []).map(claudeBlock));
+      else if (turn.role === 'assistant') {
+        push('assistant', replay(turn) || [...(turn.text ? [{ type: 'text', text: turn.text }] : []),
+          ...calls(turn).map((call) => ({ type: 'tool_use', id: call.id, name: call.name, input: call.input || {} }))]);
+      } else if (turn.role === 'tool') {
+        push('user', (turn.results || []).map((result) => ({ type: 'tool_result', tool_use_id: result.id,
+          content: (result.content || []).length ? result.content.map(claudeBlock) : [{ type: 'text', text: '(done)' }],
+          ...(result.isError ? { is_error: true } : {}) })));
+      }
+    }
+    // Read back next turn at a tenth of the price: everything up to here, the tools and the rules.
+    const last = messages.at(-1)?.content?.at(-1);
+    if (last) last.cache_control = { type: 'ephemeral' };
+    const described = tools.map(({ name, description, input_schema: input }) => ({ name, description, input_schema: input }));
+    if (described.length) described[described.length - 1].cache_control = { type: 'ephemeral' };
+    body = { model: config.model, max_tokens: maxOutputTokens + (thinks ? CLAUDE_THINKING_TOKENS : 0), tools: described,
+      system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }], messages,
+      // Low effort keeps each turn quick: most turns pick the next few presses, not a plan.
+      ...(thinks ? { output_config: { effort: 'low' } } : {}) };
+  } else if (config.protocol === 'openai-responses') {
+    if (config.key) headers.authorization = `Bearer ${config.key}`;
+    const reasons = /^(?:o\d|gpt-5)/i.test(config.model);
+    const input = [];
+    for (const turn of turns) {
+      if (turn.role === 'user') {
+        input.push({ role: 'user', content: (turn.content || []).map((block) => block.type === 'image'
+          ? { type: 'input_image', image_url: dataUrl(block.image) } : { type: 'input_text', text: String(block.text ?? '') }) });
+      } else if (turn.role === 'assistant') {
+        const native = replay(turn);
+        if (native) input.push(...native);
+        else {
+          if (turn.text) input.push({ role: 'assistant', content: turn.text });
+          for (const call of calls(turn)) input.push({ type: 'function_call', call_id: call.id, name: call.name, arguments: JSON.stringify(call.input || {}) });
+        }
+      } else if (turn.role === 'tool') {
+        const pictures = [];
+        for (const result of turn.results || []) {
+          input.push({ type: 'function_call_output', call_id: result.id, output: agentText(result.content) || '(done)' });
+          pictures.push(...agentImages(result.content));
+        }
+        // A call's output is words: its pictures come after it, as the user's.
+        if (pictures.length) input.push({ role: 'user', content: [{ type: 'input_text', text: 'What the calls above showed:' },
+          ...pictures.map((block) => ({ type: 'input_image', image_url: dataUrl(block.image) }))] });
+      }
+    }
+    body = { model: config.model, instructions: system, input, store: false,
+      tools: tools.map(({ name, description, input_schema: input }) => ({ type: 'function', name, description, parameters: input, strict: false })),
+      max_output_tokens: maxOutputTokens + (reasons ? 2000 : 0),
+      // Without storage its reasoning comes back sealed, to be handed back with the rest.
+      ...(reasons ? { reasoning: { effort: 'low' }, include: ['reasoning.encrypted_content'] } : {}) };
+  } else if (config.protocol === 'gemini') {
+    headers['x-goog-api-key'] = config.key;
+    const contents = [];
+    for (const turn of turns) {
+      if (turn.role === 'user') {
+        contents.push({ role: 'user', parts: (turn.content || []).map((block) => block.type === 'image'
+          ? { inlineData: { mimeType: block.image.mimeType, data: block.image.data } } : { text: String(block.text ?? '') }) });
+      } else if (turn.role === 'assistant') {
+        contents.push({ role: 'model', parts: replay(turn) || [...(turn.text ? [{ text: turn.text }] : []),
+          ...calls(turn).map((call) => ({ functionCall: { name: call.name, args: call.input || {}, ...(call.id && !call.id.startsWith('call_') ? { id: call.id } : {}) } }))] });
+      } else if (turn.role === 'tool') {
+        const parts = [];
+        const pictures = [];
+        for (const result of turn.results || []) {
+          parts.push({ functionResponse: { name: result.name, ...(result.id && !result.id.startsWith('call_') ? { id: result.id } : {}),
+            response: { result: agentText(result.content) || '(done)', ...(result.isError ? { error: true } : {}) } } });
+          pictures.push(...agentImages(result.content));
+        }
+        contents.push({ role: 'user', parts: [...parts, ...pictures.map((block) => ({ inlineData: { mimeType: block.image.mimeType, data: block.image.data } }))] });
+      }
+    }
+    const pictured = turns.some((turn) => (turn.content || []).some((block) => block?.type === 'image') ||
+      (turn.results || []).some((result) => agentImages(result.content).length));
+    body = { systemInstruction: { parts: [{ text: system }] }, contents,
+      tools: [{ functionDeclarations: tools.map(({ name, description, input_schema: input }) => ({ name, description, parametersJsonSchema: input })) }],
+      toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
+      generationConfig: { maxOutputTokens: 8192, ...(pictured ? { mediaResolution: 'MEDIA_RESOLUTION_MEDIUM' } : {}) } };
+  } else {
+    if (config.key) headers.authorization = `Bearer ${config.key}`;
+    const messages = [{ role: 'system', content: system }];
+    for (const turn of turns) {
+      if (turn.role === 'user') {
+        const blocks = turn.content || [];
+        messages.push({ role: 'user', content: blocks.some((block) => block.type === 'image')
+          ? blocks.map((block) => block.type === 'image' ? { type: 'image_url', image_url: { url: dataUrl(block.image) } } : { type: 'text', text: String(block.text ?? '') })
+          : agentText(blocks) });
+      } else if (turn.role === 'assistant') {
+        // Rebuilt rather than replayed: providers add fields of their own they won't take back.
+        const made = calls(turn);
+        messages.push({ role: 'assistant', content: turn.text || (made.length ? null : ''),
+          ...(made.length ? { tool_calls: made.map((call) => ({ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.input || {}) } })) } : {}) });
+      } else if (turn.role === 'tool') {
+        const pictures = [];
+        for (const result of turn.results || []) {
+          messages.push({ role: 'tool', tool_call_id: result.id, content: agentText(result.content) || '(done)' });
+          pictures.push(...agentImages(result.content));
+        }
+        if (pictures.length) messages.push({ role: 'user', content: [{ type: 'text', text: 'What the calls above showed:' },
+          ...pictures.map((block) => ({ type: 'image_url', image_url: { url: dataUrl(block.image) } }))] });
+      }
+    }
+    body = { model: config.model, messages, tool_choice: 'auto',
+      tools: tools.map(({ name, description, input_schema: input }) => ({ type: 'function', function: { name, description, parameters: input } })),
+      ...(config.provider === 'groq' ? { max_completion_tokens: maxOutputTokens } : { max_tokens: maxOutputTokens }) };
+    if (config.provider === 'groq' && GROQ_GPT_OSS_MODELS.has(config.model)) Object.assign(body, { reasoning_effort: 'low', include_reasoning: false });
+  }
+  return { url: endpoint(config), init: { method: 'POST', headers, body: JSON.stringify(body), redirect: 'error' } };
+}
+
+/** A tool-using reply in one shape whatever wrote it: {text, calls:[{id, name, input}], native, stopReason}. */
+export function readAgentReply(config, data) {
+  const made = () => `call_${Math.random().toString(36).slice(2, 12)}`;
+  const parse = (raw) => {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
+    try {
+      const value = JSON.parse(raw || '{}');
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    } catch { return { __unreadable: String(raw).slice(0, 300) }; }
+  };
+  let calls = [];
+  let native = null;
+  let stopReason = '';
+  if (config.protocol === 'anthropic') {
+    const content = Array.isArray(data.content) ? data.content : [];
+    calls = content.filter((block) => block?.type === 'tool_use' && typeof block.name === 'string')
+      .map((block) => ({ id: String(block.id), name: block.name, input: parse(block.input) }));
+    native = content;
+    stopReason = data.stop_reason || '';
+  } else if (config.protocol === 'openai-responses') {
+    const output = Array.isArray(data.output) ? data.output : [];
+    calls = output.filter((item) => item?.type === 'function_call' && typeof item.name === 'string')
+      .map((item) => ({ id: String(item.call_id || item.id || made()), name: item.name, input: parse(item.arguments) }));
+    native = output;
+    stopReason = data.status || '';
+  } else if (config.protocol === 'gemini') {
+    const parts = data.candidates?.[0]?.content?.parts || [];
+    calls = parts.filter((part) => part?.functionCall?.name).map((part) => ({ id: String(part.functionCall.id || made()), name: part.functionCall.name, input: parse(part.functionCall.args) }));
+    native = parts;
+    stopReason = data.candidates?.[0]?.finishReason || '';
+  } else {
+    const message = data.choices?.[0]?.message || {};
+    calls = (Array.isArray(message.tool_calls) ? message.tool_calls : []).filter((call) => call?.function?.name)
+      .map((call) => ({ id: String(call.id || made()), name: call.function.name, input: parse(call.function.arguments) }));
+    stopReason = data.choices?.[0]?.finish_reason || '';
+  }
+  return { text: extractText(config, data), calls, stopReason,
+    native: native ? { protocol: config.protocol, model: config.model, value: native } : null };
+}
+
 /** `schema`: the reply's shape for Gemini's structured output — the browser agent's unless
  * a caller with other actions (Jester Desktop) passes its own.
  * `tools` ({name, description, input_schema}[]): what the model may call instead of only answering; then its reply
  * isn't JSON but words and calls, and `messages` carries what's been called and found so far this turn, in the
  * provider's own blocks, after the prompt. */
 export function buildModelRequest(config, { system, prompt, images = [], maxOutputTokens = MODEL_REQUEST_LIMITS.maxOutputTokens,
-  schema = AGENT_RESPONSE_SCHEMA, history = [], stream = false, plain = false, tools = null, messages = null }) {
+  schema = AGENT_RESPONSE_SCHEMA, history = [], stream = false, plain = false, tools = null, messages = null, conversation = null }) {
   const tooled = Array.isArray(tools) && tools.length > 0;
-  if (tooled && config.protocol !== 'anthropic') throw new ToolsUnsupportedError(config.provider);
   if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 8192) {
     throw new Error('Output token limit must be between 1 and 8192.');
   }
+  // The browser agent's own conversation, for any provider that can run it.
+  if (tooled && Array.isArray(conversation)) {
+    if (!agentToolsSupported(config)) throw new ToolsUnsupportedError(config.provider);
+    return agentRequest(config, { system, tools, conversation, maxOutputTokens });
+  }
+  if (tooled && config.protocol !== 'anthropic') throw new ToolsUnsupportedError(config.provider);
   const pictures = (Array.isArray(images) ? images : []).filter((image) =>
     /^image\/(?:jpeg|png|webp)$/.test(image?.mimeType) && typeof image.data === 'string' && image.data.length > 0);
   const headers = { 'content-type': 'application/json' };
@@ -722,12 +918,13 @@ async function requestOnce({ env, config = normalizeModelConfig(env), system, pr
   fetchImpl = globalThis.fetch, timeoutMs = MODEL_REQUEST_LIMITS.maxElapsedMs,
   maxElapsedMs = MODEL_REQUEST_LIMITS.maxElapsedMs, maxRetryWaitMs = MODEL_REQUEST_LIMITS.maxRetryWaitMs,
   maxRetries = MODEL_REQUEST_LIMITS.maxRetries, maxOutputTokens = MODEL_REQUEST_LIMITS.maxOutputTokens, onRetry, images = [], schema, history,
-  onText = null, plain = false, tools = null, messages = null }) {
+  onText = null, plain = false, tools = null, messages = null, conversation = null }) {
   checkAbort(signal);
   const tooled = Array.isArray(tools) && tools.length > 0;
+  const conversing = tooled && Array.isArray(conversation);
   // onText(text so far): the reply is read as it's written, from the models that send it so (streams()).
-  const stream = typeof onText === 'function' && streams(config) ? { config, onText } : null;
-  const build = () => buildModelRequest(config, { system, prompt, images, maxOutputTokens, schema, history, stream: !!stream, plain, tools, messages });
+  const stream = !conversing && typeof onText === 'function' && streams(config) ? { config, onText } : null;
+  const build = () => buildModelRequest(config, { system, prompt, images, maxOutputTokens, schema, history, stream: !!stream, plain, tools, messages, conversation });
   let request = build();
   const bounded = (value, fallback, min, max) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
   const elapsedLimit = bounded(maxElapsedMs, MODEL_REQUEST_LIMITS.maxElapsedMs, 1, 60000);
@@ -817,6 +1014,10 @@ async function requestOnce({ env, config = normalizeModelConfig(env), system, pr
       }
       const raw = extractText(config, data);
       const usage = data.usage || data.usageMetadata || null;
+      if (conversing) {
+        return { json: null, ...readAgentReply(config, data), model: config.model, usage, responseChars: raw.length,
+          timings: timings(usage), rateLimits: readRateLimits(response.headers) };
+      }
       if (tooled) {
         // Given tools, its reply is words and calls, not JSON: `content` is what goes back to it, unchanged, with
         // the calls' results after (thinking blocks included: it reads its own).
