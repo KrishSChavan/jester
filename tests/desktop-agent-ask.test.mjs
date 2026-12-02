@@ -389,15 +389,16 @@ test('an ask is checked like every other action, and goes alone', () => {
   assert.equal(describeAction(ASK), 'Ask “Which Hulu profile should I use?”');
 });
 
-test('the reply’s shape is still one Claude can be held to, and the prompt says when to ask', () => {
-  const taken = claudeSchema(DESKTOP_SCHEMA);
-  assert.ok(taken, 'with ask in it, the schema is still within what Claude compiles (24 optional fields)');
-  assert.deepEqual(Object.keys(taken.$defs.ask.properties), ['action', 'question', 'options', 'about']);
-  assert.deepEqual(taken.$defs.ask.required, ['action', 'question']);
-  assert.deepEqual(taken.$defs.ask.properties.options, { type: 'array', items: { type: 'string' } });
-  assert.ok(taken.$defs.action.anyOf.some((part) => part.$ref === '#/$defs/ask'));
-  assert.equal(DESKTOP_SCHEMA.$defs.control.anyOf.some((part) => part.$ref === '#/$defs/ask'), false, 'never one of a group');
+test('the reply’s shape is asked for in the prompt, not held (Claude can’t compile it), and the prompt says when to ask', () => {
+  // Measured 2026-12-01: held to it, Claude Haiku 5.5 and Sonnet 5.5 both answered 400 "The compiled grammar is too
+  // large", and every task on the computer failed at its first step. Its planner's, much smaller, is still held.
+  assert.equal(claudeSchema(DESKTOP_SCHEMA), null);
   assert.ok(claudeSchema(PLAN_SCHEMA));
+  const ask = DESKTOP_SCHEMA.$defs.ask;
+  assert.deepEqual(Object.keys(ask.properties), ['action', 'question', 'options', 'about']);
+  assert.deepEqual(ask.required, ['action', 'question']);
+  assert.ok(DESKTOP_SCHEMA.$defs.action.anyOf.some((part) => part.$ref === '#/$defs/ask'));
+  assert.equal(DESKTOP_SCHEMA.$defs.control.anyOf.some((part) => part.$ref === '#/$defs/ask'), false, 'never one of a group');
 
   for (const platform of ['darwin', 'win32']) {
     const prompt = systemPrompt(platform);

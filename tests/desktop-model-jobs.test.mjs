@@ -245,16 +245,18 @@ test('this computer’s model does both jobs until Settings says otherwise', () 
   assert.deepEqual(localUses({ localModelUses: [] }), []);
 });
 
-test('Claude is held to the desktop agent’s and the planner’s schemas, which it takes (measured live, 2026-11-14)', async () => {
-  const { claudeSchema } = await import('../jester-extension/src/background/model-client.js');
+test('Claude is held to the planner’s schema, and asked for the desktop agent’s in words: it can’t compile that one (measured live, 2026-12-01)', async () => {
+  const { buildModelRequest, claudeSchema, normalizeModelConfig } = await import('../jester-extension/src/background/model-client.js');
   const { DESKTOP_SCHEMA } = await import('../desktop/src/main/agent/prompt.js');
   const { PLAN_SCHEMA } = await import('../desktop/src/main/agent/plan.js');
-  for (const [name, schema] of [['the desktop agent', DESKTOP_SCHEMA], ['the planner', PLAN_SCHEMA]]) {
-    const taken = claudeSchema(schema);
-    assert.ok(taken, `${name}’s schema is one Claude takes`);
-    assert.equal(taken.type, 'object');
-    assert.doesNotMatch(JSON.stringify(taken), /"(?:minimum|maximum|minItems|maxItems)"/, name);
-  }
-  // Either shape of the agent's reply fits the one object Claude is held to.
-  assert.deepEqual(Object.keys(claudeSchema(DESKTOP_SCHEMA).properties).sort(), ['action', 'actions', 'memory', 'task']);
+  const taken = claudeSchema(PLAN_SCHEMA);
+  assert.ok(taken, 'the planner’s schema is one Claude takes');
+  assert.equal(taken.type, 'object');
+  assert.doesNotMatch(JSON.stringify(taken), /"(?:minimum|maximum|minItems|maxItems)"/);
+  // Held to the agent's, Claude Haiku 5.5 and Sonnet 5.5 answered 400 "The compiled grammar is too large" (taken on
+  // 2026-11-14), and every task on the computer failed at its first step: its prompt spells the reply out instead.
+  assert.equal(claudeSchema(DESKTOP_SCHEMA), null);
+  const sent = (schema) => JSON.parse(buildModelRequest(normalizeModelConfig({ provider: 'anthropic', model: 'claude-sonnet-5-5', key: 'k' }), { system: 'S', prompt: 'P', schema }).init.body).output_config;
+  assert.deepEqual(sent(PLAN_SCHEMA).format.schema, taken);
+  assert.deepEqual(sent(DESKTOP_SCHEMA), { effort: 'low' });
 });

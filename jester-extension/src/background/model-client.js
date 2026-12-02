@@ -144,22 +144,69 @@ export function claudeSchema(schema) {
     const required = anyOf.map((part) => part.required || []).reduce((all, mine) => all.filter((name) => mine.includes(name)));
     plain = { type: 'object', properties: Object.assign({}, ...anyOf.map((part) => part.properties || {})), required, additionalProperties: false, ...rest };
   }
-  return claudeTakesSchema(plain) && optionalFields(plain) <= CLAUDE_OPTIONAL_MOST ? plain : null;
+  return claudeTakesSchema(plain) && claudeCompiles(plain) ? plain : null;
 }
 
 /**
- * The most fields a schema may leave optional, over all its objects, for Claude to compile it: past that the API
- * answers 400 ("too many optional parameters… limit: 24", or "the compiled grammar is too large"). Measured on
- * claude-haiku-5-5, 2026-11-14: the desktop agent's schema (17) and its planner's (6) are taken; the browser
- * agent's (40) isn't, as it stands or as one flat action (52, counted once per place it's used), so that one is
- * still asked for in the prompt alone.
+ * How big a schema Claude compiles quickly, by its shape as its grammar has it (each $ref counted where it's used):
+ * past these the API answers 400 ("too many optional parameters… limit: 24", "The compiled grammar is too large",
+ * "Schema is too complex"), or takes minutes to.
+ *
+ * Measured 2026-12-01 on claude-haiku-5-5 and claude-sonnet-5-5, held to each schema the app uses:
+ *   desktop agent  21 alternatives, 6 optional in one object, 37 in all   refused at once ("grammar is too large"),
+ *                  and so was its shape from before 2026-11-22: every task on the computer failed at its first step
+ *   planner         8 alternatives, 2 in one, 6 in all                     taken
+ *   a reply         0 alternatives, 5 in one, 12 in all                    taken
+ *   flat objects    8 optional in one: taken; 12: 33 s on Sonnet; 16: no answer in 45 s; 24: refused after 3 minutes
+ * (On 2026-11-14 the desktop agent's had been taken, counted once per definition: 17.) A slow refusal is the worst
+ * kind, seen by the app only as a model too slow to answer, so these keep well inside it; a quick one is mended by
+ * asking again in words (SCHEMA_REFUSED).
  */
-const CLAUDE_OPTIONAL_MOST = 24;
-function optionalFields(node) {
-  if (Array.isArray(node)) return node.reduce((sum, inner) => sum + optionalFields(inner), 0);
-  if (!node || typeof node !== 'object') return 0;
-  const own = node.properties ? Object.keys(node.properties).filter((name) => !(node.required || []).includes(name)).length : 0;
-  return own + Object.values(node).reduce((sum, inner) => sum + optionalFields(inner), 0);
+const CLAUDE_COMPILES = Object.freeze({ optional: 24, optionalInOne: 8, alternatives: 12 });
+
+/** A schema's shape as Claude's grammar has it: alternatives, and optional fields in all and in the fullest object. */
+export function grammarShape(schema) {
+  const defs = schema && typeof schema === 'object' && schema.$defs && typeof schema.$defs === 'object' ? schema.$defs : {};
+  const shape = { alternatives: 0, optional: 0, optionalInOne: 0, deep: false };
+  const walk = (node, depth) => {
+    if (!node || typeof node !== 'object') return;
+    // A definition that uses itself, or one nested past reason, is past compiling quickly.
+    if (depth > 24) {
+      shape.deep = true;
+      return;
+    }
+    if (Array.isArray(node)) return node.forEach((inner) => walk(inner, depth + 1));
+    if (typeof node.$ref === 'string') return walk(defs[node.$ref.split('/').at(-1)], depth + 1);
+    if (Array.isArray(node.anyOf)) shape.alternatives += node.anyOf.length;
+    if (node.properties && typeof node.properties === 'object') {
+      const own = Object.keys(node.properties).filter((name) => !(node.required || []).includes(name)).length;
+      shape.optional += own;
+      shape.optionalInOne = Math.max(shape.optionalInOne, own);
+    }
+    for (const [key, inner] of Object.entries(node)) if (key !== '$defs') walk(inner, depth + 1);
+  };
+  walk(schema, 0);
+  return shape;
+}
+
+/** Whether Claude compiles a schema quickly enough to be held to it. */
+function claudeCompiles(schema) {
+  const shape = grammarShape(schema);
+  return !shape.deep && shape.optional <= CLAUDE_COMPILES.optional && shape.optionalInOne <= CLAUDE_COMPILES.optionalInOne && shape.alternatives <= CLAUDE_COMPILES.alternatives;
+}
+
+/**
+ * Claude saying a schema it was held to is too big to compile: the same request goes again at once in the prompt's
+ * words alone, and that schema isn't held for that model again while this runs (UNHELD). A wrong guess at what
+ * compiles costs one quick refusal, not the task.
+ */
+const SCHEMA_REFUSED = /compiled grammar is too large|schema is too complex|too many optional|grammar .*too large/i;
+/** Schemas Claude refused, by model: `${model}\n${schema}`. */
+const UNHELD = new Set();
+const heldKey = (model, schema) => `${model}\n${JSON.stringify(schema)}`;
+/** Forgets which schemas Claude refused: for tests. */
+export function forgetRefusedSchemas() {
+  UNHELD.clear();
 }
 
 /**
@@ -216,6 +263,8 @@ export function buildModelRequest(config, { system, prompt, images = [], maxOutp
     /^image\/(?:jpeg|png|webp)$/.test(image?.mimeType) && typeof image.data === 'string' && image.data.length > 0);
   const headers = { 'content-type': 'application/json' };
   let body;
+  /** The schema Claude is held to, as UNHELD would know it: '' when it isn't held to one. */
+  let heldAs = '';
   if (config.protocol === 'anthropic') {
     headers['x-api-key'] = config.key;
     headers['anthropic-version'] = '2023-06-01';
@@ -226,7 +275,10 @@ export function buildModelRequest(config, { system, prompt, images = [], maxOutp
     // The 5 generation can be held to a schema; the ones before it that can are told apart by no rule worth keeping.
     // `plain`: not for a reply the prompt already spells out, and that's waited on: held to a schema, Haiku 5.5's
     // first word came at 0.9–1.2 s rather than 0.37 s (measured 2026-11-14, the same prompt, cached).
-    const takes = thinks && !plain && !tooled ? claudeSchema(schema) : null;
+    const fits = thinks && !plain && !tooled ? claudeSchema(schema) : null;
+    // One Claude has already refused as too big to compile is asked for in the prompt alone.
+    const takes = fits && !UNHELD.has(heldKey(config.model, fits)) ? fits : null;
+    heldAs = takes ? heldKey(config.model, takes) : '';
     const held = takes ? { format: { type: 'json_schema', schema: takes } } : {};
     body = { model: config.model, max_tokens: maxOutputTokens + (thinks ? CLAUDE_THINKING_TOKENS : 0),
       // Before the system prompt in what Claude reads, so cached with it. Not `strict`: held to a grammar, its first
@@ -283,7 +335,7 @@ export function buildModelRequest(config, { system, prompt, images = [], maxOutp
   }
   // Sent as it's written, where that's worth having: see streams().
   if (stream && streams(config)) Object.assign(body, { stream: true }, config.protocol === 'anthropic' ? {} : { stream_options: { include_usage: true } });
-  return { url: endpoint(config), init: { method: 'POST', headers, body: JSON.stringify(body), redirect: 'error' } };
+  return { url: endpoint(config), init: { method: 'POST', headers, body: JSON.stringify(body), redirect: 'error' }, ...(heldAs ? { held: heldAs } : {}) };
 }
 
 /**
@@ -308,7 +360,9 @@ export class ModelReplyError extends Error {
 
 export function parseModelJson(raw) {
   if (typeof raw !== 'string' || !raw.trim()) throw new ModelReplyError('The model returned no text.');
-  const text = raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
+  // A fenced block, or a fence left on one side of it ("{…}\n```": Claude Sonnet 5.5, 2026-12-01). Never an object
+  // fished out of words around it.
+  const text = raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1').replace(/^```(?:json)?\s*(?=[{[])/i, '').replace(/(?<=[}\]])\s*```$/, '');
   try { return JSON.parse(text); } catch { throw new ModelReplyError(); }
 }
 
@@ -673,7 +727,8 @@ async function requestOnce({ env, config = normalizeModelConfig(env), system, pr
   const tooled = Array.isArray(tools) && tools.length > 0;
   // onText(text so far): the reply is read as it's written, from the models that send it so (streams()).
   const stream = typeof onText === 'function' && streams(config) ? { config, onText } : null;
-  const request = buildModelRequest(config, { system, prompt, images, maxOutputTokens, schema, history, stream: !!stream, plain, tools, messages });
+  const build = () => buildModelRequest(config, { system, prompt, images, maxOutputTokens, schema, history, stream: !!stream, plain, tools, messages });
+  let request = build();
   const bounded = (value, fallback, min, max) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
   const elapsedLimit = bounded(maxElapsedMs, MODEL_REQUEST_LIMITS.maxElapsedMs, 1, 60000);
   const attemptLimit = bounded(timeoutMs, elapsedLimit, 1, 60000);
@@ -725,6 +780,13 @@ async function requestOnce({ env, config = normalizeModelConfig(env), system, pr
       checkAbort(operation.signal);
       readLimits(response.headers);
       if (!response.ok) {
+        // Held to a schema Claude can't compile: asked again at once in words alone, which isn't one of its tries.
+        if (request.held && response.status === 400 && SCHEMA_REFUSED.test(body)) {
+          UNHELD.add(request.held);
+          request = build();
+          attempt -= 1;
+          continue;
+        }
         if (![429, 502, 503].includes(response.status)) throw httpError(config, response.status, body);
         const daily = response.status === 429 && /per day|\bRPD\b|\bTPD\b/i.test(body);
         const retryAfterMs = parseRetryAfterMs(response.headers, body);

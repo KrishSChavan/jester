@@ -593,8 +593,9 @@ test('tokens: a plan and a step stay small, and a run’s prompts don’t grow',
     // `ask` action, when a choice is the user's and never a guess, and what userChoices are (about 220 tokens).
     // 2,775 until 2026-11-22, when it gained what Atticus 2 could do and it couldn't: menu_bar (the icons at the
     // right of the menu bar) and a type's `after` (about 80 tokens; clicking a place in a picture is told only to
-    // a model that sees).
-    assert.ok(estimateTokens(request) <= 2875, `${estimateTokens(request)} tokens`);
+    // a model that sees). 2,875 until 2026-12-01, when Claude could no longer be held to the reply's schema and a
+    // line says the reply is the JSON alone (about 20 tokens).
+    assert.ok(estimateTokens(request) <= 2900, `${estimateTokens(request)} tokens`);
     assert.ok(JSON.parse(request.prompt).screen.length <= SCREEN_LIMITS.chars);
   }
   // 3,000 until 2026-11-21, and 3,200 until 2026-11-22, for the same lines.

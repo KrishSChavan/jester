@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeModelConfig, buildModelRequest, requestModel, parseModelJson, parseRetryAfterMs,
   RateLimitError, ProviderBusyError, ModelTimeoutError, ModelTruncatedError, ModelReplyError, MODEL_REQUEST_LIMITS,
-  claudeThinksByDefault, claudeTakesSchema, claudeSchema } from '../jester-extension/src/background/model-client.js';
+  claudeThinksByDefault, claudeTakesSchema, claudeSchema, forgetRefusedSchemas, grammarShape } from '../jester-extension/src/background/model-client.js';
 import { AGENT_RESPONSE_SCHEMA } from '../jester-extension/src/common/agent-response-schema.js';
 
 const key = 'user-secret-api-key';
@@ -82,13 +82,22 @@ test('Claude is held to a schema it can take, and asked in words alone for one i
   });
   assert.equal(JSON.stringify(agent).includes('minimum'), true, 'the schema given isn’t changed');
   assert.deepEqual(sent('claude-haiku-5-5', agent).output_config.format.schema, claudeSchema(agent));
-  // One it can't be made to take is asked for in words: an object left open, or more optional fields than Claude
-  // compiles (24; the browser agent's own has 40, and the API answers 400 for it).
+  // One it can't be made to take is asked for in words: an object left open, or a shape bigger than Claude compiles
+  // quickly (measured 2026-12-01: 8 optional fields in one object were taken, 12 took 33 s, 16 didn't come back).
   assert.equal(claudeSchema({ type: 'object', properties: { a: { type: 'string' } } }), null);
-  const wide = (count) => ({ type: 'object', properties: Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}`, { type: 'string' }])), required: [], additionalProperties: false });
-  assert.notEqual(claudeSchema(wide(24)), null);
-  assert.equal(claudeSchema(wide(25)), null);
+  const wide = (count, prefix = 'f') => ({ type: 'object', properties: Object.fromEntries(Array.from({ length: count }, (_, i) => [`${prefix}${i}`, { type: 'string' }])), required: [], additionalProperties: false });
+  assert.notEqual(claudeSchema(wide(8)), null);
+  assert.equal(claudeSchema(wide(9)), null);
+  // 24 optional in all, over objects of 8, is taken; one more isn't.
+  const spread = (last) => ({ type: 'object', properties: { a: wide(8, 'a'), b: wide(8, 'b'), c: wide(last, 'c') }, required: ['a', 'b', 'c'], additionalProperties: false });
+  assert.notEqual(claudeSchema(spread(8)), null);
+  assert.equal(claudeSchema(spread(9)), null);
   assert.equal(claudeSchema(AGENT_RESPONSE_SCHEMA), null);
+  // A definition counts wherever it's used, as Claude's grammar has it: two uses of one with 5 optional fields are 10.
+  const twice = { type: 'object', properties: { one: { $ref: '#/$defs/five' }, two: { $ref: '#/$defs/five' } }, required: ['one', 'two'], additionalProperties: false, $defs: { five: wide(5) } };
+  assert.deepEqual(grammarShape(twice), { alternatives: 0, optional: 10, optionalInOne: 5, deep: false });
+  // One that uses itself has no end: never held.
+  assert.equal(claudeSchema({ type: 'object', properties: { next: { $ref: '#/$defs/node' } }, required: [], additionalProperties: false, $defs: { node: { type: 'object', properties: { next: { $ref: '#/$defs/node' } }, required: [], additionalProperties: false } } }), null);
   assert.deepEqual(sent('claude-haiku-5-5', undefined).output_config, { effort: 'low' });
   assert.equal(Object.hasOwn(sent('claude-sonnet-4-6', reply), 'output_config'), false);
   // An empty system prompt can't carry a cache marker.
@@ -102,6 +111,52 @@ test('a provider’s own name for a failure comes with it, and never its key', a
     (err) => err.code === 'http_error' && err.status === 400 && err.type === 'invalid_request_error' && /credit balance is too low/.test(err.message) && !err.message.includes(key));
   await assert.rejects(failing(402, { type: 'error', error: { type: 'billing_error', message: 'Billing problem.' } }), (err) => err.status === 402 && err.type === 'billing_error');
   await assert.rejects(failing(500, 'not json'), (err) => err.status === 500 && !Object.hasOwn(err, 'type'));
+});
+
+test('a schema Claude can’t compile is asked for again at once in words, and isn’t held again (2026-12-01)', async () => {
+  forgetRefusedSchemas();
+  const refusal = 'The compiled grammar is too large, which would cause performance issues. Simplify your tool schemas or reduce the number of strict tools.';
+  const bodies = [];
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if (body.output_config?.format) return jsonResponse({ type: 'error', error: { type: 'invalid_request_error', message: refusal } }, 400);
+    return jsonResponse({ content: [{ type: 'text', text: reply }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 } });
+  };
+  const schema = { type: 'object', properties: { action: { type: 'string' } }, required: ['action'], additionalProperties: false };
+  const ask = (model = 'claude-sonnet-5-5', more = {}) => requestModel({ config: config({ provider: 'anthropic', model }), system: 'JSON', prompt: 'Go.', schema, fetchImpl, ...more });
+  // The pool asks with no retries of its own (model-pool.js): the second asking isn't one.
+  const first = await ask('claude-sonnet-5-5', { maxRetries: 0 });
+  assert.deepEqual(first.json, JSON.parse(reply));
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(bodies[0].output_config.format.schema, schema);
+  assert.deepEqual(bodies[1].output_config, { effort: 'low' });
+  // From then on that model isn't held to it: no refusal to wait for. Another model still is, until it refuses too.
+  await ask();
+  assert.equal(bodies.length, 3);
+  assert.equal(bodies[2].output_config.format, undefined);
+  await ask('claude-haiku-5-5');
+  assert.equal(bodies.length, 5);
+  assert.ok(bodies[3].output_config.format);
+  assert.equal(bodies[4].output_config.format, undefined);
+  // "Schema is too complex" is the same refusal, in other words.
+  forgetRefusedSchemas();
+  const complex = await requestModel({ config: config({ provider: 'anthropic', model: 'claude-haiku-5-5' }), system: 'JSON', prompt: 'Go.', schema, maxRetries: 0,
+    fetchImpl: async (_url, init) => (JSON.parse(init.body).output_config?.format ? jsonResponse({ type: 'error', error: { type: 'invalid_request_error', message: 'Schema is too complex.' } }, 400) : jsonResponse({ content: [{ type: 'text', text: reply }], stop_reason: 'end_turn' })) });
+  assert.deepEqual(complex.json, JSON.parse(reply));
+  // A 400 about anything else is the failure it was, and a request held to no schema isn't asked twice.
+  forgetRefusedSchemas();
+  let calls = 0;
+  await assert.rejects(requestModel({ config: config({ provider: 'anthropic', model: 'claude-haiku-5-5' }), system: 'JSON', prompt: 'Go.', schema, maxRetries: 0,
+    fetchImpl: async () => (calls++, jsonResponse({ type: 'error', error: { type: 'invalid_request_error', message: 'messages: text content blocks must be non-empty' } }, 400)) }),
+  (err) => err.status === 400 && /non-empty/.test(err.message));
+  assert.equal(calls, 1);
+  calls = 0;
+  await assert.rejects(requestModel({ config: config({ provider: 'anthropic', model: 'claude-haiku-5-5' }), system: 'JSON', prompt: 'Go.', maxRetries: 0,
+    fetchImpl: async () => (calls++, jsonResponse({ type: 'error', error: { type: 'invalid_request_error', message: refusal } }, 400)) }),
+  (err) => err.status === 400);
+  assert.equal(calls, 1);
+  forgetRefusedSchemas();
 });
 
 test('legacy Groq configuration remains usable without replacing an explicit model', () => {
@@ -269,6 +324,10 @@ test('responses are bounded and JSON parsing does not fish an action out of pros
     fetchImpl: async () => chat('x'.repeat(70000)) }), /size limit/);
   assert.throws(() => parseModelJson(`Here is the answer: ${reply}`), /valid JSON/);
   assert.deepEqual(parseModelJson(`\`\`\`json\n${reply}\n\`\`\``), JSON.parse(reply));
+  // A fence left on one side of it (Claude Sonnet 5.5, 2026-12-01) is still the object; a tool call written out isn't.
+  assert.deepEqual(parseModelJson(`${reply}\n\`\`\``), JSON.parse(reply));
+  assert.deepEqual(parseModelJson(`\`\`\`json\n${reply}`), JSON.parse(reply));
+  assert.throws(() => parseModelJson(`<invoke name="find">\n<parameter name="query">Controls</parameter>\n</invoke>\n\n${reply}`), /valid JSON/);
 });
 
 test('known Groq GPT-OSS models use documented low effort and suppress returned reasoning', () => {
