@@ -533,6 +533,26 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
     return block.refreshing;
   }
 
+  /**
+   * ⋯ › Update: the folder's jester.json is read again now (not only when its file's time changed), the program is
+   * started afresh so what the script does now is what runs, and what's on is looked at again.
+   * @returns {Promise<{ok:boolean, text?:string, why?:string}>}
+   */
+  async function update(id) {
+    await ready();
+    const block = blocks.get(id);
+    if (!block) return { ok: false, why: 'That script isn’t in Controls any more.' };
+    const before = block.manifest?.controls.length ?? 0;
+    block.mtime = null;
+    fresh(block);
+    if (!block.manifest) return { ok: false, why: block.problems?.[0] || 'Its jester.json can’t be used.' };
+    onChange({ script: block.id });
+    if (block.manifest.status) await refresh(id).catch(() => undefined);
+    const after = block.manifest.controls.length;
+    log(`scripts: updated ${block.manifest.name} (${before} → ${after} controls)`);
+    return { ok: true, text: before === after ? `${block.manifest.name} is up to date.` : `${block.manifest.name} updated: ${after} control${after === 1 ? '' : 's'} now.` };
+  }
+
   /** Several steps, one after another; scenes by id. What's said is each one's, failures first. */
   async function runAll(steps) {
     const outcomes = [];
@@ -601,6 +621,7 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
     runAll,
     runScene,
     refresh,
+    update,
     checkSteps: seen.checkSteps,
     fromModel: seen.fromModel,
     asksFirst: seen.asksFirst,

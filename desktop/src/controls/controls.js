@@ -517,6 +517,10 @@ async function onMenuClick(event) {
   closeMenu();
   if (!view) return;
   if (op === 'refresh') return void send({ op: 'refresh', script: view.id });
+  if (op === 'update') {
+    const reply = await send({ op: 'update', script: view.id });
+    return toast(reply.ok ? reply.text || `${view.name} is up to date.` : reply.why || 'That couldn’t be updated.', !reply.ok);
+  }
   if (op === 'menu') return void send({ op: 'menu', script: view.id, on: !view.menu });
   if (op === 'reveal') return void send({ op: 'reveal', script: view.id });
   if (op === 'remove') return askRemove(view);

@@ -100,7 +100,7 @@ function remote({ inControls = [], onDisk = {}, pick = '', yes = true } = {}) {
 
 test('from his website, running and the rest go through as from his own window', async () => {
   const mac = remote();
-  for (const op of ['list', 'opened', 'run', 'refresh', 'scene-run', 'scene-save', 'scene-remove', 'menu', 'remove', 'reveal', 'edit']) {
+  for (const op of ['list', 'opened', 'run', 'refresh', 'update', 'scene-run', 'scene-save', 'scene-remove', 'menu', 'remove', 'reveal', 'edit']) {
     assert.deepEqual(await mac.handler.handle({ op, script: 's0' }), { ok: true, did: op }, op);
   }
   assert.equal((await mac.handler.handle({ op: 'open' })).ok, false, 'there is no window to open from there');

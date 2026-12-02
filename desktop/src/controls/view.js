@@ -163,6 +163,7 @@ export const VIEW = `
 <!-- A block's ⋯ menu. -->
 <div id="menu" class="menu" role="menu" hidden>
   <button type="button" role="menuitem" data-op="refresh"><svg class="icon-svg"><use href="#i-refresh" /></svg>Check what’s on</button>
+  <button type="button" role="menuitem" data-op="update"><svg class="icon-svg"><use href="#i-refresh" /></svg>Update from script</button>
   <button type="button" role="menuitemcheckbox" data-op="menu" aria-checked="true"><svg class="icon-svg"><use href="#i-menu-bar" /></svg>Show in the menu bar<svg class="icon-svg check"><use href="#i-tick" /></svg></button>
   <button type="button" role="menuitem" data-op="edit"><svg class="icon-svg"><use href="#i-edit" /></svg>Edit controls…</button>
   <button type="button" role="menuitem" data-op="reveal"><svg class="icon-svg"><use href="#i-folder" /></svg>Show in Finder</button>

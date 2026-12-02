@@ -1903,6 +1903,8 @@ async function scriptsAsked(message) {
     case 'refresh':
       await scripts.refresh(id);
       return { ok: true };
+    case 'update':
+      return scripts.update(id);
     case 'choose': {
       const folder = await chooseScriptFolder();
       return { ok: !!folder, folder };

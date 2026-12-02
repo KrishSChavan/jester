@@ -95,6 +95,7 @@ export function createScriptsRemote({ scripts, ask, choose, confirm, now = Date.
         case 'opened':
         case 'run':
         case 'refresh':
+        case 'update':
         case 'scene-run':
         case 'scene-save':
         case 'scene-remove':

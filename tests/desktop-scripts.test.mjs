@@ -420,6 +420,18 @@ test('a folder dropped in: its own jester.json, or a draft; saving writes jester
   fs.writeFileSync(path.join(dir, 'jester.json'), JSON.stringify({ name: 'Ceiling fan', run: 'fan', controls: [{ kind: 'button', label: 'Off', args: ['off'] }] }));
   fs.utimesSync(path.join(dir, 'jester.json'), new Date(), new Date(Date.now() + 5000));
   assert.equal((await scripts.list()).blocks[0].name, 'Ceiling fan');
+  // ⋯ › Update reads it again even when the file's time didn't move.
+  const file = path.join(dir, 'jester.json');
+  const stamp = fs.statSync(file).mtime;
+  fs.writeFileSync(file, JSON.stringify({ name: 'Ceiling fan', run: 'fan', controls: [{ kind: 'button', label: 'Off', args: ['off'] }, { kind: 'button', label: 'On', args: ['on'] }] }));
+  fs.utimesSync(file, stamp, stamp);
+  assert.equal((await scripts.list()).blocks[0].controls.length, 1);
+  const updated = await scripts.update('desk-fan');
+  assert.equal(updated.ok, true);
+  assert.match(updated.text, /2 controls now/);
+  assert.equal((await scripts.list()).blocks[0].controls.length, 2);
+  assert.equal((await scripts.update('desk-fan')).text, 'Ceiling fan is up to date.');
+  assert.equal((await scripts.update('nope')).ok, false);
   fs.rmSync(dir, { recursive: true });
 });
 
