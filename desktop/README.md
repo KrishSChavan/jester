@@ -3107,6 +3107,34 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     pill goes, and the orb shows him. Talk to him through your phone instead: the Mac's pill stays down. Quit the
     server's Jester mid-sentence: the pill comes down rather than staying up.
 
+42. **The projector, by voice, with his brain in the cloud** (built 2026-12-01 after "open up Hulu on the projector"
+    was taken for AirPlay; your Roku folder's jester.json was mended that night and the script answered a status
+    read, but nothing was launched on the projector, and his brain on the server was only tried with your Claude
+    Haiku and pretend hands: 12 of 12). With the projector on, say "open up Hulu on the projector": Hulu should open on
+    it, and he says so. The server's log: `jester: {"say":…,"tools":["run_scripts"]}`; the Mac's: `scripts: Roku
+    launchhulu: exit 0`. Then just "open Hulu": he should ask "on the projector or on this computer?" once, and after
+    your answer not ask again (Settings › Tools and choices lists it, as "where Hulu plays"). Ask "is the projector
+    on?": he should answer in a sentence of his own, not read out "Roku Projector (Vankyo 3RFlip…)". Set one for
+    later ("turn off the projector at 11"): at 11 it should ask first (Power Off asks first), then turn it off.
+
+43. **Tasks on the computer, again** (built 2026-12-01: every one had failed at its first step since Claude stopped
+    compiling the agent's reply schema, "The search hit a snag"; its first step was tried on your saved Sonnet and
+    Haiku 5.5 with a made-up screen, 17 valid of 18, never a whole task). Ask him for something on the Mac ("open
+    Notes and write milk"). The log should say `assistant: "…" → done`, and never `compiled grammar is too large`.
+    If you see `assistant reply unusable (invalid_json)` more than now and then, send me those lines.
+
+44. **Looking for a file** (built 2026-12-01; Spotlight on this Mac found ~/roku projector and its files in a tenth of
+    a second, and your Claude Haiku chose the search 3 of 3 times with pretend results). Ask "where's my roku
+    script?" or "look through my Mac for my resume". He should say where it is in a moment, with nothing opening on
+    screen. The server's log: `"tools":["find_files"]`. A file in Desktop, Documents or Downloads should be found
+    as well as one in your home folder; if one you know is there isn't, tell me where it is.
+
+45. **A folder added to Controls, drafted** (built 2026-12-01; the draft that broke the projector was replayed through
+    the new checks, but no new folder was drafted by a real model). Add a folder of yours with + in Controls. The
+    review should show `run` as the file alone (`roku.py`, not `python3 roku.py`), each argument its own word, and
+    phrases that name the thing ("mute the projector", never "mute"); words that didn't are listed as left out. The
+    draft should come from your Claude model, not a fallback (`scripts: drafting …` with no `took too long` after it).
+
 ## Things learned the hard way
 
 - An iPhone gives a page the mic without asking only within a minute of the last time it was capturing, unless
@@ -3122,6 +3150,18 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
 - A Mac linked to the cloud played the server's voice, not its own: the M4 Pro makes it about four times as
   quickly (220 ms to a short line's first piece, against a second), and the server is only 40 ms away. So the
   server sends the words and the Mac makes, keeps and plays the sound; only a piece's number goes back and forth.
+- Claude's structured outputs (2026-12-01, Haiku and Sonnet 5.5): what compiles goes by optional fields in one
+  object far more than in all (8 in one: taken; 12: 33 s on Sonnet; 16: no answer in 45 s; 24: refused after three
+  minutes, which an app sees only as a model too slow), and by alternatives, each `$ref` counted where it's used
+  (the desktop agent's 21 were refused at once: "The compiled grammar is too large", where on 2026-11-14 they'd
+  been taken). Measure a schema against the real API before holding a model to it; model-client.js asks again in
+  words when one is refused.
+- Not held to a schema, Claude Sonnet 5.5 writes an agent's step as a tool call (`<invoke name="find">…`) or leaves
+  a code fence after the JSON; one closing line ("Your whole reply is that one JSON object: never a tool call, XML,
+  a code fence or words around it.") took it from 0 of 3 to 17 of 18.
+- A model drafting a jester.json writes "run" as it's typed in the script's own usage ("python3 roku.py") and an
+  argument with its value as one string ("vol {value}"), and gives phrases like "mute" that are matched before
+  anything else Jester knows. script-draft.js mends all three; check a draft's review before adding it.
 
 - Electron's `navigator.geolocation` on a Mac waits for Location Services to
   allow it and never asks: Chrome asks from its own layer, which Electron
