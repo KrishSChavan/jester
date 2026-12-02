@@ -160,3 +160,17 @@ test('with no Mac, a search of its files says why', async () => {
   const hands = createRemoteHands();
   assert.deepEqual(await hands.for('chat', () => '').commands.find('roku'), { ok: false, text: NO_MAC });
 });
+
+test('a search of the Mac’s files from one chat leaves another chat’s task on that Mac with it (2026-12-01 review)', async (t) => {
+  const { hands, state } = await rig(t, { find: () => ({ ok: true, text: 'Found 1:\n~/roku projector/' }), run: async () => ({ outcome: { ok: true, text: 'Done.' } }) });
+  const one = hands.for('mac-chat', () => '');
+  const two = hands.for('phone-chat', () => '');
+  // The Mac's chat starts a task there, still running.
+  const started = one.commands.run('open Notes', 'open Notes', {});
+  state.running = true;
+  await until(() => one.assistant.running);
+  await started;
+  await two.commands.find('roku');
+  assert.equal(one.assistant.running, true, 'still the Mac chat’s task');
+  assert.equal(two.assistant.running, false);
+});

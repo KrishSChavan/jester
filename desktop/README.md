@@ -3126,8 +3126,9 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
 44. **Looking for a file** (built 2026-12-01; Spotlight on this Mac found ~/roku projector and its files in a tenth of
     a second, and your Claude Haiku chose the search 3 of 3 times with pretend results). Ask "where's my roku
     script?" or "look through my Mac for my resume". He should say where it is in a moment, with nothing opening on
-    screen. The server's log: `"tools":["find_files"]`. A file in Desktop, Documents or Downloads should be found
-    as well as one in your home folder; if one you know is there isn't, tell me where it is.
+    screen. The server's log: `"tools":["find_files"]`. A file in Desktop, Documents, Downloads or iCloud Drive should
+    be found as well as one in your home folder, with no macOS question about folders; if one you know is there isn't,
+    tell me where it is.
 
 45. **A folder added to Controls, drafted** (built 2026-12-01; the draft that broke the projector was replayed through
     the new checks, but no new folder was drafted by a real model). Add a folder of yours with + in Controls. The

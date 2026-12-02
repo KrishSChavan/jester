@@ -212,10 +212,13 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
         knows: (text) => quick(target(text), 'knows', { text }, false),
         risky: (text) => quick(target(text), 'risky', { text }, false),
         scriptsAsk: (text) => quick(target(text), 'scriptsAsk', { text }, false),
-        /** Files and folders by name, on the computer (find-files.js): only names and places come back. */
+        /**
+         * Files and folders by name, on the computer (find-files.js): only names and places come back. Asked like
+         * knows or risky, never taken as this chat's: a task another chat has going there stays that chat's.
+         */
         async find(name) {
           try {
-            const found = await request(own(target(String(name ?? ''))), 'find', { name: String(name ?? '').slice(0, 200) }, FIND_MS);
+            const found = await request(target(String(name ?? '')), 'find', { name: String(name ?? '').slice(0, 200) }, FIND_MS);
             return found && typeof found === 'object' ? { ok: found.ok !== false, text: String(found.text || '').slice(0, 4000) } : { ok: false, text: 'Your Mac didn’t say what it found.' };
           } catch (err) {
             return { ok: false, text: err.code === 'no_mac' ? NO_MAC : `Your Mac couldn’t look: ${err.message}.` };
@@ -336,6 +339,7 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
         mac.idle = { seconds: Math.max(0, frame.idleSeconds), at: now() };
       } else if (frame.t === 'scripts') {
         mac.scripts = snapshotIn(frame.scripts, now());
+        log('hands: its scripts, for his brain here:', mac.scripts?.blocks.map((block) => block.id).join(', ') || 'none');
       } else if (frame.t === 'scripts-changed') {
         const change = frame.change && typeof frame.change === 'object' && !Array.isArray(frame.change) ? frame.change : {};
         // What they are now, checked as any jester.json is, for his brain here. A Mac that sent none keeps what it had.

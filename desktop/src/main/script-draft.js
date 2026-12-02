@@ -111,7 +111,7 @@ Rules:
 - controls are the useful everyday actions, at most 12. Never a setup, sign-in, install or interactive command, nor anything that asks questions or runs forever.
 - kind: button takes no value; slider is a number in a range (add "min", "max" and "unit"; "low" and "high" name its ends); choices is one of a few values (add "choices":[{"label":"…","value":"…"}], and "color":"#rrggbb" when they're colours); ask prints something worth saying back, like a status.
 - {value} goes where a slider's or choice's value goes. {aim} goes where the target goes, and only if the commands take one of several targets; leave "aim" out for scripts that work one thing. "All" with value "" means leaving the target out acts on everything.
-- words: every phrase names the thing it works, by the block's name, by what all of it is called, or with {aim} or {aim?}, so it never takes an everyday command meant for the computer: "mute the projector", never just "mute"; "open Netflix on the TV", never just "open Netflix". Use {value} where a value is said.
+- words: every phrase names the thing it works, by the block's name, by what all of it is called, or with {aim} ({aim?} alone doesn't, as it may be left out), so it never takes an everyday command meant for the computer: "mute the projector", never just "mute"; "open Netflix on the TV", never just "open Netflix". Use {value} where a value is said.
 - timeout is the seconds the slowest command could take.
 - askFirst is true for anything that deletes, sends, buys, unlocks, shuts down or can't be undone.
 - Leave out "serve" and "status".
@@ -120,13 +120,19 @@ Reply with the JSON object only.`;
 /** A draft is a model reading whole scripts and writing them all up: given a minute, not a reply's few seconds. */
 const DRAFT_MS = 60000;
 
-/** An argument as a shell would split it: "launch netflix" is two, "say 'good night'" two, "{value}" one. */
+/**
+ * An argument as a shell would split it: "launch netflix" is two, "say 'good night'" two, "{value}" one. Quotes count
+ * only in pairs: in "it's on" the apostrophe is the word's own.
+ */
 export function shellWords(arg) {
+  const text = String(arg);
+  const paired = (mark) => (text.split(mark).length - 1) % 2 === 0;
+  if (!paired('"') || !paired("'")) return text.split(/\s+/).filter(Boolean);
   const words = [];
   let word = '';
   let quote = '';
   let started = false;
-  for (const ch of String(arg)) {
+  for (const ch of text) {
     if (quote) {
       if (ch === quote) quote = '';
       else word += ch;
@@ -146,11 +152,14 @@ export function shellWords(arg) {
   return words;
 }
 
+/** Short words that name nothing ("TV", "AC" and "PC" do). */
+const SHORT_COMMON = new Set(['on', 'to', 'up', 'in', 'it', 'is', 'me', 'at', 'by', 'do', 'go', 'no', 'of', 'or', 'so', 'us', 'we', 'be', 'as', 'if', 'my', 'an', 'am', 'oh', 'ok', 'hi']);
+
 /** Words a phrase may name a block by: its name, its folder's, what all of it is called, and each of its aims. */
 function namesOf(raw, folder) {
   const names = new Set();
   const add = (phrase) => {
-    for (const word of plainWords(String(phrase ?? ''))) if (word.length > 2) names.add(stem(word));
+    for (const word of plainWords(String(phrase ?? ''))) if (word.length > 2 || (word.length === 2 && !SHORT_COMMON.has(word))) names.add(stem(word));
   };
   add(raw.name);
   add(path.basename(folder));
@@ -162,6 +171,13 @@ function namesOf(raw, folder) {
   return names;
 }
 const stem = (word) => (word.length > 3 && word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word);
+
+/**
+ * Whether a drafted argument is several run together: the first ("launch netflix": the command with what follows it),
+ * or one with a {value} or {aim} among other words ("vol {value}"). A later one with a space in it, and nothing to
+ * fill in, is taken as meant: a scene called "Movie Night" is one argument (2026-12-01 review).
+ */
+const joined = (arg, index) => typeof arg === 'string' && /\s/.test(arg.trim()) && (index === 0 || /\{(?:value|aim)\}/.test(arg));
 
 /**
  * A model's draft, as a draft should have been written: each argument a word of its own (2026-12-01: "launch netflix"
@@ -178,12 +194,13 @@ export function tidyDraft(raw, folder) {
   const dropped = [];
   for (const control of raw.controls) {
     if (!control || typeof control !== 'object') continue;
-    if (Array.isArray(control.args)) control.args = control.args.flatMap((arg) => (typeof arg === 'string' && /\s/.test(arg.trim()) ? shellWords(arg.trim()) : [arg]));
+    if (Array.isArray(control.args)) control.args = control.args.flatMap((arg, index) => (joined(arg, index) ? shellWords(arg.trim()) : [arg]));
     if (!Array.isArray(control.words)) continue;
     control.words = control.words.filter((entry) => {
       const say = typeof entry === 'string' ? entry : entry?.say;
       if (typeof say !== 'string') return false;
-      const named = plainWords(say.replace(/\{[^}]*\}/g, ' ')).some((word) => names.has(stem(word))) || (aims && /\{aim\??\}/.test(say));
+      // {aim?} may be left out, so on its own it names nothing: "mute {aim?}" is "mute" (2026-12-01 review).
+      const named = plainWords(say.replace(/\{[^}]*\}/g, ' ')).some((word) => names.has(stem(word))) || (aims && /\{aim\}/.test(say));
       if (!named) dropped.push(say.trim());
       return named;
     });

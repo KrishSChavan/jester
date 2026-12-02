@@ -9,7 +9,7 @@ He chooses the tool, hears how it went, and tells you in his own words.
 | `send_message` | A text from Messages on your Mac. Never a website. |
 | `use_computer` | Anything in an app on the computer: open, type, click, read what's on screen |
 | `use_browser` | A website in your Chrome, through the extension: Hulu, Canvas, tabs, bookmarks |
-| `find_files` | Finding files and folders on the computer by name (Spotlight, your home folder only). It only lists them: their names and places go to his model |
+| `find_files` | Finding files and folders on the computer by name (Spotlight: your home folder, iCloud Drive and Dropbox, Google Drive or OneDrive, never an app's own data). It only lists them, from Spotlight's index without opening any: their names and places go to his model, a cloud drive's by the drive's name, not your account's |
 | `search_web` | Looking something up in the background, with its sources |
 | `search_notes` | Your Obsidian vault and what he remembers about you |
 | `write_note`, `remember`, `forget`, `set_task`, `run_scripts` | His own: notes, memory, reminders and timers, your scripts |

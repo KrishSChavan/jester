@@ -840,3 +840,22 @@ test('the projector’s draft as it came, mended: its file, a word to each argum
   assert.deepEqual(aimed.controls[0].words, ['{aim} off']);
   fs.rmSync(path.dirname(dir), { recursive: true });
 });
+
+test('a draft’s tidying, as the 2026-12-01 review found it wanting: {aim?} names nothing, “TV” names a block, and an argument meant to have a space keeps it', () => {
+  const lamps = { name: 'Lights', run: 'lights', aim: { label: 'Which', all: 'lights', choices: [{ label: 'Bedside', value: 'Bedside' }] }, controls: [{ kind: 'button', label: 'Off', args: ['off', '{aim}'], words: ['{aim} off', 'mute {aim?}', '{aim?} off', 'turn off the {aim?} lights'] }] };
+  tidyDraft(lamps, '/x/lamps');
+  assert.deepEqual(lamps.controls[0].words, ['{aim} off', 'turn off the {aim?} lights']);
+  const tv = { name: 'TV', run: 'tv.sh', controls: [{ kind: 'button', label: 'Mute', args: ['mute'], words: ['mute the TV', 'mute', 'open Netflix on the tv', 'turn it on'] }] };
+  tidyDraft(tv, '/x/remote');
+  assert.deepEqual(tv.controls[0].words, ['mute the TV', 'open Netflix on the tv']);
+  const scenes = { name: 'Hue', run: 'hue.py', controls: [
+    { kind: 'button', label: 'Movie', args: ['scene', 'Movie Night'] },
+    { kind: 'button', label: 'Say', args: ['say', "it's on"] },
+    { kind: 'button', label: 'Launch', args: ['launch netflix'] },
+    { kind: 'slider', label: 'Volume', args: ['set', 'vol {value}'] },
+    { kind: 'button', label: 'Joined', args: ["say it's late"] }
+  ] };
+  tidyDraft(scenes, '/x/hue');
+  assert.deepEqual(scenes.controls.map((control) => control.args), [['scene', 'Movie Night'], ['say', "it's on"], ['launch', 'netflix'], ['set', 'vol', '{value}'], ['say', "it's", 'late']]);
+  assert.deepEqual(shellWords("it's on"), ["it's", 'on']);
+});
