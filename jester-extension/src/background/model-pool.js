@@ -81,8 +81,9 @@ export function createPooledModelClient({
     await untilAborted(pace(estimate, options), options.signal);
     aborted(options.signal);
     const startedAt = clock();
-    let budget = Math.min(MODEL_REQUEST_LIMITS.maxElapsedMs,
-      Math.max(1, Number.isFinite(options.maxElapsedMs) ? options.maxElapsedMs : MODEL_REQUEST_LIMITS.maxElapsedMs));
+    // A caller may give longer than a reply's ten seconds (Jester Desktop's draft of a script folder, a model reading
+    // whole scripts), up to the minute requestModel allows: capped at ten, Claude Haiku ran out of time on one.
+    let budget = Number.isFinite(options.maxElapsedMs) ? Math.min(60000, Math.max(1, options.maxElapsedMs)) : MODEL_REQUEST_LIMITS.maxElapsedMs;
     const tried = new Set();
     const operation = new AbortController();
     const signal = operation.signal;

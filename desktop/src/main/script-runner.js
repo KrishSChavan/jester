@@ -21,6 +21,7 @@
 
 import { execFile as nodeExecFile, spawn as nodeSpawn } from 'node:child_process';
 import nodeFs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 
@@ -42,6 +43,9 @@ export function scriptEnv(base = process.env, platform = process.platform) {
   return env;
 }
 
+/** A folder in the home folder, as ~/… */
+export const tilde = (folder, home = os.homedir()) => (home && (folder === home || folder.startsWith(`${home}${path.sep}`)) ? `~${folder.slice(home.length)}` : folder);
+
 /**
  * How to start the program: itself when it's executable, else what runs its kind of file. A Python script uses the
  * folder's own .venv when it has one.
@@ -53,7 +57,8 @@ export function commandFor(folder, run, { fs = nodeFs, platform = process.platfo
   try {
     stat = fs.statSync(file);
   } catch {
-    return { error: `${run} isn’t in the folder.` };
+    // Which folder, said the way the user knows it: "roku.py isn’t in ~/roku projector."
+    return { error: `${run} isn’t in ${tilde(folder)}.` };
   }
   if (!stat.isFile()) return { error: `${run} isn’t a file.` };
   const ext = path.extname(file).toLowerCase();

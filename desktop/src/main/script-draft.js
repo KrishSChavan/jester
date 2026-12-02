@@ -20,6 +20,7 @@ import nodeFs from 'node:fs';
 import path from 'node:path';
 import { ICONS, KINDS, checkManifest } from './script-manifest.js';
 import { commandFor, scriptEnv } from './script-runner.js';
+import { plainWords } from './script-words.js';
 
 const SKIP_DIRS = new Set(['node_modules', '.venv', 'venv', '__pycache__', '.git', 'dist', 'build', '.idea', '.vscode']);
 const SCRIPT_EXT = new Set(['.sh', '.bash', '.zsh', '.py', '.js', '.mjs', '.cjs', '.rb', '.applescript', '.ps1']);
@@ -101,16 +102,95 @@ export function helpTarget(picture) {
 
 const SYSTEM = `You write jester.json for a folder of the user's own scripts, so Jester, their desktop assistant, can show them as a block of buttons, sliders and choices in its Controls window and run them when asked by voice. Use only what the folder shows: never invent a command, option or value the scripts don't have.
 The JSON object:
-{"jester":1, "name":"a short name for the block, like Lights or Backup", "icon":"one of ${ICONS.join(', ')}", "about":"one sentence: what these scripts control", "run":"the program to start, relative to the folder: the command people type, an executable, or a .py, .sh or .js file", "timeout":30,
+{"jester":1, "name":"a short name for the block, like Lights or Backup", "icon":"one of ${ICONS.join(', ')}", "about":"one sentence: what these scripts control", "run":"the script's own file, relative to the folder, like lights or tool.py", "timeout":30,
  "aim":{"label":"what the targets are, like Which lights","all":"what all of them are called aloud, like lights","choices":[{"label":"All","value":""},{"label":"a target as people say it","value":"the exact argument the script takes","said":"how it's said aloud"}]},
- "controls":[{"id":"short-id","kind":"${KINDS.join('|')}","label":"one or two words","args":["arguments after the program, with {value} and {aim} where they go"],"done":"a few words said after it, using {aim}, {value} or {name}","words":["3 to 8 short phrases a person might say for it, using {aim?}, {aim} and {value}"],"askFirst":false}]}
+ "controls":[{"id":"short-id","kind":"${KINDS.join('|')}","label":"one or two words","args":["each","word","after","the","program"],"done":"a few words said after it, using {aim}, {value} or {name}","words":["3 to 8 short phrases a person might say for it"],"askFirst":false}]}
 Rules:
+- run is the file alone: never "python3 tool.py" or "./tool.py", just "tool.py". Jester knows what runs a .py, .sh or .js file.
+- args are the words typed after the program, one to each item, split as a shell splits them: ["launch", "netflix"], never ["launch netflix"]; ["volume", "{value}"], never ["volume {value}"].
 - controls are the useful everyday actions, at most 12. Never a setup, sign-in, install or interactive command, nor anything that asks questions or runs forever.
 - kind: button takes no value; slider is a number in a range (add "min", "max" and "unit"; "low" and "high" name its ends); choices is one of a few values (add "choices":[{"label":"…","value":"…"}], and "color":"#rrggbb" when they're colours); ask prints something worth saying back, like a status.
-- {value} goes where a slider's or choice's value goes. {aim} goes where the target goes, and only if the commands take one; leave "aim" out otherwise. "All" with value "" means leaving the target out acts on everything.
+- {value} goes where a slider's or choice's value goes. {aim} goes where the target goes, and only if the commands take one of several targets; leave "aim" out for scripts that work one thing. "All" with value "" means leaving the target out acts on everything.
+- words: every phrase names the thing it works, by the block's name, by what all of it is called, or with {aim} or {aim?}, so it never takes an everyday command meant for the computer: "mute the projector", never just "mute"; "open Netflix on the TV", never just "open Netflix". Use {value} where a value is said.
+- timeout is the seconds the slowest command could take.
 - askFirst is true for anything that deletes, sends, buys, unlocks, shuts down or can't be undone.
 - Leave out "serve" and "status".
 Reply with the JSON object only.`;
+
+/** A draft is a model reading whole scripts and writing them all up: given a minute, not a reply's few seconds. */
+const DRAFT_MS = 60000;
+
+/** An argument as a shell would split it: "launch netflix" is two, "say 'good night'" two, "{value}" one. */
+export function shellWords(arg) {
+  const words = [];
+  let word = '';
+  let quote = '';
+  let started = false;
+  for (const ch of String(arg)) {
+    if (quote) {
+      if (ch === quote) quote = '';
+      else word += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      started = true;
+    } else if (/\s/.test(ch)) {
+      if (started) words.push(word);
+      word = '';
+      started = false;
+    } else {
+      word += ch;
+      started = true;
+    }
+  }
+  if (started) words.push(word);
+  return words;
+}
+
+/** Words a phrase may name a block by: its name, its folder's, what all of it is called, and each of its aims. */
+function namesOf(raw, folder) {
+  const names = new Set();
+  const add = (phrase) => {
+    for (const word of plainWords(String(phrase ?? ''))) if (word.length > 2) names.add(stem(word));
+  };
+  add(raw.name);
+  add(path.basename(folder));
+  add(raw.aim?.all);
+  for (const choice of Array.isArray(raw.aim?.choices) ? raw.aim.choices : []) {
+    if (!choice?.value) continue;
+    [choice.label, choice.value, choice.said, ...(Array.isArray(choice.words) ? choice.words : [])].forEach(add);
+  }
+  return names;
+}
+const stem = (word) => (word.length > 3 && word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word);
+
+/**
+ * A model's draft, as a draft should have been written: each argument a word of its own (2026-12-01: "launch netflix"
+ * went to the script as one, and its parser refused it), and only phrases that name what they work. "mute" or "open
+ * YouTube" alone would be taken before anything else Jester knows (voice-runner.js), so the projector would mute when
+ * the Mac was meant.
+ * @returns {string[]} what was changed that the user should know of
+ */
+export function tidyDraft(raw, folder) {
+  const told = [];
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.controls)) return told;
+  const names = namesOf(raw, folder);
+  const aims = Array.isArray(raw.aim?.choices) && raw.aim.choices.some((choice) => choice?.value);
+  const dropped = [];
+  for (const control of raw.controls) {
+    if (!control || typeof control !== 'object') continue;
+    if (Array.isArray(control.args)) control.args = control.args.flatMap((arg) => (typeof arg === 'string' && /\s/.test(arg.trim()) ? shellWords(arg.trim()) : [arg]));
+    if (!Array.isArray(control.words)) continue;
+    control.words = control.words.filter((entry) => {
+      const say = typeof entry === 'string' ? entry : entry?.say;
+      if (typeof say !== 'string') return false;
+      const named = plainWords(say.replace(/\{[^}]*\}/g, ' ')).some((word) => names.has(stem(word))) || (aims && /\{aim\??\}/.test(say));
+      if (!named) dropped.push(say.trim());
+      return named;
+    });
+  }
+  if (dropped.length) told.push(`Some phrases were left out because they don’t say what they work, so they’d take everyday commands: ${dropped.slice(0, 4).map((say) => `“${say}”`).join(', ')}${dropped.length > 4 ? ` and ${dropped.length - 4} more` : ''}.`);
+  return told;
+}
 
 const SCHEMA = {
   type: 'object',
@@ -156,7 +236,9 @@ export async function draftManifest(folder, { request, fs = nodeFs, execFile = n
   log(`scripts: drafting ${path.basename(folder)} (${picture.heads.length} scripts read${help ? ', --help asked' : ''})`);
   let json;
   try {
-    ({ json } = await request({ system: SYSTEM, prompt, schema: SCHEMA, plain: true, maxOutputTokens: 3000 }));
+    // A minute to read it all: in the ten seconds a reply gets, Claude Haiku ran out of time on a 31 KB script, and the
+    // draft that was used was a fallback model's, which had every one of the faults tidyDraft now mends.
+    ({ json } = await request({ system: SYSTEM, prompt, schema: SCHEMA, plain: true, maxOutputTokens: 3000, maxElapsedMs: DRAFT_MS, timeoutMs: DRAFT_MS }));
   } catch (err) {
     return { manifest: null, problems: [], why: `Jester couldn’t ask his model to read it: ${String(err?.message || err).slice(0, 160)}` };
   }
@@ -166,6 +248,7 @@ export async function draftManifest(folder, { request, fs = nodeFs, execFile = n
     delete raw.serve;
     delete raw.status;
   }
+  const tidied = tidyDraft(raw, folder);
   const { manifest, problems } = checkManifest(raw);
-  return manifest ? { manifest, problems } : { manifest: null, problems, why: problems[0] ? `His draft didn’t work out: ${problems[0]}` : 'Jester couldn’t work out what those scripts do.' };
+  return manifest ? { manifest, problems: [...tidied, ...problems] } : { manifest: null, problems, why: problems[0] ? `His draft didn’t work out: ${problems[0]}` : 'Jester couldn’t work out what those scripts do.' };
 }

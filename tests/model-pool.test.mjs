@@ -189,6 +189,15 @@ test('a local model gets time to load, and a remote one keeps its deadline',asyn
   assert.deepEqual(budgets,[30000,10000,2000]);
 });
 
+test('a caller can give a request longer than a reply’s ten seconds, up to a minute (a draft reading whole scripts, 2026-12-01)',async()=>{
+  const budgets=[];
+  const request=async({maxElapsedMs,timeoutMs})=>{budgets.push([maxElapsedMs,timeoutMs]);return {json:result,usage:null,timings:{}};};
+  await createPooledModelClient({...fixture(),clock:()=>0,request})({...options,maxElapsedMs:60000,timeoutMs:60000});
+  await createPooledModelClient({...fixture(),clock:()=>0,request})({...options,maxElapsedMs:5*60000});
+  await createPooledModelClient({...fixture(),clock:()=>0,request})(options);
+  assert.deepEqual(budgets,[[60000,60000],[60000,60000],[10000,10000]]);
+});
+
 test('a failure names the connection it came from, and a caller’s skipped ones are left out',async()=>{
   const h=fixture([config('a','anthropic'),config('b')]);
   const asked=[];

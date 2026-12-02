@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { aimSaid, checkManifest, doneLine, insidePath, manifestText, readManifest, stepArgs } from '../desktop/src/main/script-manifest.js';
+import { aimSaid, checkManifest, doneLine, insidePath, manifestText, programIn, readManifest, stepArgs } from '../desktop/src/main/script-manifest.js';
 import { matchWords, mentions, blockWords, plainWords, sceneAsked } from '../desktop/src/main/script-words.js';
 import { commandFor, createScriptRunner, scriptEnv } from '../desktop/src/main/script-runner.js';
 import { createScripts, failureLine, outcomeOf, resultLines, sliderPresets, stateFor, stateIn } from '../desktop/src/main/scripts.js';
-import { draftManifest, folderPicture, helpTarget } from '../desktop/src/main/script-draft.js';
+import { draftManifest, folderPicture, helpTarget, shellWords, tidyDraft } from '../desktop/src/main/script-draft.js';
 import { askModel, createConversation, personaPrompt } from '../desktop/src/main/conversation.js';
 import { createTasks } from '../desktop/src/main/tasks.js';
 import { parseCommand } from '../desktop/src/main/voice-commands.js';
@@ -191,7 +191,7 @@ test('what runs a script: itself when it’s executable, else its kind’s progr
   assert.deepEqual(commandFor(dir, 'tool', { platform: 'darwin' }), { file: path.join(dir, 'tool'), pre: [] });
   assert.deepEqual(commandFor(dir, 'job.sh', { platform: 'darwin' }), { file: '/bin/bash', pre: [path.join(dir, 'job.sh')] });
   assert.match(commandFor(dir, 'plain', { platform: 'darwin' }).error, /isn’t executable/);
-  assert.match(commandFor(dir, 'missing', { platform: 'darwin' }).error, /isn’t in the folder/);
+  assert.equal(commandFor(dir, 'missing', { platform: 'darwin' }).error, `missing isn’t in ${dir}.`);
   const env = scriptEnv({ PATH: '/usr/bin', ELECTRON_RUN_AS_NODE: '1', HOME: '/Users/x' }, 'darwin');
   assert.equal(env.ELECTRON_RUN_AS_NODE, undefined);
   assert.match(env.PATH, /\/opt\/homebrew\/bin/);
@@ -750,4 +750,88 @@ test('scripts that failed at their time, moved, are tried again then', () => {
   assert.equal(tasks.get(task.id).failed, undefined);
   assert.ok(jobs.has(`task-${task.id}`));
   fs.rmSync(dir, { recursive: true });
+});
+
+// ——— Found 2026-12-01: the Roku projector the user added, and every press of it failing ———
+
+test('a program given as it’s typed is its file: “python3 roku.py” is roku.py, and a runner that doesn’t run it isn’t stripped', () => {
+  for (const [given, file] of [
+    ['python3 roku.py', 'roku.py'],
+    ['python roku.py', 'roku.py'],
+    ['/usr/bin/env python3 roku.py', 'roku.py'],
+    ['python3 -u roku.py', 'roku.py'],
+    ['/opt/homebrew/bin/python3.12 tools/roku.py', 'tools/roku.py'],
+    ['./roku.py', 'roku.py'],
+    ['python3 ./roku.py', 'roku.py'],
+    ['node tool.mjs', 'tool.mjs'],
+    ['bash go.sh', 'go.sh'],
+    ['osascript lights.applescript', 'lights.applescript'],
+    ['python3 "my tool.py"', 'my tool.py'],
+    ['lights', 'lights'],
+    // Not a runner and its own kind of file: left as given, to fail as itself, never run as something else.
+    ['python3 go.sh', 'python3 go.sh'],
+    ['bash lights', 'bash lights'],
+    ['powershell -ExecutionPolicy Bypass -File x.ps1', 'powershell -ExecutionPolicy Bypass -File x.ps1']
+  ]) assert.equal(programIn(given), file, given);
+  const { manifest } = checkManifest({ name: 'Roku', run: 'python3 roku.py', controls: [{ kind: 'button', label: 'On', args: ['on'] }] });
+  assert.equal(manifest.run, 'roku.py');
+  assert.match(manifestText(manifest), /"run": "roku\.py"/, 'and it’s written back as the file');
+  // A path out of the folder is still refused, however it's typed.
+  assert.equal(checkManifest({ name: 'Evil', run: 'python3 ../../evil.py', controls: [{ kind: 'button', label: 'Go', args: ['go'] }] }).manifest, null);
+  assert.equal(checkManifest({ name: 'Evil', run: '/usr/bin/env python3 /tmp/evil.py', controls: [{ kind: 'button', label: 'Go', args: ['go'] }] }).manifest, null);
+});
+
+test('an argument is split as a shell splits it', () => {
+  assert.deepEqual(shellWords('launch netflix'), ['launch', 'netflix']);
+  assert.deepEqual(shellWords('vol {value}'), ['vol', '{value}']);
+  assert.deepEqual(shellWords('say "good night"  now'), ['say', 'good night', 'now']);
+  assert.deepEqual(shellWords("type 'star wars'"), ['type', 'star wars']);
+  assert.deepEqual(shellWords('{aim}'), ['{aim}']);
+  assert.deepEqual(shellWords('name ""'), ['name', '']);
+});
+
+test('the projector’s draft as it came, mended: its file, a word to each argument, words that name it, and a minute to read it', async () => {
+  const dir = path.join(tmp(), 'roku projector');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'roku.py'), '#!/usr/bin/env python3\n"""roku.py - control a Roku projector.\n\n    python3 roku.py launch netflix\n"""\nimport argparse\n', { mode: 0o755 });
+  const asked = [];
+  // What the fallback model drafted that night (Claude Haiku had run out of its ten seconds), cut down.
+  const json = {
+    jester: 1, name: 'Roku', icon: 'tv', run: 'python3 roku.py', timeout: 30,
+    aim: { label: 'projector', all: 'projector', choices: [{ label: 'All', value: '' }] },
+    controls: [
+      { id: 'poweron', kind: 'button', label: 'Power On', args: ['on'], words: ['turn on the {aim}', 'power on', 'turn on the projector'] },
+      { id: 'volume', kind: 'slider', label: 'Volume', args: ['vol {value}'], min: 0, max: 100, unit: '%', words: ['set volume to {value}', 'projector volume {value}'] },
+      { id: 'mute', kind: 'button', label: 'Mute', args: ['mute'], words: ['mute', 'mute sound'] },
+      { id: 'input', kind: 'choices', label: 'Input', args: ['input {value}'], choices: [{ label: 'HDMI 1', value: 'hdmi1' }], words: ['switch to {value}'] },
+      { id: 'launchhulu', kind: 'button', label: 'Hulu', args: ['launch hulu'], words: ['open hulu', 'play hulu', 'open hulu on the roku', 'open hulu on the projector'] }
+    ]
+  };
+  const draft = await draftManifest(dir, { request: async (options) => (asked.push(options), { json: structuredClone(json) }), execFile: (_file, _args, _options, done) => done(null, 'usage: roku.py [-h] {on,off,launch,vol}\n', '') });
+  assert.equal(asked[0].maxElapsedMs, 60000);
+  assert.equal(asked[0].timeoutMs, 60000);
+  assert.match(asked[0].system, /never "python3 tool\.py"/);
+  assert.match(asked[0].system, /\["launch", "netflix"\], never \["launch netflix"\]/);
+  const { manifest } = draft;
+  assert.equal(manifest.run, 'roku.py');
+  const control = (id) => manifest.controls.find((item) => item.id === id);
+  assert.deepEqual(control('launchhulu').args, ['launch', 'hulu']);
+  assert.deepEqual(control('volume').args, ['vol', '{value}']);
+  assert.deepEqual(control('input').args, ['input', '{value}']);
+  assert.deepEqual(stepArgs(manifest, { control: 'volume', value: 30 }).args, ['vol', '30']);
+  // Only what names the projector stays: "mute" or "open hulu" alone would be taken before anything else he knows.
+  assert.deepEqual(control('launchhulu').words.map((word) => word.say), ['open hulu on the roku', 'open hulu on the projector']);
+  assert.deepEqual(control('poweron').words.map((word) => word.say), ['turn on the projector']);
+  assert.deepEqual(control('mute').words, []);
+  assert.deepEqual(control('input').words, []);
+  assert.match(draft.problems[0], /left out because they don’t say what they work.*“turn on the \{aim\}”, “power on”, “set volume to \{value\}”, “mute” and 4 more/);
+  const blocks = [{ id: 'roku', manifest }];
+  assert.equal(matchWords('mute', blocks), null);
+  assert.equal(matchWords('open Hulu', blocks), null);
+  assert.equal(matchWords('Open Hulu on the projector.', blocks).control, 'launchhulu');
+  // With an aim of its own to choose from, a phrase with {aim} in it names what it works.
+  const aimed = { name: 'Lights', run: 'lights', aim: { label: 'Which', choices: [{ label: 'Bedside', value: 'Bedside' }] }, controls: [{ kind: 'button', label: 'Off', args: ['off', '{aim}'], words: ['{aim} off', 'off'] }] };
+  tidyDraft(aimed, '/x/bluetooth stuff');
+  assert.deepEqual(aimed.controls[0].words, ['{aim} off']);
+  fs.rmSync(path.dirname(dir), { recursive: true });
 });

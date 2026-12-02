@@ -63,6 +63,38 @@ export function insidePath(run) {
   return parts.join('/');
 }
 
+/** What runs each kind of file, as a command line may name it before the file, by the endings it runs. */
+const RUNS = [
+  [/^python[0-9.]*$/, /\.py$/i],
+  [/^(?:node|nodejs)$/, /\.(?:js|mjs|cjs)$/i],
+  [/^(?:bash|sh|zsh)$/, /\.(?:sh|bash|zsh)$/i],
+  [/^ruby$/, /\.rb$/i],
+  [/^osascript$/, /\.(?:applescript|scpt)$/i],
+  [/^(?:pwsh|powershell)(?:\.exe)?$/i, /\.ps1$/i]
+];
+
+/**
+ * The program's file, when a manifest gives it as it would be typed: "python3 roku.py" is roku.py, as are
+ * "/usr/bin/env python3 roku.py", "python3 -u roku.py" and "./roku.py". Jester picks what runs a .py, .sh or .js file
+ * itself (script-runner.js commandFor). A draft wrote "python3 roku.py" on 2026-12-01, from the script's own usage
+ * lines, and every press of its buttons failed: "python3 roku.py isn’t in the folder."
+ * @returns {string} the file, or what was given when it isn't a runner and its file
+ */
+export function programIn(run) {
+  const given = String(run ?? '').trim();
+  const parts = given.split(/\s+/);
+  let at = /^(?:\/usr\/bin\/)?env$/.test(parts[0]) ? 1 : 0;
+  const runs = RUNS.find(([runner]) => runner.test(String(parts[at] ?? '').split('/').at(-1)));
+  if (!runs) return given.replace(/^\.\/+/, '');
+  at += 1;
+  while (/^-[A-Za-z]+$/.test(parts[at] ?? '')) at += 1;
+  const rest = parts.slice(at).join(' ');
+  // A file with a space in its name is one only when it's quoted: "-File x.ps1" after a flag's value isn't one.
+  const quoted = /^(["'])(.+)\1$/.exec(rest);
+  const file = (quoted ? quoted[2] : rest).replace(/^\.\/+/, '');
+  return file && runs[1].test(file) && (quoted || !/\s/.test(file)) ? file : given;
+}
+
 /** Arguments with only `{value}` and `{aim}` in braces: anything else in braces would never be filled in. */
 const goodArgs = (args) => !!args && args.length > 0 && args.every((arg) => !/\{(?!value\}|aim\})[^}]*\}/.test(arg));
 
@@ -101,7 +133,7 @@ export function checkManifest(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { manifest: null, problems: ['It isn’t a JSON object.'] };
   const name = text(raw.name, LIMITS.name);
   if (!name) problems.push('It has no name.');
-  const run = insidePath(raw.run);
+  const run = insidePath(programIn(raw.run));
   if (!run) problems.push(raw.run ? `“${text(raw.run, 80)}” isn’t a program inside the folder.` : 'It doesn’t say which program to run.');
   const timeout = Math.min(Math.max(Math.round(finite(raw.timeout)) || 30, 1), LIMITS.timeout);
   const serve = strings(raw.serve, LIMITS.args, LIMITS.arg);
