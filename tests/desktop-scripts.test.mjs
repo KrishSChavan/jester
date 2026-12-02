@@ -276,6 +276,11 @@ test('a run’s outcome: the done line, what didn’t answer, or the error’s f
   const asked = stepArgs(manifest, { control: 'status', aim: 'Brown' });
   const out = JSON.stringify({ summary: 'All 3 on', say: 'They are all on.', by: { Brown: { summary: 'Both on', say: 'The Brown lights are both on.', values: { power: true } } } });
   assert.deepEqual(outcomeOf(manifest, asked, { code: 0, out, err: '' }), { ok: true, text: 'The Brown lights are both on.' });
+  // Said in words, not JSON: its first lines, not only the first (the projector's status, 2026-12-01).
+  const roku = checkManifest({ name: 'Roku', run: 'roku.py', controls: [{ id: 'status', kind: 'ask', label: 'Status', args: ['status'] }] }).manifest;
+  const printed = 'Roku Projector  (Vankyo 3RFlip, Roku OS 15.2.4)\n  Power:        on\n  Current app:  Hulu  [id 2285]\n\n  Volume:       30\n';
+  assert.deepEqual(outcomeOf(roku, stepArgs(roku, { control: 'status' }), { code: 0, out: printed, err: '' }), { ok: true, text: 'Roku Projector (Vankyo 3RFlip, Roku OS 15.2.4); Power: on; Current app: Hulu [id 2285]; Volume: 30' });
+  assert.deepEqual(outcomeOf(roku, stepArgs(roku, { control: 'status' }), { code: 0, out: '', err: '' }), { ok: true, text: 'Roku said nothing.' });
 });
 
 test('what’s on is kept as shown: summary, sentence, values, and the same by aim, any case', () => {

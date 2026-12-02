@@ -3147,6 +3147,8 @@ function startCloudLink() {
     link: cloudTarget,
     // Which of the user's computers this is, for where he's open (devices.js).
     device: thisDevice,
+    // This Mac's scripts, for his brain on the server to know and run here (scripts.js snapshot).
+    scripts: () => scripts?.snapshot() ?? null,
     log,
     onVoice: (op) => {
       const open = op === 'open';
@@ -3276,6 +3278,10 @@ async function handsAsked(frame) {
     case 'scripts':
       if (!scriptsRemote) return { ok: false, why: 'Jester is still starting on your Mac.' };
       return scriptsRemote.handle(frame.message && typeof frame.message === 'object' ? frame.message : {});
+    // His brain on the server running this Mac's scripts (scripts.js createRemoteScripts): only controls in Controls,
+    // each step checked against its jester.json here again, as a press of one of its buttons is.
+    case 'scripts-run':
+      return scripts ? scripts.runChecked(frame.steps) : { ok: false, text: 'Jester is still starting on your Mac.' };
     default:
       throw new Error(`Not something the Mac does: ${frame.op}`);
   }
@@ -3490,7 +3496,11 @@ async function start() {
       updateTray();
     }
   });
-  scripts.ready().then(updateTray);
+  scripts.ready().then(() => {
+    updateTray();
+    // Read in after the link opened: his brain on the server is told them now, not at their first change.
+    cloudLink?.scriptsChanged({});
+  });
   // What his website's Controls may ask of them, through the server (script-remote.js): a folder is chosen, and what
   // runs allowed, here on the Mac.
   scriptsRemote = createScriptsRemote({
@@ -3783,8 +3793,8 @@ async function start() {
     },
     // Their to-do list, reminders and timers.
     tasks,
-    // Their own scripts: run by "run", or kept with a task to run later.
-    scripts,
+    // Their own scripts: run by "run", or kept with a task to run later. On a server, the Mac's, run there.
+    scripts: SERVER ? hands.scripts : scripts,
     // Work he offers to do, answered (offers.js): kept as asked, put off or turned down, and done here or as a command.
     work: {
       asked: (ids) => offers.asked(ids),
@@ -3903,7 +3913,7 @@ async function start() {
               if (presence.where !== 'away') conversation.announce(outcome.text, { written: !listening });
             } else clock.add({ id: `task-${id}`, kind: 'task', at: Date.now(), payload: { id } });
           };
-          scripts.runAll(timed.run).then(told, (err) => told({ ok: false, text: String(err?.message || 'it didn’t work') }));
+          (SERVER ? remoteHands.userScripts : scripts).runAll(timed.run).then(told, (err) => told({ ok: false, text: String(err?.message || 'it didn’t work') }));
           return undefined;
         }
       }

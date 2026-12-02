@@ -1512,6 +1512,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         }
         if (!typed && scripts.asksFirst(run.steps) && !(await assistant.confirm(`Run ${scripts.label(run.steps)}`))) return { ok: false, text: 'The user said no.', say: 'Okay, I won’t.' };
         const outcome = await scripts.runAll(run.steps);
+        // A question of what's on ("is the projector on?"): what the script said goes back to his model, to answer in a
+        // sentence of its own. Said as printed, it was "Roku Projector (Vankyo 3RFlip, Roku OS 15.2.4)".
+        if (outcome.ok !== false && scripts.asking?.(run.steps)) return { ok: true, text: `It said: “${outcome.text}” Answer what they asked from that, in a sentence of your own; never read it out as it is.`, phrase: true };
         return { ok: outcome.ok !== false, text: outcome.text, say: outcome.text };
       }
       default: {
@@ -1657,8 +1660,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         // What he says now. Before tools that take a while: his own few words. With none left: how it came out,
         // which for his own quick ones is what was really kept or set, not what the model supposed.
         // A quick one refused, with nothing to say of it (a note nobody asked for): his model is told so and puts it
-        // right itself. What it wrote meanwhile, supposing it done, isn't said.
-        const unsettled = !slow.length && [...results.values()].some((done) => done.ok === false && !done.say);
+        // right itself. What it wrote meanwhile, supposing it done, isn't said. So with what a script said is on: his
+        // model answers from it.
+        const unsettled = !slow.length && [...results.values()].some((done) => (done.ok === false && !done.say) || done.phrase === true);
         const line = slow.length
           ? [round.say, ...told].filter(Boolean).join(' ')
           : unsettled

@@ -16,18 +16,25 @@
  * be done, and a question (a script's "Run it?") is asked here and answered by what the user says or types next.
  *
  * Controls, on his website, is a computer's scripts too: what its page asks goes to that computer (op 'scripts', the
- * page's message as it is), which decides what it may do (script-remote.js), and says when they've changed.
+ * page's message as it is), which decides what it may do (script-remote.js), and says when they've changed. And his
+ * brain here knows them as the computer does (`scripts`, scripts.js createRemoteScripts): each computer sends what
+ * its scripts are and what's on whenever that changes, and a run his brain chooses goes back to it (op
+ * 'scripts-run'), which checks each step against its own jester.json again.
  *
  * Frames, on the gateway's socket:
- *   server → Mac   { t: 'hands', id, op, ...args }            op: knows | risky | scriptsAsk | run | confirm | answer | reask | cancel | scripts | where | set
+ *   server → Mac   { t: 'hands', id, op, ...args }            op: knows | risky | scriptsAsk | run | confirm | answer | reask | cancel | scripts | scripts-run | where | set
  *   Mac → server   { t: 'hands-reply', id, result } | { t: 'hands-reply', id, error }
  *   Mac → server   { t: 'hands-state', running, asking, abilities, engine, switches, doing }   whenever any of it changes
  *   Mac → server   { t: 'hands-ask', label, open?, options?, again? }   its task has a question: asked in the conversation.
  *                                                             open: answered in the user's own words (one of options, if any)
  *   Mac → server   { t: 'presence', idleSeconds }             how long since the user touched it
  *   Mac → server   { t: 'told', text }                        typed in the Mac's own window: said to him here
- *   Mac → server   { t: 'scripts-changed', change }           its scripts or what's on changed: Controls reads them again
+ *   Mac → server   { t: 'scripts-changed', change, scripts? }  its scripts or what's on changed: Controls reads them again;
+ *                                                             `scripts` is them as they are now (scripts.js snapshot)
+ *   Mac → server   { t: 'scripts', scripts }                  them as they are, as it connects: for his brain only
  */
+
+import { createRemoteScripts, snapshotIn } from './scripts.js';
 
 /** Quick questions about words: a Mac that doesn't answer in this long is taken as not knowing them. */
 const QUICK_MS = 5000;
@@ -46,6 +53,8 @@ export const NO_MAC_SCRIPTS = 'They run on your Mac, and it isn’t connected to
  */
 const SCRIPTS_MS = { choose: 10 * 60 * 1000, save: 10 * 60 * 1000, inspect: 3 * 60 * 1000, edit: 3 * 60 * 1000, run: 2 * 60 * 1000, 'scene-run': 2 * 60 * 1000, refresh: 2 * 60 * 1000 };
 const SCRIPTS_QUICK_MS = 15000;
+/** Steps his brain asked for, each as long as its script allows (up to five minutes), one after another. */
+const SCRIPTS_RUN_MS = 10 * 60 * 1000;
 
 const EMPTY = Object.freeze({ running: false, asking: false, abilities: {}, engine: '', switches: {}, doing: '' });
 
@@ -129,6 +138,31 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
   /** A computer as it's listed: for Settings' Devices, and for him to know of. */
   const listed = (mac) => ({ id: mac.id, name: mac.name, running: !!mac.state.running, asking: !!mac.state.asking, doing: mac.state.doing || '', engine: mac.state.engine || '', switches: { ...mac.state.switches }, abilities: mac.state.abilities, idleSeconds: idleOf(mac), chat: mac.owner || '' });
 
+  /** Whose scripts a chat sees: the computer it's on, if it has any; else the one being used that has some. */
+  const hasScripts = (mac) => !!(mac?.scripts?.blocks.length || mac?.scripts?.scenes.length);
+  function scriptsMac(device = '') {
+    const own = byId(device);
+    if (hasScripts(own)) return own;
+    return [...macs.values()].sort((a, b) => idleOf(a) - idleOf(b) || b.joinedAt - a.joinedAt).find(hasScripts) || null;
+  }
+
+  /** The user's scripts as his brain here has them, for a chat on `device` (scripts.js createRemoteScripts). */
+  function scriptsFor(device = () => '') {
+    return createRemoteScripts({
+      snapshot: () => scriptsMac(device())?.scripts || null,
+      now,
+      async run(steps) {
+        const mac = scriptsMac(device());
+        try {
+          const result = await request(mac, 'scripts-run', { steps: JSON.parse(JSON.stringify(steps)) }, SCRIPTS_RUN_MS);
+          return result && typeof result === 'object' ? { ok: result.ok !== false, text: String(result.text || '').slice(0, 2000) } : { ok: false, text: 'Your Mac didn’t say how it went.' };
+        } catch (err) {
+          return { ok: false, text: err.code === 'no_mac' ? NO_MAC_SCRIPTS : `Your Mac didn’t answer: ${err.message}.` };
+        }
+      }
+    });
+  }
+
   /**
    * A chat's own `commands` and `assistant` (conversation.js).
    * @param {string} chat  which chat they're for: a computer's question comes back to it
@@ -169,6 +203,8 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
     }
 
     return {
+      /** conversation.js's `scripts`: the user's own, on the computer this chat is on or the one being used. */
+      scripts: scriptsFor(device),
       /** conversation.js's `commands`. */
       commands: {
         knows: (text) => quick(target(text), 'knows', { text }, false),
@@ -287,8 +323,12 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
         onTold(frame.text.trim().slice(0, 12000), listed(mac));
       } else if (frame.t === 'presence' && Number.isFinite(frame.idleSeconds)) {
         mac.idle = { seconds: Math.max(0, frame.idleSeconds), at: now() };
+      } else if (frame.t === 'scripts') {
+        mac.scripts = snapshotIn(frame.scripts, now());
       } else if (frame.t === 'scripts-changed') {
         const change = frame.change && typeof frame.change === 'object' && !Array.isArray(frame.change) ? frame.change : {};
+        // What they are now, checked as any jester.json is, for his brain here. A Mac that sent none keeps what it had.
+        if (Object.hasOwn(frame, 'scripts')) mac.scripts = snapshotIn(frame.scripts, now());
         onScriptsChanged({ script: typeof change.script === 'string' ? change.script.slice(0, 64) : undefined });
       }
     },
@@ -333,6 +373,8 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
     /** The first chat's (and the only one's, where there's one). */
     commands: local.commands,
     assistant: local.assistant,
+    /** The user's scripts on the computer being used: for what's run at a time, which is no chat's. (`scripts` is Controls'.) */
+    userScripts: scriptsFor(),
 
     /**
      * A switch of a computer's Jester, thrown from his website (the phone as a remote): asleep, gestures, the cursor,

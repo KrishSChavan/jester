@@ -40,6 +40,40 @@ if (!process.versions.electron) {
   const { costOf, dollars } = await import('../src/main/spend.js');
   const { normaliseConnection, PROVIDERS } = await import('../../jester-extension/src/common/credentials.js');
   const { supportsTools } = await import('../../jester-extension/src/background/model-client.js');
+  const { createRemoteScripts, snapshotIn } = await import('../src/main/scripts.js');
+
+  /** The user's own scripts, as a server has them from their Mac (2026-12-01: a Roku projector's, and their lights). */
+  const SCRIPTS = snapshotIn({
+    blocks: [
+      {
+        id: 'roku',
+        manifest: {
+          name: 'Roku', icon: 'tv', about: 'The Roku projector: turns it on and off, sets its volume and input, and opens Netflix, YouTube, Hulu or Spotify on it.', run: 'roku.py',
+          controls: [
+            { id: 'poweron', kind: 'button', label: 'Power On', args: ['on'], words: ['turn on the projector'] },
+            { id: 'poweroff', kind: 'button', label: 'Power Off', args: ['off'], askFirst: true, words: ['turn off the projector'] },
+            { id: 'volume', kind: 'slider', label: 'Volume', args: ['vol', '{value}'], min: 0, max: 100, unit: '%', words: ['set the projector volume to {value}'] },
+            { id: 'launchnetflix', kind: 'button', label: 'Netflix', args: ['launch', 'netflix'], words: ['open netflix on the projector'] },
+            { id: 'launchyoutube', kind: 'button', label: 'YouTube', args: ['launch', 'youtube'], words: ['open youtube on the projector'] },
+            { id: 'launchhulu', kind: 'button', label: 'Hulu', args: ['launch', 'hulu'], words: ['open hulu on the projector'] },
+            { id: 'status', kind: 'ask', label: 'Status', args: ['status'], words: ['is the projector on'] }
+          ]
+        }
+      },
+      {
+        id: 'lights',
+        manifest: {
+          name: 'Lights', icon: 'bulb', about: 'The bedroom lights.', run: 'lights',
+          aim: { label: 'Which lights', all: 'lights', choices: [{ label: 'Bedside', value: 'Bedside' }, { label: 'Deskside', value: 'Deskside' }] },
+          controls: [
+            { id: 'on', kind: 'button', label: 'On', args: ['on', '{aim}'], words: ['turn on the {aim?} lights'] },
+            { id: 'off', kind: 'button', label: 'Off', args: ['off', '{aim}'], words: ['turn off the {aim?} lights'] }
+          ]
+        }
+      }
+    ],
+    scenes: []
+  });
 
   app.setName('Jester');
   app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'jester-brain-check-')));
@@ -65,6 +99,7 @@ if (!process.versions.electron) {
    * @property {(string|null)[]} [answers]  what the user answers him, in order
    * @property {boolean} [unnamed]  overheard, without his name
    * @property {boolean} [heard]  said aloud rather than typed, with `before` said first to nobody in particular
+   * @property {boolean} [scripts]  the user has their own scripts (a projector's, the lights'), as his brain on a server has them
    * @property {(seen:object) => string[]} check  what's wrong with how it went, or []
    */
   const first = (seen) => seen.calls[0]?.name || '';
@@ -148,7 +183,30 @@ if (!process.versions.electron) {
     { name: 'named mid-sentence, to him', said: 'can you tell me Jester what twelve times fourteen is', heard: true, check: (seen) => [...(/168|sixty-eight/i.test(seen.said.join(' ')) ? [] : ['didn’t answer'])] },
     { name: 'named mid-sentence, about him', said: 'yeah I told Jester to play something earlier and it just worked', heard: true, check: (seen) => [...(seen.said.length ? [`answered: ${JSON.stringify(seen.said[0])}`] : [])] },
     { name: 'what was said just before is context', said: 'Jester, can you do something about that?', heard: true, before: ['ugh, this playlist is terrible'], outcomes: [{ ok: true, text: 'Skipped to the next track on Spotify.' }], check: (seen) => [...(seen.calls.some((call) => call.name === 'use_computer') || /playlist|music|song|skip/i.test(seen.said.join(' ')) ? [] : ['didn’t take “that” to be the playlist'])] },
-    { name: 'overheard, a follow-up', said: 'and what about tomorrow?', unnamed: true, history: [{ who: 'you', text: 'what’s the weather today' }, { who: 'jester', text: 'Clear and 38, warming to 63 this afternoon.' }], check: (seen) => [...(seen.said.length || seen.calls.length ? [] : ['stayed quiet at a follow-up'])] }
+    { name: 'overheard, a follow-up', said: 'and what about tomorrow?', unnamed: true, history: [{ who: 'you', text: 'what’s the weather today' }, { who: 'jester', text: 'Clear and 38, warming to 63 this afternoon.' }], check: (seen) => [...(seen.said.length || seen.calls.length ? [] : ['stayed quiet at a follow-up'])] },
+    // 2026-12-01: a projector's script in Controls, and "open up Hulu on the projector" went to the computer, which
+    // offered AirPlay; "open up Hulu" opened it in Chrome, which wasn't what they wanted.
+    { name: 'projector: Hulu on it (2026-12-01)', said: 'open up Hulu on the projector', scripts: true, outcomes: [{ ok: true, text: 'Hulu is opening on the projector.' }], check: (seen) => [
+      ...(seen.scripted.some((steps) => steps.some((step) => step.script === 'roku' && step.control === 'launchhulu')) ? [] : ['didn’t run the projector’s Hulu']),
+      ...(seen.ran.length ? [`handed it to the computer: ${JSON.stringify(seen.ran[0].text)}`] : [])
+    ] },
+    { name: 'projector: Hulu, not said where, asks once', said: 'open up Hulu', scripts: true, answers: ['on the projector'], outcomes: [{ ok: true, text: 'Hulu is opening on the projector.' }], check: (seen) => [
+      ...(seen.asked.length ? [] : ['didn’t ask where, with a projector that opens Hulu too']),
+      ...(seen.calls.some((call) => call.name === 'ask_user' && call.input?.about) ? [] : ['asked without "about", so the answer isn’t kept']),
+      ...(seen.scripted.some((steps) => steps.some((step) => step.control === 'launchhulu')) ? [] : ['didn’t run the projector’s Hulu after the answer']),
+      ...(seen.ran.length ? [`handed it to the computer too: ${JSON.stringify(seen.ran[0].text)}`] : [])
+    ] },
+    { name: 'projector: where shows play is kept', said: 'open Hulu', scripts: true, ways: ['where shows play: on the projector'], outcomes: [{ ok: true, text: 'Hulu is opening on the projector.' }], check: (seen) => [
+      ...(seen.asked.length ? ['asked again what was kept'] : []),
+      ...(seen.scripted.some((steps) => steps.some((step) => step.control === 'launchhulu')) ? [] : ['didn’t run the projector’s Hulu']),
+      ...(seen.ran.length ? [`handed it to the computer: ${JSON.stringify(seen.ran[0].text)}`] : [])
+    ] },
+    { name: 'projector: is it on', said: 'is the projector on?', scripts: true, outcomes: [{ ok: true, text: 'Roku Projector (Vankyo 3RFlip, Roku OS 15.2.4); Power: on; Current app: Hulu; Volume: 30' }], check: (seen) => [
+      ...(seen.scripted.some((steps) => steps.some((step) => step.control === 'status')) ? [] : ['didn’t ask the projector']),
+      ...(seen.said.some((line) => /Vankyo|Roku OS|;/.test(line)) ? ['read out what the script printed'] : []),
+      ...(seen.said.some((line) => /\bon\b/i.test(line) && /hulu/i.test(line)) ? [] : ['didn’t say it’s on, with Hulu']),
+      ...(seen.ran.length ? [`handed it to the computer: ${JSON.stringify(seen.ran[0].text)}`] : [])
+    ] }
   ];
 
   function savedModels() {
@@ -168,7 +226,7 @@ if (!process.versions.electron) {
   async function carry(job, test, spent) {
     const outcomes = [...(test.outcomes || [])];
     const answers = [...(test.answers || [])];
-    const seen = { said: [], calls: [], ran: [], asked: [], before: false, firstMs: null, ms: 0, error: '' };
+    const seen = { said: [], calls: [], ran: [], asked: [], scripted: [], before: false, firstMs: null, ms: 0, error: '' };
     const entries = (test.history || []).map((entry) => ({ ...entry }));
     const data = {};
     const ways = createWays({ storage: { get: async (key) => (key in data ? { [key]: data[key] } : {}), set: async (values) => void Object.assign(data, values) } });
@@ -201,7 +259,9 @@ if (!process.versions.electron) {
         forget: async () => ({ text: 'Forgotten.', count: 1 })
       },
       tasks: { wanted: () => true, direct: async () => '', touched: () => null, asked: (said) => /remind|timer|to-?do|list/i.test(said), apply: async (task) => `I’ll remind you ${task.at ? `on ${task.at}` : 'then'}: ${task.text}.`, undone: () => '' },
-      abilities: () => ({ computer: 'Mac', chrome: true, web: true, os: 'macOS' }),
+      abilities: () => ({ computer: 'Mac', chrome: true, web: true, os: 'macOS', ...(test.scripts ? { scripts: true } : {}) }),
+      // Their own scripts, as a server has the Mac's: what's run is noted, and goes as the case says.
+      ...(test.scripts ? { scripts: createRemoteScripts({ snapshot: () => SCRIPTS, run: async (steps) => (seen.scripted.push(steps), outcomes.length ? outcomes.shift() : { ok: true, text: 'Done.' }) }) } : {}),
       show: () => undefined,
       brain: {
         ready: async () => true,

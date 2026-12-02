@@ -103,8 +103,10 @@ export function outcomeOf(manifest, built, result) {
   if (built.control.kind === 'ask') {
     const state = stateIn(result.state ?? result.out);
     const part = stateFor(state, built.aim);
-    const first = String(result.out || '').split('\n').map((line) => line.trim()).find(Boolean) || '';
-    return { ok: true, text: part?.say || part?.summary || (state ? '' : first.slice(0, 200)) || `${manifest.name} said nothing.` };
+    // Printed as words rather than JSON: its first few lines, not only the first ("Roku Projector (Vankyo 3RFlip,
+    // Roku OS 15.2.4)" was all there was of the projector's status, and the power and the app were below it).
+    const printed = String(result.out || '').split('\n').map((line) => line.trim().replace(/\s{2,}/g, ' ')).filter(Boolean).slice(0, 8).join('; ').slice(0, 400);
+    return { ok: true, text: part?.say || part?.summary || (state ? '' : printed) || `${manifest.name} said nothing.` };
   }
   const done = doneLine(manifest, built) || 'Done.';
   const failed = resultLines(result.out).filter((line) => FAILED.has(line.mark)).map((line) => line.name);
@@ -130,6 +132,227 @@ export function sliderPresets(control) {
   });
 }
 
+/** A scene as kept: an id, a name, its steps, and whether it asks first. */
+const sceneIn = (scene) => scene && typeof scene.id === 'string' && typeof scene.name === 'string' && Array.isArray(scene.steps);
+
+/**
+ * What his model and his words see of the scripts: the catalog he's told, an example reply, steps checked, what a run
+ * is called, whether it asks first, phrases matched with no model, and what's on. Pure, over a list of blocks
+ * ({id, manifest, vocabulary, state}, each with a manifest) and the scenes: on the Mac, its own blocks as they are
+ * (createScripts); on a server, the Mac's as it last sent them (createRemoteScripts), so the brain there knows them.
+ * @param {object} deps
+ * @param {() => {id:string, manifest:object, vocabulary:Set<string>, state:object|null}[]} deps.list
+ * @param {() => object[]} deps.scenes
+ * @param {() => number} [deps.now]
+ */
+export function scriptsView({ list, scenes, now = Date.now }) {
+  const byId = (id) => list().find((block) => block.id === String(id ?? '')) || null;
+
+  /** A model's or a scene's steps, checked: [{script, control, value?, aim?}] that can run, and what couldn't. */
+  function checkSteps(steps) {
+    const good = [];
+    const problems = [];
+    for (const step of (Array.isArray(steps) ? steps : []).slice(0, MOST_STEPS)) {
+      const block = byId(step?.script);
+      if (!block?.manifest) {
+        problems.push(`no script called “${String(step?.script ?? '').slice(0, 40)}”`);
+        continue;
+      }
+      const built = stepArgs(block.manifest, step);
+      if (!built.ok) {
+        problems.push(built.why);
+        continue;
+      }
+      good.push({ script: block.id, control: built.control.id, ...(built.control.kind === 'slider' || built.control.kind === 'choices' ? { value: built.value } : {}), ...(built.aim?.value ? { aim: built.aim.value } : {}) });
+    }
+    return { steps: good, problems };
+  }
+
+  /** The catalog his model is shown: each control as "script.control", with what it takes. */
+  function catalog() {
+    const lines = [];
+    for (const { id, manifest } of list()) {
+      const aims = manifest.aim ? manifest.aim.choices.filter((choice) => choice.value).map((choice) => choice.label) : [];
+      if (manifest.about) lines.push(`${manifest.name}: ${manifest.about}`);
+      if (aims.length) lines.push(`  aim (leave it out for all of them): ${aims.join(', ')}`);
+      for (const control of manifest.controls) {
+        const takes =
+          control.kind === 'slider' ? `, value ${control.min} to ${control.max}${control.unit}${control.low && control.high ? ` (${control.min} ${control.low.toLowerCase()}, ${control.max} ${control.high.toLowerCase()})` : ''}`
+          : control.kind === 'choices' ? `, value one of ${control.choices.map((choice) => choice.value).join(', ')}`
+          : control.kind === 'ask' ? ': says what’s on; use it to answer questions about them'
+          : '';
+        lines.push(`- ${id}.${control.id}: ${manifest.name}, ${control.label}${takes}${control.askFirst ? ' (asks the user first)' : ''}`);
+      }
+    }
+    for (const scene of scenes()) lines.push(`- scene.${scene.id}: the ${scene.name} scene (${scene.steps.length} step${scene.steps.length === 1 ? '' : 's'})`);
+    return lines.join('\n');
+  }
+
+  /**
+   * A whole reply that runs one of them, for his prompt: what's said and the JSON back, from the scripts themselves,
+   * so it's never a control that isn't there. A slider with an aim shows the most ("dim the Bedside lights to 50").
+   */
+  function promptExample() {
+    const usable = list();
+    for (const pick of [(control, manifest) => control.kind === 'slider' && manifest.aim, (control) => control.kind === 'slider' || control.kind === 'choices', (control) => control.kind === 'button']) {
+      for (const block of usable) {
+        const manifest = block.manifest;
+        const control = manifest.controls.find((item) => pick(item, manifest) && item.words.some((word) => !('value' in word)));
+        if (!control) continue;
+        const aim = manifest.aim?.choices.find((choice) => choice.value && choice.chip) || null;
+        const phrase = control.words.find((word) => !('value' in word) && (!aim || /\{aim\??\}/.test(word.say))) || control.words.find((word) => !('value' in word));
+        const value = control.kind === 'slider' ? String(Math.round((control.min + control.max) / 2)) : control.kind === 'choices' ? control.choices[0].value : '';
+        const said = phrase.say.replace(/\{aim\??\}/g, /\{aim\??\}/.test(phrase.say) && aim ? aim.label : '').replace(/\{value\??\}/g, value).replace(/\s+/g, ' ').trim();
+        const usedAim = aim && /\{aim\??\}/.test(phrase.say);
+        const step = { id: `${block.id}.${control.id}`, ...(value ? { value } : {}), ...(usedAim ? { aim: aim.value } : {}) };
+        return { said, reply: JSON.stringify({ say: 'Okay', do: '', new: false, run: [step] }) };
+      }
+    }
+    return null;
+  }
+
+  /** A model's "run": [{id:"lights.off", value, aim}], as steps that can run. */
+  function fromModel(items) {
+    const steps = [];
+    const problems = [];
+    for (const item of (Array.isArray(items) ? items : []).slice(0, MOST_STEPS)) {
+      const id = String(item?.id ?? '').trim().toLowerCase();
+      if (id.startsWith('scene.')) {
+        const scene = scenes().find((entry) => entry.id === id.slice(6));
+        if (scene) steps.push({ scene: scene.id });
+        else problems.push(`no scene ${id.slice(6)}`);
+        continue;
+      }
+      const [script, control] = [id.slice(0, id.lastIndexOf('.')), id.slice(id.lastIndexOf('.') + 1)];
+      const checked = checkSteps([{ script, control, ...(item?.value !== undefined && item.value !== null && item.value !== '' ? { value: item.value } : {}), ...(item?.aim ? { aim: String(item.aim) } : {}) }]);
+      steps.push(...checked.steps);
+      problems.push(...checked.problems);
+    }
+    return { steps, problems };
+  }
+
+  /** Whether any of these steps asks before it's run by voice. */
+  function asksFirst(steps) {
+    return steps.some((step) => {
+      if (step.scene) {
+        const scene = scenes().find((item) => item.id === step.scene);
+        return !!scene && (scene.askFirst || asksFirst(scene.steps));
+      }
+      return !!byId(step.script)?.manifest?.controls.find((control) => control.id === step.control)?.askFirst;
+    });
+  }
+
+  /** "Turn off the lights?" — what's asked first, in a few words. */
+  function label(steps) {
+    return steps
+      .map((step) => {
+        if (step.scene) return `the ${scenes().find((item) => item.id === step.scene)?.name || 'scene'} scene`;
+        const manifest = byId(step.script)?.manifest;
+        const built = manifest && stepArgs(manifest, step);
+        return built?.ok ? `${manifest.name}: ${built.control.label}${built.name ? ` ${built.name}` : ''}${built.aim?.value ? ` (${built.aim.label})` : ''}` : '';
+      })
+      .filter(Boolean)
+      .join(', ');
+  }
+
+  return {
+    checkSteps,
+    catalog,
+    promptExample,
+    fromModel,
+    asksFirst,
+    label,
+    /** Whether these steps only ask what's on ("is the projector on?"): what they say is his model's to answer from. */
+    asking(steps) {
+      return Array.isArray(steps) && steps.length > 0 && steps.every((step) => !step.scene && byId(step.script)?.manifest?.controls.find((control) => control.id === step.control)?.kind === 'ask');
+    },
+    /** The scripts for his prompt (conversation.js personaPrompt): the catalog and an example, or null with none. */
+    prompt() {
+      const text = catalog();
+      return text ? { catalog: text, example: promptExample() } : null;
+    },
+    /**
+     * What a sentence asks of the scripts, from their words alone (no model): a scene by its name, or a control by
+     * one of its phrases. null when it asks for neither.
+     * @returns {{steps:object[]}|null}
+     */
+    match(said) {
+      for (const scene of scenes()) if (sceneAsked(said, scene.name)) return { steps: [{ scene: scene.id }] };
+      const found = matchWords(said, list().map((block) => ({ id: block.id, manifest: block.manifest })));
+      if (!found) return null;
+      const { words, ...step } = found;
+      return { steps: [step] };
+    },
+    /** Whether a sentence names a script's things: then it may be one the talking model can resolve. */
+    mentions(said) {
+      return mentions(said, list().map((block) => block.vocabulary)) || scenes().some((scene) => sceneAsked(said, scene.name));
+    },
+    /** What's on, for his model's brackets: each script read lately, as a line. */
+    stateLines() {
+      const lines = [];
+      for (const block of list()) {
+        if (!block.state || now() - block.state.at > STATE_FRESH_MS) continue;
+        const minutes = Math.round((now() - block.state.at) / 60000);
+        lines.push(`${block.manifest.name}${block.state.where ? ` (${block.state.where})` : ''}: ${block.state.summary || block.state.say}, ${minutes < 1 ? 'just now' : `${minutes} minute${minutes === 1 ? '' : 's'} ago`}.`);
+      }
+      return lines.length ? `What the user's scripts said is on:\n${lines.join('\n')}` : '';
+    }
+  };
+}
+
+/**
+ * A Mac's scripts as it sends them to his server (createScripts snapshot), read back there: every manifest checked
+ * again as any jester.json is, what's on kept as it's shown, and when it was read made the server's own time. What
+ * isn't a script or a scene is left out; null when it's nothing at all.
+ * @returns {{blocks:{id:string, manifest:object, vocabulary:Set<string>, state:object|null}[], scenes:object[]}|null}
+ */
+export function snapshotIn(raw, now = Date.now()) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const blocks = [];
+  for (const entry of (Array.isArray(raw.blocks) ? raw.blocks : []).slice(0, MOST_SCRIPTS)) {
+    const id = typeof entry?.id === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(entry.id) ? entry.id : '';
+    const { manifest } = checkManifest(entry?.manifest);
+    if (!id || !manifest || blocks.some((block) => block.id === id)) continue;
+    const shown = entry.state && typeof entry.state === 'object' ? stateIn(entry.state) : null;
+    const ago = Number(entry.state?.ago);
+    blocks.push({ id, manifest, vocabulary: blockWords(manifest), state: shown && Number.isFinite(ago) && ago >= 0 ? { ...shown, at: now - ago } : null });
+  }
+  const scenes = (Array.isArray(raw.scenes) ? raw.scenes : [])
+    .filter(sceneIn)
+    .slice(0, MOST_SCENES)
+    .map((scene) => ({
+      id: String(scene.id).slice(0, 40),
+      name: String(scene.name).slice(0, 32),
+      askFirst: scene.askFirst === true,
+      steps: scene.steps.slice(0, MOST_STEPS).filter((step) => step && typeof step.script === 'string' && typeof step.control === 'string').map((step) => ({ script: step.script.slice(0, 64), control: step.control.slice(0, 32), ...(['string', 'number'].includes(typeof step.value) ? { value: step.value } : {}), ...(typeof step.aim === 'string' && step.aim ? { aim: step.aim.slice(0, 60) } : {}) }))
+    }))
+    .filter((scene) => scene.steps.length);
+  return { blocks, scenes };
+}
+
+/**
+ * The user's scripts as his brain on a server has them (the user, 2026-12-01: "open up Hulu on the projector", and he
+ * offered AirPlay, knowing nothing of the projector's script on the Mac): the Mac's, as it last sent them, seen as
+ * the Mac sees them, and run there. The Mac checks every step against its own jester.json again before it runs.
+ * @param {object} deps
+ * @param {() => ReturnType<typeof snapshotIn>} deps.snapshot  the Mac's scripts, or null with no Mac
+ * @param {(steps:object[]) => Promise<{ok:boolean, text:string}>} deps.run  steps run on that Mac
+ */
+export function createRemoteScripts({ snapshot, run, now = Date.now }) {
+  const seen = scriptsView({ list: () => snapshot()?.blocks || [], scenes: () => snapshot()?.scenes || [], now });
+  return {
+    ...seen,
+    get count() {
+      return snapshot()?.blocks.length || 0;
+    },
+    ready: async () => undefined,
+    /** Steps the brain chose (checked by fromModel), run on the Mac. */
+    runAll: (steps) => run(steps),
+    /** Words no phrase fits are his model's own to work out here, with the catalog in his prompt. */
+    resolve: async () => null
+  };
+}
+
 /**
  * @param {object} deps
  * @param {{get:Function, set:Function}} deps.storage  chrome.storage-shaped (the app's settings storage)
@@ -146,6 +369,8 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
   let loaded = null;
   /** Words the talking model worked out (resolve), by the catalog they were worked out against. */
   const resolved = new Map();
+  /** What his model and his words see of them (scriptsView): each block with a manifest, as its jester.json is now. */
+  const seen = scriptsView({ list: () => [...blocks.values()].map(fresh).filter((block) => block.manifest), scenes: () => scenes, now });
 
   function readFolder(folder) {
     const file = path.join(folder, MANIFEST_FILE);
@@ -195,7 +420,7 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
       if (!entry || typeof entry.id !== 'string' || typeof entry.folder !== 'string' || blocks.has(entry.id)) continue;
       blocks.set(entry.id, fresh({ id: entry.id, folder: entry.folder, menu: entry.menu !== false, mtime: null, state: null, last: null, queue: Promise.resolve(), busy: 0 }));
     }
-    scenes = (Array.isArray(stored?.[SCENES_KEY]) ? stored[SCENES_KEY] : []).filter((scene) => scene && typeof scene.id === 'string' && typeof scene.name === 'string' && Array.isArray(scene.steps)).slice(0, MOST_SCENES);
+    scenes = (Array.isArray(stored?.[SCENES_KEY]) ? stored[SCENES_KEY] : []).filter(sceneIn).slice(0, MOST_SCENES);
   }
   const ready = () => (loaded ||= load().catch((err) => log('scripts: couldn’t load:', err.message)));
 
@@ -308,26 +533,6 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
     return block.refreshing;
   }
 
-  /** A model's or a scene's steps, checked: [{script, control, value?, aim?}] that can run, and what couldn't. */
-  function checkSteps(steps) {
-    const good = [];
-    const problems = [];
-    for (const step of (Array.isArray(steps) ? steps : []).slice(0, MOST_STEPS)) {
-      const block = blocks.get(String(step?.script ?? ''));
-      if (!block?.manifest) {
-        problems.push(`no script called “${String(step?.script ?? '').slice(0, 40)}”`);
-        continue;
-      }
-      const built = stepArgs(block.manifest, step);
-      if (!built.ok) {
-        problems.push(built.why);
-        continue;
-      }
-      good.push({ script: block.id, control: built.control.id, ...(built.control.kind === 'slider' || built.control.kind === 'choices' ? { value: built.value } : {}), ...(built.aim?.value ? { aim: built.aim.value } : {}) });
-    }
-    return { steps: good, problems };
-  }
-
   /** Several steps, one after another; scenes by id. What's said is each one's, failures first. */
   async function runAll(steps) {
     const outcomes = [];
@@ -381,96 +586,6 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
     };
   }
 
-  /** The catalog his model is shown: each control as "script.control", with what it takes. */
-  function catalog() {
-    const lines = [];
-    for (const block of blocks.values()) {
-      fresh(block);
-      const manifest = block.manifest;
-      if (!manifest) continue;
-      const aims = manifest.aim ? manifest.aim.choices.filter((choice) => choice.value).map((choice) => choice.label) : [];
-      if (manifest.about) lines.push(`${manifest.name}: ${manifest.about}`);
-      if (aims.length) lines.push(`  aim (leave it out for all of them): ${aims.join(', ')}`);
-      for (const control of manifest.controls) {
-        const takes =
-          control.kind === 'slider' ? `, value ${control.min} to ${control.max}${control.unit}${control.low && control.high ? ` (${control.min} ${control.low.toLowerCase()}, ${control.max} ${control.high.toLowerCase()})` : ''}`
-          : control.kind === 'choices' ? `, value one of ${control.choices.map((choice) => choice.value).join(', ')}`
-          : control.kind === 'ask' ? ': says what’s on; use it to answer questions about them'
-          : '';
-        lines.push(`- ${block.id}.${control.id}: ${manifest.name}, ${control.label}${takes}${control.askFirst ? ' (asks the user first)' : ''}`);
-      }
-    }
-    for (const scene of scenes) lines.push(`- scene.${scene.id}: the ${scene.name} scene (${scene.steps.length} step${scene.steps.length === 1 ? '' : 's'})`);
-    return lines.join('\n');
-  }
-
-  /**
-   * A whole reply that runs one of them, for his prompt: what's said and the JSON back, from the scripts themselves,
-   * so it's never a control that isn't there. A slider with an aim shows the most ("dim the Bedside lights to 50").
-   */
-  function promptExample() {
-    const usable = [...blocks.values()].filter((block) => block.manifest);
-    for (const pick of [(control, manifest) => control.kind === 'slider' && manifest.aim, (control) => control.kind === 'slider' || control.kind === 'choices', (control) => control.kind === 'button']) {
-      for (const block of usable) {
-        const manifest = block.manifest;
-        const control = manifest.controls.find((item) => pick(item, manifest) && item.words.some((word) => !('value' in word)));
-        if (!control) continue;
-        const aim = manifest.aim?.choices.find((choice) => choice.value && choice.chip) || null;
-        const phrase = control.words.find((word) => !('value' in word) && (!aim || /\{aim\??\}/.test(word.say))) || control.words.find((word) => !('value' in word));
-        const value = control.kind === 'slider' ? String(Math.round((control.min + control.max) / 2)) : control.kind === 'choices' ? control.choices[0].value : '';
-        const said = phrase.say.replace(/\{aim\??\}/g, /\{aim\??\}/.test(phrase.say) && aim ? aim.label : '').replace(/\{value\??\}/g, value).replace(/\s+/g, ' ').trim();
-        const usedAim = aim && /\{aim\??\}/.test(phrase.say);
-        const step = { id: `${block.id}.${control.id}`, ...(value ? { value } : {}), ...(usedAim ? { aim: aim.value } : {}) };
-        return { said, reply: JSON.stringify({ say: 'Okay', do: '', new: false, run: [step] }) };
-      }
-    }
-    return null;
-  }
-
-  /** A model's "run": [{id:"lights.off", value, aim}], as steps that can run. */
-  function fromModel(list) {
-    const steps = [];
-    const problems = [];
-    for (const item of (Array.isArray(list) ? list : []).slice(0, MOST_STEPS)) {
-      const id = String(item?.id ?? '').trim().toLowerCase();
-      if (id.startsWith('scene.')) {
-        const scene = scenes.find((entry) => entry.id === id.slice(6));
-        if (scene) steps.push({ scene: scene.id });
-        else problems.push(`no scene ${id.slice(6)}`);
-        continue;
-      }
-      const [script, control] = [id.slice(0, id.lastIndexOf('.')), id.slice(id.lastIndexOf('.') + 1)];
-      const checked = checkSteps([{ script, control, ...(item?.value !== undefined && item.value !== null && item.value !== '' ? { value: item.value } : {}), ...(item?.aim ? { aim: String(item.aim) } : {}) }]);
-      steps.push(...checked.steps);
-      problems.push(...checked.problems);
-    }
-    return { steps, problems };
-  }
-
-  /** Whether any of these steps asks before it's run by voice. */
-  function asksFirst(steps) {
-    return steps.some((step) => {
-      if (step.scene) {
-        const scene = scenes.find((item) => item.id === step.scene);
-        return !!scene && (scene.askFirst || asksFirst(scene.steps));
-      }
-      return !!blocks.get(step.script)?.manifest?.controls.find((control) => control.id === step.control)?.askFirst;
-    });
-  }
-
-  /** "Turn off the lights?" — what's asked first, in a few words. */
-  function label(steps) {
-    return steps
-      .map((step) => {
-        if (step.scene) return `the ${scenes.find((item) => item.id === step.scene)?.name || 'scene'} scene`;
-        const manifest = blocks.get(step.script)?.manifest;
-        const built = manifest && stepArgs(manifest, step);
-        return built?.ok ? `${manifest.name}: ${built.control.label}${built.name ? ` ${built.name}` : ''}${built.aim?.value ? ` (${built.aim.label})` : ''}` : '';
-      })
-      .filter(Boolean)
-      .join(', ');
-  }
-
   return {
     ready,
     get count() {
@@ -479,22 +594,44 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
     /** Everything the Controls window shows. */
     async list() {
       await ready();
-      return { blocks: [...blocks.values()].map((block) => view(fresh(block))), scenes: scenes.map((scene) => ({ ...scene, label: label(scene.steps) })) };
+      return { blocks: [...blocks.values()].map((block) => view(fresh(block))), scenes: scenes.map((scene) => ({ ...scene, label: seen.label(scene.steps) })) };
     },
     view: (id) => (blocks.has(id) ? view(fresh(blocks.get(id))) : null),
     run,
     runAll,
     runScene,
     refresh,
-    checkSteps,
-    fromModel,
-    asksFirst,
-    label,
-    catalog,
-    /** The scripts for his prompt (conversation.js personaPrompt): the catalog and an example, or null with none. */
-    prompt() {
-      const text = catalog();
-      return text ? { catalog: text, example: promptExample() } : null;
+    checkSteps: seen.checkSteps,
+    fromModel: seen.fromModel,
+    asksFirst: seen.asksFirst,
+    asking: seen.asking,
+    label: seen.label,
+    catalog: seen.catalog,
+    prompt: seen.prompt,
+    match: seen.match,
+    mentions: seen.mentions,
+    stateLines: seen.stateLines,
+    /**
+     * Steps his brain on the server chose (remote-hands.js 'scripts-run'): only what's in Controls, each step checked
+     * against its jester.json here again, as a press of one of its buttons is, then run one after another.
+     * @returns {Promise<{ok:boolean, text:string}>}
+     */
+    async runChecked(asked) {
+      await ready();
+      const steps = (Array.isArray(asked) ? asked : []).slice(0, MOST_STEPS).flatMap((step) => (typeof step?.scene === 'string' ? [{ scene: step.scene.slice(0, 40) }] : seen.checkSteps([step]).steps));
+      if (!steps.length) return { ok: false, text: 'None of that is in Controls on this Mac any more.' };
+      const outcome = await runAll(steps);
+      return { ok: outcome.ok !== false, text: String(outcome.text || '') };
+    },
+    /**
+     * Its scripts as his server is sent them (cloud-link.js), for his brain there to know and run here: each block's
+     * checked manifest and what's on, with how long ago it was read, and the scenes. snapshotIn reads it there.
+     */
+    snapshot() {
+      return {
+        blocks: [...blocks.values()].map(fresh).filter((block) => block.manifest).map((block) => ({ id: block.id, manifest: block.manifest, ...(block.state ? { state: { ...block.state, at: undefined, ago: Math.max(0, now() - block.state.at) } } : {}) })),
+        scenes: scenes.map((scene) => ({ id: scene.id, name: scene.name, steps: scene.steps, askFirst: scene.askFirst === true }))
+      };
     },
     /**
      * A folder dropped on Controls: its jester.json if it has one, else a draft of one from what's in it.
@@ -584,7 +721,7 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
       // Every step as it was set, or none: a step that can't run isn't quietly dropped.
       const steps = [];
       for (const [index, step] of asked.entries()) {
-        const checked = checkSteps([step]);
+        const checked = seen.checkSteps([step]);
         if (!checked.steps.length) return { ok: false, why: `Step ${index + 1} can’t run: ${checked.problems[0] || 'its script isn’t there.'}` };
         steps.push(...checked.steps);
       }
@@ -613,54 +750,27 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
       return { ok: true };
     },
     /**
-     * What a sentence asks of the scripts, from their words alone (no model): a scene by its name, or a control by
-     * one of its phrases. null when it asks for neither.
-     * @returns {{steps:object[]}|null}
-     */
-    match(said) {
-      for (const scene of scenes) if (sceneAsked(said, scene.name)) return { steps: [{ scene: scene.id }] };
-      const usable = [...blocks.values()].map(fresh).filter((block) => block.manifest).map((block) => ({ id: block.id, manifest: block.manifest }));
-      const found = matchWords(said, usable);
-      if (!found) return null;
-      const { words, ...step } = found;
-      return { steps: [step] };
-    },
-    /** Whether a sentence names a script's things: then it may be one the talking model can resolve. */
-    mentions(said) {
-      const vocabularies = [...blocks.values()].filter((block) => block.manifest).map((block) => block.vocabulary);
-      return mentions(said, vocabularies) || scenes.some((scene) => sceneAsked(said, scene.name));
-    },
-    /**
      * Words no phrase fits, worked out by the talking model against the catalog: a taught phrase's sentence ("dim the
      * lights to 20 and make them warm"), or a command for the laptop that was really the scripts'.
      * @returns {Promise<{steps:object[]}|null>}
      */
     async resolve(said, { signal } = {}) {
       if (!request || !blocks.size) return null;
-      const key = `${catalog()}\n${String(said).trim().toLowerCase()}`;
+      const catalog = seen.catalog();
+      const key = `${catalog}\n${String(said).trim().toLowerCase()}`;
       if (resolved.has(key)) return resolved.get(key);
       const { json } = await request({
-        system: `You turn a request into steps for the user's own scripts, or none. The scripts:\n${catalog()}\nReply with JSON: {"run":[{"id":"script.control","value":"...","aim":"..."}]}, value and aim only where that control takes them, or {"run":[]} when the request isn't for these scripts.`,
+        system: `You turn a request into steps for the user's own scripts, or none. The scripts:\n${catalog}\nReply with JSON: {"run":[{"id":"script.control","value":"...","aim":"..."}]}, value and aim only where that control takes them, or {"run":[]} when the request isn't for these scripts.`,
         prompt: String(said).slice(0, 400),
         schema: { type: 'object', properties: { run: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, value: { type: 'string' }, aim: { type: 'string' } }, required: ['id'] } } }, required: ['run'] },
         maxOutputTokens: 300,
         ...(signal ? { signal } : {})
       });
-      const { steps } = fromModel(json?.run);
+      const { steps } = seen.fromModel(json?.run);
       const answer = steps.length ? { steps } : null;
       resolved.set(key, answer);
       if (resolved.size > 50) resolved.delete(resolved.keys().next().value);
       return answer;
-    },
-    /** What's on, for his model's brackets: each script read lately, as a line. */
-    stateLines() {
-      const lines = [];
-      for (const block of blocks.values()) {
-        if (!block.manifest || !block.state || now() - block.state.at > STATE_FRESH_MS) continue;
-        const minutes = Math.round((now() - block.state.at) / 60000);
-        lines.push(`${block.manifest.name}${block.state.where ? ` (${block.state.where})` : ''}: ${block.state.summary || block.state.say}, ${minutes < 1 ? 'just now' : `${minutes} minute${minutes === 1 ? '' : 's'} ago`}.`);
-      }
-      return lines.length ? `What the user's scripts said is on:\n${lines.join('\n')}` : '';
     },
     /** The menu bar's part: each script shown there, with its buttons, a slider's presets and a choice's choices; and the scenes. */
     menu() {

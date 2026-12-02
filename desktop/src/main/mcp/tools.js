@@ -74,7 +74,7 @@ const DEFINITIONS = Object.freeze([
     name: 'use_browser',
     title: 'Work a website in Chrome',
     description:
-      'Do something on a website in the user’s own Chrome, where they are signed in: streaming sites (Hulu, Netflix, YouTube), a class site such as Canvas, Gmail or Google Calendar in the browser, shopping, forms, tabs and bookmarks, or reading the page they have open. Use it when they name a site, a tab or a bookmark, or when the thing only exists on the web. Do not use it for what an app on the computer does (texting is send_message; notes are yours) unless they ask for the site. Give the whole task as one plain sentence in their words, with which profile or account to use when you know it. A site or bookmark is named as they named it, never as a web address they did not say. It takes a while: write one short spoken sentence before you call it.',
+      'Do something on a website in the user’s own Chrome, where they are signed in: streaming sites (Hulu, Netflix, YouTube), a class site such as Canvas, Gmail or Google Calendar in the browser, shopping, forms, tabs and bookmarks, or reading the page they have open. Use it when they name a site, a tab or a bookmark, or when the thing only exists on the web. Do not use it for what an app on the computer does (texting is send_message; notes are yours) unless they ask for the site, nor for what one of the user’s own scripts does (an app on their TV): when one of those could do it too and they didn’t say where, ask them which first. Give the whole task as one plain sentence in their words, with which profile or account to use when you know it. A site or bookmark is named as they named it, never as a web address they did not say. It takes a while: write one short spoken sentence before you call it.',
     input_schema: object({ task: text('The whole task, as one plain sentence.') }, ['task']),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     on: (state) => state.computer !== false
@@ -140,7 +140,7 @@ const DEFINITIONS = Object.freeze([
   {
     name: 'run_scripts',
     title: 'Run the user’s own scripts',
-    description: 'Run one or more of the user’s own scripts, listed in your instructions with what each does (their lights, their own automations). Each step is the script’s id, with "value" when it takes one and "aim" for which of several things it is for. To run one later, also set_task with the time.',
+    description: 'Run one or more of the user’s own scripts, listed in your instructions with what each does (their lights, their TV or projector, their own automations). Use it for anything one of them does: use_computer and use_browser can’t reach what they work. Each step is the script’s id, with "value" when it takes one and "aim" for which of several things it is for. To run one later, also set_task with the time.',
     input_schema: object({ steps: { type: 'array', items: object({ id: text('The script’s id from the list.'), value: text('Its value, when it takes one.'), aim: text('Which one it is for, by a name from the list.') }, ['id']) } }, ['steps']),
     quick: true,
     internal: true,

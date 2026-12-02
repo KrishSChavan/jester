@@ -88,11 +88,12 @@ export async function cloudKeyFor(server, password, { fetchImpl = globalThis.fet
  * @param {() => object} deps.handsState   { running, asking, abilities }: sent when it changes
  * @param {() => number} deps.idleSeconds
  * @param {{id:string, name:string}} [deps.device]   which of the user's computers this is (devices.js)
+ * @param {() => object|null} [deps.scripts]   this Mac's scripts as his brain there is told them (scripts.js snapshot)
  * @param {(frame:object) => void} [deps.onFrame]   anything else the server says (a move's answer)
  * @param {() => void} [deps.onRefused]   the server turned its key away: the user has to sign in again
  * @param {(connected:boolean) => void} [deps.onChange]
  */
-export function createCloudLink({ link: given, device = null, onVoice, onPlay, onHands, handsState, idleSeconds, makeVoice = null, voiceState = () => 'missing', voiceLoaded = () => true, onWarm = () => undefined, onChange = () => undefined, onFrame = () => undefined, onRefused = () => undefined, log = () => undefined, now = Date.now, WebSocketImpl = WebSocket }) {
+export function createCloudLink({ link: given, device = null, onVoice, onPlay, onHands, handsState, idleSeconds, makeVoice = null, voiceState = () => 'missing', voiceLoaded = () => true, onWarm = () => undefined, onChange = () => undefined, onFrame = () => undefined, onRefused = () => undefined, scripts = () => null, log = () => undefined, now = Date.now, WebSocketImpl = WebSocket }) {
   /** Where it connects, and with what key: changed when the user signs in again (`use`). */
   let link = given;
   /** The server said the key isn't its own (it was replaced): told once, and tried again more slowly. */
@@ -111,6 +112,19 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
 
   function send(frame) {
     if (connected) socket.send(JSON.stringify(frame));
+  }
+
+  /**
+   * This Mac's scripts, as they are now, for his brain on the server: what it can run here, and what's on. Before
+   * 2026-12-01 only Controls on his website knew them, so "open up Hulu on the projector" was taken for AirPlay.
+   */
+  function scriptsNow() {
+    try {
+      return scripts() ?? null;
+    } catch (err) {
+      log('cloud: this Mac’s scripts couldn’t be read for the server:', err.message);
+      return null;
+    }
   }
 
   const makesVoice = () => {
@@ -179,6 +193,8 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
       if (wantsClaim) send({ t: 'voice-claim' });
       send({ t: 'presence', idleSeconds: idleSeconds() });
       pushState();
+      // What its scripts are, for his brain there: Controls on his website reads them anyway when a Mac comes.
+      send({ t: 'scripts', scripts: scriptsNow() });
       onChange(true);
     });
     socket.on('message', (data, binary) => {
@@ -329,9 +345,10 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
       socket.send(JSON.stringify(frame));
       return true;
     },
-    /** This Mac's scripts, or what's on, changed: Controls on his website reads them again. */
+    /** This Mac's scripts, or what's on, changed: Controls on his website reads them again, and his brain knows them as they are. */
     scriptsChanged(change = {}) {
-      send({ t: 'scripts-changed', change: { ...(typeof change.script === 'string' ? { script: change.script } : {}) } });
+      if (!connected) return;
+      send({ t: 'scripts-changed', change: { ...(typeof change.script === 'string' ? { script: change.script } : {}) }, scripts: scriptsNow() });
     },
     close() {
       closed = true;

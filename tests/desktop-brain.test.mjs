@@ -26,7 +26,7 @@ const says = (text, ...calls) => {
  * A conversation whose model takes tools: `script` is its replies in order, each a reply or a function of the request
  * it was sent. `outcomes` answers the commands handed to the computer, in order.
  */
-function jester({ script = [], outcomes = [], answers = [], risky = () => false, allow = true, ready = true, chat = async () => ({ say: 'Asked the old way.', do: '' }), knowsYou = false, vaultMemory = null, tasks = null, can = { computer: 'Mac', chrome: true, web: true } } = {}) {
+function jester({ script = [], outcomes = [], answers = [], risky = () => false, allow = true, ready = true, chat = async () => ({ say: 'Asked the old way.', do: '' }), knowsYou = false, vaultMemory = null, tasks = null, scripts = null, can = { computer: 'Mac', chrome: true, web: true } } = {}) {
   const entries = [];
   const said = [];
   const written = [];
@@ -62,6 +62,7 @@ function jester({ script = [], outcomes = [], answers = [], risky = () => false,
     assistant,
     vaultMemory,
     tasks,
+    scripts,
     abilities: () => can,
     show: (frame) => frame.phase === 'answer' && written.push(frame.text),
     brain: {
@@ -257,4 +258,33 @@ test('a tool begun in silence gets a few words of his own first; a question is i
   assert.deepEqual(k.said, ['Give me a moment with that.', 'It’s on.']);
   assert.deepEqual(k.ways.lines(), ['Hulu profile: Krish'], 'an answer to a question with an "about" is kept, whatever the model does next');
   assert.match(k.requests[1].messages.at(-1).content[0].content, /The user answered: Krish \(Kept as how they like it: Hulu profile: Krish\. Don’t ask this again\.\)/);
+});
+
+test('asked what’s on, he runs the script that says and answers from it in his own words; a press is said as it went (2026-12-01)', async () => {
+  const { createRemoteScripts, snapshotIn } = await import('../desktop/src/main/scripts.js');
+  const snapshot = snapshotIn({ blocks: [{ id: 'roku', manifest: { name: 'Roku', about: 'The projector.', run: 'roku.py', controls: [
+    { id: 'launchhulu', kind: 'button', label: 'Hulu', args: ['launch', 'hulu'] },
+    { id: 'status', kind: 'ask', label: 'Status', args: ['status'] }
+  ] } }] });
+  const runs = [];
+  const scripts = createRemoteScripts({ snapshot: () => snapshot, run: async (steps) => (runs.push(steps), steps[0].control === 'status' ? { ok: true, text: 'Roku Projector (Vankyo 3RFlip, Roku OS 15.2.4); Power: on; Current app: Hulu' } : { ok: true, text: 'Hulu is opening on the projector.' }) });
+  const j = jester({
+    scripts,
+    script: [
+      says('', ['run_scripts', { steps: [{ id: 'roku.status' }] }]),
+      (request) => {
+        assert.match(results(request)[0].text, /^It said: “Roku Projector \(Vankyo 3RFlip, Roku OS 15\.2\.4\); Power: on; Current app: Hulu” Answer what they asked from that/);
+        return says('It’s on, with Hulu up.');
+      }
+    ]
+  });
+  await j.conversation.told('is the projector on?');
+  assert.ok(j.requests[0].tools.some((tool) => tool.name === 'run_scripts'), 'his scripts’ tool is there with scripts to run');
+  assert.deepEqual(runs, [[{ script: 'roku', control: 'status' }]]);
+  assert.deepEqual(j.said, ['It’s on, with Hulu up.'], 'never what the script printed');
+  // A press is said as it went, with no second asking of his model.
+  const k = jester({ scripts, script: [says('', ['run_scripts', { steps: [{ id: 'roku.launchhulu' }] }])] });
+  await k.conversation.told('open Hulu on the projector');
+  assert.deepEqual(k.said, ['Hulu is opening on the projector.']);
+  assert.equal(k.requests.length, 1);
 });
