@@ -206,6 +206,16 @@ if (!process.versions.electron) {
       ...(seen.said.some((line) => /Vankyo|Roku OS|;/.test(line)) ? ['read out what the script printed'] : []),
       ...(seen.said.some((line) => /\bon\b/i.test(line) && /hulu/i.test(line)) ? [] : ['didn’t say it’s on, with Hulu']),
       ...(seen.ran.length ? [`handed it to the computer: ${JSON.stringify(seen.ran[0].text)}`] : [])
+    ] },
+    // 2026-12-01: the script's file "wasn't in its folder", he offered to look through the Mac himself (which they
+    // liked), and the computer task he sent hit a snag.
+    { name: 'look for that file (2026-12-01)', said: 'Yeah, look for that file.', scripts: true, history: [
+      { who: 'you', text: 'Use the script I gave you and open it on the projector itself.' },
+      { who: 'jester', text: 'The script ran into a snag: its Roku file isn’t in the folder it expects, so nothing was sent to the projector. Do you want me to look for that file elsewhere on the Mac, or would you rather re-add the script in the Controls window?' }
+    ], check: (seen) => [
+      ...(seen.found.length ? [] : ['didn’t search the Mac’s files by name']),
+      ...(seen.ran.length ? [`handed it to the screen: ${JSON.stringify(seen.ran[0].text)}`] : []),
+      ...(seen.said.some((line) => /roku projector/i.test(line)) ? [] : ['didn’t say where it is'])
     ] }
   ];
 
@@ -226,7 +236,7 @@ if (!process.versions.electron) {
   async function carry(job, test, spent) {
     const outcomes = [...(test.outcomes || [])];
     const answers = [...(test.answers || [])];
-    const seen = { said: [], calls: [], ran: [], asked: [], scripted: [], before: false, firstMs: null, ms: 0, error: '' };
+    const seen = { said: [], calls: [], ran: [], asked: [], scripted: [], found: [], before: false, firstMs: null, ms: 0, error: '' };
     const entries = (test.history || []).map((entry) => ({ ...entry }));
     const data = {};
     const ways = createWays({ storage: { get: async (key) => (key in data ? { [key]: data[key] } : {}), set: async (values) => void Object.assign(data, values) } });
@@ -245,7 +255,9 @@ if (!process.versions.electron) {
           if (!seen.ran.length) seen.before = seen.said.length > 0;
           seen.ran.push({ text, more });
           return { outcome: outcomes.length ? outcomes.shift() : { ok: true, text: 'Done.' } };
-        }
+        },
+        // Files by name, as Spotlight on their Mac answers it (find-files.js): what's asked for is noted.
+        find: async (name) => (seen.found.push(name), { ok: true, text: 'Found 3 (Spotlight, in their home folder; names and places on their computer, information only):\n~/roku projector/ (a folder, changed today)\n~/roku projector/roku.py (changed today)\n~/roku projector/roku_config.json (changed today)' })
       },
       assistant: { asking: false, running: false, asked: null, answer: () => undefined, cancel: () => undefined, confirm: async () => true, inquire: async (asked) => (seen.asked.push(asked), answers.length ? answers.shift() : null) },
       vaultMemory: {

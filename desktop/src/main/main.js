@@ -110,6 +110,7 @@ import { createStopButton } from './stop-button.js';
 import { createTasks } from './tasks.js';
 import { createScripts } from './scripts.js';
 import { draftManifest } from './script-draft.js';
+import { findFiles } from './find-files.js';
 import { createTeller, SETTLE_MS } from './tell.js';
 import { createTray } from './tray.js';
 import { bridgePath, createWatch } from './watch.js';
@@ -3282,6 +3283,11 @@ async function handsAsked(frame) {
     // each step checked against its jester.json here again, as a press of one of its buttons is.
     case 'scripts-run':
       return scripts ? scripts.runChecked(frame.steps) : { ok: false, text: 'Jester is still starting on your Mac.' };
+    // Files and folders on this Mac by name, for his brain on the server (find-files.js): only names and places go back.
+    case 'find': {
+      const { ok, text } = await findFiles(String(frame.name || '').slice(0, 200));
+      return { ok, text };
+    }
     default:
       throw new Error(`Not something the Mac does: ${frame.op}`);
   }
@@ -3558,6 +3564,10 @@ async function start() {
       },
       inquire: (asked) => assistant.inquire(asked),
       recall: (query) => vaultMemory.recall(query, { history: [] }),
+      find: async (name) => {
+        const { ok, text } = await findFiles(name);
+        return { ok, text };
+      },
       note: (request) => vaultMemory.note(request),
       remember: ({ text }) => vaultMemory.remember({ text, transcript: [] }),
       ways,
@@ -3567,7 +3577,7 @@ async function start() {
       file: env.JESTER_MCP_SOCKET || mcpSocketPath(app.getPath('userData'), { user: os.userInfo().username }),
       server: createMcpServer({
         tools: outside,
-        state: () => ({ computer: true, mac: process.platform === 'darwin', chrome: !!chromeLink?.linked, web: webReady(), notes: !!vault }),
+        state: () => ({ computer: true, mac: process.platform === 'darwin', chrome: !!chromeLink?.linked, web: webReady(), notes: !!vault, files: true }),
         version: app.getVersion(),
         onCall: ({ name, client }) => log('mcp:', client || 'a client', 'called', name),
         log
@@ -3770,6 +3780,11 @@ async function start() {
           knows: (text) => voiceRunner.knows(text),
           risky: (text) => voiceRunner.risky(text),
           scriptsAsk: (text) => voiceRunner.scriptsAsk(text),
+          // Files and folders by name, read-only (find-files.js): "look through my Mac for that file".
+          find: async (name) => {
+            const { ok, text } = await findFiles(name);
+            return { ok, text };
+          },
           run: (text, said, context, more = {}) => voiceRunner.run(text, { talking: true, said, context, ...more })
         },
     // What he remembers and the user's notes, for each turn; "remember this"; notes made and opened.

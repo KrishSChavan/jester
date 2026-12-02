@@ -18,7 +18,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 const META = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'TestClient', version: '1.0.0' }, 'io.modelcontextprotocol/clientCapabilities': {} };
 
 /** A server over pretend hands, and a client's side of one connection: what it's sent back, parsed. */
-function rig({ outcome = { ok: true, text: 'Playing Modern Family.' }, state = { computer: true, mac: true, web: true, notes: true }, hold = null } = {}) {
+function rig({ outcome = { ok: true, text: 'Playing Modern Family.' }, state = { computer: true, mac: true, web: true, notes: true, files: true }, hold = null } = {}) {
   const ran = [];
   const called = [];
   const tools = createTools({
@@ -30,7 +30,8 @@ function rig({ outcome = { ok: true, text: 'Playing Modern Family.' }, state = {
     inquire: async () => 'Krish',
     recall: async () => ({ block: '[Notes/Lease.md: renews in June]' }),
     note: async ({ title, add }) => ({ ok: true, text: `Added “${add}” to ${title}.` }),
-    remember: async () => ({ ok: true })
+    remember: async () => ({ ok: true }),
+    find: async (name) => ({ ok: true, text: `Found 1:\n~/${name}/` })
   });
   const server = createMcpServer({ tools, state: () => state, version: '0.1.0', onCall: (call) => called.push(call) });
   const got = [];
@@ -55,7 +56,8 @@ test('a client of today needs no handshake: it finds what’s here, lists the to
   const list = await j.ask({ id: 1, method: 'tools/list', params: { _meta: META } });
   assert.equal(list.result.resultType, 'complete');
   const names = list.result.tools.map((tool) => tool.name);
-  assert.deepEqual(names, ['ask_user', 'send_message', 'use_computer', 'use_browser', 'search_web', 'search_notes', 'write_note', 'remember', 'remember_choice', 'forget_choice'], 'the ones anyone may call: not his own list, nor "stay quiet"');
+  assert.deepEqual(names, ['ask_user', 'send_message', 'use_computer', 'use_browser', 'find_files', 'search_web', 'search_notes', 'write_note', 'remember', 'remember_choice', 'forget_choice'], 'the ones anyone may call: not his own list, nor "stay quiet"');
+  assert.equal(list.result.tools.find((tool) => tool.name === 'find_files').annotations.readOnlyHint, true);
   const browser = list.result.tools.find((tool) => tool.name === 'use_browser');
   assert.deepEqual(browser.inputSchema.required, ['task']);
   assert.equal(browser.title, 'Work a website in Chrome');
@@ -111,7 +113,7 @@ test('a client of the handshake era is answered as it expects: initialize, then 
   assert.deepEqual((await j.ask({ id: 1, method: 'ping' })).result, {});
   const list = await j.ask({ id: 2, method: 'tools/list' });
   assert.equal('resultType' in list.result, false);
-  assert.equal(list.result.tools.length, 10);
+  assert.equal(list.result.tools.length, 11);
   const done = await j.ask({ id: 3, method: 'tools/call', params: { name: 'search_notes', arguments: { query: 'lease' } } });
   assert.deepEqual(Object.keys(done.result).sort(), ['content', 'isError']);
   assert.match(done.result.content[0].text, /renews in June/);

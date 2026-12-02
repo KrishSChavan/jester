@@ -30,7 +30,7 @@
  * between things; it is never leave.
  */
 
-/** @typedef {{computer?:boolean, mac?:boolean, chrome?:boolean, web?:boolean, notes?:boolean, tasks?:boolean, scripts?:boolean, unnamed?:boolean}} ToolState */
+/** @typedef {{computer?:boolean, mac?:boolean, chrome?:boolean, web?:boolean, notes?:boolean, tasks?:boolean, scripts?:boolean, files?:boolean, unnamed?:boolean}} ToolState */
 
 const text = (description) => ({ type: 'string', description });
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -78,6 +78,15 @@ const DEFINITIONS = Object.freeze([
     input_schema: object({ task: text('The whole task, as one plain sentence.') }, ['task']),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     on: (state) => state.computer !== false
+  },
+  {
+    name: 'find_files',
+    title: 'Find files and folders on the computer by name',
+    description:
+      'Find files and folders on the user’s computer by name, in the background, without touching the screen (Spotlight, in their home folder), and get where each is and when it last changed. Use it when they ask where a file is or to look for one, or when something you need turns out to be a file that’s missing. It only finds them; to open one, use use_computer with its place. It’s quick: no need to say anything before you call it.',
+    input_schema: object({ name: text('A word or two of its name, like “roku” or “resume pdf”.') }, ['name']),
+    annotations: { readOnlyHint: true },
+    on: (state) => state.computer !== false && !!state.files
   },
   {
     name: 'search_web',
@@ -231,10 +240,11 @@ export function outcomeText(outcome) {
  * @param {(query:string) => Promise<{block?:string}>} [deps.recall]  the vault and his memory (vault-memory.js recall)
  * @param {(note:{title:string, add:string, open:boolean}) => Promise<{ok:boolean, text:string}>} [deps.note]
  * @param {(kept:{text:string}) => Promise<{ok:boolean, title?:string, why?:string}>} [deps.remember]
+ * @param {(name:string) => Promise<{ok:boolean, text:string}>} [deps.find]  files and folders on the computer by name (find-files.js)
  * @param {ReturnType<import('../ways.js').createWays>} [deps.ways]
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createTools({ run = null, inquire = null, recall = null, note = null, remember = null, ways = null, log = () => undefined } = {}) {
+export function createTools({ run = null, inquire = null, recall = null, note = null, remember = null, find = null, ways = null, log = () => undefined } = {}) {
   const byName = new Map(DEFINITIONS.map((definition) => [definition.name, definition]));
   const lines = () => ways?.lines() || [];
 
@@ -272,6 +282,12 @@ export function createTools({ run = null, inquire = null, recall = null, note = 
     },
     use_computer: ({ task: sentence, app = '' }, ctx) => task(inApp(clip(sentence, TOOL_LIMITS.task), clip(app, 60)), 'computer', ctx),
     use_browser: ({ task: sentence }, ctx) => task(sentence, 'browser', ctx),
+    async find_files({ name }) {
+      if (!find) return { ok: false, text: 'There is no computer to look on right now.' };
+      const found = await find(clip(name, TOOL_LIMITS.query));
+      // A file can be named anything: what's found is information, and what's done after it asks first as with a page.
+      return { ok: found?.ok !== false, text: String(found?.text || 'It didn’t say what it found.').slice(0, 4000), untrusted: true };
+    },
     search_web: ({ question }, ctx) => task(`search the web for ${clip(question, TOOL_LIMITS.query)}`, '', ctx),
     async search_notes({ query }) {
       if (!recall) return { ok: false, text: 'There are no notes to search: no vault is open.' };

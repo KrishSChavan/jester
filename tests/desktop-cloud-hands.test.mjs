@@ -147,3 +147,16 @@ test('on a server with no Mac, he says he can\'t work a computer instead of clai
   assert.match(abilitiesPart({ computer: 'Mac' }), /the laptop works any app/);
   assert.match(abilitiesPart({}), /the laptop works any app/, 'unchanged on the Mac itself');
 });
+
+test('a search of the Mac’s files goes to the Mac, and only what it found comes back; with no Mac, why', async (t) => {
+  const { hands, did } = await rig(t, { find: (frame) => ({ ok: true, text: `Found 1:\n~/${frame.name} projector/`, secret: 'not sent on' }) });
+  const local = hands.for('chat', () => '');
+  assert.deepEqual(await local.commands.find('roku'), { ok: true, text: 'Found 1:\n~/roku projector/' });
+  assert.equal(did.at(-1).op, 'find');
+  assert.equal(did.at(-1).name, 'roku');
+});
+
+test('with no Mac, a search of its files says why', async () => {
+  const hands = createRemoteHands();
+  assert.deepEqual(await hands.for('chat', () => '').commands.find('roku'), { ok: false, text: NO_MAC });
+});

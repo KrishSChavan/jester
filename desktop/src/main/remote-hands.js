@@ -22,7 +22,7 @@
  * 'scripts-run'), which checks each step against its own jester.json again.
  *
  * Frames, on the gateway's socket:
- *   server → Mac   { t: 'hands', id, op, ...args }            op: knows | risky | scriptsAsk | run | confirm | answer | reask | cancel | scripts | scripts-run | where | set
+ *   server → Mac   { t: 'hands', id, op, ...args }            op: knows | risky | scriptsAsk | run | confirm | answer | reask | cancel | scripts | scripts-run | find | where | set
  *   Mac → server   { t: 'hands-reply', id, result } | { t: 'hands-reply', id, error }
  *   Mac → server   { t: 'hands-state', running, asking, abilities, engine, switches, doing }   whenever any of it changes
  *   Mac → server   { t: 'hands-ask', label, open?, options?, again? }   its task has a question: asked in the conversation.
@@ -55,6 +55,8 @@ const SCRIPTS_MS = { choose: 10 * 60 * 1000, save: 10 * 60 * 1000, inspect: 3 * 
 const SCRIPTS_QUICK_MS = 15000;
 /** Steps his brain asked for, each as long as its script allows (up to five minutes), one after another. */
 const SCRIPTS_RUN_MS = 10 * 60 * 1000;
+/** A search of the computer's files by name: Spotlight's under a second, a walk of the home folder longer. */
+const FIND_MS = 20000;
 
 const EMPTY = Object.freeze({ running: false, asking: false, abilities: {}, engine: '', switches: {}, doing: '' });
 
@@ -210,6 +212,15 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
         knows: (text) => quick(target(text), 'knows', { text }, false),
         risky: (text) => quick(target(text), 'risky', { text }, false),
         scriptsAsk: (text) => quick(target(text), 'scriptsAsk', { text }, false),
+        /** Files and folders by name, on the computer (find-files.js): only names and places come back. */
+        async find(name) {
+          try {
+            const found = await request(own(target(String(name ?? ''))), 'find', { name: String(name ?? '').slice(0, 200) }, FIND_MS);
+            return found && typeof found === 'object' ? { ok: found.ok !== false, text: String(found.text || '').slice(0, 4000) } : { ok: false, text: 'Your Mac didn’t say what it found.' };
+          } catch (err) {
+            return { ok: false, text: err.code === 'no_mac' ? NO_MAC : `Your Mac couldn’t look: ${err.message}.` };
+          }
+        },
         /** `more`: where the conversation chose to have it done, and how the user likes things done (voice-runner.js run). */
         async run(text, said, context, more = {}) {
           try {

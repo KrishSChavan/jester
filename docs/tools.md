@@ -9,6 +9,7 @@ He chooses the tool, hears how it went, and tells you in his own words.
 | `send_message` | A text from Messages on your Mac. Never a website. |
 | `use_computer` | Anything in an app on the computer: open, type, click, read what's on screen |
 | `use_browser` | A website in your Chrome, through the extension: Hulu, Canvas, tabs, bookmarks |
+| `find_files` | Finding files and folders on the computer by name (Spotlight, your home folder only). It only lists them: their names and places go to his model |
 | `search_web` | Looking something up in the background, with its sources |
 | `search_notes` | Your Obsidian vault and what he remembers about you |
 | `write_note`, `remember`, `forget`, `set_task`, `run_scripts` | His own: notes, memory, reminders and timers, your scripts |
@@ -17,6 +18,13 @@ He chooses the tool, hears how it went, and tells you in his own words.
 
 He tries them in that spirit: what he can do himself first, then the computer's
 own apps, then a website. A text goes to Messages even when Chrome is in front.
+
+Your own scripts (Controls) are his to run with `run_scripts`, whatever the
+computer can or can't reach: "open Hulu on the projector" is the projector's
+script. When a script and the computer could both do something ("open Hulu",
+with a projector script that opens it too), he asks which you mean, once, and
+keeps the answer. With his brain on a server, he knows your Mac's scripts as
+the Mac does, and runs them there.
 
 With any other model (Groq, Gemini, Ollama), or with **Let him choose his own
 tools** off in Settings › Tools and choices, he works the older way: his model
@@ -56,11 +64,12 @@ other app's MCP settings.
 - What another app has him do shows on his pill like anything else, and he
   still asks you before anything is sent, bought or deleted.
 - The other app sees what his tools report back, which can include what's on
-  a page or in a note it asked about.
+  a page or in a note it asked about, or the names and places of files it
+  searched for.
 
 ## Checking a model
 
-`npm run brain-check` (in `desktop/`) carries some twenty things people say to him
+`npm run brain-check` (in `desktop/`) carries some thirty things people say to him
 through the real conversation with your saved Claude model and pretend hands:
 nothing is opened, sent or searched. It says which tool was chosen, what he
 said, and how long his first words took. A run costs about a cent.

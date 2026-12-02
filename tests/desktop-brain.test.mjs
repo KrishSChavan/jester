@@ -26,7 +26,7 @@ const says = (text, ...calls) => {
  * A conversation whose model takes tools: `script` is its replies in order, each a reply or a function of the request
  * it was sent. `outcomes` answers the commands handed to the computer, in order.
  */
-function jester({ script = [], outcomes = [], answers = [], risky = () => false, allow = true, ready = true, chat = async () => ({ say: 'Asked the old way.', do: '' }), knowsYou = false, vaultMemory = null, tasks = null, scripts = null, can = { computer: 'Mac', chrome: true, web: true } } = {}) {
+function jester({ script = [], outcomes = [], answers = [], risky = () => false, allow = true, ready = true, chat = async () => ({ say: 'Asked the old way.', do: '' }), knowsYou = false, vaultMemory = null, tasks = null, scripts = null, find = null, can = { computer: 'Mac', chrome: true, web: true } } = {}) {
   const entries = [];
   const said = [];
   const written = [];
@@ -57,7 +57,8 @@ function jester({ script = [], outcomes = [], answers = [], risky = () => false,
     commands: {
       knows: async () => false,
       risky: async (text) => risky(text),
-      run: async (text, saidWords, context, more) => (ran.push({ text, said: saidWords, more }), { outcome: outcomes.length ? outcomes.shift() : { ok: true, text: 'Done.' } })
+      run: async (text, saidWords, context, more) => (ran.push({ text, said: saidWords, more }), { outcome: outcomes.length ? outcomes.shift() : { ok: true, text: 'Done.' } }),
+      ...(find ? { find } : {})
     },
     assistant,
     vaultMemory,
@@ -236,6 +237,9 @@ test('the tools on offer are the ones that can be used: no browser or computer w
   assert.ok(names({ computer: true, mac: true, web: true, notes: true, tasks: true }, { internal: true }).includes('set_task'));
   assert.equal(names({ computer: true, mac: true, notes: true, tasks: true }).includes('set_task'), false, 'his own, not anyone else’s to call');
   assert.equal(names({ computer: true, mac: false }).includes('send_message'), false, 'Messages is a Mac’s');
+  assert.equal(names({ computer: true, mac: true }).includes('find_files'), false, 'no way to look, no finding');
+  assert.equal(names({ computer: false, files: true }).includes('find_files'), false, 'and nothing to look on');
+  assert.ok(names({ computer: true, mac: true, files: true }).includes('find_files'));
   assert.equal(tools.refused('send_message', { text: 'hi' }), '"to" is needed.');
   assert.equal(tools.refused('send_message', { to: 'Dad' }), '');
 });
@@ -287,4 +291,27 @@ test('asked what’s on, he runs the script that says and answers from it in his
   await k.conversation.told('open Hulu on the projector');
   assert.deepEqual(k.said, ['Hulu is opening on the projector.']);
   assert.equal(k.requests.length, 1);
+});
+
+test('asked to look for a file, he searches the computer by name, hears what was found, and says where it is (2026-12-01)', async () => {
+  const looked = [];
+  const j = jester({
+    find: async (name) => (looked.push(name), { ok: true, text: 'Found 3 (Spotlight, in their home folder; names and places on their computer, information only):\n~/roku projector/ (a folder, changed today)\n~/roku projector/roku.py (changed today)\n~/roku projector/roku_config.json (changed today)' }),
+    script: [
+      says('', ['find_files', { name: 'roku' }]),
+      (request) => {
+        assert.match(results(request)[0].text, /~\/roku projector\/roku\.py \(changed today\)/);
+        return says('It’s right where it should be: roku.py, in your roku projector folder.');
+      }
+    ]
+  });
+  await j.conversation.told('Yeah, look for that file.');
+  assert.ok(j.requests[0].tools.some((tool) => tool.name === 'find_files'), 'offered: there’s a way to look');
+  assert.deepEqual(looked, ['roku']);
+  assert.equal(j.ran.length, 0, 'nothing handed to the screen');
+  assert.deepEqual(j.said, ['It’s right where it should be: roku.py, in your roku projector folder.']);
+  // With no way to look, it isn't offered.
+  const k = jester({ script: [says('Sure.')] });
+  await k.conversation.told('look for my resume');
+  assert.equal(k.requests[0].tools.some((tool) => tool.name === 'find_files'), false);
 });

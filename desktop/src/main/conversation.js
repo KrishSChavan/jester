@@ -1443,6 +1443,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         run: (command, more) => handOn(command, more),
         inquire: assistant.inquire ? (asked) => assistant.inquire(asked) : null,
         recall: vaultMemory ? (query) => vaultMemory.recall(query, []) : null,
+        // Files and folders by name, on the computer (find-files.js); on a server, the Mac's, over its link.
+        find: commands.find ? (name) => commands.find(name) : null,
         ways,
         log
       })
@@ -1559,7 +1561,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       return null;
     }
     const date = new Date();
-    const offered = kit.defs({ computer: can.computer !== false, mac: (can.computer ?? 'Mac') === 'Mac', chrome: !!can.chrome, web: !!can.web, notes, tasks: keepsTasks, scripts: !!scripted?.catalog, unnamed: true }, { internal: true })
+    const offered = kit.defs({ computer: can.computer !== false, mac: (can.computer ?? 'Mac') === 'Mac', chrome: !!can.chrome, web: !!can.web, notes, tasks: keepsTasks, scripts: !!scripted?.catalog, files: !!commands.find, unnamed: true }, { internal: true })
       .map(({ name, description, input_schema: input }) => ({ name, description, input_schema: input }));
     const system = toolPrompt(date, earlier, { notes, live, can, tasks: keepsTasks, scripts: scripted });
     const how = ways?.lines() || [];
