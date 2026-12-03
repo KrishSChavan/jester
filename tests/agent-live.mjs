@@ -118,6 +118,13 @@ function script(messages) {
     if (step === 1) return [call('read_page', {})];
     return [call('finish', { say: /Results for cats/.test(lastTool) ? 'Searched for cats.' : 'The search didn’t run.', success: /Results for cats/.test(lastTool) })];
   }
+  if (/^go to the scroll test at (\S+) and press load more/i.test(goal)) {
+    if (step === 0) return [call('navigate', { url: /^go to the scroll test at (\S+)/i.exec(goal)[1] })];
+    if (step === 1) return [call('find', { query: 'Load more' })];
+    if (step === 2) return [call('click', { ref: /\[(ref_\d+)\]/.exec(lastTool)[1] })];
+    if (step === 3) return [call('find', { query: 'Loaded more' })];
+    return [call('finish', { say: /Loaded more/.test(lastTool) ? 'Loaded more.' : 'Nothing loaded.', success: /Loaded more/.test(lastTool) })];
+  }
   if (/^press load more/i.test(goal)) {
     if (step === 0) return [call('find', { query: 'Load more' })];
     if (step === 1) return [call('click', { ref: /\[(ref_\d+)\]/.exec(lastTool)[1] })];
@@ -153,7 +160,7 @@ const profile = await mkdtemp(resolve(tmpdir(), 'jester-agent-live-'));
 const extension = resolve(profile, 'extension');
 await cp(source, extension, { recursive: true });
 const manifest = JSON.parse(await readFile(resolve(extension, 'manifest.json'), 'utf8'));
-manifest.host_permissions.push('http://127.0.0.1/*', 'http://localhost/*', 'https://api.anthropic.com/*');
+manifest.host_permissions.push('http://127.0.0.1/*', 'http://localhost/*', 'http://*.localhost/*', 'https://api.anthropic.com/*');
 await writeFile(resolve(extension, 'manifest.json'), JSON.stringify(manifest, null, 2));
 
 const fixtures = await serve((request, response) => {
@@ -247,12 +254,13 @@ try {
     await worker(`chrome.tabs.update(${tab.id}, { url: ${JSON.stringify(url)}, active: true }).then(() => true)`);
     for (let i = 0; i < 60 && (await worker(`chrome.tabs.get(${tab.id}).then((t) => t.status)`)) !== 'complete'; i++) await pause(100);
     await pause(400);
-    const before = (await history()).length;
+    // The newest entry by what it is, not by count: the history keeps its newest twenty.
+    const before = JSON.stringify((await history())[0] || null);
     const at = Date.now();
     await engine(`chrome.runtime.sendMessage({ type: 'jester/voice-command', text: ${JSON.stringify(said)} })`);
     for (const until = Date.now() + wait; Date.now() < until; await pause(250)) {
-      const all = await history();
-      if (all.length > before && all[0].action === 'ASSISTANT') return { entry: all[0], ms: Date.now() - at, tabId: tab.id };
+      const [newest] = await history();
+      if (newest && JSON.stringify(newest) !== before && newest.action === 'ASSISTANT') return { entry: newest, ms: Date.now() - at, tabId: tab.id };
     }
     throw new Error(`No answer to “${said}” in ${wait / 1000} s`);
   }
@@ -309,6 +317,24 @@ try {
       assert.equal(entry.ok, true, entry.detail);
       assert.equal(await pageEval(`${base}/scroll`, `document.getElementById('more').textContent`), 'Loaded more');
       return `${ms} ms`;
+    });
+    await check('another site opens in a new tab, the page the user was on is kept, and the task follows it', async () => {
+      // Chrome takes any *.localhost to this computer; "scroll" is said, so it isn't an unknown destination.
+      const other = `http://scroll.localhost:${fixtures.port}/scroll`;
+      const { entry, ms, tabId } = await task(`${base}/form`, `go to the scroll test at ${other} and press load more`);
+      assert.equal(entry.ok, true, entry.detail);
+      assert.equal(await worker(`chrome.tabs.get(${tabId}).then((t) => t.url)`), `${base}/form`, 'the first tab still shows its page');
+      const opened = await worker(`chrome.tabs.query({}).then((all) => all.filter((t) => t.url.startsWith(${JSON.stringify(other)})).map((t) => ({ id: t.id, active: t.active })))`);
+      assert.equal(opened.length, 1);
+      assert.notEqual(opened[0].id, tabId);
+      assert.equal(await pageEval(other, `document.getElementById('more').textContent`), 'Loaded more', 'the task carried on in the new tab');
+      // Asked again with that site open: switched to, no third tab.
+      const before = await worker('chrome.tabs.query({}).then((all) => all.length)');
+      await worker(`chrome.tabs.update(${tabId}, { active: true }).then(() => true)`);
+      const again = await task(`${base}/form`, `go to the scroll test at ${other} and press load more`);
+      assert.equal(again.entry.ok, true, again.entry.detail);
+      assert.equal(await worker('chrome.tabs.query({}).then((all) => all.length)'), before);
+      return `${ms} ms, then ${again.ms} ms reusing the open tab`;
     });
   } else {
     const home = `http://127.0.0.1:${game.port}/`;

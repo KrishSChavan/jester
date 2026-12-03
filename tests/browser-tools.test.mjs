@@ -229,3 +229,30 @@ test('history and bookmark reads are bounded, web-only and safe to show a model'
   const marks = await tools(chrome).run({ action: 'browser', op: 'bookmarks', query: 'work' }, { tabId: 1 });
   assert.deepEqual(marks.items, [{ title: 'Work', folder: true, urls: ['https://jira.example/'] }, { title: 'Docs', url: 'https://docs.example/' }]);
 });
+
+test('going to a site keeps the page the user had: its open tab first, else a new tab; in place only on that site or a blank tab', async () => {
+  const chrome = fakeChrome([
+    { id: 1, url: 'https://mail.google.com/mail/u/0/', title: 'Inbox', active: true },
+    { id: 2, url: 'https://anagramjam.com/daily/', title: 'Anagram Jam', lastAccessed: 5 },
+    { id: 3, url: 'chrome://newtab/', title: 'New Tab' }
+  ]);
+  const tools = createBrowserTools({ api: () => chrome });
+  // The site is open in another tab: switched to, nothing replaced.
+  const home = await tools.visit('https://anagramjam.com/', { tabId: 1 });
+  assert.equal(home.tabId, 2);
+  assert.match(home.detail, /Switched to “Anagram Jam”, which was already open/);
+  assert.equal(chrome.tabsList.find((tab) => tab.id === 1).url, 'https://mail.google.com/mail/u/0/');
+  // Another page of an open site: in that site's tab.
+  const practice = await tools.visit('https://www.anagramjam.com/practice/', { tabId: 1 });
+  assert.equal(practice.tabId, 2);
+  assert.equal(chrome.tabsList.find((tab) => tab.id === 2).url, 'https://www.anagramjam.com/practice/');
+  // A site nobody has open: a new tab beside the task's, Gmail untouched.
+  const fresh = await tools.visit('https://en.wikipedia.org/wiki/Anagram', { tabId: 1 });
+  assert.ok(fresh.tabId > 3);
+  assert.match(fresh.detail, /in a new tab/);
+  assert.deepEqual(chrome.calls.find(([kind]) => kind === 'create')[1], { url: 'https://en.wikipedia.org/wiki/Anagram', active: true, windowId: 1, index: 1, openerTabId: 1 });
+  assert.equal(chrome.tabsList.find((tab) => tab.id === 1).url, 'https://mail.google.com/mail/u/0/');
+  // Already on the site, or a blank tab: there, in place.
+  assert.equal((await tools.visit('https://mail.google.com/mail/u/0/#sent', { tabId: 1 })).tabId, 1);
+  assert.equal((await tools.visit('https://github.com/', { tabId: 3 })).tabId, 3);
+});

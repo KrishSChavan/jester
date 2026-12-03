@@ -1613,12 +1613,11 @@ async function executeAgent(run, action) {
     } catch { return {ok:false,uncertain:true,detail:'The player changed before replying. Inspect playback before repeating.'}; }
   }
   if (name === 'navigate') {
-    // Until the new document loads, the old one still answers the next look.
-    const loads = browserTools.watchLoads(run.signal);
-    try {
-      await chrome.tabs.update(run.tabId,{url:action.url});
-      return {ok:true,detail:(await loads.until(run.tabId)) ? 'Opened the page.' : 'Navigation started; inspect the new page.'};
-    } finally { loads.stop(); }
+    // The site's own tab if it's open, else a new one: the page the user was on is kept (browser-tools.js visit).
+    // Waited out until the new document loads, since the old one would still answer the next look.
+    const result = await browserTools.visit(action.url,{tabId:run.tabId,signal:run.signal});
+    if (result?.ok && Number.isInteger(result.tabId)) await retarget(run,result.tabId);
+    return result;
   }
   const options = {boundary:settings.agentPermissionBoundary,approved};
   if (settings.agentRealInput !== false && !run.syntheticOnly && REAL_INPUT.has(name) && realInput.supported()) {

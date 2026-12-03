@@ -3140,13 +3140,16 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     W-E-S-T-R-N, checked a tile short of WESTERN and paused on the model's 10-second limit; with your Claude Sonnet 5
     the new agent solved a local copy's medium jam, CONNECT, first try in 14 s, and a scripted model passed tiles,
     a canvas pressed from a screenshot, a search box and a far-down button in headless Chrome at 1× and 2×; never
-    run in your own Chrome, nor through Jester Desktop). Load extension 0.4.0, then ask Jester to "play the medium
+    run in your own Chrome, nor through Jester Desktop). Load extension 0.4.1, then ask Jester to "play the medium
     daily jam on Anagram Jam and try to solve it". The page's edge should glow lilac, a cursor should glide to each
     tile and ripple as it presses, and all seven tiles should go in quickly, two E's or N's included. The worker's
     console (`chrome://extensions` › Jester › service worker) shows `[jester] browser agent {"provider":"anthropic",…}`
     and one `[jester] agent turn N: … ms` line a turn; a turn should take a second or two, and the tiles one
     `batch×7`. Try one that needs a yes ("add this to my cart"): it should ask before pressing, and a no should stop
     it. Settings › "Paid models work like Claude in Chrome" off should bring back the old step-at-a-time way.
+    Tabs (built 2026-12-03): from a Gmail tab, "go to anagramjam.com and play the easy daily jam" should open Anagram Jam
+    in a new tab beside Gmail, Gmail left as it was; with Anagram Jam already open in some tab, it should switch to that
+    tab instead and play there, opening nothing new.
 
 ## Things learned the hard way
 

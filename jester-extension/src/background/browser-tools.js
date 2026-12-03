@@ -183,6 +183,41 @@ export function createBrowserTools({ api = () => globalThis.chrome, now = () => 
     } finally { loads.stop(); }
   }
 
+  /**
+   * Goes to an address for a task without losing the page the user had: in the task's own tab only when that tab is
+   * already on the site (or is a blank new tab); else in the site's tab if one is open, the very page first; else a
+   * new tab beside it. 2026-12-03: "go to anagramjam.com" took over the tab the user was on.
+   */
+  async function visit(url, from, signal) {
+    const host = (address) => { try { return new URL(address).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; } };
+    const wanted = host(url);
+    const loads = watchLoads(signal);
+    try {
+      const go = async (tab, detail) => {
+        await chrome().tabs.update(tab.id, { url, active: true });
+        const loaded = await loads.until(tab.id);
+        return { ok: true, tabId: tab.id, detail: loaded ? detail : `${detail} It's still loading.` };
+      };
+      if (from && (blankTab(from) || (wanted && host(from.pendingUrl || from.url) === wanted))) return go(from, 'Opened the page.');
+      const exact = await showing(url, from);
+      if (exact) {
+        await focus(exact);
+        return { ok: true, tabId: exact.id, detail: `Switched to ${quote(exact.title)}, which was already open.` };
+      }
+      const sameSite = wanted ? (await chrome().tabs.query({ windowType: 'normal' }).catch(() => []))
+        .filter((tab) => host(tab.pendingUrl || tab.url) === wanted)
+        .sort((a, b) => (b.windowId === from?.windowId) - (a.windowId === from?.windowId) || (b.lastAccessed || 0) - (a.lastAccessed || 0))[0] : null;
+      if (sameSite) {
+        await focus(sameSite);
+        return go(sameSite, `Switched to the ${hostLabel(url)} tab that was open and opened the page there.`);
+      }
+      const created = await chrome().tabs.create({ url, active: true,
+        ...(from ? { windowId: from.windowId, index: from.index + 1, openerTabId: from.id } : {}) });
+      const loaded = await loads.until(created.id);
+      return { ok: true, tabId: created.id, detail: `Opened ${hostLabel(url)} in a new tab${loaded ? '' : '; it\'s still loading'}.` };
+    } finally { loads.stop(); }
+  }
+
   async function openMany(urls, group, from, signal) {
     const loads = watchLoads(signal);
     try {
@@ -391,5 +426,6 @@ export function createBrowserTools({ api = () => globalThis.chrome, now = () => 
     }
   }
 
-  return { run, listTabs: async (tabId, query) => listTabs(await get(tabId), query), watchLoads };
+  return { run, listTabs: async (tabId, query) => listTabs(await get(tabId), query), watchLoads,
+    visit: async (url, { tabId, signal } = {}) => visit(url, await get(tabId), signal) };
 }

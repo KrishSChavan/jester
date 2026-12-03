@@ -43,7 +43,7 @@ type: elementId,text; select: elementId,value
 scroll: direction up/down/left/right/top/bottom, amount? .1..3, elementId?
 press_key: key Enter/Escape/Tab/Space/ArrowUp/ArrowDown/ArrowLeft/ArrowRight/Home/End/PageUp/PageDown, elementId (use field ID for Enter)
 find_text/find_elements: query; get_form_fields: elementId?; inspect_section: elementId,query?
-observe: query?; wait: ms 100..1000 only if loading; navigate: url, in this tab
+observe: query?; wait: ms 100..1000 only if loading; navigate: url (stays in this tab when it's already on that site; otherwise switches to that site's open tab, or opens a new tab, and the task follows it)
 look: only when the page text lacks a needed control (e.g. unlabeled player icons) or cannot tell controls apart; the next step shows one screenshot with numbered labels and a legend mapping each number to an element ID. Act with those IDs. At most 3 per task.
 command: actionId in ${COMMAND_IDS.join(',')} (with no player on this tab, it reaches the tab that is playing)
 browser: op with its fields. tabs(query?) lists open tabs and their tabIds; open(url, or urls+group?) switches to a tab already on that site, else opens a new tab; search(query) searches the web; switch(tabId); close(tabIds?); new; next; previous; reopen; window(url?); back/forward/reload/pin/unpin/mute/unmute/duplicate(tabId?); move(index,tabId?); group(tabIds,group?,color?); ungroup(tabIds); collapse/expand(group); history(query?,days?); bookmarks(query); bookmark(title?). tabId defaults to the task's tab, and the task continues on any tab it opens or switches to. A page that cannot be read (Chrome's own pages) still takes browser actions.
