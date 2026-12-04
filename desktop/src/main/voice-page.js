@@ -16,9 +16,15 @@ const PLAY_LIMIT_MS = 90000;
 /** A page that crashed is loaded again after this long. */
 const RELOAD_MS = 1000;
 
-export function createVoicePage({ log = () => undefined } = {}) {
+/**
+ * `onTone(frame)`: the tone of his voice as it plays, or of the mic while he's listening (src/voice/tone.js), about
+ * 30 frames a second, for his orb.
+ */
+export function createVoicePage({ log = () => undefined, onTone = () => undefined } = {}) {
   let win = null;
   let plays = 0;
+  /** Whether the orb wants the mic's tone: only while he's listening to someone. */
+  let micTone = false;
   /** The sounds playing or queued after it: id → what ends each. */
   const playing = new Map();
 
@@ -38,6 +44,11 @@ export function createVoicePage({ log = () => undefined } = {}) {
     if (report?.ended !== undefined && playing.has(report.ended)) finish(report.ended);
   });
 
+  ipcMain.on('jester:voice-tone', (event, frame) => {
+    if (event.sender !== win?.webContents || !frame || typeof frame !== 'object') return;
+    onTone(frame);
+  });
+
   return {
     open() {
       if (win) return;
@@ -48,6 +59,8 @@ export function createVoicePage({ log = () => undefined } = {}) {
       });
       const page = win;
       page.webContents.on('console-message', ({ level, message }) => level === 'error' && log('voice page error:', message));
+      // A page loaded again starts not wanting the mic's tone; it's told again if it is.
+      page.webContents.on('did-finish-load', () => micTone && page.webContents.send('jester:voice-tone-want', { mic: true }));
       page.webContents.on('render-process-gone', (_event, details) => {
         log('voice page gone:', details.reason);
         finish();
@@ -80,6 +93,12 @@ export function createVoicePage({ log = () => undefined } = {}) {
       if (!playing.size) return;
       win?.webContents.send('jester:voice-play', { stop: true });
       finish();
+    },
+    /** The mic's tone wanted for the orb, or not. His own voice's comes whenever it plays. */
+    listenTone(on) {
+      if (micTone === !!on) return;
+      micTone = !!on;
+      win?.webContents.send('jester:voice-tone-want', { mic: micTone });
     }
   };
 }

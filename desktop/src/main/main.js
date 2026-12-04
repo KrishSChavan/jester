@@ -875,6 +875,7 @@ const TASK_OVER = { type: MSG.VOICE, voice: { phase: 'thinking', done: true } };
  * talked over only then.
  */
 function showConversation(voice, key = 'local') {
+  toneFollows(voice);
   if (voice.phase === 'speaking') speech?.setSpeaking(!voice.done);
   else if (voice.active === false || voice.start) speech?.setSpeaking(false);
   const message = { type: MSG.VOICE, voice: { position: 'bottom-center', ...voice } };
@@ -895,6 +896,33 @@ function showConversation(voice, key = 'local') {
   if (!assistant.running) for (const win of overlays.windows()) postTo(win.webContents, TASK_OVER);
 }
 
+/** How long the mic's tone runs on after a frame that says he's listening, unless the frame says for longer. */
+const TONE_LISTEN_MS = 8000;
+let toneListenTimer = null;
+
+/**
+ * The orb follows the mic only while he's listening to someone, and is still until he's called (the user,
+ * 2026-12-04, choosing his orbs); his own voice's tone comes from the voice page whenever it plays. This says when
+ * the mic's is wanted: from a frame that says he's listening until one that says he's done, or a while after.
+ */
+function toneFollows(voice) {
+  if (!voicePage?.listenTone || !voice) return;
+  const hearing = !voice.phase && (voice.active === true || !!voice.transcript?.text);
+  const over = !!voice.phase || voice.active === false || voice.done === true;
+  if (!hearing && !over) return;
+  clearTimeout(toneListenTimer);
+  voicePage.listenTone(hearing);
+  if (hearing) toneListenTimer = setTimeout(() => voicePage?.listenTone?.(false), Math.max(TONE_LISTEN_MS, Number(voice.hold) || 0) + 1000);
+}
+
+/** The tone (src/voice/tone.js) to the pages with his orb: his window and the pill. No other page needs 30 a second. */
+function sendTone(tone) {
+  const message = { type: 'jester/tone', tone };
+  const home = homeWindow();
+  if (home) postTo(home.webContents, message);
+  for (const win of overlays?.windows() || []) postTo(win.webContents, message);
+}
+
 /**
  * His conversation, on his server, on this computer's pill while it's the one he's talked to through (showConversation,
  * there): his window here is the server's page, and shows the orb while it's in front of the user, so then only an
@@ -903,6 +931,7 @@ function showConversation(voice, key = 'local') {
  */
 function showCloudPill(voice) {
   if (!voice || typeof voice !== 'object' || Array.isArray(voice)) return;
+  toneFollows(voice);
   const ending = voice.active === false || voice.done === true;
   if (cloudWindow() && !ending) return;
   post({ type: MSG.VOICE, voice: { position: 'bottom-center', ...voice } });
@@ -913,6 +942,7 @@ function showCloudPill(voice) {
  * this Mac's own assistant is at work: its pill, and the × beside it, stay until it's done (showConversation's rule).
  */
 function endCloudPill() {
+  toneFollows({ active: false });
   const endings = assistant?.running ? [{ phase: 'speaking', done: true }] : [{ phase: 'speaking', done: true }, { phase: 'thinking', done: true }, { active: false }];
   for (const ending of endings) post({ type: MSG.VOICE, voice: { position: 'bottom-center', ...ending } });
 }
@@ -3593,7 +3623,7 @@ async function start() {
     });
   }
   // On a server, the browser being talked to is the voice page (web-gateway.js).
-  voicePage = SERVER ? createRemoteVoicePage(webGateway, { log }) : createVoicePage({ log });
+  voicePage = SERVER ? createRemoteVoicePage(webGateway, { log }) : createVoicePage({ log, onTone: sendTone });
   kokoro = startKokoro({
     fork: (file) => utilityProcess.fork(file, [], { serviceName: 'Jester voice', stdio: 'pipe' }),
     voice: () => settings?.jesterVoice,

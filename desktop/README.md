@@ -1181,16 +1181,30 @@ the Settings window this replaced, so the self-test still finds them; it goes to
 each page with `window.jesterHome.go`. The camera view is asked for only while
 Activity is showing.
 
-The orb is [thinking-orbs](https://www.npmjs.com/package/thinking-orbs) 0.3.2 (MIT):
-only its React-free engine, vendored in `src/vendor/thinking-orbs/`, drawn by
-`src/home/orb.js`. Resting is `breathing`, listening `listening`, thinking `working`,
-speaking `composing`, tinted `--orb`. Each frame is one to two thousand dots, each
-its own fill, so it's drawn 30 times a second, not at a 120 Hz display's rate,
-which kept the GPU process and window server busy. The pill shows a 32 px one with a word
-beside it: "Listening…" from the moment he hears his name (a `hold` frame, with no
-mic levels for the bars), "Thinking…", and "Speaking…"; a task shows its caption
-beside the thinking orb, where the spinner was. Listening for a spoken command
-(the shortcut or a gesture) keeps the bars, which follow the mic. To update it, copy the new package's `dist/index-*.js`
+The orb has a look for each of his moods, picked by the user on 2026-12-04 from six in the Orb Audition page
+(https://claude.ai/code/artifact/4a865a45-9364-48fa-b808-fceb78fcbc8b): resting is Loop, a thin ring of light;
+listening is Halo, the sound's 24 bands round a ring, low at the bottom and high at the top, the ticks reaching
+out as you speak; thinking is [thinking-orbs](https://www.npmjs.com/package/thinking-orbs) 0.3.2's `working`
+(MIT; only its React-free engine, vendored in `src/vendor/thinking-orbs/`), and speaking its `composing` ribbon,
+which twists harder on loud syllables. All drawn by `src/home/orb.js`, tinted `--orb`, 30 times a second: the
+thinking-orbs frames are one to two thousand dots, each its own fill, and a 120 Hz display's rate kept the GPU
+process and window server busy.
+
+While he listens or speaks the orb follows the tone of the voice. The voice page (`src/voice/voice.js`) reads it
+30 times a second with `src/voice/tone.js`: loudness, pitch (YIN) against the speaker's usual, learned as they
+talk (a reading an octave off is folded back), and the 24 bands. His own voice is read whenever it plays; the mic
+only from a frame saying he's listening until one saying he's done (`toneFollows` in main.js), so at rest nothing's
+read and the orb stays still until he's called. The frames go to his window and the pill only (`jester/tone`), and
+`src/home/orb-sound.js` smooths them: louder is bigger and quicker, each syllable's start a flare, higher is warmer
+in colour and lower cooler. What he's saying sets the speaking orb's mood from its words alone
+(`src/home/orb-mood.js`): good news is warmer and livelier, gentle words cooler and slower, an apology softer, a
+timer going off a bright flush, a question a little lift, short orders brisk. With the always-on mic off, listening
+for a spoken command moves the orb by the engine's five mic levels; speaking with no voice page (his website, the
+computer's own voice) gets a gentle made-up pulse.
+
+The pill shows the same orb at 32 px with a word beside it: "Listening…" (or what's been heard so far), "Thinking…",
+and "Speaking…"; a task shows its caption beside the thinking orb, where the spinner was. Until 2026-12-04 listening
+for a spoken command showed five level bars there. To update thinking-orbs, copy the new package's `dist/index-*.js`
 chunk over `engine.js`; `orb.js` imports its short export names.
 
 #### His voice
@@ -3150,6 +3164,15 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     Tabs (built 2026-12-03): from a Gmail tab, "go to anagramjam.com and play the easy daily jam" should open Anagram Jam
     in a new tab beside Gmail, Gmail left as it was; with Anagram Jam already open in some tab, it should switch to that
     tab instead and play there, opening nothing new.
+47. **The orbs that hear** (built 2026-12-04 from your picks in the Orb Audition: Loop at rest, Halo listening with
+    its ticks outward, today's dots thinking and speaking; tested on made-up sound and drawn in headless Chrome, never
+    heard through Jester). Restart Jester, open his window on the orb and say his name. The ring should turn into the
+    Halo and stay still until you talk, then reach out with your voice: further when you're louder, warmer (pinker)
+    when your voice goes up, cooler when it drops. Let him answer: the dotted ribbon should twist with his voice and
+    settle in his pauses. Ask something with good news in the answer, then something he'll be gentle about ("I've had
+    a long day, push my reminders to tomorrow"): the first should look warmer and livelier, the second bluer and
+    slower. With his window closed, the pill should show the same orbs at 32 px, the Halo instead of the five bars.
+    Watch Activity Monitor while he talks: Jester's CPU should be about what it was.
 
 ## Things learned the hard way
 

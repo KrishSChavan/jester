@@ -1,9 +1,22 @@
 /**
- * Jester as a thinking orb: thinking-orbs 0.3.2 (MIT, Jakub Antalik), drawn
- * on a canvas without its React component. Only the library's engine is
- * vendored, in src/vendor/thinking-orbs; the loop here is its component's,
- * plus a short crossfade when he changes what he's doing, and his window's
- * opening: a dot of light that the orb's dots spread out from.
+ * Jester's orb, one look for each of his moods, picked by the user in the Orb
+ * Audition page (2026-12-04):
+ *
+ *   resting    Loop: a thin ring of light, barely moving.
+ *   listening  Halo: the sound's spectrum around a ring, low notes at the
+ *              bottom and high at the top, ticks reaching out as you speak.
+ *   thinking   thinking-orbs' `working`, as before.
+ *   speaking   thinking-orbs' `composing` ribbon, twisting with his voice.
+ *
+ * While he listens or speaks it follows the tone of the voice (orb-sound.js:
+ * loudness, pitch against the speaker's usual, each syllable's start), and
+ * while he speaks the mood of his words (orb-mood.js); its colour turns warmer
+ * as the pitch rises or the news is good, cooler as it falls or he's gentle.
+ *
+ * thinking-orbs 0.3.2 (MIT, Jakub Antalik) is drawn without its React
+ * component: only its engine is vendored, in src/vendor/thinking-orbs. The loop
+ * here is its component's, plus a short crossfade when he changes what he's
+ * doing, and his window's opening: a dot of light the orb spreads out from.
  */
 
 import {
@@ -13,9 +26,12 @@ import {
   M as MODE_FRAMES,
   p as paintFrame
 } from '../vendor/thinking-orbs/engine.js';
+import { BAND_COUNT, createSoundFollower } from './orb-sound.js';
 
 /** What the orb shows for each of his moods. */
-export const ORB_STATES = { resting: 'breathing', listening: 'listening', thinking: 'working', speaking: 'composing' };
+export const ORB_STATES = { resting: 'resting', listening: 'listening', thinking: 'thinking', speaking: 'speaking' };
+/** The library's state for the moods drawn with it. */
+const ENGINE_STATES = { thinking: 'working', speaking: 'composing' };
 
 /** How long one state hands over to the next. */
 const FADE_MS = 320;
@@ -30,8 +46,11 @@ const STILL_T = 0.6;
 const FRAME_MS = 1000 / 30;
 /** The opening: the dot of light comes up, then the orb spreads out of it from here to the end. */
 const SPREAD_FROM = 0.24;
+/** Small enough to be the pill's: fewer points and ticks, thicker lines. */
+const SMALL_PX = 60;
+const TAU = Math.PI * 2;
 
-const clamp = (x) => Math.min(1, Math.max(0, x));
+const clamp = (x, low = 0, high = 1) => Math.min(high, Math.max(low, x));
 const easeOut = (x) => 1 - (1 - x) ** 3;
 const easeInOut = (x) => (x < 0.5 ? 4 * x ** 3 : 1 - (-2 * x + 2) ** 3 / 2);
 
@@ -43,44 +62,144 @@ function tintOf(color) {
   return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
 }
 
-/** A frame drawn closer in to the middle: `k` 0 is all of it at one point, 1 as it is. */
-function gathered(frame, middle, k) {
-  const near = (v) => middle + (v - middle) * k;
-  return {
-    dots: frame.dots.map((dot) => ({ ...dot, x: near(dot.x), y: near(dot.y), r: dot.r * (0.3 + 0.7 * k) })),
-    lines: frame.lines.map((line) => ({ ...line, x1: near(line.x1), y1: near(line.y1), x2: near(line.x2), y2: near(line.y2) }))
-  };
+/** RGB as hue (degrees), saturation and lightness (percent). */
+function hslOf({ r, g, b }) {
+  const [R, G, B] = [r / 255, g / 255, b / 255];
+  const most = Math.max(R, G, B);
+  const least = Math.min(R, G, B);
+  const l = (most + least) / 2;
+  const d = most - least;
+  if (!d) return { h: 0, s: 0, l: l * 100 };
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const h = most === R ? ((G - B) / d) % 6 : most === G ? (B - R) / d + 2 : (R - G) / d + 4;
+  return { h: (h * 60 + 360) % 360, s: s * 100, l: l * 100 };
+}
+
+function rgbOf(h, s, l) {
+  const S = s / 100;
+  const L = l / 100;
+  const k = (n) => (n + h / 30) % 12;
+  const a = S * Math.min(L, 1 - L);
+  const f = (n) => L - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  return { r: Math.round(255 * f(0)), g: Math.round(255 * f(8)), b: Math.round(255 * f(4)) };
+}
+
+const hsla = (h, s, l, a) => `hsla(${h.toFixed(1)},${s.toFixed(1)}%,${l.toFixed(1)}%,${clamp(a).toFixed(3)})`;
+
+/** A closed shape through points, smoothed through their midpoints. */
+function smoothLoop(ctx, pts) {
+  const n = pts.length;
+  ctx.beginPath();
+  ctx.moveTo((pts[n - 1][0] + pts[0][0]) / 2, (pts[n - 1][1] + pts[0][1]) / 2);
+  for (let i = 0; i < n; i++) {
+    const p = pts[i];
+    const q = pts[(i + 1) % n];
+    ctx.quadraticCurveTo(p[0], p[1], (p[0] + q[0]) / 2, (p[1] + q[1]) / 2);
+  }
+  ctx.closePath();
+}
+
+/** Resting: a ring of light with a slow swell travelling round it. */
+function drawLoop(ctx, size, t, hue, base) {
+  const c = size / 2;
+  const R0 = size * 0.28;
+  const small = size < SMALL_PX;
+  const n = small ? 64 : 160;
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const th = (i / n) * TAU - Math.PI / 2 + t * 0.05;
+    const r = R0 + R0 * 0.32 * 0.04 * Math.sin(3 * th + t * 0.9);
+    pts.push([c + Math.cos(th) * r, c + Math.sin(th) * r]);
+  }
+  const passes = small
+    ? [[size * 0.1, 0.12, 70], [size * 0.045, 0.9, 86]]
+    : [[size * 0.05, 0.08, 68], [size * 0.022, 0.25, 76], [Math.max(1, size * 0.008), 0.95, 90]];
+  ctx.lineJoin = 'round';
+  for (const [width, alpha, light] of passes) {
+    ctx.lineWidth = width;
+    ctx.strokeStyle = hsla(hue, base.s, light, alpha * 0.85);
+    smoothLoop(ctx, pts);
+    ctx.stroke();
+  }
+}
+
+/**
+ * Listening: the sound's 24 bands round a ring, mirrored left and right, low at the bottom and high at the top. Each
+ * tick reaches out as far as its band is loud (the user's note: outward, not in), over a glow as bright as the voice.
+ */
+function drawHalo(ctx, size, t, hue, base, sound) {
+  const c = size / 2;
+  const R0 = size * 0.27;
+  const small = size < SMALL_PX;
+  const n = small ? 20 : 64;
+  const core = ctx.createRadialGradient(c, c, 0, c, c, R0 * 0.8);
+  core.addColorStop(0, hsla(hue, base.s, 82, 0.1 + 0.3 * sound.Le));
+  core.addColorStop(1, hsla(hue, base.s, 60, 0));
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(c, c, R0 * 0.8, 0, TAU);
+  ctx.fill();
+  ctx.lineCap = 'round';
+  ctx.lineWidth = Math.max(1, size * (small ? 0.05 : 0.014));
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * TAU + Math.PI / 2 + t * 0.08;
+    const mirrored = i <= n / 2 ? i : n - i;
+    const band = sound.bands[Math.min(BAND_COUNT - 1, Math.floor((mirrored / (n / 2)) * (BAND_COUNT - 0.01)))];
+    const heard = band * (0.55 + 0.6 * sound.energy) * (0.4 + 0.6 * sound.L);
+    // Waiting to be spoken to, a faint shimmer goes round.
+    const waiting = 0.03 + 0.03 * (0.5 + 0.5 * Math.sin(a * 3 - t * 1.6));
+    const v = clamp(Math.max(heard + 0.03, waiting));
+    const r2 = R0 + R0 * (0.05 + 0.6 * v);
+    ctx.strokeStyle = hsla(hue + v * 24, Math.max(base.s, 70), 62 + 28 * v, 0.35 + 0.65 * v);
+    ctx.beginPath();
+    ctx.moveTo(c + Math.cos(a) * R0, c + Math.sin(a) * R0);
+    ctx.lineTo(c + Math.cos(a) * r2, c + Math.sin(a) * r2);
+    ctx.stroke();
+  }
 }
 
 /**
  * `size` is the canvas's CSS size; `preset` is which of the library's tuned
- * designs to draw it from (64, 32 or 20); `tune` is the library's own `dots`
- * and `dotSize` multipliers, by state. `show(state)` animates one of the
- * library's states, `show(null)` stops and clears. `intro()` opens with a dot
- * of light the orb spreads out of.
+ * designs its moods are drawn from (64, 32 or 20); `tune` is the library's own
+ * `dots` and `dotSize` multipliers, by mood (thinking, speaking). `show(state)`
+ * animates one of ORB_STATES, `show(null)` stops and clears. `hear(tone)` takes
+ * the voice page's tone frames, `levels(five)` the engine's mic levels, and
+ * `say(text)` what he's saying, for its mood. `intro()` opens with a dot of
+ * light the orb spreads out of.
  */
 export function createOrb(canvas, { size, preset = 64, color, tune = {} }) {
   const ctx = canvas.getContext('2d');
   const tint = tintOf(color);
   const light = tint || { r: 182, g: 156, b: 245 };
+  const base = hslOf(light);
   const still = matchMedia('(prefers-reduced-motion: reduce)');
+  const sound = createSoundFollower();
   let dpr = 1;
   let current = null;
   let leaving = null;
   let fadeFrom = 0;
   let raf = 0;
   let drawnAt = -Infinity;
+  let steppedAt = 0;
   /** The opening: waiting to be played and seen (`from` null), then under way. */
   let opening = null;
   /** Covered by another of the window's screens: nothing's drawn until it's back. */
   let paused = false;
 
+  /** One mood as drawn: its own clock, which runs faster as the sound grows. */
   function look(state) {
-    const { mode, speed, opts: tuned } = resolvePreset(state, preset);
+    const engine = ENGINE_STATES[state];
+    if (!engine) return { state, clock: 0 };
+    const { mode, speed, opts: tuned } = resolvePreset(engine, preset);
     const { dots = 1, dotSize = 1 } = tune[state] || {};
     let opts = dots !== 1 ? scaleCounts(tuned, dots) : tuned;
     if (dotSize !== 1) opts = scaleRadii(opts, dotSize);
-    return { state, frame: MODE_FRAMES[mode], speed, opts };
+    return { state, clock: 0, frame: MODE_FRAMES[mode], speed, opts };
+  }
+
+  function rate(state) {
+    if (state === 'listening' || state === 'speaking') return sound.state.speed * (0.45 + 1.15 * sound.state.Le);
+    return 1;
   }
 
   function fit() {
@@ -90,11 +209,31 @@ export function createOrb(canvas, { size, preset = 64, color, tune = {} }) {
     canvas.style.width = canvas.style.height = `${size}px`;
   }
 
-  function paint(one, now, alpha, k = 1) {
-    const t = still.matches ? STILL_T : (now / 1000) * one.speed;
-    const frame = one.frame(size, t, one.opts);
+  /** One mood at `alpha`, gathered in to the middle by `k` (0 all at one point, 1 as it is). */
+  function paint(one, alpha, k = 1) {
+    const t = still.matches ? STILL_T : one.clock;
+    const s = sound.state;
+    const hue = base.h + (still.matches ? 0 : s.hueShift);
+    ctx.save();
     ctx.globalAlpha = alpha;
-    paintFrame(ctx, k < 1 ? gathered(frame, size / 2, k) : frame, true, tint);
+    if (k < 1) {
+      const middle = size / 2;
+      ctx.translate(middle, middle);
+      ctx.scale(k, k);
+      ctx.translate(-middle, -middle);
+    }
+    if (one.state === 'resting') drawLoop(ctx, size, t, hue, base);
+    else if (one.state === 'listening') drawHalo(ctx, size, t, hue, base, s);
+    else {
+      let opts = one.opts;
+      if (one.state === 'speaking' && !still.matches) {
+        opts = { ...opts, wobMul: 0.45 + 1.9 * s.Le + 0.4 * s.O };
+        if (s.O > 0.02) opts = scaleRadii(opts, 1 + 0.3 * s.O);
+      }
+      const rgb = s.hueShift && !still.matches ? rgbOf(hue, base.s, base.l) : tint;
+      paintFrame(ctx, one.frame(size, t * one.speed, opts), true, rgb);
+    }
+    ctx.restore();
   }
 
   /** The dot of light: a white point in a glow of the orb's colour. */
@@ -114,13 +253,13 @@ export function createOrb(canvas, { size, preset = 64, color, tune = {} }) {
   }
 
   /** One frame of the opening, `p` from 0 to 1. @returns {boolean} whether it's over */
-  function drawOpening(now, p) {
+  function drawOpening(p) {
     // The dot comes up, then swells as the orb spreads out of it, and fades as it does.
     const rise = easeOut(clamp(p / SPREAD_FROM));
     const spread = easeInOut(clamp((p - SPREAD_FROM) / (1 - SPREAD_FROM)));
     const bloom = Math.sin(Math.PI * clamp((p - SPREAD_FROM * 0.7) / 0.55));
     const radius = size * (0.035 + 0.05 * rise + 0.22 * bloom);
-    if (current && spread > 0) paint(current, now, Math.min(1, spread * 1.5), spread);
+    if (current && spread > 0) paint(current, Math.min(1, spread * 1.5), spread);
     glow(radius, rise * (1 - spread) ** 1.4 + 0.3 * bloom * (1 - spread));
     if (opening.onReveal && p >= opening.revealAt) {
       opening.onReveal();
@@ -129,14 +268,23 @@ export function createOrb(canvas, { size, preset = 64, color, tune = {} }) {
     return p >= 1;
   }
 
+  /** Moves the sound and the clocks on to `now`. */
+  function step(now) {
+    const dt = clamp((now - (steppedAt || now)) / 1000, 0, 0.1);
+    steppedAt = now;
+    sound.step(dt, now, current?.state ?? null);
+    for (const one of [current, leaving]) if (one) one.clock += dt * rate(one.state);
+  }
+
   function draw(now = performance.now()) {
     drawnAt = now;
+    step(now);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, size, size);
     if (opening) {
       // Not seen yet: nothing, so the orb never shows before its dot.
       if (opening.from === null) return;
-      const over = drawOpening(now, clamp((now - opening.from) / opening.ms));
+      const over = drawOpening(clamp((now - opening.from) / opening.ms));
       ctx.globalAlpha = 1;
       if (!over) return;
       opening = null;
@@ -144,8 +292,8 @@ export function createOrb(canvas, { size, preset = 64, color, tune = {} }) {
     }
     const k = leaving && !still.matches ? Math.min(1, (now - fadeFrom) / FADE_MS) : 1;
     if (k >= 1) leaving = null;
-    if (leaving) paint(leaving, now, 1 - k);
-    if (current) paint(current, now, k);
+    if (leaving) paint(leaving, 1 - k);
+    if (current) paint(current, k);
     ctx.globalAlpha = 1;
   }
 
@@ -177,10 +325,11 @@ export function createOrb(canvas, { size, preset = 64, color, tune = {} }) {
   }
 
   function show(state) {
-    if ((current?.state ?? null) === (state ?? null)) return;
+    const next = ORB_STATES[state] ? state : null;
+    if ((current?.state ?? null) === next) return;
     leaving = still.matches || opening ? null : current;
     fadeFrom = performance.now();
-    current = state ? look(state) : null;
+    current = next ? look(next) : null;
     draw();
     run();
   }
@@ -273,5 +422,17 @@ export function createOrb(canvas, { size, preset = 64, color, tune = {} }) {
     draw();
     run();
   });
-  return { show, resize, intro, play, pause };
+  return {
+    show,
+    resize,
+    intro,
+    play,
+    pause,
+    /** A tone frame from the voice page (src/voice/tone.js). */
+    hear: (tone) => sound.tone(tone, performance.now()),
+    /** The engine's five mic levels, listening for a spoken command with the always-on mic off. */
+    levels: (five) => sound.levels(five, performance.now()),
+    /** What he's saying, for its mood. */
+    say: (text) => sound.say(text)
+  };
 }

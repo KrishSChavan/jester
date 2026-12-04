@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { createSpeaker, systemVoice } from '../desktop/src/main/speaker.js';
 import { wav } from '../desktop/src/main/voice/voices.js';
+import { createToneTracker } from '../desktop/src/voice/tone.js';
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -112,7 +113,9 @@ async function voicePage() {
   const requested = [];
   const reports = [];
   const sounds = [];
+  const tones = [];
   let receive;
+  let wantTone;
   const track = { label: 'Synthetic mic', stop: () => undefined };
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
   class Context {
@@ -121,6 +124,11 @@ async function voicePage() {
     state = 'running';
     currentTime = 0;
     createMediaStreamSource() { return { connect: () => undefined }; }
+    createAnalyser() {
+      const context = this;
+      return { fftSize: 2048, smoothingTimeConstant: 0.8, context, connect() {}, get frequencyBinCount() { return this.fftSize / 2; }, getFloatTimeDomainData() {}, getFloatFrequencyData(into) { into.fill(-120); } };
+    }
+    createGain() { return { gain: { value: 1 }, connect() {} }; }
     createBuffer(channels, length, rate) {
       const data = new Float32Array(length);
       return { duration: length / rate, getChannelData: () => data };
@@ -136,15 +144,19 @@ async function voicePage() {
   }
   class Worklet { port = {}; connect() {} }
   const sandbox = vm.createContext({
-    window: { jesterVoice: { audio: () => undefined, status: (report) => reports.push(report), onPlay: (callback) => { receive = callback; } } },
+    window: { jesterVoice: { audio: () => undefined, status: (report) => reports.push(report), onPlay: (callback) => { receive = callback; }, tone: (frame) => tones.push(frame), onToneWant: (callback) => { wantTone = callback; } } },
     navigator: { mediaDevices: { getUserMedia: async (constraints) => { requested.push(constraints); return stream; }, addEventListener: () => undefined } },
     AudioContext: Context, AudioWorkletNode: Worklet, Blob,
     URL: { createObjectURL: () => 'blob:fixture', revokeObjectURL: () => undefined },
-    setTimeout, clearTimeout
+    // The page's timers (the orb's tone while a sound plays, the output let go 30 s after) mustn't keep the tests alive.
+    setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout, setInterval: (...args) => setInterval(...args).unref(), clearInterval, createToneTracker
   });
-  vm.runInContext(await readFile(new URL('../desktop/src/voice/voice.js', import.meta.url), 'utf8'), sandbox);
+  // voice.js is a module; its one import (the tone of a voice, for the orb) is handed to the sandbox instead.
+  const source = (await readFile(new URL('../desktop/src/voice/voice.js', import.meta.url), 'utf8')).replace(/^import \{ createToneTracker \} from '\.\/tone\.js';$/m, '');
+  assert.ok(!/^import /m.test(source), 'voice.js imports nothing else');
+  vm.runInContext(source, sandbox);
   await tick();
-  return { requested, reports, sounds, receive };
+  return { requested, reports, sounds, receive, tones, wantTone };
 }
 
 test('the continuous microphone requests echo cancellation while keeping other recognition processing unchanged', async () => {
@@ -190,4 +202,29 @@ test('voice-page plays a queued piece the moment the one before it ends, on the 
   await tick();
   assert.equal(sounds[1].paused && sounds[2].paused, true);
   assert.equal(sounds[3].at, 0);
+});
+
+test('the orb hears his voice while it plays, and the mic only while main says he’s listening', async () => {
+  const { receive, sounds, tones, wantTone } = await voicePage();
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  await wait(80);
+  assert.equal(tones.length, 0, 'at rest nothing is read');
+  receive({ id: 1, bytes: wavOf(1), type: 'audio/wav' });
+  await tick();
+  await wait(90);
+  assert.ok(tones.length >= 2 && tones.every((frame) => frame.from === 'out'), 'his voice, as it plays');
+  assert.equal(tones[0].bands.length, 24);
+  sounds[0].onended();
+  await wait(50);
+  const after = tones.length;
+  await wait(80);
+  assert.equal(tones.length, after, 'over: nothing more');
+  wantTone({ mic: true });
+  await wait(90);
+  assert.ok(tones.length > after && tones.slice(after).every((frame) => frame.from === 'mic'), 'the mic, once wanted');
+  wantTone({ mic: false });
+  await wait(50);
+  const stopped = tones.length;
+  await wait(80);
+  assert.equal(tones.length, stopped, 'and not after');
 });

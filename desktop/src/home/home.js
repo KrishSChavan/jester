@@ -39,14 +39,13 @@ const INTRO_MS = 1800;
 /** main.js says when the window's on screen (jester/home-shown); should it never, the intro plays after this. */
 const INTRO_WAIT_MS = 1500;
 /**
- * The library's designs are tuned at 64 px; this big, they want about twice
- * the dots, and working's a little larger. Picked by eye from renders.
+ * The library's designs (thinking and speaking; resting and listening are the
+ * orb's own) are tuned at 64 px; this big, they want about twice the dots, and
+ * thinking's a little larger. Picked by eye from renders.
  */
 const ORB_TUNE = {
-  breathing: { dots: 2 },
-  listening: { dots: 1.7 },
-  working: { dots: 2, dotSize: 1.2 },
-  composing: { dots: 2, dotSize: 1.08 }
+  thinking: { dots: 2, dotSize: 1.2 },
+  speaking: { dots: 2, dotSize: 1.08 }
 };
 
 let moodTimer = null;
@@ -419,6 +418,9 @@ function heard(voice) {
 }
 
 function drawVoice(voice) {
+  // What he's saying sets the speaking orb's mood; the engine's mic levels move the listening one when there's no tone.
+  if (voice.phase === 'speaking' && voice.text) orb.say(voice.text);
+  if (Array.isArray(voice.levels)) orb.levels(voice.levels);
   if (voice.phase === 'heard') {
     heard(voice);
     mood('thinking', THINKING_MS);
@@ -638,6 +640,10 @@ chrome.runtime.onMessage.addListener((message) => {
   switch (message?.type) {
     case MSG.VOICE:
       drawVoice(message.voice || {});
+      break;
+    // The tone of the voice (src/voice/tone.js), for the orb while he listens or speaks.
+    case 'jester/tone':
+      orb.hear(message.tone);
       break;
     case 'jester/chat':
       drawChat(message.chat, { forgotten: message.forgotten === true });

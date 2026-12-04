@@ -39,8 +39,8 @@ body {
   bottom: calc(var(--inset-bottom, 0px) + 84px);
 }
 
-/* The voice pill, as in the extension: bars while it listens (and what it has
-   heard so far), then what the command did. */
+/* The voice pill: his orb while it listens (and what it has heard so far),
+   then what the command did. */
 .voice {
   position: fixed;
   left: 50%;
@@ -68,23 +68,6 @@ body {
   translate: 0 10px;
 }
 
-.voice .bars {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 28px;
-  margin: 0 auto;
-}
-
-.voice .bars i {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: #e8ecf2;
-  /* Frames arrive at ~25/s; the transition fills the gaps. */
-  transition: height 70ms linear;
-}
-
 .voice .heard {
   color: rgba(232, 236, 242, 0.72);
   font-size: 14px;
@@ -96,7 +79,6 @@ body {
   display: none;
 }
 
-.voice.answer .bars,
 .voice.answer .heard {
   display: none;
 }
@@ -124,7 +106,6 @@ body {
   display: none;
 }
 
-.voice.thinking .bars,
 .voice.thinking .heard {
   display: none;
 }
@@ -162,23 +143,22 @@ body {
   display: none;
 }
 
-/* His orb (src/home/orb.js) and a word for what he's doing: listening when
-   he's waiting on the user (`held`: no mic frames to move the bars), thinking,
-   and speaking. It's drawn on a canvas of a fixed size, so the pill keeps its
-   size and the x beside it stays put. */
+/* His orb (src/home/orb.js), as in his window, and a word for what he's doing:
+   listening (beside what's been heard so far, or "Listening…" when he's
+   waiting on the user, `held`), thinking, and speaking. It's drawn on a canvas
+   of a fixed size, so the pill keeps its size and the x beside it stays put.
+   Until 2026-12-04 listening for a spoken command showed five level bars. */
 .voice .orb,
 .voice .label {
   display: none;
 }
 
-.voice.held .bars,
 .voice.held .heard,
-.voice.speaking .bars,
 .voice.speaking .heard {
   display: none;
 }
 
-.voice.held .orb,
+.voice.listening .orb,
 .voice.thinking .orb,
 .voice.speaking .orb {
   display: block;
@@ -186,6 +166,7 @@ body {
 }
 
 .voice.held .label,
+.voice.listening .heard:empty ~ .label,
 .voice.thinking .label,
 .voice.speaking .label {
   display: block;

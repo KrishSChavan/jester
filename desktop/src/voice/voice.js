@@ -4,7 +4,9 @@
  * setting and closed without it, so the mic is only ever open when it should be.
  */
 
-const { audio, status, onPlay } = window.jesterVoice;
+import { createToneTracker } from './tone.js';
+
+const { audio, status, onPlay, tone, onToneWant } = window.jesterVoice;
 /** The continuous mic hears the user while this same page plays Jester's
  * voice. Browser echo cancellation keeps that output out of incoming speech. */
 const MIC = { channelCount: 1, echoCancellation: true, noiseSuppression: false, autoGainControl: false };
@@ -14,6 +16,8 @@ const REOPEN_MS = 1000;
 let stream = null;
 let context = null;
 let reopening = null;
+/** What the mic hears, for the orb's tone while he listens (tone.js). */
+let micAnalyser = null;
 
 function closeMic() {
   stream?.getTracks().forEach((track) => {
@@ -23,6 +27,8 @@ function closeMic() {
   stream = null;
   Promise.resolve(context?.close()).catch(() => undefined);
   context = null;
+  micAnalyser = null;
+  listenForTone();
 }
 
 function reopen() {
@@ -39,7 +45,11 @@ async function openMic() {
     await context.audioWorklet.addModule('../worklets/speech-capture.js');
     const tap = new AudioWorkletNode(context, 'jester-speech-capture');
     tap.port.onmessage = ({ data }) => audio(data);
-    context.createMediaStreamSource(stream).connect(tap);
+    const mic = context.createMediaStreamSource(stream);
+    mic.connect(tap);
+    micAnalyser = analyserOn(context, 1024);
+    mic.connect(micAnalyser);
+    listenForTone();
     // Connected through, so the graph keeps pulling it; it outputs silence.
     tap.connect(context.destination);
     await context.resume();
@@ -74,6 +84,7 @@ function stopPlaying() {
   const over = sounds;
   sounds = [];
   endsAt = 0;
+  listenForTone();
   for (const { id, source } of over) {
     source.onended = null;
     try {
@@ -91,6 +102,7 @@ function idle() {
     if (sounds.length) return idle();
     Promise.resolve(output?.close()).catch(() => undefined);
     output = null;
+    outAnalyser = null;
   }, OUTPUT_IDLE_MS);
 }
 
@@ -114,6 +126,7 @@ async function play({ id, bytes, type, queued }) {
   const ended = () => {
     sounds = sounds.filter((sound) => sound.id !== id);
     status({ ended: id });
+    listenForTone();
     idle();
   };
   try {
@@ -126,16 +139,73 @@ async function play({ id, bytes, type, queued }) {
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(context.destination);
+    if (outAnalyser?.context !== context) outAnalyser = analyserOn(context, 2048);
+    source.connect(outAnalyser);
     const at = Math.max(context.currentTime, endsAt);
     endsAt = at + buffer.duration;
     sounds.push({ id, source });
     source.onended = ended;
     source.start(at);
+    listenForTone();
   } catch (error) {
     console.error('voice: couldn’t play', error?.message || error, type);
     ended();
   }
 }
+
+/**
+ * The orb's tone (tone.js), 30 times a second: his own voice while it plays, else the mic while main says he's
+ * listening to someone. Nothing's read at rest: the user, 2026-12-04, wanted the orb still until he's called.
+ */
+const TONE_MS = 33;
+let outAnalyser = null;
+let micWanted = false;
+let toneTimer = null;
+const trackers = { mic: createToneTracker(), out: createToneTracker() };
+const scratch = new WeakMap();
+
+/** An analyser of a context's sound, pulled by the graph but heard by no one. */
+function analyserOn(into, fftSize) {
+  const analyser = into.createAnalyser();
+  analyser.fftSize = fftSize;
+  analyser.smoothingTimeConstant = 0;
+  const silent = into.createGain();
+  silent.gain.value = 0;
+  analyser.connect(silent);
+  silent.connect(into.destination);
+  return analyser;
+}
+
+function readTone(from, analyser) {
+  let buffers = scratch.get(analyser);
+  if (!buffers) {
+    buffers = { time: new Float32Array(analyser.fftSize), freq: new Float32Array(analyser.frequencyBinCount) };
+    scratch.set(analyser, buffers);
+  }
+  analyser.getFloatTimeDomainData(buffers.time);
+  analyser.getFloatFrequencyData(buffers.freq);
+  tone({ from, ...trackers[from].frame(buffers.time, buffers.freq, analyser.context.sampleRate, analyser.fftSize) });
+}
+
+function toneTick() {
+  if (sounds.length && outAnalyser) readTone('out', outAnalyser);
+  else if (micWanted && micAnalyser) readTone('mic', micAnalyser);
+  listenForTone();
+}
+
+function listenForTone() {
+  const wanted = (sounds.length && outAnalyser) || (micWanted && micAnalyser);
+  if (wanted && !toneTimer) toneTimer = setInterval(toneTick, TONE_MS);
+  else if (!wanted && toneTimer) {
+    clearInterval(toneTimer);
+    toneTimer = null;
+  }
+}
+
+onToneWant((want) => {
+  micWanted = want?.mic === true;
+  listenForTone();
+});
 
 onPlay((sound) => {
   if (sound.stop) return stopPlaying();

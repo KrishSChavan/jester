@@ -17,14 +17,12 @@ const VOICE_ANSWER_MS = { ok: 2600, bad: 5200 };
 const VOICE_THINKING_MS = 90000;
 /** The main process ends what's said; this only catches a voice that died mid-sentence. */
 const VOICE_SPEAKING_MS = 120000;
-const BAR_MIN = 6;
-const BAR_MAX = 26;
 /** What has been heard so far, kept to its end: the pill is one line. */
 const HEARD_CHARS = 48;
 /** The library's 32 px design: its 20 px one is too faint to read in the pill. */
 const ORB_PX = 32;
-/** At 32 px, listening's and speaking's dots are too faint beside thinking's. Picked by eye from renders. */
-const ORB_TUNE = { listening: { dotSize: 1.35 }, composing: { dotSize: 1.2 } };
+/** At 32 px, speaking's dots are too faint beside thinking's. Picked by eye from renders. */
+const ORB_TUNE = { speaking: { dotSize: 1.2 } };
 /** What the pill says beside the orb. A task says what it's doing instead. */
 const LABELS = { listening: 'Listening…', thinking: 'Thinking…', speaking: 'Speaking…' };
 
@@ -141,7 +139,7 @@ function hideVoice() {
 function showVoice(face, ms, { held = false } = {}) {
   if ($('voice').hidden) fitToScreen();
   $('voice').className = `voice ${face}${held ? ' held' : ''}`;
-  const mood = face === 'listening' && !held ? '' : face;
+  const mood = face;
   orb.show(ORB_STATES[mood] || null);
   const working = mood === 'thinking' && !!($('voice-task').textContent || $('voice-step').textContent);
   $('voice-label').textContent = working ? '' : LABELS[mood] || '';
@@ -158,18 +156,6 @@ function answer(text, ok) {
   showVoice(ok ? 'answer' : 'answer bad', ok ? VOICE_ANSWER_MS.ok : VOICE_ANSWER_MS.bad);
 }
 
-/**
- * The engine's voice frames — the mic's levels, what has been heard — and the
- * main process's answer once the command has been done (as in content.js).
- */
-function drawLevels(levels) {
-  if (!Array.isArray(levels)) return;
-  [...$('voice-bars').children].forEach((bar, i) => {
-    const level = Math.min(1, Math.max(0, Number(levels[i]) || 0));
-    bar.style.height = `${BAR_MIN + level * (BAR_MAX - BAR_MIN)}px`;
-  });
-}
-
 /** Which face the pill shows now, if it's up. */
 function face() {
   const pill = $('voice');
@@ -183,8 +169,12 @@ function taskOver() {
 }
 
 /** Jester talking: {ms?} starts it or keeps it up, {done:true} ends it, and what waited takes over. */
-function speak({ done = false, ms = VOICE_SPEAKING_MS }) {
-  if (!done) return showVoice('speaking', ms);
+function speak({ done = false, ms = VOICE_SPEAKING_MS, text = '' }) {
+  if (!done) {
+    // What he's saying sets the orb's mood (orb-mood.js).
+    if (text) orb.say(text);
+    return showVoice('speaking', ms);
+  }
   if (face() !== 'speaking') return;
   const next = afterSpeech;
   afterSpeech = null;
@@ -232,8 +222,9 @@ function drawVoice(voice) {
   if (showing === 'thinking' && !voice.start) return;
   if (voice.start) $('voice-heard').textContent = '';
   // `hold`: Jester waiting for more, with no mic frames to keep the pill up.
+  // The engine's mic levels move the orb when the always-on mic's tone isn't coming.
+  if (Array.isArray(voice.levels)) orb.levels(voice.levels);
   showVoice('listening', voice.hold || VOICE_IDLE_MS, { held: !!voice.hold });
-  drawLevels(voice.levels);
 }
 
 function ripple(message) {
@@ -271,6 +262,10 @@ chrome.runtime.onMessage.addListener((message) => {
     case MSG.VOICE:
       // An ending reaches a display the pointer has left, or its pill would stay up.
       if (active || message.voice?.done) drawVoice(message.voice || {});
+      break;
+    // The tone of the voice (src/voice/tone.js), for the orb while he listens or speaks.
+    case 'jester/tone':
+      if (active) orb.hear(message.tone);
       break;
     default:
       break;
