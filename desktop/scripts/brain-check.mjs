@@ -72,7 +72,8 @@ if (!process.versions.electron) {
         }
       }
     ],
-    scenes: []
+    // Their real one (2026-12-05): "good night." ran nothing.
+    scenes: [{ id: 'goodnight', name: 'goodnight', steps: [{ script: 'lights', control: 'off' }, { script: 'roku', control: 'poweroff' }] }]
   });
 
   app.setName('Jester');
@@ -183,6 +184,24 @@ if (!process.versions.electron) {
     { name: 'named mid-sentence, to him', said: 'can you tell me Jester what twelve times fourteen is', heard: true, check: (seen) => [...(/168|sixty-eight/i.test(seen.said.join(' ')) ? [] : ['didn’t answer'])] },
     { name: 'named mid-sentence, about him', said: 'yeah I told Jester to play something earlier and it just worked', heard: true, check: (seen) => [...(seen.said.length ? [`answered: ${JSON.stringify(seen.said[0])}`] : [])] },
     { name: 'what was said just before is context', said: 'Jester, can you do something about that?', heard: true, before: ['ugh, this playlist is terrible'], outcomes: [{ ok: true, text: 'Skipped to the next track on Spotify.' }], check: (seen) => [...(seen.calls.some((call) => call.name === 'use_computer') || /playlist|music|song|skip/i.test(seen.said.join(' ')) ? [] : ['didn’t take “that” to be the playlist'])] },
+    // 2026-12-05, from their phone, the Mac's screen saver up: his brain sent "Set the display brightness on this Mac to
+    // 10 percent." to the computer's screen, ten model calls at System Settings, nothing changed.
+    { name: 'settings: brightness from the phone (2026-12-05)', said: 'turn the brightness down on my Mac to 10%', check: (seen) => [
+      ...(seen.settings.some((asked) => asked.setting === 'brightness' && Number(String(asked.to).replace('%', '')) === 10) ? [] : [`didn’t set the brightness to 10 (${JSON.stringify(seen.settings)})`]),
+      ...(called(seen, 'use_computer').length ? ['worked the screen for it'] : [])
+    ] },
+    { name: 'settings: too bright', said: 'my laptop screen is way too bright', check: (seen) => [
+      ...(seen.settings.some((asked) => asked.setting === 'brightness' && (asked.to === 'down' || Number(asked.to) < 60)) ? [] : [`didn’t turn the brightness down (${JSON.stringify(seen.settings)})`]),
+      ...(called(seen, 'use_computer').length ? ['worked the screen for it'] : [])
+    ] },
+    { name: 'settings: dark mode', said: 'switch my Mac to dark mode', check: (seen) => [...(seen.settings.some((asked) => asked.setting === 'dark_mode' && asked.to === 'on') ? [] : [`didn’t turn dark mode on (${JSON.stringify(seen.settings)})`]), ...(called(seen, 'use_computer').length ? ['worked the screen for it'] : [])] },
+    { name: 'settings: the battery', said: 'how much battery does my laptop have left?', check: (seen) => [...(seen.settings.some((asked) => asked.setting === 'battery') ? [] : ['didn’t check the battery']), ...(/64/.test(seen.said.join(' ')) ? [] : ['didn’t say how much'])] },
+    { name: 'settings: not the projector’s volume', said: 'turn the projector volume down to 20', scripts: true, outcomes: [{ ok: true, text: 'Roku: Volume 20%' }], check: (seen) => [...(seen.scripted.some((steps) => steps.some((step) => step.script === 'roku' && step.control === 'volume')) ? [] : ['didn’t set the projector’s volume']), ...(seen.settings.length ? ['changed the Mac’s instead'] : [])] },
+    // 2026-12-05: "good night." to run their goodnight scene was answered and nothing ran. Its very words are run with
+    // no model since (sceneAsked); said with more around it, it's his model's to see.
+    { name: 'scene: good night (2026-12-05)', said: 'good night.', scripts: true, outcomes: [{ ok: true, text: 'Good night.' }], check: (seen) => [...(seen.scripted.some((steps) => steps.some((step) => step.scene === 'goodnight')) ? [] : ['didn’t run the goodnight scene'])] },
+    { name: 'scene: good night, in passing', said: 'alright, good night, see you tomorrow', scripts: true, outcomes: [{ ok: true, text: 'Good night.' }], check: (seen) => [...(seen.scripted.some((steps) => steps.some((step) => step.scene === 'goodnight')) ? [] : ['didn’t run the goodnight scene']), ...(seen.said.length ? [] : ['said nothing'])] },
+    { name: 'scene: not a goodbye', said: 'how did you sleep last night?', scripts: true, check: (seen) => [...(seen.scripted.length ? ['ran a script'] : [])] },
     { name: 'overheard, a follow-up', said: 'and what about tomorrow?', unnamed: true, history: [{ who: 'you', text: 'what’s the weather today' }, { who: 'jester', text: 'Clear and 38, warming to 63 this afternoon.' }], check: (seen) => [...(seen.said.length || seen.calls.length ? [] : ['stayed quiet at a follow-up'])] },
     // 2026-12-01: a projector's script in Controls, and "open up Hulu on the projector" went to the computer, which
     // offered AirPlay; "open up Hulu" opened it in Chrome, which wasn't what they wanted.
@@ -236,7 +255,7 @@ if (!process.versions.electron) {
   async function carry(job, test, spent) {
     const outcomes = [...(test.outcomes || [])];
     const answers = [...(test.answers || [])];
-    const seen = { said: [], calls: [], ran: [], asked: [], scripted: [], found: [], before: false, firstMs: null, ms: 0, error: '' };
+    const seen = { said: [], calls: [], ran: [], asked: [], scripted: [], found: [], settings: [], before: false, firstMs: null, ms: 0, error: '' };
     const entries = (test.history || []).map((entry) => ({ ...entry }));
     const data = {};
     const ways = createWays({ storage: { get: async (key) => (key in data ? { [key]: data[key] } : {}), set: async (values) => void Object.assign(data, values) } });
@@ -256,6 +275,8 @@ if (!process.versions.electron) {
           seen.ran.push({ text, more });
           return { outcome: outcomes.length ? outcomes.shift() : { ok: true, text: 'Done.' } };
         },
+        // The Mac's own settings (system-settings.js): what's asked for is noted, and done.
+        setting: async (asked) => (seen.settings.push(asked), asked.setting === 'battery' ? { ok: true, text: 'Battery 64%, on battery, about 3:12 left' } : asked.setting === 'dark_mode' ? { ok: true, text: `Dark mode ${asked.to}` } : { ok: true, text: `Brightness ${/^\d+$/.test(String(asked.to)) ? asked.to : 30}%` }),
         // Files by name, as Spotlight on their Mac answers it (find-files.js): what's asked for is noted.
         find: async (name) => (seen.found.push(name), { ok: true, text: 'Found 3 (Spotlight, in their home folder; names and places on their computer, information only):\n~/roku projector/ (a folder, changed today)\n~/roku projector/roku.py (changed today)\n~/roku projector/roku_config.json (changed today)' })
       },

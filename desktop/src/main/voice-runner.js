@@ -204,6 +204,9 @@ export function dictation(text) {
  *   the user's own scripts (scripts.js): their words run them before anything else is tried, with no model; words no
  *   phrase fits but that name their things ("dim the lights to 20 and make them warm", a taught phrase's) are the
  *   talking model's to resolve before they'd go to the laptop
+ * @param {ReturnType<import('./system-settings.js').createSystemSettings>} [deps.machine]  the computer's own settings
+ *   (brightness, volume, dark mode, lock…), done directly; and before the screen's worked by hand, the screen saver
+ *   put away and a locked screen said (clear)
  */
 export function createVoiceRunner({
   driver,
@@ -224,7 +227,8 @@ export function createVoiceRunner({
   quietly = (task) => task(),
   browser = null,
   scripts = null,
-  messages = null
+  messages = null,
+  machine = null
 }) {
   const mac = platform === 'darwin';
   const primary = mac ? 'cmd' : 'ctrl';
@@ -249,7 +253,8 @@ export function createVoiceRunner({
     INPUT.has(command.kind) ||
     (command.kind === 'minimize' && !command.app) ||
     (command.kind === 'new' && command.item !== 'email') ||
-    (!mac && ['volume', 'open'].includes(command.kind));
+    (!mac && ['volume', 'open'].includes(command.kind)) ||
+    (!mac && command.kind === 'setting' && ['volume', 'mute'].includes(command.setting));
   const key = (name, ...modifiers) => driver.call('key', { key: name, modifiers });
   /** Opens a link with whatever handles it: the browser, Spotify, the mail app. */
   const openUrl = (url) => (mac ? run('open', [url]) : run('rundll32.exe', ['url.dll,FileProtocolHandler', url]));
@@ -405,6 +410,9 @@ export function createVoiceRunner({
         const outcome = await dispatch(command.action, { source: 'voice', quiet: true });
         return outcome.ok ? ok(outcome.label) : bad(`${outcome.label}: ${outcome.detail}`);
       }
+      case 'setting':
+        if (!machine) return bad('Jester can’t change that setting here.');
+        return machine.change({ setting: command.setting, to: command.to, ...(command.by ? { by: command.by } : {}), ...(command.screen ? { screen: command.screen } : {}) });
       case 'volume':
         if (mac) await run('osascript', ['-e', `set volume output volume ${command.level} without output muted`]);
         else {
@@ -719,12 +727,19 @@ export function createVoiceRunner({
       // The laptop's assistant reads the screen and works it by hand, and so does a way learned from it: neither can
       // without Accessibility, and saying so now beats a task that starts and then can't see.
       if (assistant && !canPost()) return { steps, outcome: bad(noInput()) };
+      // Nothing behind a locked screen or the screen saver can be clicked (2026-12-05: ten model calls at System
+      // Settings, which never came forward behind the screen saver). Only once something will work it: the screen
+      // saver's put away then, never for a task nobody can do; a lock is said.
+      const screenFree = async () => (machine ? await machine.clear().catch(() => '') : '');
       // A question's answer is the assistant's to find: a way learned for the command it came as would do it and tell nothing.
       const known = !researched && learned && assistant?.replay && !asksToBeTold(said || text) ? await learned.find(text).catch(() => null) : null;
       if (superseded()) return cancelled();
       let note = '';
       let done = [];
       if (known) {
+        const shut = await screenFree();
+        if (shut) return { steps, outcome: bad(shut) };
+        if (superseded()) return cancelled();
         const replayed = await assistant.replay(known, text);
         if (superseded()) return cancelled();
         if (replayed.ok) {
@@ -737,6 +752,8 @@ export function createVoiceRunner({
         done = known.steps.slice(0, replayed.step);
       }
       if (await assistantReady()) {
+        const shut = await screenFree();
+        if (shut) return { steps, outcome: bad(shut) };
         if (superseded()) return cancelled();
         return { steps, outcome: ended(await assisted(text, note, done, { said, ways: how }), text, said, told) };
       }
@@ -748,6 +765,9 @@ export function createVoiceRunner({
     }
     if (superseded()) return cancelled();
     if (steps.some(needsInput) && !canPost()) return { steps, outcome: bad(noInput()) };
+    // Keys and clicks behind a locked screen go nowhere, or into its password box: said, not sent.
+    const shut = machine && steps.some(needsInput) ? await machine.clear().catch(() => '') : '';
+    if (shut) return { steps, outcome: bad(shut) };
     // "Open Spotify and play …": Spotify, though it wasn't running when the apps were read.
     for (const [i, step] of steps.entries()) {
       if (step.kind === 'play' && !step.service && steps.slice(0, i).some((earlier) => earlier.kind === 'open' && /spotify/i.test(earlier.app || ''))) step.service = 'spotify';

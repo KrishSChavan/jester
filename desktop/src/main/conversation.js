@@ -1459,6 +1459,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         find: commands.find ? (name) => commands.find(name) : null,
         // Texts on the user's Mac (messages/index.js); on a server, the Mac's, over its link.
         messages: commands.messages ? (request) => commands.messages(request) : null,
+        // The computer's own settings, done directly (system-settings.js); on a server, the Mac's, over its link.
+        setting: commands.setting ? (request) => commands.setting(request) : null,
         ways,
         log
       })

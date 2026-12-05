@@ -56,6 +56,9 @@ const os = (state) => state.os || 'The computer';
  * permission of the OS's that's in the way, with where that's switched on.
  * @type {readonly {id:string, on?:(state:AbilityState) => boolean, can:(state:AbilityState) => string, off?:string, blocked?:(state:AbilityState) => string}[]}
  */
+/** The computer's own settings: done directly, so they work whatever's on its screen (system-settings.js). */
+const SETTINGS_LINE = 'Its own settings are changed directly, in a moment, even with the screen saver up or the screen locked: the screen’s brightness, the volume, mute, dark mode, Night Shift, the screen off or on, the screen saver, locking it, and how much battery is left.';
+
 export const ABILITIES = Object.freeze([
   { id: 'talk', can: () => 'Talk about anything, out loud or typed in your window, and answer general questions from what you know.' },
   { id: 'earlier', can: () => 'Remember the past week’s conversations, in brief: those that matter are listed below.' },
@@ -70,8 +73,8 @@ export const ABILITIES = Object.freeze([
         : '',
     can: ({ computer = 'Mac', blocked }) =>
       blocked?.accessibility
-        ? `Through "do", the laptop can open and quit apps, open sites and bookmarks, change the volume and play, pause or skip. That is all it can do for now: see what isn’t allowed yet, below.`
-        : `Through "do", the laptop works any app or site the way a person would: it opens, quits and arranges apps and windows (left, right, full screen, onto another screen); opens sites and bookmarks; plays music on Spotify or YouTube; changes the volume and plays, pauses or skips; types, presses keys, clicks, scrolls, drags and uses menus; reads what's on the screen and tells it back, like what's due on a class site or whether an email came; starts a new note, email, message, reminder or calendar event in the ${computer}'s own apps; runs their Shortcuts; and searches the web, YouTube or Spotify. It can send a message, order food or book a flight, but asks the user first before it sends or posts anything, buys, deletes or changes system settings, and it never types a password, card number or other secret: the user enters those themselves.`
+        ? `Through "do", the laptop can open and quit apps, open sites and bookmarks, change the volume and play, pause or skip. That is all it can do for now: see what isn’t allowed yet, below. ${SETTINGS_LINE}`
+        : `Through "do", the laptop works any app or site the way a person would: it opens, quits and arranges apps and windows (left, right, full screen, onto another screen); opens sites and bookmarks; plays music on Spotify or YouTube; changes the volume and plays, pauses or skips; types, presses keys, clicks, scrolls, drags and uses menus; reads what's on the screen and tells it back, like what's due on a class site or whether an email came; starts a new note, email, message, reminder or calendar event in the ${computer}'s own apps; runs their Shortcuts; and searches the web, YouTube or Spotify. It can send a message, order food or book a flight, but asks the user first before it sends or posts anything, buys, deletes or changes system settings, and it never types a password, card number or other secret: the user enters those themselves. ${SETTINGS_LINE}`
   },
   {
     id: 'hearing',

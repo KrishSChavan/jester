@@ -371,7 +371,7 @@ test('a model’s steps are checked against the scripts, scenes by id; asking fi
   assert.equal(h.scripts.asksFirst([{ scene: 'goodnight' }]), true, 'a scene asks when a step of it does');
   assert.deepEqual(h.scripts.fromModel([{ id: 'scene.goodnight' }]).steps, [{ scene: 'goodnight' }]);
   assert.deepEqual(h.scripts.match('goodnight'), { steps: [{ scene: 'goodnight' }] });
-  assert.deepEqual(await h.scripts.runScene('goodnight'), { ok: true, text: 'Goodnight, done.' });
+  assert.deepEqual(await h.scripts.runScene('goodnight'), { ok: true, text: 'Good night.' });
   assert.deepEqual(h.ran, ['off']);
   h.done();
 });

@@ -14,13 +14,18 @@ test('what the recognizer actually wrote becomes the command meant (phase 0 tran
   assert.deepEqual(parse('Close this window.'), { kind: 'press', key: 'w', modifiers: ['cmd'], label: 'Close window' });
   assert.deepEqual(parse('Go to the next desktop.'), { kind: 'action', action: 'DESKTOP_RIGHT' });
   assert.deepEqual(parse('Take a screenshot.'), { kind: 'action', action: 'SCREENSHOT' });
-  assert.deepEqual(parse('Lock the screen.'), { kind: 'action', action: 'LOCK_SCREEN' });
+  // On a Mac, the system's own lock (system-settings.js): no Accessibility needed, and it works behind the screen saver.
+  assert.deepEqual(parse('Lock the screen.'), { kind: 'setting', setting: 'lock', to: 'on' });
+  assert.deepEqual(parseCommand('Lock the screen.', { platform: 'win32' }), { kind: 'action', action: 'LOCK_SCREEN' });
   assert.deepEqual(parse('Press command shift four.'), { kind: 'press', key: '4', modifiers: ['cmd', 'shift'] });
   assert.deepEqual(parse('Press Cmd shift four'), { kind: 'press', key: '4', modifiers: ['cmd', 'shift'] });
   assert.deepEqual(parse('Open Visual Studio Code.'), { kind: 'open', app: 'Visual Studio Code', heard: 'visual studio code' });
   assert.deepEqual(parse('Scroll down.'), { kind: 'action', action: 'SCROLL_DOWN' });
   assert.deepEqual(parse('Minimize safari.'), { kind: 'minimize', app: 'Safari', heard: 'safari' });
-  assert.deepEqual(parse('Mute.'), { kind: 'action', action: 'MUTE_TOGGLE' });
+  // Said which way on a Mac: the key only flips it, so "unmute" muted what wasn't (2026-12-05).
+  assert.deepEqual(parse('Mute.'), { kind: 'setting', setting: 'mute', to: 'on' });
+  assert.deepEqual(parse('Unmute.'), { kind: 'setting', setting: 'mute', to: 'off' });
+  assert.deepEqual(parse('Mute.', 'win32'), { kind: 'action', action: 'MUTE_TOGGLE' });
   assert.deepEqual(parse('Pause the music.'), { kind: 'action', action: 'PLAY_PAUSE' });
 });
 

@@ -16,8 +16,8 @@ import { numberFrom } from './voice-commands.js';
 
 /** Words that never change what's asked of a script. "All" too: no aim is all of them. */
 const FILLER = new Set(['the', 'my', 'a', 'an', 'all', 'of', 'our', 'please', 'some', 'just']);
-const LEADING = /^(?:(?:hey|ok|okay|so|and|um|uh|jester|please|can you|could you|would you|will you|can i get|i want|i'd like|go ahead and|let's)\s+)+/;
-const TRAILING = /(?:\s+(?:please|thanks|thank you|now|for me|right now))+$/;
+const LEADING = /^(?:(?:hey|ok|okay|alright|all right|well|so|and|um|uh|jester|please|can you|could you|would you|will you|can i get|i want|i'd like|go ahead and|let's)\s+)+/;
+const TRAILING = /(?:\s+(?:please|thanks|thank you|now|for me|right now|jester))+$/;
 const ENDS = { full: 'max', max: 'max', maximum: 'max', highest: 'max', brightest: 'max', min: 'min', minimum: 'min', lowest: 'min', dimmest: 'min' };
 
 /** What was said, as the matcher reads it: lower case, no punctuation, "%" as "percent", his name and please gone. */
@@ -163,35 +163,32 @@ export function mentions(said, vocabularies) {
   return vocabularies.some((vocabulary) => words.some((word) => vocabulary.has(word)));
 }
 
-/**
- * Words that put something at a time: "at 11", "at 5:30 pm", "at noon", "in 20 minutes", "tonight", "tomorrow".
- * Not a number where a level goes: "set the lights at 50", "at 30 percent", "at one hundred" (2026-11-18 review).
- * A script asked for with these is for later, kept with a task, never run now.
- */
-const TIMED = new RegExp(
-  [
-    String.raw`\bat (?:[1-9]|1[0-2])(?::[0-5]\d)?(?![\d:])(?!\s*(?:%|percent|per ?cent))`,
-    String.raw`\bat (?:[01]?\d|2[0-3]):[0-5]\d\b`,
-    String.raw`\bat (?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b(?!\s*(?:hundred|percent|%))`,
-    String.raw`\bat (?:noon|midnight|midday)\b`,
-    String.raw`\bin (?:\d+|a|an|one|two|three|four|five|ten|fifteen|twenty|thirty|forty|fifty|sixty|half an?) (?:minutes?|mins?|hours?|hrs?|seconds?|secs?)\b`,
-    String.raw`\b(?:tonight|tomorrow|this (?:evening|afternoon|morning))\b`,
-    String.raw`\b\d{1,2}(?::\d\d)? ?(?:am|pm|a\.m\.|p\.m\.)`,
-    String.raw`\bo'?clock\b`,
-    String.raw`\bwhen i (?:get|leave|wake)\b`
-  ].join('|'),
-  'i'
-);
-export const timedWords = (said) => TIMED.test(String(said ?? '').replace(/[‘’]/g, "'"));
+/** Whether words put something at a time (timed-words.js): "at 11", "in 20 minutes", "tomorrow". */
+export { timedWords } from './timed-words.js';
 
-/** A scene's name said as asking for it: "goodnight", "movie time", "start movie", "the movie scene". */
+/**
+ * A scene's name said as asking for it: "goodnight", "movie time", "start movie", "the movie scene". Run together or
+ * not, it's the same name: 2026-12-05 the user said "good night." to run their "goodnight" scene, and it was taken
+ * for words to answer, so nothing ran.
+ */
 export function sceneAsked(said, name) {
   const words = plainWords(said).join(' ');
   const scene = plainWords(name).join(' ');
   if (!scene || !words) return false;
-  const shapes = [scene, `${scene} scene`, `${scene} mode`, `${scene} time`, `${scene} lights`];
-  return shapes.some((shape) => words === shape || new RegExp(`^(?:run|start|set|activate|do|play|put on|turn on|switch to|go to|use|make it) ${escape(shape)}$`).test(words));
+  const bare = words.replace(SCENE_VERBS, '');
+  const shapes = [scene, `${scene} scene`, `${scene} mode`, `${scene} time`, `${scene} lights`].map(squash);
+  return shapes.some((shape) => squash(words) === shape || (bare !== words && squash(bare) === shape));
 }
-const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const SCENE_VERBS = /^(?:run|start|set|activate|do|play|put on|turn on|switch to|go to|use|make it) /;
+const squash = (text) => text.replace(/\s+/g, '');
+
+/** A scene named as a greeting ("goodnight", "Good morning"): said back as one when it's run. */
+export function greetingOf(name) {
+  const plain = String(name ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const found = plain.match(/^good ?(night|morning|evening|afternoon|bye)$|^(night night|bye|see you|see ya)$/);
+  if (!found) return '';
+  if (found[1]) return found[1] === 'bye' ? 'Goodbye' : `Good ${found[1]}`;
+  return found[2][0].toUpperCase() + found[2].slice(1);
+}
 
 export { aimChoice };

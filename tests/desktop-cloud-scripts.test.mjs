@@ -88,7 +88,7 @@ test('the Mac tells the server its scripts as it connects: his brain there sees 
   assert.equal(chat.catalog(), scripts.catalog());
   assert.match(chat.catalog(), /- roku\.launchhulu: Roku, Hulu/);
   assert.match(chat.catalog(), /- roku\.poweroff: Roku, Power Off \(asks the user first\)/);
-  assert.match(chat.catalog(), /- scene\.movie: the movie scene \(1 step\)/);
+  assert.match(chat.catalog(), /- scene\.movie: the movie scene: Roku: Hulu/);
   assert.deepEqual(chat.prompt(), scripts.prompt());
   // The model's choice is checked here as on the Mac, "Ask first" and all, and the Mac's words match here too.
   assert.deepEqual(chat.fromModel([{ id: 'roku.launchhulu' }, { id: 'roku.nothing' }]), { steps: [{ script: 'roku', control: 'launchhulu' }], problems: ['Roku has no control called “nothing”.'] });

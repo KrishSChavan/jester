@@ -118,6 +118,7 @@ import { createTasks } from './tasks.js';
 import { createScripts } from './scripts.js';
 import { draftManifest } from './script-draft.js';
 import { findFiles } from './find-files.js';
+import { createSystemSettings } from './system-settings.js';
 import { createTeller, SETTLE_MS } from './tell.js';
 import { createTray } from './tray.js';
 import { bridgePath, createWatch } from './watch.js';
@@ -265,6 +266,8 @@ let speech = null;
 /** What he hears and speaks with, fetched when it isn't here (speech/model-fetch.js). */
 let modelFetcher = null;
 let voiceRunner = null;
+/** The computer's own settings, done directly (system-settings.js). */
+let machine = null;
 /** The user's own scripts, in Controls (scripts.js). */
 let scripts = null;
 let conversation = null;
@@ -3761,6 +3764,14 @@ async function handsAsked(frame) {
     // never a code's figures. Its questions (which Trisha, send it?) are asked through this Mac's assistant.
     case 'messages':
       return messagesHandle(frame.request && typeof frame.request === 'object' ? frame.request : {});
+    // This Mac's own settings, for his brain on the server (system-settings.js): brightness, volume, dark mode, lock…
+    case 'setting': {
+      if (!machine) return { ok: false, text: 'Jester is still starting on your Mac.' };
+      const asked = frame.request && typeof frame.request === 'object' ? frame.request : {};
+      const done = await machine.change({ setting: String(asked.setting ?? '').slice(0, 40), to: typeof asked.to === 'number' ? asked.to : String(asked.to ?? '').slice(0, 40), ...(asked.by !== undefined ? { by: Number(asked.by) } : {}), ...(asked.screen === 'monitor' ? { screen: 'monitor' } : {}) });
+      log('settings:', String(asked.setting ?? '').slice(0, 40), done.ok ? 'done' : `not done (${done.text})`);
+      return { ok: done.ok, text: done.text };
+    }
     // Files and folders on this Mac by name, for his brain on the server (find-files.js): only names and places go back.
     case 'find': {
       const { ok, text } = await findFiles(String(frame.name || '').slice(0, 200));
@@ -4010,9 +4021,13 @@ async function start() {
     },
     log
   });
+  // The computer's own settings (brightness, volume, dark mode, lock…), done directly, for his words, his brain and
+  // his server's (handsAsked 'setting'): nothing on the screen is touched, so the screen saver's no matter.
+  machine = createSystemSettings({ platform: process.platform, run: runTool, driver: input, log });
   voiceRunner = createVoiceRunner({
     driver: input,
     dispatch,
+    machine,
     canPost,
     // Asked to click or type without Accessibility: macOS's question, System Settings at the pane, and what he says.
     whyNoInput: () => inputRefusal(),
@@ -4055,6 +4070,7 @@ async function start() {
       },
       note: (request) => vaultMemory.note(request),
       remember: ({ text }) => vaultMemory.remember({ text, transcript: [] }),
+      setting: (request) => machine.change(request),
       ways,
       log
     });
@@ -4274,6 +4290,12 @@ async function start() {
           },
           // Texts, in Messages on this Mac (messages/index.js).
           messages: (request) => messagesHandle(request),
+          // This computer's own settings, done directly (system-settings.js).
+          setting: async (request) => {
+            const done = machine ? await machine.change(request) : { ok: false, text: 'Jester is still starting.' };
+            log('settings:', String(request?.setting ?? '').slice(0, 40), done.ok ? 'done' : `not done (${done.text})`);
+            return done;
+          },
           run: (text, said, context, more = {}) => voiceRunner.run(text, { talking: true, said, context, ...more })
         },
     // What he remembers and the user's notes, for each turn; "remember this"; notes made and opened.

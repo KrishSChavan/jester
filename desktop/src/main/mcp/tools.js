@@ -32,6 +32,9 @@
 
 /** @typedef {{computer?:boolean, mac?:boolean, chrome?:boolean, web?:boolean, notes?:boolean, tasks?:boolean, scripts?:boolean, files?:boolean, unnamed?:boolean, messages?:boolean}} ToolState */
 
+import { SETTING_NAMES } from '../system-settings.js';
+import { timedWords } from '../timed-words.js';
+
 const text = (description) => ({ type: 'string', description });
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 
@@ -99,6 +102,20 @@ const DEFINITIONS = Object.freeze([
     input_schema: object({ service: text('Whose code, when they said: "Google". Leave out for the newest.') }, []),
     annotations: { readOnlyHint: true },
     on: (state) => !!state.messages
+  },
+  {
+    name: 'computer_settings',
+    title: 'Change the computer’s own settings',
+    description:
+      'Change or check a setting of the user’s computer directly, in a fraction of a second, without opening System Settings or touching the screen: the screen’s brightness, the sound volume, mute, dark mode, Night Shift, turning the screen off or on, the screen saver, locking the screen, and how much battery is left. It works with the screen saver up, the screen locked, or the user away from it on their phone. Always use it, never use_computer, for any of these: "turn the brightness on my Mac down to 10", "the screen is too bright" (brightness down), "dark mode on", "lock my Mac", "how much battery do I have". Leave "to" out to check one. Only for now: it can’t be kept for later. Not for anything one of the user’s own scripts works (their lights, TV or projector): that is run_scripts. It’s quick: no need to say anything before you call it.',
+    input_schema: object({
+      setting: { type: 'string', enum: [...SETTING_NAMES], description: 'Which one. screen: the screen itself on or off (asleep); lock: lock the screen now; battery: only checked.' },
+      to: { type: ['string', 'number'], description: 'For brightness and volume: a level from 0 to 100 ("10"), "up", "down", "max" or "min". For mute, dark_mode, night_shift, screen and screen_saver: "on", "off" or "toggle". Leave out to check it.' },
+      by: { type: 'number', description: 'How far, in points out of 100, with "to" as "up" or "down" ("down by 20"). Leave out otherwise.' }
+    }, ['setting']),
+    quick: true,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    on: (state) => state.computer !== false
   },
   {
     name: 'use_computer',
@@ -254,6 +271,16 @@ const clip = (value, most) => String(value ?? '').replace(/\s+/g, ' ').trim().sl
 /** A task's sentence with the app it's for said in it, when it isn't already. */
 const inApp = (task, app) => (app && !new RegExp(`\\b${String(app).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(task) ? `In ${app}: ${task}` : task);
 
+/** A setting as a task for the screen, for a computer that can't do it directly: "Set the brightness to 10%." */
+function settingSentence({ setting, to, by }) {
+  const name = String(setting).replace(/_/g, ' ');
+  if (setting === 'lock') return 'Lock the screen.';
+  if (setting === 'battery') return 'Say how much battery is left.';
+  if (to === undefined) return `Say what the ${name} is set to.`;
+  if (to === 'up' || to === 'down') return `Turn the ${name} ${to}${by ? ` by ${by}%` : ''}.`;
+  return /^\d+(?:\.\d+)?$/.test(String(to)) ? `Set the ${name} to ${to}%.` : `Turn ${name} ${to}.`;
+}
+
 /**
  * What a task came to, as words for the model: never said to the user as they are. A task that asked the user
  * something along the way says what they chose, so the model knows it too.
@@ -283,9 +310,11 @@ export function outcomeText(outcome) {
  * @param {ReturnType<import('../ways.js').createWays>} [deps.ways]
  * @param {(request:{op:string}) => Promise<{ok:boolean, text:string, untrusted?:boolean, off?:boolean}>} [deps.messages]  Messages on the
  *   user's Mac (messages/index.js handle); on a server, the Mac's, over its link
+ * @param {(request:{setting:string, to?:any, by?:number}) => Promise<{ok:boolean, text:string, off?:boolean}>} [deps.setting]  the
+ *   computer's own settings (system-settings.js); on a server, the Mac's, over its link
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createTools({ run = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, ways = null, log = () => undefined } = {}) {
+export function createTools({ run = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, ways = null, log = () => undefined } = {}) {
   const byName = new Map(DEFINITIONS.map((definition) => [definition.name, definition]));
   const lines = () => ways?.lines() || [];
 
@@ -350,6 +379,18 @@ export function createTools({ run = null, inquire = null, recall = null, note = 
       if (!messages) return { ok: false, text: 'Codes can’t be read out from here.' };
       const done = await messages({ op: 'say_code', service: clip(service, 60) });
       return { ok: done?.ok !== false, text: String(done?.text || 'It wasn’t read out.') };
+    },
+    async computer_settings({ setting: which, to, by }, ctx) {
+      // Asked for a time ("dark mode on at 9"): nothing keeps a setting for later yet, so it's not done now either.
+      if (timedWords(ctx.said || '')) return { ok: false, text: 'They asked for it at a time, and settings can’t be kept for later yet: nothing was changed. Tell them so, and that you can do it now if they like.' };
+      const asked = { setting: which, ...(to !== undefined && to !== null && to !== '' ? { to } : {}), ...(Number.isFinite(Number(by)) && by !== null ? { by: Number(by) } : {}) };
+      const done = setting ? await setting(asked) : { ok: false, off: true };
+      // No way to here, or a Mac from before these (2026-12-05): by hand on its screen, the old way.
+      if (done?.off) return task(settingSentence(asked), 'computer', ctx);
+      if (done?.ok === false) return { ok: false, text: `It didn’t change. Its report: “${clip(done.text, 300)}” Tell the user what got in the way, in your own plain words.` };
+      // Checked, it's for his model to answer from; changed, what it says is said as it is ("Brightness 10%").
+      if (asked.to === undefined && asked.by === undefined && asked.setting !== 'lock') return { ok: true, text: `It said: “${clip(done.text, 300)}” Answer what they asked from that, in a sentence of your own.`, phrase: true };
+      return { ok: true, text: clip(done.text, 300), say: `${clip(done.text, 300).replace(/[.!]*$/, '')}.` };
     },
     use_computer: ({ task: sentence, app = '' }, ctx) => task(inApp(clip(sentence, TOOL_LIMITS.task), clip(app, 60)), 'computer', ctx),
     use_browser: ({ task: sentence }, ctx) => task(sentence, 'browser', ctx),

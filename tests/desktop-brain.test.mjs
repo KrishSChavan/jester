@@ -99,7 +99,7 @@ test('“text Dad” is Messages’ on the Mac, by name: he says he’s on it, i
   assert.deepEqual(j.said, ['Texting him now.', 'It’s written and ready in Messages, waiting on your go-ahead.']);
   assert.equal(j.said.some((line) => /Typed “|Waiting for your OK/.test(line)), false, 'what the task wrote is never read out');
   // His model was given the tools by name, and then what came of its call.
-  assert.deepEqual(j.requests[0].tools.map((tool) => tool.name).slice(0, 4), ['ask_user', 'send_message', 'use_computer', 'use_browser']);
+  assert.deepEqual(j.requests[0].tools.map((tool) => tool.name).slice(0, 5), ['ask_user', 'send_message', 'computer_settings', 'use_computer', 'use_browser']);
   assert.equal(j.requests[1].messages.length, 2);
   assert.deepEqual(j.requests[1].messages[0].role, 'assistant');
   assert.match(results(j.requests[1])[0].text, /^It worked\. Its report: “Typed “how are you doing\?”.*Now tell the user how it went, in a sentence of your own\.$/);

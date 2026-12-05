@@ -3304,8 +3304,31 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
 57. **Typing no longer holds "listening" up.** After he answers you, type hard for half a minute: the bead may show
     while keys sound like speech, and should go within a few seconds of each burst being judged not your voice, not
     sit there. The server needs updating for this one when the Mac is linked to the cloud.
+58. **Settings from your phone** (2026-12-05: "turn down the brightness" failed with the screen saver up). With the
+    Mac's screen saver on, tell him on your phone to set the Mac's brightness to 10 percent: it should change within
+    a second or two and he should say "Brightness 10%", with nothing opened on the Mac. Then try "turn it back up",
+    "is dark mode on?", "how much battery does my Mac have?" and "lock my Mac". Read and set on your MacBook by me
+    (set to the value it already had); dark mode, Night Shift and the lock were never switched on your Mac.
+59. **Dark mode and Night Shift.** At the Mac, say "turn on dark mode", then "light mode". The first time, macOS may
+    ask whether Jester can control System Events: say yes (that's the fallback if the system's own switch doesn't
+    take). "Night Shift on" and "Night Shift off" should switch it; he can't tell which it is, so "toggle Night
+    Shift" asks you to say on or off.
+60. **Good night runs your goodnight scene** (2026-12-05: he answered and nothing ran). Say "good night" (or "good
+    night, Jester", or "alright, good night, see you tomorrow"): the lights should go off and the projector with them,
+    and he says "Good night." If the projector is already off and unreachable, he says so. A task that needs the
+    screen while it's locked should now say the screen is locked straight away; with only the screen saver up, he
+    puts it away and goes on.
 
 ## Things learned the hard way
+
+- The Mac's own settings (system-settings.js): `osascript` that touches the sound (`get volume settings`, `set
+  volume`) takes about 2.5 s of CPU on the user's MacBook every time, so a change reads and sets in one script.
+  Brightness through DisplayServices takes 0.1–0.3 s. Handing CBBlueLightClient's `getBlueLightStatus:` a buffer
+  through the JavaScript bridge is refused, and through `objc_msgSend` it crashed osascript: Night Shift is set,
+  never read. An external screen's brightness is the screen's own (DDC); DisplayServices can't change it.
+- A task that works the screen by hand can't see or click behind the screen saver or a locked screen: on
+  2026-12-05 the assistant spent ten model calls clicking at System Settings, which never came forward. It now
+  puts the screen saver away first and says so plainly when the screen is locked.
 
 - An iPhone gives a page the mic without asking only within a minute of the last time it was capturing, unless
   it's asked for in a tap (ten minutes then): WebKit's `UserMediaPermissionRequestManagerProxy`. A page that stops

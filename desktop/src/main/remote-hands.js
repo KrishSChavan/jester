@@ -60,6 +60,8 @@ const SCRIPTS_QUICK_MS = 15000;
 const SCRIPTS_RUN_MS = 10 * 60 * 1000;
 /** A search of the computer's files by name: Spotlight's under a second, a walk of the home folder longer. */
 const FIND_MS = 20000;
+/** A setting on the computer: brightness takes a fifth of a second; the volume 2.5 s on the user's Mac; dark mode may wait ~20 s on macOS asking the user. */
+const SETTING_MS = 40000;
 /** Texts on the Mac: a read is quick, but a send waits on the user's yes (and which Trisha), as long as a question does. */
 const MESSAGES_MS = 3 * 60 * 1000;
 
@@ -228,6 +230,20 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
             return found && typeof found === 'object' ? { ok: found.ok !== false, text: String(found.text || '').slice(0, 4000) } : { ok: false, text: 'Your Mac didn’t say what it found.' };
           } catch (err) {
             return { ok: false, text: err.code === 'no_mac' ? NO_MAC : `Your Mac couldn’t look: ${err.message}.` };
+          }
+        },
+        /**
+         * The computer's own settings (system-settings.js): brightness, volume, dark mode, the lock. Asked like find,
+         * never taken as this chat's. `off`: a Mac from before it had them (2026-12-05), which does them by hand.
+         */
+        async setting(asked) {
+          const wanted = asked && typeof asked === 'object' ? { setting: String(asked.setting ?? '').slice(0, 40), ...(asked.to !== undefined ? { to: typeof asked.to === 'number' ? asked.to : String(asked.to).slice(0, 40) } : {}), ...(asked.by !== undefined ? { by: Number(asked.by) } : {}), ...(asked.screen === 'monitor' ? { screen: 'monitor' } : {}) } : {};
+          try {
+            const done = await request(target(wanted.setting || ''), 'setting', { request: wanted }, SETTING_MS);
+            return done && typeof done === 'object' ? { ok: done.ok !== false, text: String(done.text || '').slice(0, 500) } : { ok: false, text: 'Your Mac didn’t say whether it changed.' };
+          } catch (err) {
+            if (/Not something the Mac does/.test(String(err.message))) return { ok: false, off: true, text: 'This Mac’s Jester is older: it changes settings by working System Settings by hand.' };
+            return { ok: false, text: err.code === 'no_mac' ? NO_MAC : `Your Mac couldn’t change it: ${err.message}.` };
           }
         },
         /**

@@ -7,6 +7,7 @@ He chooses the tool, hears how it went, and tells you in his own words.
 | Tool | What it's for |
 | --- | --- |
 | `send_message` | A text from Messages on your Mac. Never a website. |
+| `computer_settings` | The computer's own settings, changed directly with nothing on screen touched: brightness, volume, mute, dark mode, Night Shift, the screen off or on, the screen saver, locking it, and the battery. Works with the screen saver up or the screen locked, from your phone too |
 | `use_computer` | Anything in an app on the computer: open, type, click, read what's on screen |
 | `use_browser` | A website in your Chrome, through the extension: Hulu, Canvas, tabs, bookmarks |
 | `find_files` | Finding files and folders on the computer by name (Spotlight: your home folder, iCloud Drive and Dropbox, Google Drive or OneDrive, never an app's own data). It only lists them, from Spotlight's index without opening any: their names and places go to his model, a cloud drive's by the drive's name, not your account's |

@@ -56,7 +56,7 @@ test('a client of today needs no handshake: it finds what’s here, lists the to
   const list = await j.ask({ id: 1, method: 'tools/list', params: { _meta: META } });
   assert.equal(list.result.resultType, 'complete');
   const names = list.result.tools.map((tool) => tool.name);
-  assert.deepEqual(names, ['ask_user', 'send_message', 'use_computer', 'use_browser', 'find_files', 'search_web', 'search_notes', 'write_note', 'remember', 'remember_choice', 'forget_choice'], 'the ones anyone may call: not his own list, nor "stay quiet"');
+  assert.deepEqual(names, ['ask_user', 'send_message', 'computer_settings', 'use_computer', 'use_browser', 'find_files', 'search_web', 'search_notes', 'write_note', 'remember', 'remember_choice', 'forget_choice'], 'the ones anyone may call: not his own list, nor "stay quiet"');
   assert.equal(list.result.tools.find((tool) => tool.name === 'find_files').annotations.readOnlyHint, true);
   const browser = list.result.tools.find((tool) => tool.name === 'use_browser');
   assert.deepEqual(browser.inputSchema.required, ['task']);
@@ -113,7 +113,7 @@ test('a client of the handshake era is answered as it expects: initialize, then 
   assert.deepEqual((await j.ask({ id: 1, method: 'ping' })).result, {});
   const list = await j.ask({ id: 2, method: 'tools/list' });
   assert.equal('resultType' in list.result, false);
-  assert.equal(list.result.tools.length, 11);
+  assert.equal(list.result.tools.length, 12);
   const done = await j.ask({ id: 3, method: 'tools/call', params: { name: 'search_notes', arguments: { query: 'lease' } } });
   assert.deepEqual(Object.keys(done.result).sort(), ['content', 'isError']);
   assert.match(done.result.content[0].text, /renews in June/);

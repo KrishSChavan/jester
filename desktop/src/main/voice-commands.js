@@ -8,6 +8,8 @@
  * (parseSequence: one per step, for "open Notes and write hello"):
  *   { kind: 'action', action }          an ACTIONS id, done by dispatch.js
  *   { kind: 'volume', level }           0–100
+ *   { kind: 'setting', setting, to, by? }   the computer's own (system-settings.js): brightness, volume, mute,
+ *                                       dark mode, Night Shift, screen, screen saver, lock, battery
  *   { kind: 'open' | 'quit' | 'minimize', app, heard }
  *   { kind: 'new', item }               note, email, message, reminder, event, document
  *   { kind: 'type', text }
@@ -24,6 +26,8 @@
  *   { kind: 'jester', op }              Jester's own: calibrate, settings, sleep, controls
  *   { kind: 'cancel' } · { kind: 'unknown', text }
  */
+
+import { timedWords } from './timed-words.js';
 
 const UNITS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
 const TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
@@ -162,13 +166,12 @@ const PHRASES = [
   [/^(?:turn |set )?(?:the )?volume up$|^turn (?:it |the volume |the sound )?up(?: the (?:volume|sound))?$|^louder$/, () => action('VOLUME_UP')],
   [/^(?:turn |set )?(?:the )?volume down$|^turn (?:it |the volume |the sound )?down(?: the (?:volume|sound))?$|^(?:quieter|softer)$/, () => action('VOLUME_DOWN')],
   [/^(?:max(?:imum)?|full) volume$/, () => ({ kind: 'volume', level: 100 })],
-  [/^(?:un)?mute(?: (?:the )?(?:sound|volume|audio|computer))?$/, () => action('MUTE_TOGGLE')],
+  // Said which way on a Mac, where it can be: the mute key only flips it, so "unmute" muted what wasn't.
+  [/^(un)?mute(?: (?:the |my |this )?(?:sound|volume|audio|computer|mac|macbook|laptop|speakers?))?$/, (platform, found) => (platform === 'darwin' ? { kind: 'setting', setting: 'mute', to: found[1] ? 'off' : 'on' } : action('MUTE_TOGGLE'))],
   // Media
   [/^(?:play|pause|resume|stop)(?: (?:the )?(?:music|song|video|playback|track))$|^(?:play|pause|resume)$|^play (?:some |my )music$/, () => action('PLAY_PAUSE')],
   [/^(?:next|skip)(?: (?:the |this )?(?:song|track))?$|^skip (?:this|the) (?:song|track)$/, () => action('MEDIA_NEXT')],
   [/^(?:previous|last)(?: (?:song|track))?$|^go back (?:a|one) (?:song|track)$/, () => action('MEDIA_PREV')],
-  [/^(?:turn (?:the )?)?brightness up$|^brighter$/, () => action('BRIGHTNESS_UP')],
-  [/^(?:turn (?:the )?)?brightness down$|^(?:dimmer|darker)$/, () => action('BRIGHTNESS_DOWN')],
   // Tabs and windows, before "open"/"close" take the rest
   [/^(?:open )?(?:a )?new tab$/, () => action('TAB_NEW')],
   [/^close (?:this |the )?tab$/, () => action('TAB_CLOSE')],
@@ -204,7 +207,7 @@ const PHRASES = [
   [new RegExp(`^${TO}next desktop$|^desktop (?:to the )?right$`), () => action('DESKTOP_RIGHT')],
   [new RegExp(`^${TO}previous desktop$|^desktop (?:to the )?left$`), () => action('DESKTOP_LEFT')],
   [/^(?:take |grab )?(?:a )?screen ?shot$/, () => action('SCREENSHOT')],
-  [/^lock(?: (?:the |my )?(?:screen|computer|mac|laptop|pc))?$/, () => action('LOCK_SCREEN')],
+  [/^lock(?: (?:the |my )?(?:screen|computer|mac|laptop|pc))?$/, (platform) => (platform === 'darwin' ? { kind: 'setting', setting: 'lock', to: 'on' } : action('LOCK_SCREEN'))],
   [new RegExp(`^${TO}next (?:app|window)$|^switch (?:apps?|windows?)$`), () => action('APP_NEXT')],
   [new RegExp(`^${TO}(?:previous|last) (?:app|window)$`), () => action('APP_PREV')],
   // The pointer
@@ -213,6 +216,134 @@ const PHRASES = [
   [/^right click(?: (?:here|that|it|this))?$/, () => ({ kind: 'click', button: 'right', count: 1 })],
   [/^calibrate(?: (?:my |the )?(?:eyes|pointer|cursor))?$/, () => ({ kind: 'jester', op: 'calibrate' })]
 ];
+
+/**
+ * The computer's own settings, said any of the ways people say them (system-settings.js does them): "set the display
+ * brightness on this Mac to 10 percent", "turn the brightness down to 10%", "dim the screen", "the screen is too
+ * bright", "turn on dark mode", "switch to light mode", "night shift off", "turn off the screen", "start the screen
+ * saver", "lock my Mac", "how much battery do I have". 2026-12-05: the first of those, from his brain on the server,
+ * was a task for the screen, and failed behind the screen saver.
+ *
+ * Every word has to be one these settings use, or padding ("on this Mac", "please"): "dim the bedside lights" and
+ * "turn the projector volume down" name something else (the user's own scripts), so they're not taken here.
+ * @param {string} text  normalized (normalize)
+ * @returns {{kind:'setting', setting:string, to:number|string, by?:number}|null}
+ */
+export function parseSetting(text) {
+  // For later ("dark mode on at 9", "lock my Mac in 5"): not done now. His model says what it can do instead.
+  if (timedWords(text)) return null;
+  const words = String(text).replace(/%/g, ' percent ').replace(/['’]s\b/g, '').replace(/['’]/g, '').split(/\s+/).filter(Boolean);
+  if (!words.length) return null;
+  const said = ` ${words.join(' ')} `;
+  const has = (pattern) => pattern.test(said);
+  const any = (set) => words.some((word) => set.has(word));
+  const asked = SETTING_QUESTIONS.has(words[0]);
+  /** The computer or its screen said in so many words: "on my Mac", "the screen". */
+  const device = any(DEVICE_WORDS);
+  let setting = '';
+  if (has(/ (?:dark|light) (?:mode|theme|appearance) /)) setting = 'dark_mode';
+  else if (has(/ night ?shift /)) setting = 'night_shift';
+  else if (has(/ screen ?savers? /)) setting = 'screen_saver';
+  else if (has(/ battery /)) setting = 'battery';
+  else if (any(BRIGHTNESS_WORDS)) setting = 'brightness';
+  else if (has(/ volume /) || any(LOUDNESS_WORDS)) setting = 'volume';
+  else if (words[0] === 'lock') setting = 'lock';
+  else if (has(/ (?:screen|display|monitor)s? /) && has(/ (?:off|on|sleep|asleep|wake) /)) setting = 'screen';
+  else return null;
+  // Its own words and padding only: "dim the light" is the lights', never the screen's.
+  const own = SETTING_OWN[setting];
+  if (!words.every((word) => SETTING_WORDS.has(word) || own.has(word) || /^\d+$/.test(word) || NUMBER_WORDS.has(word))) return null;
+  const made = (to, more = {}) => ({ kind: 'setting', setting, to, ...more });
+  const off = any(SETTING_OFFS);
+  // Said of it, not asked of him: "dark mode is on", "my screen is off" (2026-12-05 review).
+  const stated = !asked && any(STATING) && !words.includes('too');
+  if (setting === 'battery') return made('');
+  // "Lock it" or "lock up" may be a door: the computer or its screen named, and nothing else.
+  if (setting === 'lock') return device && words.slice(1).every((word) => LOCK_WORDS.has(word)) ? made('on') : null;
+  // "What's on my monitor?" asks what's showing: the screen is turned on or woken only when it's said so.
+  if (setting === 'screen') return asked || stated ? null : off || has(/ (?:sleep|asleep) /) ? made('off') : has(/ wake /) || has(/ (?:turn|switch)(?: \w+){0,3} on /) ? made('on') : null;
+  if (setting === 'dark_mode' || setting === 'night_shift' || setting === 'screen_saver') {
+    // "What is Night Shift?" is a question for his model; "is dark mode on?" is one of the setting.
+    if (asked) return words[0] === 'is' || has(/ (?:on|off) $/) ? made('') : null;
+    if (stated) return null;
+    if (words.includes('toggle')) return made('toggle');
+    // "Light mode" is dark mode off, and "turn off light mode" is it on.
+    const light = setting === 'dark_mode' && has(/ light (?:mode|theme|appearance) /);
+    return made(off !== light ? 'off' : 'on');
+  }
+  // Brightness and volume. With no screen or computer named, only what always meant this computer ("brighter",
+  // "brightness up"; a volume level is the volume command below): "turn down the brightness" or "dim it" may be the
+  // user's lights, and "turn the volume down to 20" their projector. Those are their scripts' or his model's.
+  if (!device) {
+    if (setting === 'brightness' && /^(?:(?:turn (?:the )?)?brightness (up|down)|brighter|dimmer|darker)$/.test(words.join(' '))) return made(/ up$|^brighter$/.test(words.join(' ')) ? 'up' : 'down');
+    return null;
+  }
+  const number = numberIn(words);
+  let way = any(SETTING_UPS) ? 'up' : any(SETTING_DOWNS) ? 'down' : '';
+  // "Too bright" wants it down; "too dark" or "too dim", up.
+  if (words.includes('too')) way = has(/ too (?:bright|loud) /) ? 'down' : has(/ too (?:dark|dim|quiet|soft) /) ? 'up' : way;
+  if (number) {
+    if (number.value < 0 || number.value > 100) return null;
+    const before = words[number.at - 1];
+    // "Down to 10" is a level; "up 5", "down by 20" are how far (2026-12-05 review: "volume up 2" set it to 2).
+    if (before === 'by' || (way && !['to', 'at'].includes(before))) return way ? made(way, { by: number.value }) : null;
+    return made(number.value, screenOf(words));
+  }
+  if (any(SETTING_HIGHEST) || has(/ all the way up /)) return made(100, screenOf(words));
+  if (any(SETTING_LOWEST) || has(/ all the way down /)) return made(0, screenOf(words));
+  if (asked) return made('', screenOf(words));
+  return way ? made(way, screenOf(words)) : null;
+}
+
+/** "The monitor": the screen plugged in, not the laptop's own. */
+const screenOf = (words) => (words.includes('monitor') || words.includes('external') ? { screen: 'monitor' } : {});
+
+/** The first number said, from where it starts: "twenty five" is one. */
+function numberIn(words) {
+  for (let i = 0; i < words.length; i++) {
+    if (!/^\d+$/.test(words[i]) && !NUMBER_WORDS.has(words[i])) continue;
+    let end = i + 1;
+    while (end < words.length && (NUMBER_WORDS.has(words[end]) || words[end] === 'and')) end++;
+    const value = numberFrom(words.slice(i, end).join(' '));
+    if (value !== null) return { value, at: i };
+  }
+  return null;
+}
+
+const NUMBER_WORDS = new Set([...UNITS, ...Object.keys(TENS), 'hundred']);
+const BRIGHTNESS_WORDS = new Set(['brightness', 'bright', 'brighter', 'brightest', 'brighten', 'dim', 'dimmer', 'dimmest', 'darken', 'darker']);
+const LOUDNESS_WORDS = new Set(['louder', 'quieter', 'softer']);
+const SETTING_UPS = new Set(['up', 'raise', 'increase', 'higher', 'brighter', 'brighten', 'louder', 'boost', 'more']);
+const SETTING_DOWNS = new Set(['down', 'lower', 'decrease', 'reduce', 'dim', 'dimmer', 'darker', 'darken', 'quieter', 'softer', 'less', 'drop']);
+const SETTING_HIGHEST = new Set(['max', 'maximum', 'full', 'highest', 'brightest', 'loudest']);
+const SETTING_LOWEST = new Set(['min', 'minimum', 'lowest', 'dimmest', 'quietest']);
+const SETTING_OFFS = new Set(['off', 'disable', 'deactivate', 'stop', 'end', 'exit', 'quit', 'close']);
+const SETTING_QUESTIONS = new Set(['what', 'whats', 'how', 'hows', 'is', 'check', 'tell']);
+const STATING = new Set(['is', 'are', 'was', 'were']);
+const DEVICE_WORDS = new Set(['screen', 'screens', 'display', 'displays', 'monitor', 'computer', 'mac', 'macbook', 'laptop', 'imac', 'pc', 'external']);
+const LOCK_WORDS = new Set(['the', 'my', 'this', 'your', 'screen', 'display', 'computer', 'mac', 'macbook', 'laptop', 'imac', 'pc', 'now', 'right']);
+const SCREEN_NAMES = ['screen', 'screens', 'display', 'displays', 'monitor'];
+/** The words each setting goes by, allowed only for it. */
+const SETTING_OWN = Object.fromEntries(Object.entries({
+  brightness: [...BRIGHTNESS_WORDS, ...SCREEN_NAMES, 'external'],
+  volume: ['volume', 'sound', 'audio', ...LOUDNESS_WORDS],
+  dark_mode: ['dark', 'light', 'mode', 'theme', 'appearance', 'into'],
+  night_shift: ['night', 'shift', 'nightshift', ...SCREEN_NAMES],
+  screen_saver: ['screen', 'saver', 'savers', 'screensaver'],
+  battery: ['battery', 'i', 'we', 'much', 'left', 'do', 'have', 'got', 'percentage', 'life', 'status', 'remaining', 'charge', 'charged', 'charging', 'there', 'am', 'on'],
+  lock: ['lock', 'up', ...SCREEN_NAMES],
+  screen: [...SCREEN_NAMES, 'sleep', 'asleep', 'wake', 'up']
+}).map(([setting, list]) => [setting, new Set(list)]));
+/** Padding every setting may be said with: its ways, the computer's names, verbs and the like. */
+const SETTING_WORDS = new Set([
+  ...SETTING_UPS, ...SETTING_DOWNS, ...SETTING_HIGHEST, ...SETTING_LOWEST, ...SETTING_OFFS, ...SETTING_QUESTIONS,
+  'computer', 'mac', 'macbook', 'laptop', 'imac', 'pc', 'pro', 'air', 'system',
+  'on', 'off', 'toggle', 'start', 'enable', 'activate', 'go',
+  'set', 'turn', 'put', 'change', 'make', 'bring', 'adjust', 'switch', 'get', 'keep', 'use',
+  'the', 'my', 'this', 'your', 'its', 'it', 'of', 'for', 'in', 'a', 'an', 'to', 'at', 'by', 'be', 'is', 'are', 'and', 'too', 'so',
+  'please', 'now', 'right', 'just', 'me', 'some', 'bit', 'little', 'lot', 'tad', 'way', 'all', 'again', 'level', 'percent', 'per', 'cent',
+  'can', 'you', 'could', 'would', 'will', 'currently', 'current'
+]);
 
 /** What a level can be called besides a number. */
 const LEVEL_WORDS = { max: 100, maximum: 100, full: 100, half: 50, off: 0 };
@@ -379,6 +510,10 @@ export function parseCommand(transcript, { apps = [], platform = 'darwin', liste
     const found = text.match(pattern);
     if (found) return make(platform, found);
   }
+  const setting = parseSetting(text);
+  // A volume level is the volume command it always was, which Windows does too.
+  if (setting?.setting === 'volume' && typeof setting.to === 'number') return { kind: 'volume', level: setting.to };
+  if (setting) return setting;
 
   const play = text.match(/^play (.+?)(?: (?:on|in|from) (spotify|youtube))?$/);
   if (play && searchTerms(play[1])) return { kind: 'play', query: searchTerms(play[1]), service: SERVICES[play[2]] || null };
@@ -463,7 +598,7 @@ export function parseSequence(transcript, context = {}) {
 }
 
 /** What goes ahead without asking when overheard: the worst of these is a nuisance. Anything not listed asks. */
-const UNASKED_KINDS = new Set(['action', 'volume', 'open', 'new', 'minimize', 'place', 'play', 'search', 'jester', 'cancel']);
+const UNASKED_KINDS = new Set(['action', 'volume', 'setting', 'open', 'new', 'minimize', 'place', 'play', 'search', 'jester', 'cancel']);
 const UNASKED_KEYS = new Set(['Copy', 'Select all', 'Find', 'Page up', 'Page down', 'New window', 'Undo', 'Redo']);
 /** The same ⌘W as closing a window, which asks. */
 const ASKED_ACTIONS = new Set(['TAB_CLOSE']);

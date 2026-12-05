@@ -21,7 +21,7 @@ import nodeFs from 'node:fs';
 import path from 'node:path';
 import { MANIFEST_FILE, aimChoice, checkManifest, doneLine, manifestText, readManifest, slug, stepArgs } from './script-manifest.js';
 import { createScriptRunner } from './script-runner.js';
-import { blockWords, matchWords, mentions, sceneAsked } from './script-words.js';
+import { blockWords, greetingOf, matchWords, mentions, sceneAsked } from './script-words.js';
 
 export const SCRIPTS_KEY = 'scripts';
 export const SCENES_KEY = 'scenes';
@@ -184,7 +184,8 @@ export function scriptsView({ list, scenes, now = Date.now }) {
         lines.push(`- ${id}.${control.id}: ${manifest.name}, ${control.label}${takes}${control.askFirst ? ' (asks the user first)' : ''}`);
       }
     }
-    for (const scene of scenes()) lines.push(`- scene.${scene.id}: the ${scene.name} scene (${scene.steps.length} step${scene.steps.length === 1 ? '' : 's'})`);
+    // What each scene does, so it's chosen for what it is: "goodnight" is the lights and the projector off.
+    for (const scene of scenes()) lines.push(`- scene.${scene.id}: the ${scene.name} scene: ${label(scene.steps) || `${scene.steps.length} step${scene.steps.length === 1 ? '' : 's'}`}`);
     return lines.join('\n');
   }
 
@@ -585,7 +586,10 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
     const outcomes = [];
     for (const step of scene.steps) outcomes.push(await run(step));
     const failed = outcomes.filter((outcome) => !outcome.ok);
-    return failed.length ? { ok: false, text: `${scene.name}: ${failed.map((outcome) => outcome.text).join(' ')}` } : { ok: true, text: `${scene.name}, done.` };
+    if (failed.length) return { ok: false, text: `${scene.name}: ${failed.map((outcome) => outcome.text).join(' ')}` };
+    // Named as a greeting, it's said back as one: "Good night.", not "goodnight, done."
+    const greeting = greetingOf(scene.name);
+    return { ok: true, text: greeting ? `${greeting}.` : `${scene.name}, done.` };
   }
 
   /** A phrase of the block's, to show under it as what can be said: "turn off the lights". */

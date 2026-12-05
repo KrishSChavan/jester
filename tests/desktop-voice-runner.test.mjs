@@ -230,9 +230,10 @@ test('with the assistant but no model saved, the pill says where to add one', as
     wait: async () => undefined,
     assistant: { ready: async () => false, run: async () => assert.fail('no model, no run') }
   });
-  assert.deepEqual((await runner.run('Open system settings and turn on dark mode.')).outcome, {
+  // (Dark mode, which was this example, is done directly since 2026-12-05: system-settings.js.)
+  assert.deepEqual((await runner.run('Open system settings and turn on Bluetooth.')).outcome, {
     ok: false,
-    text: '“turn on dark mode” needs a model for actions: choose one in Jester’s Settings › Models. Nothing was done.'
+    text: '“turn on Bluetooth” needs a model for actions: choose one in Jester’s Settings › Models. Nothing was done.'
   });
   assert.deepEqual((await runner.run('Open Spotify and play Gunna')).outcome, {
     ok: true,

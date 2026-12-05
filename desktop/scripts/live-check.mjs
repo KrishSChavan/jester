@@ -1371,7 +1371,11 @@ if (process.argv[2] === 'serve') {
       check('a scene is saved and shown', saved.ok === true);
       await shotOf(controls, 'controls-scene');
       const night = await type('goodnight');
-      check('said by name, the scene runs its steps', night === 'Goodnight, done.' && commands().slice(-2).join(', ') === 'brightness 5, off Desk', `${night} | ${commands().slice(-2).join(', ')}`);
+      check('said by name, the scene runs its steps, and a greeting’s name is said back as one', night === 'Good night.' && commands().slice(-2).join(', ') === 'brightness 5, off Desk', `${night} | ${commands().slice(-2).join(', ')}`);
+      // 2026-12-05: "good night." ran nothing for a scene called "goodnight".
+      const sofar = commands().length;
+      const apart = await type('Good night.');
+      check('its name said in two words runs it too, with no model', apart === 'Good night.' && commands().length === sofar + 2, `${apart} | ${commands().slice(sofar).join(', ')}`);
 
       // Taken out: the folder and its jester.json stay.
       await inControls(`document.querySelector('.block[data-id="lamps"] .block-head .icon').click(); document.querySelector('#menu [data-op="remove"]').click(); document.getElementById('confirm-yes').click();`);
@@ -1410,6 +1414,21 @@ if (process.argv[2] === 'serve') {
         const result = second?.messages?.at(-1)?.content?.[0];
         check('what the computer did goes back to the model as its tool’s result', result?.type === 'tool_result' && /^It worked\. Its report: “/.test(result.content || '') && second.messages.at(-2)?.role === 'assistant', JSON.stringify(result));
         check('the computer was handed the task as the computer’s', /dry run: would run open \["-a",".*Notes/.test(logLines()) && /voice: "open Notes"/.test(logLines()), logLines().split('\n').filter((line) => /voice:|dry run/.test(line)).slice(-4).join(' / '));
+
+        // The computer's own settings (system-settings.js): what his brain on the server sent the Mac on 2026-12-05
+        // is done directly, with no model, and nothing on the screen (here a dry run: logged, not done).
+        claude.requests.length = 0;
+        await type('Set the display brightness on this Mac to 10 percent.');
+        check('a setting said is done directly, with no model, never by working System Settings', !claude.requests.length && /dry run: would run osascript .*DisplayServices.*"set","0\.1","all"\]/.test(logLines()) && !/assistant task: .*[Bb]rightness/.test(logLines()), logLines().split('\n').filter((line) => /dry run|settings:|voice:/.test(line)).slice(-3).join(' / ').slice(0, 300));
+        // And as his model's tool.
+        claude.answer = (asked) => {
+          step += 1;
+          const told = asked.messages.at(-1)?.content;
+          if (Array.isArray(told) && told.some((block) => block.type === 'tool_result')) return { content: [{ type: 'text', text: 'Dark mode is on.' }] };
+          return { content: [{ type: 'tool_use', id: `toolu_${step}`, name: 'computer_settings', input: { setting: 'dark_mode', to: 'on' } }] };
+        };
+        await type('my eyes hurt, make everything darker on here');
+        check('his model is given computer_settings, and its call reaches the computer’s settings', (claude.requests[0]?.tools || []).some((tool) => tool.name === 'computer_settings') && /settings: dark_mode/.test(logLines()) && /dry run: would run defaults \["read","-g","AppleInterfaceStyle"\]/.test(logLines()), logLines().split('\n').filter((line) => /settings:|defaults/.test(line)).slice(-3).join(' / '));
 
         // A question only they can settle: shown with its answers, answered by typing, and the choice kept.
         claude.requests.length = 0;
