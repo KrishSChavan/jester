@@ -1450,8 +1450,12 @@ holds (SystemSettings, Calculator), not ApplicationFrameHost. A menu command,
 a drop or Paste into a password field never happens.
 
 "Stop", any new command, going to sleep, or the × beside the pill ends a task.
-The × asks first ("Stop automation?", Yes or No); the task carries on until
-Yes, which cuts off a model call in flight, lets a step already being done
+The × comes when the pointer is on the pill or near it (the main process looks
+for the pointer while the pill is up; the overlay can't), and a click hides the
+pill until he's next called: his name, the shortcut or a gesture. Hidden, he
+stops listening on for what's said without his name. While a task works the ×
+asks first, Hide or Stop task; hidden, the task carries on out of sight, and it
+carries on until Stop task, which cuts off a model call in flight, lets a step already being done
 finish and closes a mic opened for a spoken yes. Like the question, the × has a
 small window of its own, since the overlay lets every click through. The pill
 says where it ends, and only grows during a task, so the × stays put to aim at.
@@ -2884,8 +2888,9 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
    gestures outside full screen" is on, and hold it. Jester says it's asleep,
    the menu bar shows Zz, and only that gesture does anything until it's made
    again after letting go. With a model saved, give the assistant a long job,
-   click the × beside the pill, No, then × and Yes: the app it's working in
-   should stay in front throughout, and the click should never reach that app.
+   put the pointer on the pill, click the × that comes beside it and then Stop
+   task: the app it's working in should stay in front throughout, and the
+   click should never reach that app.
 
 5. **Apple Watch** (the tests have no radio, sensors or wrist): set it up as in
    [The Apple Watch](#the-apple-watch). Check that the watch finds the Mac; that
@@ -3288,6 +3293,17 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     voice, and on his website the chat should get "You have a new message from <name>." (no words). Asking "read my
     latest message" through the website should answer from the Mac's Messages. The server needs updating for this
     (I ask before deploying).
+
+55. **The bead** (2026-12-05; drawn and clicked in a real Jester by its self-test, never seen over your apps). The
+    pill is now his orb alone in a small dark bead while he listens, thinks and speaks, wider only for words: what
+    you're saying, a task's step, an answer. Check it reads over a light page and a dark one, and that the orb still
+    moves with your voice.
+56. **The × that hides him.** Put the pointer on the pill: a small × should fade in just past its end, and go a
+    moment after the pointer leaves. Click it: the pill goes, and stays gone through whatever he says or does next,
+    until you say his name (or use the shortcut or the gesture). During a task the × should offer Hide and Stop task.
+57. **Typing no longer holds "listening" up.** After he answers you, type hard for half a minute: the bead may show
+    while keys sound like speech, and should go within a few seconds of each burst being judged not your voice, not
+    sit there. The server needs updating for this one when the Mac is linked to the cloud.
 
 ## Things learned the hard way
 

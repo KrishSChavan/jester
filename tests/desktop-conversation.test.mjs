@@ -560,6 +560,44 @@ test('ongoing speech keeps a wake indicator alive beyond its initial twelve seco
   assert.equal(j.conversation.announce('An unrelated reminder.'), null);
 });
 
+test('a sound in his window that turns out to be nobody’s takes the listening pill back to what it was', async () => {
+  // Typing, 2026-12-05: forty stretches of "not your voice" after his last line, and "Listening…" never left.
+  const j = jester({ knowsYou: true, reply: { say: 'Hello there.', do: '' } });
+  await j.conversation.heard('Jester.');
+  const startedAt = j.pass(3000);
+  j.conversation.hearing({ startedAt });
+  assert.equal(j.shown.at(-1).hold, 4000, 'listening on for a few seconds, not twelve');
+  j.pass(2000);
+  j.conversation.notYours({ startedAt });
+  assert.equal(j.shown.at(-1).active, true, 'his window is still open');
+  assert.ok(j.shown.at(-1).hold < 12000 && j.shown.at(-1).hold > 0, 'for what’s left of it only');
+  // The same again, ending after his window has closed: the pill goes.
+  const late = j.pass(4000);
+  j.conversation.hearing({ startedAt: late });
+  j.pass(9000);
+  j.conversation.notYours({ startedAt: late });
+  assert.equal(j.shown.at(-1).active, false);
+  // One that the pill never listened on for changes nothing.
+  const shown = j.shown.length;
+  j.conversation.notYours({ startedAt: 123 });
+  assert.equal(j.shown.length, shown);
+});
+
+test('the pill hidden with its ×: he stops listening on without his name, and only his name is a call', async () => {
+  const j = jester({ knowsYou: true, reply: { say: 'Hello there.', do: '' } });
+  await j.conversation.heard('Jester.');
+  j.conversation.dismiss();
+  const startedAt = j.pass(2000);
+  const shown = j.shown.length;
+  j.conversation.hearing({ startedAt });
+  assert.equal(j.shown.length, shown, 'his window was closed with the pill');
+  await j.conversation.heard('And another thing.', { startedAt });
+  assert.deepEqual(j.entries.filter((entry) => entry.who === 'you'), [], 'said without his name, to nobody');
+  // Listening on for an answer isn't being called; his name is.
+  j.conversation.woken({ startedAt: j.pass(1000) });
+  assert.equal(j.shown.at(-1).called, true);
+});
+
 test('a different utterance cannot keep an old wake indicator alive', () => {
   const j = jester();
   j.conversation.woken({ startedAt: 1000 });

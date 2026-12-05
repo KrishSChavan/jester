@@ -1,27 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
-import { besidePill, pillEnd, PILL_GAP } from '../desktop/src/main/pill-math.js';
+import { besidePill, nearPill, PILL_GAP, PILL_NEAR } from '../desktop/src/main/pill-math.js';
 
 const AREA = { x: 0, y: 34, width: 1512, height: 900 };
-const BUTTON = { width: 36, height: 36 };
+const BUTTON = { width: 30, height: 30 };
+const CHOICE = { width: 172, height: 34 };
 
-test('the × sits just past the pill\'s end, level with it', () => {
-  assert.deepEqual(besidePill({ x: 890, y: 880 }, BUTTON, AREA), { width: 36, height: 36, x: 890 + PILL_GAP, y: 862 });
-  assert.deepEqual(besidePill({ x: 890, y: 880 }, { width: 272, height: 46 }, AREA), { width: 272, height: 46, x: 890 + PILL_GAP, y: 857 });
+test('the × sits just past the pill’s end, level with it', () => {
+  assert.deepEqual(besidePill({ x: 890, y: 880 }, BUTTON, AREA), { width: 30, height: 30, x: 890 + PILL_GAP, y: 865 });
+  assert.deepEqual(besidePill({ x: 890, y: 880 }, CHOICE, AREA), { width: 172, height: 34, x: 890 + PILL_GAP, y: 863 });
 });
 
-test('the question stays on a small screen, and on one to the left of the main display', () => {
-  const small = { x: 0, y: 25, width: 1024, height: 700 };
-  assert.equal(besidePill({ x: 900, y: 680 }, { width: 272, height: 46 }, small).x, 1024 - 272);
-  const left = { x: -1440, y: 0, width: 1440, height: 870 };
+test('on a small screen its choices stay inside the usable area', () => {
+  const small = { x: 0, y: 0, width: 1024, height: 700 };
+  assert.equal(besidePill({ x: 900, y: 680 }, CHOICE, small).x, 1024 - 172);
+  const left = { x: -1440, y: 0, width: 1440, height: 900 };
   assert.equal(besidePill({ x: -600, y: 800 }, BUTTON, left).x, -600 + PILL_GAP);
   assert.equal(besidePill({ x: -2000, y: 800 }, BUTTON, left).x, -1440);
 });
 
-test('with no word from the pill, it goes where the pill would be', () => {
-  assert.deepEqual(pillEnd(AREA), { x: 822, y: 887 });
-  assert.deepEqual(pillEnd({ x: 1512, y: 0, width: 1000, height: 800 }), { x: 2078, y: 753 });
+test('the × comes for a pointer on the pill, on the × itself or just outside either, and for nothing further off', () => {
+  // A bead with only his orb in it: 34 px round, its right end at 773.
+  const pill = { x: 773, y: 893, width: 34, height: 34 };
+  const beside = besidePill(pill, BUTTON, AREA);
+  for (const [point, near, why] of [
+    [{ x: 756, y: 893 }, true, 'on the pill'],
+    [{ x: 739 - PILL_NEAR, y: 893 }, true, 'just left of it'],
+    [{ x: 739 - PILL_NEAR - 1, y: 893 }, false, 'further left'],
+    [{ x: 756, y: 876 - PILL_NEAR - 1 }, false, 'above it'],
+    [{ x: beside.x + 15, y: beside.y + 15 }, true, 'on the ×'],
+    [{ x: beside.x + 30 + PILL_NEAR, y: 893 }, true, 'just right of the ×'],
+    [{ x: beside.x + 30 + PILL_NEAR + 1, y: 893 }, false, 'further right'],
+    [{ x: 400, y: 300 }, false, 'the middle of the screen']
+  ]) assert.equal(nearPill(point, pill, beside), near, why);
 });
 
 // The assistant reaches Electron through chrome-bridge.js; its pages are all these tests need.

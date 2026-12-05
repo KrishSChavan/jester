@@ -19,11 +19,14 @@ const VOICE_THINKING_MS = 90000;
 const VOICE_SPEAKING_MS = 120000;
 /** What has been heard so far, kept to its end: the pill is one line. */
 const HEARD_CHARS = 48;
-/** The library's 32 px design: its 20 px one is too faint to read in the pill. */
+/**
+ * The library's 32 px design: its 20 px one is too faint to read in the pill, and its thinking dots are only drawn at
+ * a size it has a design for (26 threw, and no pill came up at all). overlay.css scales it down to fit the bead.
+ */
 const ORB_PX = 32;
 /** At 32 px, speaking's dots are too faint beside thinking's. Picked by eye from renders. */
 const ORB_TUNE = { speaking: { dotSize: 1.2 } };
-/** What the pill says beside the orb. A task says what it's doing instead. */
+/** What the orb is saying, in a word, for a screen reader: it isn't drawn (overlay.css). A task says what it's doing instead. */
 const LABELS = { listening: 'Listening…', thinking: 'Thinking…', speaking: 'Speaking…' };
 
 let active = false;
@@ -34,6 +37,11 @@ let voiceTimer = null;
 let afterSpeech = null;
 /** The last place reportPill said the pill ends. */
 let pillSaid = '';
+/**
+ * Hidden with its × (src/main/stop-button.js), and staying so until he's next called: by his name, the shortcut or a
+ * gesture. What he says and does meanwhile is heard and done, and not shown here.
+ */
+let hiddenUntilCalled = false;
 /** Only while the pill's up: this window always is, so a running orb would never stop. */
 const orb = createOrb($('voice-orb'), {
   size: ORB_PX,
@@ -114,7 +122,8 @@ function drawOutline(message) {
 function reportPill() {
   const pill = $('voice');
   if (pill.hidden) return;
-  const end = { x: pill.offsetLeft + pill.offsetWidth / 2, y: pill.offsetTop + pill.offsetHeight / 2 };
+  // With its size: the × comes when the pointer's on the pill, or near it.
+  const end = { x: pill.offsetLeft + pill.offsetWidth / 2, y: pill.offsetTop + pill.offsetHeight / 2, width: pill.offsetWidth, height: pill.offsetHeight };
   const said = JSON.stringify(end);
   if (said === pillSaid) return;
   pillSaid = said;
@@ -127,9 +136,14 @@ function hideVoice() {
   orb.show(null);
   $('voice').hidden = true;
   $('voice').style.minWidth = '';
+  // Gone: so is the × beside it.
+  if (pillSaid) chrome.runtime.sendMessage({ type: 'jester/pill', display, end: null });
   pillSaid = '';
   document.body.classList.remove('voice-up');
 }
+
+/** A frame that says he's been called: his name heard (`called`), or a command begun with the shortcut or a gesture. */
+const calls = (voice) => voice.called === true || (voice.start === true && voice.active === true && !voice.hold);
 
 /**
  * Puts the pill up with one face — listening, thinking, speaking or an
@@ -260,8 +274,17 @@ chrome.runtime.onMessage.addListener((message) => {
       toast(message.text, message.tone, message.detail);
       break;
     case MSG.VOICE:
+      if (hiddenUntilCalled) {
+        if (!calls(message.voice || {})) break;
+        hiddenUntilCalled = false;
+      }
       // An ending reaches a display the pointer has left, or its pill would stay up.
       if (active || message.voice?.done) drawVoice(message.voice || {});
+      break;
+    // The × beside the pill, clicked: it goes, from every display, until he's called.
+    case 'jester/pill-hide':
+      hiddenUntilCalled = true;
+      hideVoice();
       break;
     // The tone of the voice (src/voice/tone.js), for the orb while he listens or speaks.
     case 'jester/tone':

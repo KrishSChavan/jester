@@ -31,6 +31,7 @@
  *   Mac → server   { t: 'told', text }                        typed in the Mac's own window: said to him here
  *   Mac → server   { t: 'note', text }                        a line the Mac said itself (a text came in): kept in the
  *                                                             conversation as his, who wrote and never what
+ *   Mac → server   { t: 'pill-hidden' }                       its pill hidden with the ×: he stops listening on there
  *   Mac → server   { t: 'scripts-changed', change, scripts? }  its scripts or what's on changed: Controls reads them again;
  *                                                             `scripts` is them as they are now (scripts.js snapshot)
  *   Mac → server   { t: 'scripts', scripts }                  them as they are, as it connects: for his brain only
@@ -95,7 +96,7 @@ export function namedIn(text, computers) {
  * @param {() => string} [deps.adopt]   the chat that takes a computer's task no chat here started (begun on the computer itself): the one in front
  * @param {() => number} [deps.now]
  */
-export function createRemoteHands({ onAsk = () => undefined, onTold = () => undefined, onNote = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now } = {}) {
+export function createRemoteHands({ onAsk = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now } = {}) {
   /** The computers connected, by the gateway's client: { client, id, name, state, idle, joinedAt, owner }. */
   const macs = new Map();
   let nextId = 0;
@@ -359,6 +360,8 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
         onTold(frame.text.trim().slice(0, 12000), listed(mac));
       } else if (frame.t === 'note' && typeof frame.text === 'string' && frame.text.trim()) {
         onNote(frame.text.trim().slice(0, 400), listed(mac));
+      } else if (frame.t === 'pill-hidden') {
+        onPillHidden(listed(mac));
       } else if (frame.t === 'settings') {
         // A setting changed on the Mac (its menu bar, a voice command there): his, everywhere (settings-sync.js).
         onSettings(frame.values, client);

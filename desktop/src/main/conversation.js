@@ -81,6 +81,12 @@ const SEARCH_ANSWER_MS = 2 * 60 * 1000;
 const BRIEF_ANSWER_MS = 2 * 60 * 1000;
 /** His name heard with the user still talking: he listens this long for the end of it. */
 const WOKEN_MS = 12000;
+/**
+ * How long the pill listens on for a sound that began in his window, with nothing yet to say whose it is. The speech
+ * service says each second that it's still going, and what was said arrives well inside this. Until 2026-12-05 it was
+ * WOKEN_MS, and nothing took the pill down when the sound turned out to be nobody's: typing held "Listening…" up.
+ */
+const HEARING_MS = 4000;
 /** His own voice can still be on its way through the recognizer this long after he stops. */
 const QUIET_MS = 1200;
 /** How much of the conversation the model is given. */
@@ -872,6 +878,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   let wokenStartedAt;
   /** When that was: what was being said may never arrive (a stranger's, or the mic closed on it). */
   let wokenAt = 0;
+  /** The sound the pill is listening on for (hearing): it comes down when that turns out to be nobody's (notYours). */
+  let heldFor;
   /** Times listening has ended (reset): a line being said then was cut off with nobody there to hear it. */
   let resets = 0;
   /** Commands he's handed on, at work or with their results being said: however long, still this conversation. */
@@ -1646,6 +1654,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     let unheard = true;
     const began = epoch;
     const over = () => began !== epoch || (stale() && !typed);
+    /** "Thinking…" is up for a round of this turn, and nothing's been said since to take it down. */
+    let thinkingUp = false;
     acting += 1;
     try {
       for (;;) {
@@ -1691,7 +1701,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           spoken = answer(line, { card, ...(sources ? { sources, untrusted: true } : {}) });
           sources = null;
         } else if (started) spoken = answer(started);
-        if (line || started) unheard = false;
+        if (line || started) {
+          unheard = false;
+          thinkingUp = false;
+        }
         if (line) lastLine = line;
         if (!slow.length && !unsettled) break;
         for (const call of slow) {
@@ -1720,6 +1733,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           break;
         }
         show({ phase: 'thinking', task: '', step: '' });
+        thinkingUp = true;
         const again = new AbortController();
         controller = again;
         // As they stand now: what's added after is the next request's.
@@ -1735,6 +1749,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       if (!stale() && !typed) waitOnAnswer(lastLine);
     } finally {
       acting -= 1;
+      // Cut off, or ended with nothing more to say: until 2026-12-05 "Thinking…" then sat there for a minute and a
+      // half. A task's own pill is its own (showConversation).
+      if (thinkingUp && !assistant.running) show({ phase: 'thinking', done: true });
     }
   }
 
@@ -2403,7 +2420,22 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       const named = wokenEarly && startedAt === wokenStartedAt;
       if (!named && !withinWindow(startedAt)) return;
       if (named) wokenAt = now();
-      show({ active: true, start: true, hold: WOKEN_MS });
+      heldFor = startedAt;
+      // `called`: by his name. A pill hidden with its × comes back for that, and for nothing less (overlay.js).
+      show({ active: true, start: true, hold: named ? WOKEN_MS : HEARING_MS, ...(named ? { called: true } : {}) });
+    },
+    /**
+     * A sound that's ended with nothing in it for him: a voice that isn't the user's, or no words (the keyboard, most
+     * often). If the pill was listening on for it, it goes back to what it was: listening for as long as his window
+     * is still open, or gone.
+     */
+    notYours({ startedAt } = {}) {
+      if (!Number.isFinite(startedAt) || startedAt !== heldFor) return;
+      heldFor = undefined;
+      if (startedAt === wokenStartedAt) wokenEarly = false;
+      if (talking || acting || pending || assistant.asking || assistant.running) return;
+      const left = openUntil - now();
+      show(left > 0 ? { active: true, start: true, hold: left } : { active: false });
     },
     /** They went on talking after the pause: what was begun then is dropped. */
     wentOn() {
@@ -2420,7 +2452,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       } catch (err) {
         log('couldn’t get ready:', err.message);
       }
-      show({ active: true, start: true, hold: WOKEN_MS });
+      show({ active: true, start: true, hold: WOKEN_MS, called: true });
     },
     /**
      * A command given on purpose: spoken with the shortcut or a gesture, or `typed` in his window. No name needed, and
@@ -2616,6 +2648,17 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       // What he was thinking about is gone: so is "Thinking…".
       show({ phase: 'speaking', done: true });
       if (!assistant.running) show({ active: false });
+    },
+    /**
+     * The pill hidden with its ×: he stops listening on for what's said next without his name, and waits on no
+     * answer. What he's saying or doing goes on. His name brings him, and the pill, back.
+     */
+    dismiss() {
+      openUntil = 0;
+      heldFor = undefined;
+      wokenEarly = false;
+      question = null;
+      expect(0);
     },
     /**
      * Listening has ended: everything he was saying or doing about what was heard goes with it, and so does his pill.

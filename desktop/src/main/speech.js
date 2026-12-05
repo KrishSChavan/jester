@@ -65,6 +65,8 @@ export function startSpeech({ log = () => undefined } = {}) {
   let training = false;
   /** Told of an utterance that wasn't the user's, with its voice, while training: the camera may say it was. */
   let stranger = null;
+  /** Told when an utterance ends as nobody's: a stranger's voice, or no words at all. */
+  let nobody = null;
   /** Told of the always-on mic's audio as it comes (face-witness.js keeps how loud it was). */
   let tap = null;
   /** Where voices he wasn't sure of are kept for tuning, or '' (the user's choice, off until made). */
@@ -127,6 +129,8 @@ export function startSpeech({ log = () => undefined } = {}) {
       if (message?.type === 'wake') return void waker?.(message);
       if (message?.type === 'early') return void pauser?.(message.text, message);
       if (message?.type === 'resumed') return void pauser?.(null);
+      // Over with nothing in it for him: whoever was listening on for it is told.
+      if (message?.type === 'stranger' || message?.type === 'ended') nobody?.({ startedAt: message.startedAt });
       if (message?.type === 'stranger') {
         if (message.voice) stranger?.(message);
         return log(`speech: not your voice (${message.score.toFixed(2)}, ${message.seconds.toFixed(1)} s)`);
@@ -271,12 +275,14 @@ export function startSpeech({ log = () => undefined } = {}) {
      * `onActivity({startedAt})`: the utterance has begun or is still being spoken.
      * With `interrupt:true`, it is a verified user's voice, or partial `text`
      * without a voiceprint that the conversation must screen for playback echo.
+     * `onNobody({startedAt})`: the utterance ended as a voice that isn't the user's, or with no words in it.
      */
-    listen(onHeard, onWake = () => undefined, onPause = () => undefined, onActivity = () => undefined) {
+    listen(onHeard, onWake = () => undefined, onPause = () => undefined, onActivity = () => undefined, onNobody = () => undefined) {
       listener = onHeard;
       waker = onWake;
       pauser = onPause;
       activity = onActivity;
+      nobody = onNobody;
       clearTimeout(idleTimer);
       resume();
     },
@@ -344,6 +350,7 @@ export function startSpeech({ log = () => undefined } = {}) {
       waker = null;
       pauser = null;
       activity = null;
+      nobody = null;
       if (!current) service?.postMessage({ type: 'abort' });
       rest();
     }

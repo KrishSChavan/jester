@@ -36,28 +36,35 @@ body {
 }
 
 .voice-up .dock {
-  bottom: calc(var(--inset-bottom, 0px) + 84px);
+  bottom: calc(var(--inset-bottom, 0px) + 70px);
 }
 
-/* The voice pill: his orb while it listens (and what it has heard so far),
-   then what the command did. */
+/* The voice pill, a bead: his orb alone while he listens, thinks and speaks,
+   and wider only when there are words to read: what's been heard so far, the
+   step of a task, what a command did. Until 2026-12-05 it was 46 px tall with
+   a white outline and a word beside the orb at every moment (the user: "better
+   and cleaner and more minimalistic"; picked from the Pill Studio artifact). */
 .voice {
   position: fixed;
   left: 50%;
   bottom: calc(var(--inset-bottom, 0px) + 24px);
   display: flex;
   align-items: center;
-  gap: 12px;
+  justify-content: center;
+  gap: 6px;
   box-sizing: border-box;
-  min-width: 132px;
+  min-width: 34px;
   max-width: min(520px, 80vw);
-  min-height: 46px;
-  padding: 0 22px;
-  border-radius: 999px;
-  background: #0a0c11;
-  border: 2px solid rgba(255, 255, 255, 0.92);
-  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.5);
+  min-height: 34px;
+  padding: 0 4px;
+  /* Half its height: round with one line, a soft box with several. */
+  border-radius: 17px;
+  background: rgba(14, 11, 20, 0.88);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
   color: #e8ecf2;
+  font-size: 13px;
   transform: translateX(-50%);
   transition: opacity 180ms ease, translate 180ms cubic-bezier(0.2, 0.8, 0.3, 1);
 }
@@ -68,9 +75,14 @@ body {
   translate: 0 10px;
 }
 
+/* Words beside the orb: room after them, as the orb has before it. */
+.voice .heard,
+.voice .work {
+  margin-right: 10px;
+}
+
 .voice .heard {
   color: rgba(232, 236, 242, 0.72);
-  font-size: 14px;
   white-space: nowrap;
 }
 
@@ -85,23 +97,22 @@ body {
 
 .voice.answer .say {
   display: block;
-  padding: 12px 0;
-  font-size: 14px;
+  padding: 8px 10px;
   line-height: 1.4;
   text-align: center;
   margin: 0 auto;
 }
 
 .voice.answer.bad {
-  border-color: rgba(252, 165, 165, 0.92);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(252, 165, 165, 0.7);
 }
 
 .voice.answer.bad .say {
   color: #fca5a5;
 }
 
-/* The assistant at work: his orb, thinking, and the task in a few words with,
-   under it and smaller, the step it's on; or with no task, "Thinking…". */
+/* The assistant at work: his orb, thinking, then on one line the step it's on
+   and, fainter, the task it belongs to. With neither, the orb alone. */
 .voice .work {
   display: none;
 }
@@ -112,30 +123,37 @@ body {
 
 .voice.thinking .work:has(> :not(:empty)) {
   display: flex;
-  flex-direction: column;
-  gap: 1px;
+  flex-direction: row-reverse;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: 6px;
   min-width: 0;
-  /* Both lines fit the pill's 46 px: it keeps its height as steps come and go. */
-  padding: 4px 0;
 }
 
 .voice.thinking .task,
 .voice.thinking .step {
-  max-width: 380px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.voice.thinking .task {
+.voice.thinking .step {
+  max-width: 300px;
   color: #f5f7fa;
-  font-size: 13px;
-  font-weight: 600;
 }
 
-.voice.thinking .step {
-  color: rgba(203, 211, 225, 0.78);
-  font-size: 12px;
+.voice.thinking .task {
+  max-width: 180px;
+  color: #f5f7fa;
+}
+
+.voice.thinking .task:has(~ .step:not(:empty)) {
+  color: rgba(203, 211, 225, 0.62);
+}
+
+/* After a step, the task is an aside; alone, it's what he's doing. */
+.voice.thinking .task:has(~ .step:not(:empty))::before {
+  content: '· ';
 }
 
 .voice.thinking .task:empty,
@@ -143,14 +161,21 @@ body {
   display: none;
 }
 
-/* His orb (src/home/orb.js), as in his window, and a word for what he's doing:
-   listening (beside what's been heard so far, or "Listening…" when he's
-   waiting on the user, `held`), thinking, and speaking. It's drawn on a canvas
-   of a fixed size, so the pill keeps its size and the x beside it stays put.
-   Until 2026-12-04 listening for a spoken command showed five level bars. */
-.voice .orb,
-.voice .label {
+/* His orb (src/home/orb.js), as in his window. It's drawn on a canvas of a
+   fixed size, so the bead keeps its size and the x beside it stays put. The
+   word for what he's doing ("Listening…") is still there for a screen reader,
+   and no longer drawn: the orb says it. */
+.voice .orb {
   display: none;
+}
+
+.voice .label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .voice.held .heard,
@@ -163,19 +188,9 @@ body {
 .voice.speaking .orb {
   display: block;
   flex: none;
-}
-
-.voice.held .label,
-.voice.listening .heard:empty ~ .label,
-.voice.thinking .label,
-.voice.speaking .label {
-  display: block;
-  font-size: 14px;
-  white-space: nowrap;
-}
-
-.voice .label:empty {
-  display: none;
+  /* Drawn at 32 px (overlay.js), seen at 26: the margins take back the room the scaling leaves. */
+  scale: 0.8125;
+  margin: -3px;
 }
 
 .pill {

@@ -1,12 +1,14 @@
 /**
- * The × beside the voice pill while the assistant works, and what it asks
- * first: "Stop automation?", Yes or No. Yes ends the task.
+ * The × beside the voice pill. It comes when the pointer is on the pill or near it, and goes when the pointer leaves.
+ * A click hides the pill until he's next called (the user, 2026-12-05: "give me the option to hide the pill whenever
+ * with the x"). While the assistant works it asks first: Hide, which leaves the task running out of sight, or Stop
+ * task. Until then the × was only there during a task, and asked "Stop automation?", Yes or No.
  *
  * A window of its own, like the assistant's question (approval.js): the overlay
- * lets every click through. It takes clicks without making Jester the active
- * app, so the app the task works in stays in front.
+ * lets every click through, and can't tell where the pointer is. It takes clicks
+ * without making Jester the active app, so the app the task works in stays in front.
  *
- * It stays up while the assistant reads the screen, when the overlay blinks out:
+ * It stays where it is while the assistant reads the screen, when the overlay blinks out:
  * a click must never fall through to the app below. So it sits at a lower window
  * level than the overlay, away from what stopped those reads (README).
  */
@@ -15,87 +17,158 @@ import { BrowserWindow, screen } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { postTo } from './chrome-bridge.js';
-import { besidePill, pillEnd } from './pill-math.js';
+import { besidePill, nearPill } from './pill-math.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PRELOAD = path.join(here, '../preload/chrome-shim.cjs');
 const PAGE = 'jester://app/overlay/stop.html';
-/** The × alone, and the question: what stop.css draws, with room around the ×. */
-const BUTTON = { width: 36, height: 36 };
-const QUESTION = { width: 272, height: 46 };
+/** The × alone, and its two choices: what stop.css draws, with room around the ×. */
+const BUTTON = { width: 30, height: 30 };
+const CHOICE = { width: 172, height: 34 };
+/** How often the pointer is looked for while the pill is up. */
+const WATCH_MS = 120;
+/** The pointer gone from the pill for this long, and the × goes: its choices are given a little longer. */
+const AWAY_MS = 600;
+const CHOICE_AWAY_MS = 3000;
 
-/** @param {{onStop: () => void}} deps  onStop: answered Yes */
-export function createStopButton({ onStop }) {
+/**
+ * @param {object} deps
+ * @param {() => void} deps.onStop  Stop task, clicked
+ * @param {() => void} deps.onHide  the pill is to be hidden until he's next called
+ * @param {() => {x:number, y:number}} [deps.pointer]  where the pointer is on the screen
+ */
+export function createStopButton({ onStop, onHide, pointer = () => screen.getCursorScreenPoint(), now = Date.now }) {
   let win = null;
+  /** The window is on the screen, not only made. */
+  let shown = false;
   let asking = false;
-  /** Where the pill ends on the screen (pill-math.js), once it has said. */
-  let end = null;
+  /** A task is at work: the × asks whether to hide or to stop it. */
+  let working = false;
+  /** Where the pill is on the screen while it's up: its right end at its middle, and its size (overlay.js). */
+  let pill = null;
+  let watch = null;
+  let awaySince = 0;
 
   function place() {
-    const from = end ? { x: Math.round(end.x), y: Math.round(end.y) } : screen.getCursorScreenPoint();
-    const area = screen.getDisplayNearestPoint(from).workArea;
-    return besidePill(end || pillEnd(area), asking ? QUESTION : BUTTON, area);
+    const area = screen.getDisplayNearestPoint({ x: Math.round(pill.x), y: Math.round(pill.y) }).workArea;
+    return besidePill(pill, asking ? CHOICE : BUTTON, area);
   }
 
-  const up = () => win && !win.isDestroyed();
+  const up = () => !!win && !win.isDestroyed();
 
   function ask(on) {
     asking = on;
+    if (!up()) return;
     win.setBounds(place());
     postTo(win.webContents, { type: 'jester/stop-asking', asking });
   }
 
-  function hide() {
+  function drop() {
     if (up()) win.destroy();
     win = null;
+    shown = false;
     asking = false;
+    awaySince = 0;
+  }
+
+  function reveal() {
+    if (shown) return;
+    shown = true;
+    if (up()) {
+      win.setBounds(place());
+      return win.showInactive();
+    }
+    win = new BrowserWindow({
+      ...place(),
+      transparent: true,
+      frame: false,
+      hasShadow: false,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      // Clicks reach it; Jester doesn't become the active app.
+      focusable: false,
+      acceptFirstMouse: true,
+      skipTaskbar: true,
+      show: false,
+      type: process.platform === 'darwin' ? 'panel' : 'toolbar',
+      webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true }
+    });
+    win.setAlwaysOnTop(true, 'pop-up-menu');
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+    const made = win;
+    made.webContents.once('did-finish-load', () => {
+      // The pointer may have left, or the pill gone, while it loaded.
+      if (!made.isDestroyed() && made === win && shown) made.showInactive();
+    });
+    made.loadURL(PAGE);
+  }
+
+  function conceal() {
+    if (!shown) return;
+    shown = false;
+    awaySince = 0;
+    if (asking) ask(false);
+    if (up()) win.hide();
+  }
+
+  /** The pointer, looked for: the × comes while it's on the pill, and goes a moment after it's left. */
+  function look() {
+    if (!pill) return;
+    if (nearPill(pointer(), pill, place())) {
+      awaySince = 0;
+      return reveal();
+    }
+    if (!shown) return;
+    awaySince ||= now();
+    if (now() - awaySince >= (asking ? CHOICE_AWAY_MS : AWAY_MS)) conceal();
   }
 
   return {
+    /** A task is at work: the × asks whether it's to be hidden or stopped. */
     show() {
-      if (up()) return;
-      win = new BrowserWindow({
-        ...place(),
-        transparent: true,
-        frame: false,
-        hasShadow: false,
-        resizable: false,
-        movable: false,
-        minimizable: false,
-        maximizable: false,
-        fullscreenable: false,
-        // Clicks reach it; Jester doesn't become the active app.
-        focusable: false,
-        acceptFirstMouse: true,
-        skipTaskbar: true,
-        show: false,
-        type: process.platform === 'darwin' ? 'panel' : 'toolbar',
-        webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true }
-      });
-      win.setAlwaysOnTop(true, 'pop-up-menu');
-      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-      const shown = win;
-      shown.webContents.once('did-finish-load', () => {
-        if (!shown.isDestroyed()) shown.showInactive();
-      });
-      shown.loadURL(PAGE);
+      working = true;
     },
 
-    hide,
+    /** No task is at work: the × hides the pill, and that's all. */
+    hide() {
+      working = false;
+      if (asking) ask(false);
+    },
 
-    /** The pill moved or changed width. Null: it isn't known where it is. */
-    anchor(point) {
-      end = point;
+    /**
+     * The pill is up, moved or changed size: {x, y, width, height}, its right end at its middle. Null: it's gone,
+     * and so is the ×.
+     */
+    anchor(rect) {
+      pill = rect && Number.isFinite(rect.x) && Number.isFinite(rect.y) ? { x: rect.x, y: rect.y, width: Number(rect.width) || 0, height: Number(rect.height) || 0 } : null;
+      if (!pill) {
+        clearInterval(watch);
+        watch = null;
+        return drop();
+      }
       if (up()) win.setBounds(place());
+      if (!watch) {
+        watch = setInterval(look, WATCH_MS);
+        // Never what keeps the app (or a test) alive.
+        watch.unref?.();
+      }
     },
 
-    /** A click on the page: 'ask' (the ×), 'no' or 'yes'. One that arrives after the window went is too late. */
+    /** One look for the pointer now, without waiting on the clock: tests, and the self-test. */
+    look,
+
+    /** A click on the page: 'x' (the ×), 'hide' or 'stop'. One that arrives after the window went is too late. */
     clicked(op) {
-      if (!up()) return;
-      if (op === 'ask') ask(true);
-      else if (op === 'no') ask(false);
-      else if (op === 'yes') {
-        hide();
+      if (!up() || !shown) return;
+      if (op === 'x' && working) return ask(true);
+      if (op === 'x' || op === 'hide') {
+        drop();
+        onHide();
+      } else if (op === 'stop') {
+        drop();
         onStop();
       }
     }

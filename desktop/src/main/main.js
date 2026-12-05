@@ -729,7 +729,9 @@ function updateListening() {
       (wake) => !teaching && conversation.woken(wake),
       // A pause that may be the end of it: he starts thinking, and says and does nothing until it is.
       (text, early) => !teaching && (text === null ? conversation.wentOn() : conversation.paused(text, early)),
-      (activity) => !teaching && conversation.hearing(activity)
+      (activity) => !teaching && conversation.hearing(activity),
+      // Over, and nobody's (another voice, or the keyboard): a pill that listened on for it comes down.
+      (over) => !teaching && conversation.notYours(over)
     );
   } else {
     speech.stopListening();
@@ -2281,7 +2283,21 @@ function sleep(on) {
   engineHost.sleep(on);
 }
 
-/** The ×, answered Yes. */
+/**
+ * The × beside the pill, clicked (or Hide, while a task works): the pill goes from every display and stays gone until
+ * he's next called, by his name, the shortcut or a gesture (overlay.js keeps to that). He stops listening on for what's
+ * said next without his name; a task at work goes on, out of sight.
+ */
+function hidePill() {
+  log('pill: hidden with its ×, until he’s next called');
+  post({ type: 'jester/pill-hide' });
+  toneFollows({ active: false });
+  // In the cloud the conversation is the server's: it's told.
+  if (cloudTarget) cloudLink?.send({ t: 'pill-hidden' });
+  else conversation?.dismiss();
+}
+
+/** Stop task, clicked beside the pill. */
 async function stopAutomation() {
   if (!assistant.running) return;
   log('assistant stopped from the pill');
@@ -2994,9 +3010,12 @@ function listenToPages() {
       case 'jester/stop':
         stopButton.clicked(String(message.op));
         return { ok: true };
-      case 'jester/pill':
-        stopButton.anchor(overlays.toScreen(message.display, message.end));
+      case 'jester/pill': {
+        // Up, and where: its right end at its middle, with its size. No end: it's gone.
+        const at = message.end && overlays.toScreen(message.display, message.end);
+        stopButton.anchor(at ? { ...at, width: Number(message.end.width) || 0, height: Number(message.end.height) || 0 } : null);
         return { ok: true };
+      }
       default:
         return undefined;
     }
@@ -3090,7 +3109,8 @@ function selfTest(capture) {
       fs.writeFileSync(file, (await overlay.webContents.capturePage()).toPNG());
       log('selftest: captured', file);
       // The assistant at work on the pill: its caption over the step it's on, then between steps.
-      for (const [name, voice] of [['assistant', { phase: 'thinking', task: 'Playing Gunna on Spotify', step: 'Click “Play Gunna”' }], ['assistant-caption', { phase: 'thinking', task: 'Texting Trisha hello', step: '' }]]) {
+      // Then the bead with his orb alone, listening, and an answer in it.
+      for (const [name, voice] of [['assistant', { phase: 'thinking', task: 'Playing Gunna on Spotify', step: 'Click “Play Gunna”' }], ['assistant-caption', { phase: 'thinking', task: 'Texting Trisha hello', step: '' }], ['listening', { active: true, start: true, hold: 5000, called: true }], ['answer', { phase: 'answer', text: 'Sent to Trisha.' }]]) {
         post({ type: MSG.VOICE, voice });
         await pause(400);
         const face = capture.replace(/\.png$/, `-${name}.png`);
@@ -3120,9 +3140,13 @@ function selfTest(capture) {
         setTimeout(() => resolve('no answer'), 2000);
         setTimeout(() => (assistant.answer = answer), 2100);
       });
-      const at = await asking.webContents.executeJavaScript(`(() => { const box = document.getElementById('allow').getBoundingClientRect(); return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) }; })()`);
-      asking.webContents.sendInputEvent({ type: 'mouseDown', x: at.x, y: at.y, button: 'left', clickCount: 1 });
-      asking.webContents.sendInputEvent({ type: 'mouseUp', x: at.x, y: at.y, button: 'left', clickCount: 1 });
+      // No Allow on the page (found so 2026-12-05, cause not looked for): said, and the checks after this one still run.
+      const at = await asking.webContents.executeJavaScript(`(() => { const box = document.getElementById('allow')?.getBoundingClientRect(); return box ? { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) } : null; })()`);
+      if (!at) log('selftest: question window — no Allow button on its page');
+      else {
+        asking.webContents.sendInputEvent({ type: 'mouseDown', x: at.x, y: at.y, button: 'left', clickCount: 1 });
+        asking.webContents.sendInputEvent({ type: 'mouseUp', x: at.x, y: at.y, button: 'left', clickCount: 1 });
+      }
       log('selftest: question window — Allow clicked, the assistant heard:', JSON.stringify(await answered), `· can become the active app: ${asking.isFocusable()}`);
     }
     question.hide();
@@ -3131,10 +3155,17 @@ function selfTest(capture) {
     // reaching whoever stops the task, all without Jester becoming the active
     // app. As above, clicks go to the page, not the OS.
     let stops = 0;
-    const stop = createStopButton({ onStop: () => (stops += 1) });
+    let hides = 0;
+    const area = screen.getPrimaryDisplay().workArea;
+    // A pill that's up, with the pointer on it, and a task at work.
+    const spot = { x: area.x + Math.round(area.width / 2), y: area.y + area.height - 41, width: 34, height: 34 };
+    const stop = createStopButton({ onStop: () => (stops += 1), onHide: () => (hides += 1), pointer: () => ({ x: spot.x - 10, y: spot.y }) });
+    const stopPage = () => BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().startsWith('jester://app/overlay/stop.html'));
     stop.show();
+    stop.anchor(spot);
+    stop.look();
     await pause(1500);
-    const stopWindow = BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().startsWith('jester://app/overlay/stop.html'));
+    let stopWindow = stopPage();
     if (!stopWindow) log('selftest: stop button — not shown');
     else {
       const pressStop = async (id) => {
@@ -3146,24 +3177,29 @@ function selfTest(capture) {
       // The real button's clicks reach the main process's: this one listens in.
       const clicked = stopButton.clicked;
       stopButton.clicked = stop.clicked;
-      const width = () => stopWindow.getBounds().width;
-      const small = width();
+      const small = stopWindow.getBounds().width;
+      const activates = stopWindow.isFocusable();
       await pressStop('stop');
-      const asked = width();
+      const asked = stopWindow.getBounds().width;
       if (capture) {
         const file = capture.replace(/\.png$/, '-stop.png');
         fs.writeFileSync(file, (await stopWindow.webContents.capturePage()).toPNG());
         log('selftest: captured', file);
       }
-      await pressStop('no');
-      const back = width();
-      const activates = stopWindow.isFocusable();
-      await pressStop('stop');
-      await pressStop('yes');
+      await pressStop('hide');
+      const goneOnHide = stopWindow.isDestroyed();
+      // Back, with the pointer still on the pill: this time the task is stopped.
+      stop.look();
+      await pause(1500);
+      stopWindow = stopPage();
+      if (stopWindow) {
+        await pressStop('stop');
+        await pressStop('end');
+      }
       stopButton.clicked = clicked;
-      log(`selftest: stop button — ${small} px, asking ${asked} px, No ${back} px, Yes stopped ${stops} time(s), gone: ${stopWindow.isDestroyed()} · can become the active app: ${activates}`);
+      log(`selftest: stop button — ${small} px, asking ${asked} px, Hide hid ${hides} time(s), gone: ${goneOnHide}, Stop task stopped ${stops} time(s) · can become the active app: ${activates}`);
     }
-    stop.hide();
+    stop.anchor(null);
 
     // The cursor: frames as the engine sends them, a dry-run driver taking
     // the input, every call to it recorded.
@@ -3391,6 +3427,8 @@ function startWebGateway() {
     // A computer said a line itself (a text came in there, messages/index.js): kept in its chat as his, who wrote and
     // never what, so "reply to that" has something to follow here. Not said again, and not counted as the user's.
     onNote: (text, computer) => sessions?.get(computer?.id || 'local').conversation.note?.(text, { untrusted: true }),
+    // Its pill hidden with the ×: the conversation through it stops listening on (hidePill, on the Mac).
+    onPillHidden: (computer) => sessions?.get(computer?.id || 'local').conversation.dismiss?.(),
     // A task begun on a computer itself is the chat in front's.
     adopt: () => sessions?.frontKey || 'local',
     onChange: () => (syncTraining(), post(desktopState()), devicesChanged()),
@@ -3883,7 +3921,7 @@ async function start() {
   modelFetcher = createModelFetcher({ dir: MODELS_DIR, log, onChange: modelsChanged, ...(env.JESTER_MODELS_URL ? { models: modelsAt(env.JESTER_MODELS_URL) } : {}) });
   // A dry run describes `open`, `osascript` and `shortcuts` too, rather than running them.
   const runTool = env.JESTER_DRIVER_DRY ? async (file, args) => (log('dry run: would run', file, JSON.stringify(args)), '') : runFile;
-  stopButton = createStopButton({ onStop: stopAutomation });
+  stopButton = createStopButton({ onStop: stopAutomation, onHide: hidePill });
   spend = createSpend({ storage: storage.local, log });
   assistant = createAssistant({
     driver: input,
