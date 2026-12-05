@@ -87,7 +87,7 @@ test('a text to someone is a task for Messages by name, with who a name means wh
   const ran = [];
   const tools = createTools({ ways, run: async (text, more) => (ran.push({ text, more }), { outcome: { ok: true, text: 'Sent.', chose: [{ about: 'Mom', choice: 'Anita Chavan' }] } }) });
   const sent = await tools.call('send_message', { to: 'Dad', text: 'running late' }, { said: 'text dad running late' });
-  assert.match(ran[0].text, /^In Messages, start a new message to Dad \(the contact Sandeep Chavan\) and write exactly: “running late”\./);
+  assert.match(ran[0].text, /^In Messages, text Dad \(the contact Sandeep Chavan\) exactly: “running late”\./);
   assert.equal(ran[0].more.where, 'computer');
   assert.equal(ran[0].more.said, 'text dad running late');
   assert.deepEqual(ran[0].more.ways, ['Dad: the contact Sandeep Chavan']);

@@ -59,7 +59,27 @@ test('with Messages off, send_message works the Messages app by hand, as before'
   });
   const done = await kit.call('send_message', { to: 'Trisha', text: 'hi' }, {});
   assert.equal(done.ok, true);
-  assert.match(tasks[0], /In Messages, start a new message to Trisha and write exactly: “hi”/);
+  assert.match(tasks[0], /In Messages, text Trisha exactly: “hi”/);
+  // The conversation already there first, a new message only without one, and the words never in the To field
+  // (the user, 2026-12-05: a new message was started though one existed, and the words replaced the name).
+  assert.match(tasks[0], /First look for the conversation already there[^.]*\. Only if there is none, press Command-N/);
+  assert.match(tasks[0], /write it there \(never in the To field\)/);
+});
+
+test('with Messages on, the app itself is worked only when the user asked for it', async () => {
+  const tasks = [];
+  const asked = [];
+  const kit = createTools({
+    run: async (sentence) => (tasks.push(sentence), { outcome: { ok: true, text: 'Sent.' } }),
+    messages: async (request) => (asked.push(request), { ok: true, text: 'did send' })
+  });
+  await kit.call('send_message', { to: 'Trisha', text: 'hi' }, {});
+  assert.equal(tasks.length, 0, 'in the background, nothing opened');
+  assert.equal(asked.length, 1);
+  await kit.call('send_message', { to: 'Trisha', text: 'hi', in_app: true }, {});
+  assert.equal(tasks.length, 1, 'asked for in the app: by hand');
+  assert.equal(asked.length, 1);
+  assert.match(tasks[0], /In Messages, text Trisha exactly/);
 });
 
 test('what he can do says Messages when it’s on, where it’s turned on when off, and Full Disk Access when blocked', () => {

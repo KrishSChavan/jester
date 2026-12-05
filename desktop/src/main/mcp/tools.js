@@ -57,7 +57,7 @@ const DEFINITIONS = Object.freeze([
     title: 'Text someone from Messages',
     description:
       'Send a text (iMessage or SMS) from the Messages app on the user’s Mac. This is the first choice whenever they say to text, message or tell someone something ("text Trisha that I’m on my way", "tell Mom I’ll call her later", "send Dad a message asking when he’ll be home"), unless they name another service ("on WhatsApp", "in Slack", "email"). Never use a website for texting. Write the words as the user would send them, in their voice, turning what they said about the person into words to that person ("asking when he’ll be home" is "What time will you be home?"). Who it’s for is looked up in their contacts; if several people or numbers fit, the user is asked which. The user is shown who it’s to and the exact words, and says yes, before anything is sent. It reports whether Messages took it: never say it was delivered or read unless it says so. It takes a moment: write one short spoken sentence before you call it.',
-    input_schema: object({ to: text('Who it is for, as the user said it: "Dad", "Trisha", a full name, a group’s name or a number.'), text: text('The words to send, as the user would write them. Leave out to open a new message to them with nothing written.') }, ['to']),
+    input_schema: object({ to: text('Who it is for, as the user said it: "Dad", "Trisha", a full name, a group’s name or a number.'), text: text('The words to send, as the user would write them. Leave out to open a new message to them with nothing written.'), in_app: { type: 'boolean', description: 'True only when the user said to do it in the Messages app itself, on screen ("open Messages and text…", "do it in the app"). Otherwise leave it out: it is sent in the background, with nothing opened.' } }, ['to']),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     on: (state) => state.computer !== false && state.mac !== false
   },
@@ -310,21 +310,22 @@ export function createTools({ run = null, inquire = null, recall = null, note = 
       const kept = about && ways ? await ways.set(about, answer).catch(() => ({ ok: false })) : { ok: false };
       return { ok: true, text: `The user answered: ${clip(answer, 400)}${kept.ok ? ` (Kept as how they like it: ${kept.way.about}: ${kept.way.choice}. Don’t ask this again.)` : ''}`, answer: clip(answer, 400) };
     },
-    async send_message({ to, text: words = '' }, ctx) {
+    async send_message({ to, text: words = '', in_app: inApp = false }, ctx) {
       const who = clip(to, 120);
       const body = String(words ?? '').trim().slice(0, 2000);
       // Who a name means, when they've said: "Dad: the contact Sandeep Chavan".
       const known = ways?.find(who) || '';
       // Messages itself, when it's turned on for him (Settings › Messages): looked up in Contacts, asked about, sent
-      // by Messages with the user's yes. Otherwise, or for an empty message, the computer does it by hand, as before.
-      if (messages && body) {
+      // by Messages with the user's yes, in the background, nothing opened. By hand on screen only when they asked for
+      // the app itself, for an empty message, or when Messages isn't set up for him (the user, 2026-12-05).
+      if (messages && body && inApp !== true) {
         const done = await messages({ op: 'send', to: who, text: body, meant: known.replace(/^the contact\s+/i, ''), tainted: ctx.overheard === true });
         if (!done?.off) return { ok: done?.ok === true, text: String(done?.text || 'Messages didn’t say.') };
       }
       const person = known ? `${who} (${known})` : who;
       const sentence = body
-        ? `In Messages, start a new message to ${person} and write exactly: “${body}”. Press Command-N for a new message, type the name in the To field and choose the contact that matches; if more than one person matches, ask which. Then write it in the message field and send it.`
-        : `In Messages, start a new message to ${person}: Command-N, type the name in the To field and choose the contact that matches; if more than one person matches, ask which. Write nothing.`;
+        ? `In Messages, text ${person} exactly: “${body}”. First look for the conversation already there with them (in the list, or by typing their name in Search) and open it. Only if there is none, press Command-N for a new message, type the name in the To field and choose the contact that matches; if more than one person matches, ask which. Then click the message field at the bottom, write it there (never in the To field), and send it.`
+        : `In Messages, open the conversation with ${person}: look for the one already there (in the list, or by typing their name in Search) and open it. Only if there is none, press Command-N, type the name in the To field and choose the contact that matches; if more than one person matches, ask which. Write nothing.`;
       return task(sentence, 'computer', ctx);
     },
     async reply_message({ text: words, to = '' }, ctx) {

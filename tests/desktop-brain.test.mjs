@@ -93,7 +93,7 @@ test('“text Dad” is Messages’ on the Mac, by name: he says he’s on it, i
   });
   await j.conversation.told('text Dad how are you doing?');
   assert.equal(j.ran.length, 1);
-  assert.match(j.ran[0].text, /^In Messages, start a new message to Dad and write exactly: “how are you doing\?”/);
+  assert.match(j.ran[0].text, /^In Messages, text Dad exactly: “how are you doing\?”/);
   assert.equal(j.ran[0].said, 'text Dad how are you doing?', 'with the user’s own words');
   assert.deepEqual(j.ran[0].more, { where: 'computer' }, 'and where it belongs said outright: never whatever is in front');
   assert.deepEqual(j.said, ['Texting him now.', 'It’s written and ready in Messages, waiting on your go-ahead.']);
