@@ -104,6 +104,8 @@
   }
 
   function secret(el) {
+    // A box a texted verification code was typed into (page-refs.js codeField) is the user's own from then on.
+    if (el?.getAttribute?.('data-jester-secret')) return true;
     return memo('secret', el, () => SECRET.test([el?.type, attr(el, 'autocomplete'), attr(el, 'name'), el?.id,
       attr(el, 'aria-label'), attr(el, 'placeholder')].join(' ')));
   }

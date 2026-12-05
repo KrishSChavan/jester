@@ -22,13 +22,15 @@
  * 'scripts-run'), which checks each step against its own jester.json again.
  *
  * Frames, on the gateway's socket:
- *   server → Mac   { t: 'hands', id, op, ...args }            op: knows | risky | scriptsAsk | run | confirm | answer | reask | cancel | scripts | scripts-run | find | where | set
+ *   server → Mac   { t: 'hands', id, op, ...args }            op: knows | risky | scriptsAsk | run | confirm | answer | reask | cancel | scripts | scripts-run | find | messages | where | set
  *   Mac → server   { t: 'hands-reply', id, result } | { t: 'hands-reply', id, error }
  *   Mac → server   { t: 'hands-state', running, asking, abilities, engine, switches, doing }   whenever any of it changes
  *   Mac → server   { t: 'hands-ask', label, open?, options?, again? }   its task has a question: asked in the conversation.
  *                                                             open: answered in the user's own words (one of options, if any)
  *   Mac → server   { t: 'presence', idleSeconds }             how long since the user touched it
  *   Mac → server   { t: 'told', text }                        typed in the Mac's own window: said to him here
+ *   Mac → server   { t: 'note', text }                        a line the Mac said itself (a text came in): kept in the
+ *                                                             conversation as his, who wrote and never what
  *   Mac → server   { t: 'scripts-changed', change, scripts? }  its scripts or what's on changed: Controls reads them again;
  *                                                             `scripts` is them as they are now (scripts.js snapshot)
  *   Mac → server   { t: 'scripts', scripts }                  them as they are, as it connects: for his brain only
@@ -57,6 +59,8 @@ const SCRIPTS_QUICK_MS = 15000;
 const SCRIPTS_RUN_MS = 10 * 60 * 1000;
 /** A search of the computer's files by name: Spotlight's under a second, a walk of the home folder longer. */
 const FIND_MS = 20000;
+/** Texts on the Mac: a read is quick, but a send waits on the user's yes (and which Trisha), as long as a question does. */
+const MESSAGES_MS = 3 * 60 * 1000;
 
 const EMPTY = Object.freeze({ running: false, asking: false, abilities: {}, engine: '', switches: {}, doing: '' });
 
@@ -85,12 +89,13 @@ export function namedIn(text, computers) {
  * @param {object} deps
  * @param {(label:string, chat:string) => void} [deps.onAsk]   a computer's task has a question for the user: ask it in the chat that started it
  * @param {(text:string, computer:object) => void} [deps.onTold]   typed to him in a computer's own window
+ * @param {(text:string, computer:object) => void} [deps.onNote]   a line a computer said itself (a text came in), for the conversation to keep
  * @param {(state:object) => void} [deps.onChange]   a computer came, went, or its state changed
  * @param {(change:object) => void} [deps.onScriptsChanged]   a computer's scripts changed, or one came or went: Controls reads them again
  * @param {() => string} [deps.adopt]   the chat that takes a computer's task no chat here started (begun on the computer itself): the one in front
  * @param {() => number} [deps.now]
  */
-export function createRemoteHands({ onAsk = () => undefined, onTold = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now } = {}) {
+export function createRemoteHands({ onAsk = () => undefined, onTold = () => undefined, onNote = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now } = {}) {
   /** The computers connected, by the gateway's client: { client, id, name, state, idle, joinedAt, owner }. */
   const macs = new Map();
   let nextId = 0;
@@ -224,6 +229,20 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
             return { ok: false, text: err.code === 'no_mac' ? NO_MAC : `Your Mac couldn’t look: ${err.message}.` };
           }
         },
+        /**
+         * Texts on the computer (messages/index.js handle): what comes back is words for his model, other people's
+         * marked as such, and never a code's figures. Its questions are asked through that computer's assistant.
+         */
+        async messages(asked) {
+          try {
+            const done = await request(target(String(asked?.to || asked?.who || '')), 'messages', { request: asked && typeof asked === 'object' ? asked : {} }, MESSAGES_MS);
+            return done && typeof done === 'object' ? { ok: done.ok !== false, text: String(done.text || '').slice(0, 8000), ...(done.untrusted ? { untrusted: true } : {}), ...(done.off ? { off: true } : {}) } : { ok: false, text: 'Your Mac didn’t answer.' };
+          } catch (err) {
+            // A Mac from before Messages was its own (2026-12-04) has no such op: a text is sent the old way, by hand.
+            if (/Not something the Mac does/.test(String(err.message))) return { ok: false, off: true, text: 'This Mac’s Jester is older: it texts by working Messages by hand.' };
+            return { ok: false, text: err.code === 'no_mac' ? NO_MAC : `Your Mac couldn’t get to Messages: ${err.message}.` };
+          }
+        },
         /** `more`: where the conversation chose to have it done, and how the user likes things done (voice-runner.js run). */
         async run(text, said, context, more = {}) {
           try {
@@ -335,6 +354,8 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
       } else if (frame.t === 'told' && typeof frame.text === 'string' && frame.text.trim()) {
         mac.idle = { seconds: 0, at: now() };
         onTold(frame.text.trim().slice(0, 12000), listed(mac));
+      } else if (frame.t === 'note' && typeof frame.text === 'string' && frame.text.trim()) {
+        onNote(frame.text.trim().slice(0, 400), listed(mac));
       } else if (frame.t === 'presence' && Number.isFinite(frame.idleSeconds)) {
         mac.idle = { seconds: Math.max(0, frame.idleSeconds), at: now() };
       } else if (frame.t === 'scripts') {

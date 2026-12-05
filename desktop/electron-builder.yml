@@ -71,7 +71,8 @@ mac:
     NSBluetoothPeripheralUsageDescription: Jester talks to your Apple Watch over Bluetooth, so you can move the pointer with it.
     NSLocationUsageDescription: Jester uses where this Mac is for the weather and what’s near you, once you turn it on in Settings.
     NSLocationWhenInUseUsageDescription: Jester uses where this Mac is for the weather and what’s near you, once you turn it on in Settings.
-    NSAppleEventsUsageDescription: Jester runs the scripts you add to Controls, which may work other apps.
+    NSAppleEventsUsageDescription: Jester sends the texts you ask him to through Messages, and runs the scripts you add to Controls, which may work other apps.
+    NSContactsUsageDescription: Jester puts names to the numbers your texts come from, and finds who you mean when you ask him to text someone.
     NSAudioCaptureUsageDescription: Jester listens for his name and for what you ask him.
 
 dmg:

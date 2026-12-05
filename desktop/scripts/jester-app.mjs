@@ -30,6 +30,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildLocation } from './build-location.mjs';
+import { buildMessages } from './build-messages.mjs';
 
 const here = fileURLToPath(import.meta.url);
 const desktop = path.resolve(path.dirname(here), '..');
@@ -37,8 +38,8 @@ export const ELECTRON_APP = path.join(desktop, 'node_modules/electron/dist/Elect
 export const JESTER_APP = path.join(desktop, 'app.noindex/Jester.app');
 export const BUNDLE_ID = 'com.jester.desktop';
 const ICON = path.join(desktop, 'icons/Jester.icns');
-/** Raise when what's done below changes, so every copy is remade. */
-const RECIPE = 1;
+/** Raise when what's done below changes, so every copy is remade. 2: Contacts' and Messages' prompts (2026-12-04). */
+const RECIPE = 2;
 const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
 
 /** What macOS's prompts say he wants each thing for. */
@@ -49,9 +50,11 @@ export const USAGE = {
   NSBluetoothPeripheralUsageDescription: 'Jester talks to your Apple Watch over Bluetooth, so you can move the pointer with it.',
   NSLocationUsageDescription: 'Jester uses where this Mac is for the weather and what’s near you, once you turn it on in Settings.',
   NSLocationWhenInUseUsageDescription: 'Jester uses where this Mac is for the weather and what’s near you, once you turn it on in Settings.',
-  // For a script of the user's that tells another app what to do (Controls). As electron-builder.yml has it for the
-  // installed app. RECIPE isn't raised for it: it joins this copy the next time one's made.
-  NSAppleEventsUsageDescription: 'Jester runs the scripts you add to Controls, which may work other apps.'
+  // For a script of the user's that tells another app what to do (Controls), and for sending texts through Messages.
+  // As electron-builder.yml has it for the installed app.
+  NSAppleEventsUsageDescription: 'Jester sends the texts you ask him to through Messages, and runs the scripts you add to Controls, which may work other apps.',
+  // Settings › Messages: who a text is from, and who "text Trisha" means.
+  NSContactsUsageDescription: 'Jester puts names to the numbers your texts come from, and finds who you mean when you ask him to text someone.'
 };
 
 /**
@@ -186,6 +189,12 @@ export function jesterApp({ log = (line) => console.log(line) } = {}) {
     buildLocation({ log });
   } catch (err) {
     log(`${err.message}\nUntil it's built, Jester can't use this Mac's location.`);
+  }
+  // His way of reading Contacts and asking whether he may work Messages (messages/contacts.js): built the same way.
+  try {
+    buildMessages({ log });
+  } catch (err) {
+    log(`${err.message}\nUntil it's built, texts in Messages come without names, and Contacts can't be asked.`);
   }
   const wanted = recipe();
   const have = fs.existsSync(JESTER_APP) ? madeFrom(JESTER_APP) : null;

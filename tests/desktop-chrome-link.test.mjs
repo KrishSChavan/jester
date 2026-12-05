@@ -34,7 +34,8 @@ test('linked once the extension says hello, which the app answers; its gestures 
   link.message(hello);
   assert.equal(link.linked, true);
   assert.equal(link.version, '0.2.0');
-  assert.deepEqual(sent, [{ type: 'welcome', version: '0.1.0', scraping: false }]);
+  // codes: whether the app hands over codes that come by text (messages/codes.js): not without onCode.
+  assert.deepEqual(sent, [{ type: 'welcome', version: '0.1.0', scraping: false, codes: false }]);
   assert.deepEqual(link.bindings(), { bindings: { Open_Palm: { action: 'PLAY_PAUSE' } }, windowedBindingsEnabled: true });
   assert.equal(link.inFront(4242), true);
   assert.equal(link.inFront(17), false, 'another app');

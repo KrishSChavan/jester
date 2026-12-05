@@ -81,7 +81,7 @@ const LINE_INPUTS = new Set(['textfield', 'searchfield', 'combobox']);
 /** Accessibility roles that are text fields themselves, whatever secure input says. */
 const AX_TEXT_ROLES = new Set(['AXTextField', 'AXTextArea', 'AXComboBox', 'AXSearchField']);
 /** Steps whose effect shows on screen, and is worth checking. */
-const VISIBLE = new Set(['click', 'type', 'press', 'scroll', 'menu', 'menu_bar', 'drag']);
+const VISIBLE = new Set(['click', 'type', 'press', 'scroll', 'menu', 'menu_bar', 'drag', 'enter_code']);
 /** Steps whose effect may not show in a snapshot at all (formatting, a toggle, the clipboard). */
 const UNSEEN = new Set(['menu', 'press']);
 /**
@@ -147,7 +147,67 @@ export function glanceChanged(before, after, least = GLANCE_CHANGE) {
  * @param {() => boolean} [deps.behind]  whether an app that isn't in front may be clicked and typed into where it
  *   is (Settings › Assistant, "Work behind your windows"); off, it's brought to the front first, as before
  */
-export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch, place = null, picture = null, wait = pause, quietly = (task) => task(), exclude, pid, platform = process.platform, now = Date.now, behind = () => true }) {
+/**
+ * A snapshot with every recent verification code's figures taken out of its words (messages/codes.js scrub): a code
+ * typed into a field, or shown in a notification or in Messages, never reaches a model as text.
+ */
+export function scrubbedSnapshot(snapshot, scrub) {
+  if (!snapshot || typeof scrub !== 'function') return snapshot;
+  const clean = (value) => (typeof value === 'string' ? scrub(value) : value);
+  const elements = (snapshot.elements || []).map((element) => ({ ...element, label: clean(element.label), value: clean(element.value), placeholder: clean(element.placeholder), in: clean(element.in), ...(element.description !== undefined ? { description: clean(element.description) } : {}) }));
+  // A code a figure to a box, or drawn a figure at a time: each holds one character, so none is the code alone.
+  // Runs of one-character fields or texts, side by side, are read together, and masked when they make one.
+  const token = (element) => (LINE_INPUTS.has(element.role) ? element.value : element.role === 'text' ? element.label : null);
+  const single = (element) => typeof token(element) === 'string' && /^[A-Za-z0-9]$/.test(token(element));
+  for (let start = 0; start < elements.length; ) {
+    if (!single(elements[start])) {
+      start += 1;
+      continue;
+    }
+    let end = start;
+    while (end + 1 < elements.length && single(elements[end + 1])) end += 1;
+    const run = elements.slice(start, end + 1);
+    const joined = run.map(token).join('');
+    if (run.length >= 3 && scrub(joined) !== joined) {
+      for (const element of run) {
+        if (LINE_INPUTS.has(element.role)) element.value = '•';
+        else element.label = '•';
+      }
+    }
+    start = end + 1;
+  }
+  return { ...snapshot, ...(snapshot.window ? { window: { ...snapshot.window, title: clean(snapshot.window.title) } } : {}), elements };
+}
+
+/**
+ * The boxes a code goes in, one figure each: the field given and the empty text fields in line with it, left to
+ * right, when there are as many as the code has figures. Otherwise null: it's typed into the one field.
+ */
+export function codeBoxes(snapshot, element, length) {
+  const box = element?.frame;
+  if (!box || !(length > 1)) return null;
+  const fields = (snapshot?.elements || []).filter((other) => LINE_INPUTS.has(other.role) && other.frame && Math.abs(other.frame.y - box.y) < Math.max(8, box.h / 2) && Math.abs(other.frame.h - box.h) <= Math.max(6, box.h * 0.3) && Math.abs(other.frame.w - box.w) <= Math.max(8, box.w * 0.3) && other.frame.w <= 90);
+  if (fields.length < length || !fields.includes(element)) return null;
+  const row = fields.sort((a, b) => a.frame.x - b.frame.x);
+  const from = row.indexOf(element);
+  const boxes = row.slice(from, from + length);
+  return boxes.length === length ? boxes : null;
+}
+
+/** The site a browser window is on, from its address bar (Safari's, Chrome's, Arc's…): '' for an app that isn't one. */
+export function pageHost(snapshot) {
+  const looksLikeSite = (value) => /^(?:https?:\/\/)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i.test(value);
+  const bar = (snapshot?.elements || []).find((element) => LINE_INPUTS.has(element.role) && /address|smart search|search or enter|url|location|website/i.test(`${element.label || ''} ${element.placeholder || ''}`) && typeof element.value === 'string' && looksLikeSite(element.value.trim()));
+  if (!bar) return '';
+  const value = bar.value.trim();
+  try {
+    return new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch, place = null, picture = null, codes = null, wait = pause, quietly = (task) => task(), exclude, pid, platform = process.platform, now = Date.now, behind = () => true }) {
   const primary = platform === 'darwin' ? 'cmd' : 'ctrl';
   /** An accessibility action on an element of the snapshot (none: its window). */
   const act = (snapshot, element, action, value, after) =>
@@ -889,7 +949,11 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
   }
 
   /** One read of a window (or of what a menu-bar icon opened), its text areas' line breaks back. */
-  const read = (target) => quietly(async () => withLineBreaks(await driver.call('snapshot', { limit: 300, ...target })));
+  // A code that came by text lately is taken out of every read, so no model is told it (messages/codes.js).
+  const read = (target) => quietly(async () => {
+    const seen = await withLineBreaks(await driver.call('snapshot', { limit: 300, ...target }));
+    return codes?.hiding ? scrubbedSnapshot(seen, (text) => codes.scrub(text)) : seen;
+  });
 
   /**
    * The screen: what a menu-bar icon opened while it's open; else the app a task is working on behind another,
@@ -930,6 +994,8 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
    */
   async function screenshot(goal) {
     if (!picture) return { ok: false, detail: 'Pictures of the screen aren’t available here: work from the screen text.' };
+    // A code that came by text may be on screen (in the field, a notification, Messages): no picture goes to a model.
+    if (codes?.hiding) return { ok: false, detail: 'No pictures while a verification code that came by text may be on screen: work from the screen text.' };
     const seen = await observe();
     if (!seen.ok) return { ok: false, detail: 'The window couldn’t be read again to take its picture.' };
     const refused = pictureRefusal(seen.snapshot);
@@ -950,10 +1016,45 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
     };
   }
 
-  async function perform(action, snapshot, signal, goal, verify = false) {
+  /**
+   * A verification code that came by text, typed where a sign-in asks for it (messages/codes.js): asked for by where
+   * it goes (the app, and a browser's page by its window's title) and the user's words for the task, which the code
+   * must fit; typed into the field, or a figure into each box; and never said in what comes back, nor kept.
+   */
+  async function enterCode(snapshot, element, { goal = '', signal, ask = {} } = {}) {
+    if (!codes?.claim) return { ok: false, detail: 'Codes that come by text can’t be used here (Messages isn’t turned on for Jester): ask the user to type it.' };
+    if (!element) return { ok: false, detail: 'Give the id of the field the code goes in (the first box, when there’s one for each figure).' };
+    if (element.role === 'password') return { ok: false, detail: NO_PASSWORDS };
+    if (!LINE_INPUTS.has(element.role) && element.role !== 'textarea') return { ok: false, detail: 'That isn’t a field to type into: give the code field’s id.' };
+    // Where it goes: the app, and for a browser the site its address bar shows (a code for one site never goes to another).
+    const place = { app: snapshot?.app?.name || '', host: pageHost(snapshot), title: snapshot?.window?.title || '' };
+    const got = await codes.claim({ place, said: goal, confirm: ask.confirm || (async () => false), pick: ask.pick || (async () => null), signal });
+    if (signal?.aborted) return { ok: false, detail: 'Stopped.' };
+    if (!got?.ok) return { ok: false, detail: got?.why || 'No verification code came by text for this.' };
+    // Waiting for it took a while: still the same app, and the same site, or it isn't typed at all.
+    const now = await observe();
+    if (!now.ok || (now.snapshot?.app?.name || '') !== place.app || pageHost(now.snapshot) !== place.host) {
+      return { ok: false, detail: 'The window changed while the code was on its way, so it wasn’t typed. Look at the screen again; if it still asks for the code, try enter_code again.' };
+    }
+    const boxes = codeBoxes(snapshot, element, got.code.length);
+    let typed = { ok: false };
+    if (boxes) {
+      for (let i = 0; i < boxes.length; i++) {
+        typed = await type(snapshot, boxes[i], { action: 'type', id: boxes[i].id, text: got.code[i], mode: 'replace' }).catch(() => ({ ok: false }));
+        if (!typed.ok) break;
+      }
+    } else typed = await type(snapshot, element, { action: 'type', id: element.id, text: got.code, mode: 'replace' }).catch(() => ({ ok: false }));
+    // What typing said is never passed on: its words could hold the figures, read back.
+    if (!typed.ok) return { ok: false, detail: 'The code couldn’t be typed into that field. Ask the user to type it themselves.' };
+    return { ok: true, detail: `Typed the ${got.service ? `${got.service} ` : ''}verification code that came by text${boxes ? `, a figure in each of the ${boxes.length} boxes` : ''}. You never see it. If the page doesn’t go on by itself, press its Continue, Next, Verify or Submit button; then check the sign-in worked.` };
+  }
+
+  async function perform(action, snapshot, signal, goal, verify = false, ask = {}) {
     const element = action.id === undefined ? null : elementById(snapshot, action.id);
     if (action.id !== undefined && !element) return { ok: false, detail: `There is no element ${action.id} on this screen.` };
     switch (action.action) {
+      case 'enter_code':
+        return enterCode(snapshot, element, { goal, signal, ask });
       case 'click':
         return clicked(snapshot, element, action, verify);
       case 'type':
@@ -1101,10 +1202,10 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
      * it stops where it is and reads nothing more. `goal` ranks which
      * controls a picture numbers when they can't all be.
      */
-    async execute(action, snapshot, { verify = false, signal, patient = false, goal = '' } = {}) {
+    async execute(action, snapshot, { verify = false, signal, patient = false, goal = '', ask = {} } = {}) {
       // Whose turn the screen was before the step: a task's app behind another is checked where it is, not brought forward to be read.
       const frontBefore = verify && VISIBLE.has(action.action) && !snapshot?.panel && snapshot?.app?.pid ? await frontPid() : undefined;
-      const { front, glanced, behind: behind_, ...result } = await perform(action, snapshot, signal, goal, verify);
+      const { front, glanced, behind: behind_, ...result } = await perform(action, snapshot, signal, goal, verify, ask);
       const behind = behind_ === true;
       // The app wouldn't come to the front, and macOS's own dialog is what's there: that's why, and it ends the
       // task (`asking`), since trying again can't help until the user has answered it.

@@ -209,6 +209,7 @@
             <button class="row go" type="button" data-go="settings/memory"><span class="glyph"><svg class="icon-svg"><use href="#i-book" /></svg></span><span class="label">Memory</span><span class="aside" id="sum-memory"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/day"><span class="glyph"><svg class="icon-svg"><use href="#i-calendar" /></svg></span><span class="label">Weather and calendars</span><span class="aside" id="sum-day"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/mail"><span class="glyph"><svg class="icon-svg"><use href="#i-mail" /></svg></span><span class="label">Email</span><span class="aside" id="sum-mail"></span><svg class="chev"><use href="#i-forward" /></svg></button>
+            <button class="row go" type="button" data-go="settings/messages" id="go-messages" hidden><span class="glyph"><svg class="icon-svg"><use href="#i-chats" /></svg></span><span class="label">Messages</span><span class="aside" id="sum-messages"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/models"><span class="glyph"><svg class="icon-svg"><use href="#i-chip" /></svg></span><span class="label">Models</span><span class="aside" id="sum-models"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/tools"><span class="glyph"><svg class="icon-svg"><use href="#i-hand" /></svg></span><span class="label">Tools and choices</span><span class="aside" id="sum-tools"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/cloud"><span class="glyph"><svg class="icon-svg"><use href="#i-link" /></svg></span><span class="label">Jester in the cloud</span><span class="aside" id="sum-cloud"></span><svg class="chev"><use href="#i-forward" /></svg></button>
@@ -557,6 +558,88 @@
               <span><strong>Let the model judge what’s worth telling</strong><small>Of the mail that gets that far, who it’s from, the subject and the opening words are shown to the model you talk through, which picks the ones worth interrupting you for. Off, he goes by Gmail’s own marking alone, and no model is shown your mail to judge it or to word the morning brief. What he’s told you of is part of your conversation with him, like anything he says.</small></span>
               <input type="checkbox" id="mailJudge" />
             </label>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-messages" class="screen page" data-screen="settings/messages" aria-labelledby="messages-heading" inert>
+        <header class="top">
+          <button class="icon" type="button" data-go="settings" aria-label="Back to Settings" title="Back to Settings"><svg class="icon-svg"><use href="#i-back" /></svg></button>
+          <h1 id="messages-heading">Messages</h1>
+        </header>
+        <div class="scroll">
+          <p class="intro">Jester reads Messages on this Mac (iMessage, and texts from your iPhone) to tell you when someone texts, read texts back when you ask, and send or reply for you after your yes. Messages’ history is read here and never changed. A text’s words reach the model you talk through only when you ask about your texts; verification codes never do.</p>
+          <div class="cards">
+            <label class="row">
+              <span><strong>Use Messages</strong><small id="messages-status" aria-live="polite"></small></span>
+              <input type="checkbox" id="messagesEnabled" />
+            </label>
+          </div>
+          <div class="cards" id="messages-access">
+            <div class="row">
+              <span><strong>Full Disk Access</strong><small id="messages-fda">To read Messages’ history. macOS has no question for this one: open System Settings › Privacy &amp; Security › Full Disk Access, press +, and choose Jester. He notices within a minute; if he doesn’t, quit Jester and open him again.</small></span>
+              <span class="buttons"><button id="messages-fda-open" type="button">Open Settings</button></span>
+            </div>
+            <div class="row">
+              <span><strong>Contacts</strong><small id="messages-contacts">To put names to numbers, and find who you mean.</small></span>
+              <span class="buttons"><button id="messages-contacts-ask" type="button">Allow…</button><button id="messages-contacts-open" type="button" hidden>Open Settings</button></span>
+            </div>
+            <div class="row">
+              <span><strong>Automation: Messages</strong><small id="messages-automation">To send texts through Messages. macOS asks the first time.</small></span>
+              <span class="buttons"><button id="messages-automation-ask" type="button">Allow…</button><button id="messages-automation-open" type="button" hidden>Open Settings</button></span>
+            </div>
+            <div class="row">
+              <span><strong>Test the connection</strong><small id="messages-test-result" aria-live="polite">Reads Messages, Contacts and whether he may send, and says how each stands. Nothing is sent.</small></span>
+              <span class="buttons"><button id="messages-test" type="button">Test</button></span>
+            </div>
+          </div>
+          <div class="cards" id="messages-options">
+            <label class="row">
+              <span><strong>Tell me when a contact texts</strong><small>Said aloud, once he’s free: never across his own words, yours, or a task at work. Not while you’re away (your phone has it), and not for texts you’ve already read elsewhere.</small></span>
+              <input type="checkbox" id="messagesAnnounce" />
+            </label>
+            <label class="row">
+              <span><strong>Read the whole message</strong><small>Off, he only says who it’s from.</small></span>
+              <input type="checkbox" id="messagesReadFull" />
+            </label>
+            <label class="row">
+              <span><strong>Read verification codes aloud</strong><small>A figure at a time, by this Mac’s own voice. Never through the model, never written in the chat or the log.</small></span>
+              <input type="checkbox" id="messagesCodes" />
+            </label>
+            <label class="row">
+              <span><strong>Use codes for sign-ins he’s doing</strong><small>When you ask him to sign you in and the site or app sends a code by text, he types it in for you, only where the code is for that site or app; anything unclear, he asks you first. Then he just says it came and was used.</small></span>
+              <input type="checkbox" id="messagesCodesAuto" />
+            </label>
+            <label class="row">
+              <span><strong>Leave out marketing and spam</strong><small>Offers, “reply STOP”, prizes, delivery scams: sorted out on this Mac, even from a saved contact when the words leave no doubt.</small></span>
+              <input type="checkbox" id="messagesFilterSpam" />
+            </label>
+            <label class="row">
+              <span><strong>Tell me about numbers I haven’t saved</strong><small>Said by the number’s last four figures.</small></span>
+              <input type="checkbox" id="messagesUnknown" />
+            </label>
+            <label class="row">
+              <span><strong>Ask before sending</strong><small>He says who it’s to and the exact words, and waits for your yes. A reply to “the last message”, and anything when someone else’s words are in play, is always asked.</small></span>
+              <input type="checkbox" id="messagesConfirm" />
+            </label>
+            <label class="row">
+              <span><strong>Stay quiet during a Focus</strong><small id="messages-focus">While Do Not Disturb or another Focus is on (on this Mac, or shared from your iPhone), texts aren’t said.</small></span>
+              <input type="checkbox" id="messagesDnd" />
+            </label>
+            <label class="row">
+              <span><strong>Let the model sort unclear texts</strong><small>Only a text from a number you haven’t saved, that this Mac can’t place, and that holds no figures or account words: its words go to the model you talk through, to keep marketing from being read out. Off, nothing goes to a model unasked.</small></span>
+              <input type="checkbox" id="messagesAi" />
+            </label>
+          </div>
+          <div class="cards" id="messages-mutes">
+            <div class="row">
+              <span><strong>Muted</strong><small id="messages-muted-none">Nobody. Texts from someone muted, or in a muted group, are never said.</small></span>
+            </div>
+            <div id="messages-muted-list"></div>
+            <div class="row">
+              <span><strong>Mute a conversation</strong><small>From those of late.</small></span>
+              <span class="controls"><select id="messages-mute-pick" aria-label="A conversation to mute"></select><button id="messages-mute" type="button">Mute</button></span>
+            </div>
           </div>
         </div>
       </section>

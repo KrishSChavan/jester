@@ -70,9 +70,15 @@ const sleep = (ms, signal) => new Promise((resolve) => {
  * @param {(base64:string, rects:object[], scale:number) => Promise<string>} [deps.cover]  greys sensitive fields out
  * @param {(run, addresses:string[]) => void} [deps.seen]  sites the page links to: following them needs no extra say-so
  * @param {boolean} [deps.mac]
+ * @param {(run, host:string) => Promise<{ok:boolean, code?:string, service?:string, why?:string}>} [deps.codeFor]  a
+ *   verification code that came by text to the user's Mac, for the site the task is signing in at, from Jester Desktop
+ *   over the local link (desktop-link.js `code`): matched and asked about there, and never shown to the model here
  */
+/** After a texted code is typed (enter_code), no screenshot goes to the model for this long. */
+const CODE_PICTURE_MS = 2 * 60_000;
+
 export function createAgentHands({ realInput, chrome = globalThis.chrome, pageScripts, boundary, approve, question, execute,
-  observe, pageAccess, cover = null, seen = () => undefined, mac = false }) {
+  observe, pageAccess, cover = null, seen = () => undefined, mac = false, codeFor = null }) {
   /** tabId → the latest screenshot's size and the view it was of: what a model's coordinates are in. */
   const frames = new Map();
 
@@ -205,6 +211,7 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
   // ---------------------------------------------------------------------------
   async function screenshot(run, { region = null } = {}) {
     const tabId = run.tabId;
+    if (run.codeTypedAt && Date.now() - run.codeTypedAt < CODE_PICTURE_MS) return { ok: false, text: 'No screenshots for a couple of minutes after a texted code was typed: use read_page to see how the sign-in went.' };
     if (!(await hands(run))) return { ok: false, text: 'Screenshots need Chrome’s debugger for this tab, which isn’t available (is DevTools open on it?). Use read_page.' };
     const view = await page(tabId, 'view');
     if (!view?.ok) return { ok: false, text: view?.detail || 'The page couldn’t be measured.' };
@@ -337,6 +344,60 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     return { ok: true, target: about.name, text: `Typed ${quoted(input.text)}${into || (about.field ? '' : ' (no field had the focus: the page got the keys)')}.` };
   }
 
+  /**
+   * A verification code that came by text, typed where the sign-in asks for it (enter_code): the box, or a figure in
+   * each of a row of boxes, with Chrome's own keys. Asked of Jester Desktop for this tab's site; the boxes are marked
+   * the user's own first, so what's typed is never read back to the model or shown in a picture. What comes back says
+   * it was typed, never what.
+   */
+  async function enterCode(run, input, { status } = {}) {
+    const tabId = run.tabId;
+    if (!codeFor) return { ok: false, text: 'Codes that come by text need Jester Desktop linked, with Messages on: ask the user to type it.' };
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    let url = null;
+    try { url = new URL(tab?.url || ''); } catch { url = null; }
+    // A code goes only to a secure page (or one on this computer), and only the site's own name goes to the app.
+    if (!url || !(url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)))) return { ok: false, text: 'A code is only typed into a secure (https) page.' };
+    const field = await page(tabId, 'codeField', { ref: input.ref });
+    if (!field?.ok) return { ok: false, gone: !!field?.gone, text: field?.detail || 'That isn’t a field a code goes in.' };
+    await status?.(field.name || 'the code field');
+    const got = await codeFor(run, url.hostname);
+    if (run.signal?.aborted) return { ok: false, text: 'Stopped.' };
+    if (!got?.ok || typeof got.code !== 'string' || !got.code) return { ok: false, text: got?.why || 'No verification code came by text for this.' };
+    // Waiting for it took a while: still the same site, and the same field, or it isn't typed at all.
+    const nowTab = await chrome.tabs.get(tabId).catch(() => null);
+    let nowHost = '';
+    try { nowHost = new URL(nowTab?.url || '').hostname; } catch { nowHost = ''; }
+    const fresh = nowHost === url.hostname ? await page(tabId, 'codeField', { ref: input.ref }) : null;
+    if (!fresh?.ok) return { ok: false, text: 'The page changed while the code was on its way, so it wasn’t typed. Read the page again; if it still asks for the code, try enter_code again.' };
+    if (!(await hands(run))) return { ok: false, text: 'Typing needs Chrome’s debugger, which isn’t available on this tab.' };
+    const points = Array.isArray(fresh.points) ? fresh.points.filter((point) => Number.isFinite(point?.x) && Number.isFinite(point?.y)) : [];
+    if (!points.length) return { ok: false, text: 'The code field couldn’t be found on screen.' };
+    const code = got.code;
+    const boxes = points.length > 1 && points.length >= code.length;
+    await realInput.click(tabId, points[0].x, points[0].y, { button: 'left', count: 1, settleMs: 0 });
+    if (!boxes) {
+      // What the field holds already (a code tried before) goes first.
+      await realInput.combo(tabId, mac ? 'cmd+a' : 'ctrl+a', { mac });
+      await realInput.combo(tabId, 'Backspace', { mac });
+    }
+    await realInput.type(tabId, code);
+    // A row of boxes that doesn't move on by itself: a figure typed into each.
+    if (boxes) {
+      const filled = await page(tabId, 'codeFilled');
+      if (filled?.ok && filled.filled < Math.min(filled.boxes, code.length)) {
+        for (let i = 0; i < code.length && i < points.length; i++) {
+          await realInput.click(tabId, points[i].x, points[i].y, { button: 'left', count: 1, settleMs: 0 });
+          await realInput.combo(tabId, 'Backspace', { mac });
+          await realInput.type(tabId, code[i]);
+        }
+      }
+    }
+    // For a moment after, no picture of the page goes to the model: a code drawn where the page shows it is in one.
+    run.codeTypedAt = Date.now();
+    return { ok: true, target: field.name, text: `Typed the ${got.service ? `${got.service} ` : ''}verification code that came by text${boxes ? `, a figure in each of the ${points.length} boxes` : ''}. You never see it. If the page doesn’t go on by itself, press its Continue, Next or Verify, then check the sign-in worked.` };
+  }
+
   async function keys(run, input, { status } = {}) {
     const sequence = input.keys.trim().split(/\s+/);
     // Each key checked before any is pressed: a typo in the third shouldn't leave two pressed.
@@ -442,6 +503,8 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
       case 'wait':
         await sleep(input.seconds * 1000, run.signal);
         return { ok: true, text: `Waited ${input.seconds} second${input.seconds === 1 ? '' : 's'}.` };
+      case 'enter_code':
+        return enterCode(run, input, { status });
       default:
         return { ok: false, text: `There’s no tool called ${tool}.` };
     }

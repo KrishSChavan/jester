@@ -28,6 +28,7 @@ const FIELDS = {
   find: ['query'],
   wait: ['ms'],
   screenshot: [],
+  enter_code: ['id'],
   ask: ['question', 'options', 'about'],
   finish: ['say', 'success']
 };
@@ -168,6 +169,7 @@ export function validateAction(input) {
   if (action.action === 'media' && !Object.hasOwn(MEDIA_KEYS, action.key)) throw new Error(`key must be one of ${Object.keys(MEDIA_KEYS).join(', ')}.`);
   if (action.action === 'find') text(action.query, 'query', 120, true);
   if (action.action === 'wait' && !(Number.isInteger(action.ms) && action.ms >= 100 && action.ms <= 3000)) throw new Error('ms must be 100 to 3000.');
+  if (action.action === 'enter_code' && action.id === undefined) throw new Error('enter_code needs the id of the field the code goes in (the first box, when there’s one for each figure).');
   if (action.action === 'ask') {
     text(action.question, 'question', ASK_LIMITS.question, true);
     const squashed = (value, max) => value.replace(/\s+/g, ' ').trim().slice(0, max).trim();
@@ -290,6 +292,8 @@ export function describeAction(action, screen = null, platform = 'darwin') {
       return 'Wait';
     case 'screenshot':
       return 'Look at the window';
+    case 'enter_code':
+      return 'Enter the code that came by text';
     case 'ask':
       return `Ask ${quoted(action.question)}`;
     case 'finish':
@@ -393,6 +397,12 @@ function dialogWords(screen, element) {
  */
 export function classify(action, { screen = null, goal = '' } = {}) {
   if (READ_ACTIONS.has(action.action) || action.action === 'finish' || action.action === 'scroll_to') return { category: 'read' };
+  // A texted code into a sign-in's field: whether it may go there is the code's own check (messages/codes.js: the
+  // site or app it's for, the user's words, and their yes where those aren't plain), and a password field never.
+  if (action.action === 'enter_code') {
+    const field = action.id === undefined ? null : elementById(screen, action.id);
+    return field?.role === 'password' ? { category: 'blocked', reason: 'Jester never types into password fields.' } : { category: 'browse' };
+  }
   const app = screen?.app?.name || '';
   const element = action.id === undefined ? null : elementById(screen, action.id);
   const elements = screen?.elements || [];

@@ -8,7 +8,7 @@
  *   Resources/app/               this folder (src/, node_modules/, scraping/), as plain files
  *   Resources/jester-extension/  the extension's folder, which src/ reaches by the same ../../../ as in a checkout
  *   Resources/package.json       { "type": "module" }: what the repository's root one says for the extension's files
- *   Resources/bin/               jester-driver, and on a Mac jester-watch-bridge and jester-location.node
+ *   Resources/bin/               jester-driver, and on a Mac jester-watch-bridge, jester-location.node and jester-messages.node
  *   <userData>/models/           what he hears and speaks with, which he fetches himself (speech/model-fetch.js)
  *   <userData>/scrapling/        the page-reading helper's Python, if it's ever set up
  *

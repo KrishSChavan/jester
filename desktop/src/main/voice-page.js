@@ -89,6 +89,10 @@ export function createVoicePage({ log = () => undefined, onTone = () => undefine
       win.webContents.send('jester:voice-play', { id, bytes, type, queued });
       return ended;
     },
+    /** Something's playing, or queued after it: his voice is at work. */
+    get busy() {
+      return playing.size > 0;
+    },
     stop() {
       if (!playing.size) return;
       win?.webContents.send('jester:voice-play', { stop: true });

@@ -55,7 +55,11 @@ export function createDesktopLink({ api = () => globalThis.chrome, version, sett
   const asking = new Map();
   const scraping = new Map();
   const webRequests = new Map();
+  /** Codes asked for and not yet answered: id → settle. */
+  const coding = new Map();
   let scraperAvailable = false;
+  /** Whether the app hands over codes that come by text (its welcome says): an older one doesn't. */
+  let codesAvailable = false;
   let firstTry = null;
   let settleFirst = () => undefined;
 
@@ -77,7 +81,9 @@ export function createDesktopLink({ api = () => globalThis.chrome, version, sett
     else chrome().alarms?.create(RETRY_ALARM, { periodInMinutes: RETRY_MINUTES });
     if (state !== LINK_STATE.LINKED) {
       scraperAvailable = false;
+      codesAvailable = false;
       for (const [id, settle] of asking) (asking.delete(id), settle(null));
+      for (const [id, settle] of coding) (coding.delete(id), settle({ ok: false, why: 'The link to Jester Desktop closed.' }));
       for (const pending of [...scraping.values()]) pending.finish({ ok: false, code: 'scrape_unavailable', detail: 'The link to Jester Desktop closed before the web request finished.' });
       for (const controller of webRequests.values()) controller.abort();
       webRequests.clear();
@@ -99,7 +105,14 @@ export function createDesktopLink({ api = () => globalThis.chrome, version, sett
     switch (message?.type) {
       case 'welcome':
         scraperAvailable = message.scraping === true;
+        codesAvailable = message.codes === true;
         return become(LINK_STATE.LINKED);
+      // A verification code for a sign-in this task is doing (agent-hands.js enter_code): only ever over this link.
+      case 'code-result': {
+        const settle = coding.get(String(message.id));
+        coding.delete(String(message.id));
+        return settle?.(message.ok === true && typeof message.code === 'string' ? { ok: true, code: message.code, service: String(message.service || '') } : { ok: false, why: String(message.why || 'No code came by text for this.') });
+      }
       case 'scrape-result':
         return scraping.get(String(message.id))?.finish(message.result && typeof message.result === 'object'
           ? message.result : { ok: false, code: 'scrape_failed', detail: 'Jester Desktop returned no web data.' });
@@ -250,6 +263,43 @@ export function createDesktopLink({ api = () => globalThis.chrome, version, sett
         scraping.set(id, { finish });
         signal?.addEventListener('abort', abort, { once: true });
         if (!post({ type: 'scrape', id, request })) finish({ ok: false, code: 'scrape_unavailable', detail: 'Jester Desktop is no longer linked.' });
+      });
+    },
+    /** Whether the app hands over verification codes that come by text (Messages on, in Jester Desktop). */
+    get codes() {
+      return state === LINK_STATE.LINKED && codesAvailable;
+    },
+    /**
+     * A verification code that came by text to the Mac, for the site this task is signing in at (`host`): the app
+     * checks it's one of its own tasks, that the code is for that site, and asks the user where that isn't plain, so
+     * this can wait a while. {ok, code, service} or {ok:false, why}. The code is typed, and kept nowhere.
+     */
+    code(host, { signal } = {}) {
+      if (state !== LINK_STATE.LINKED || !codesAvailable) return Promise.resolve({ ok: false, why: 'Jester Desktop isn’t linked with Messages on, so no code can be used: ask the user to type it.' });
+      const id = String(++next);
+      return new Promise((resolve) => {
+        const settle = (result) => {
+          clearTimeout(timer);
+          signal?.removeEventListener?.('abort', abort);
+          resolve(result);
+        };
+        const abort = () => {
+          if (!coding.delete(id)) return;
+          post({ type: 'code-cancel', id });
+          settle({ ok: false, why: 'Stopped.' });
+        };
+        // The app waits up to a minute and a half for the code, and longer while the user's asked: past that, it's none.
+        const timer = setTimeout(() => {
+          if (!coding.delete(id)) return;
+          post({ type: 'code-cancel', id });
+          settle({ ok: false, why: 'No code came by text in time.' });
+        }, 4 * 60_000);
+        coding.set(id, settle);
+        signal?.addEventListener?.('abort', abort, { once: true });
+        if (!post({ type: 'code', id, host: String(host || '').slice(0, 253) })) {
+          coding.delete(id);
+          settle({ ok: false, why: 'Jester Desktop is no longer linked.' });
+        }
       });
     },
     /** A frame for the app's pill, in place of this one's. */

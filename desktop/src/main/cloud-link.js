@@ -340,6 +340,15 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
       const options = Array.isArray(more?.options) ? more.options.slice(0, 4).map((option) => String(option).slice(0, 80)) : [];
       send({ t: 'hands-ask', label: String(label || ''), ...(more?.open || options.length ? { open: true, options } : {}), ...(more?.again ? { again: true } : {}) });
     },
+    /**
+     * A line he said here himself (a text announced, messages/index.js), for his conversation on the server to keep:
+     * who wrote, never what. So "reply to that" has something to follow there.
+     */
+    note(text) {
+      if (!connected || !String(text || '').trim()) return false;
+      send({ t: 'note', text: String(text).slice(0, 400) });
+      return true;
+    },
     /** Typed to him in the Mac's own window: said to him on the server. */
     told(text) {
       if (!connected) return false;

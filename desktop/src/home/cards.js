@@ -59,6 +59,8 @@ export function cardView(card, state = {}) {
   }
   // New mail: who and what, and the conversation to open in Gmail when it's just the one.
   if (card?.kind === 'mail') return { label: 'Email', title: String(card.title || 'New mail'), detail: '', lines: Array.isArray(card.lines) ? card.lines.map(String) : [], icon: 'i-mail', tick: null, tone: '', actions: ['mail'] };
+  // Texts that came in (main/messages/index.js): who, and what when Settings says to read it; nothing to open here.
+  if (card?.kind === 'messages') return { label: 'Messages', title: String(card.title || 'New texts'), detail: '', lines: Array.isArray(card.lines) ? card.lines.map(String) : [], icon: 'i-chats', tick: null, tone: '', actions: [] };
   const id = String(card?.id ?? '');
   // A timer that's up and ringing (ring.js): off the list, and still to be turned off. Its card is one way.
   if (state.ringing && state.ringing.id === id) return { label: 'Timer', title: String(state.ringing.label || card?.text || 'Timer'), detail: 'Ringing', icon: 'i-timer', tick: null, tone: 'due', actions: ['quiet'] };

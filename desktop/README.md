@@ -22,6 +22,7 @@ Where things are in here:
 | The assistant: talking, models, tasks | [The assistant](#the-assistant) |
 | Memory | [Memory and Obsidian](#memory-and-obsidian) |
 | Reminders, timers, briefs, phone, email | [Their to-do list…](#their-to-do-list-reminders-and-timers), [briefs](#the-morning-brief-the-evening-wrap-up-and-a-word-before-class), [phone](#their-phone), [email](#their-email) |
+| Texts: Messages, contacts, codes | [Their texts: Messages](#their-texts-messages) |
 | Weather, location, calendars | [Weather, location and calendars](#weather-location-and-calendars) |
 | The Apple Watch, Chrome, scripts | [The Apple Watch](#the-apple-watch), [Chrome: the link](#chrome-the-link), [Controls](#your-own-scripts-controls) |
 | What hasn't been tried on a real computer | [Checks that need you at the Mac](#checks-that-need-you-at-the-mac) |
@@ -87,6 +88,8 @@ front window fills its display.
 | `src/main/briefs.js` | The morning brief, the evening wrap-up and a word before what's on the calendar: the day's facts, said by the model and checked against them, or said plainly. |
 | `src/main/google.js` | Signing in with Google, to read their Gmail and nothing else: OAuth for an installed app, with their own client from Google's file. |
 | `src/main/mail.js` | Their Gmail, watched: what's new in the inbox, what of it could matter, and what he says of it. |
+| `src/main/messages/` | Their texts: Messages' history read-only, new texts noticed and said, Contacts, sending by AppleScript, and verification codes handed to a sign-in he's doing (see [Their texts](#their-texts-messages)). |
+| `native/jester-messages/` | The Node-API module that reads Contacts and asks whether Jester may control Messages (`npm run messages`). |
 | `src/main/setup.js` | Getting started: what a new user has to set up and what they can add, as one list with where each is done. |
 | `src/main/phone.js` | Their phone, for what's told while they're away: a notification through ntfy, to a topic only they know the name of. |
 | `src/main/tasks.js` | Their to-do list, reminders and timers: `tasks.json`, a clock job for each one with a time, and the rule that only they tick one off. |
@@ -2169,6 +2172,79 @@ new mail told with its card and opened, the model shown only what could matter,
 been signed in to or read at Google itself**: that needs the user's own client
 and their own Allow.
 
+## Their texts: Messages
+
+Built 2026-12-04. Jester reads Messages on the Mac (iMessage, and SMS or RCS forwarded from the iPhone) to say when
+someone texts, reads texts back and sums up conversations when asked, sends and replies after a yes, and hands
+verification codes to a sign-in he's doing for them, without a model ever seeing one. Off until Settings › Messages
+turns it on. Everything is on the Mac: no server, no paid API, no SIP change, nothing installed by hand. In the cloud
+setup it's still the Mac's: his server's tools reach it over the hands link (op `messages`), and the Mac says what
+comes in with its own voice.
+
+**What it's made of** (`src/main/messages/`):
+
+| File | What it does |
+|---|---|
+| `chat-db.js` | `~/Library/Messages/chat.db`, opened read-only with Node's own SQLite (`node:sqlite`, in Electron 44's Node 24): new rows after a cursor, a conversation, a search, who's in a group. Words kept only in `attributedBody` (an archived NSAttributedString, as macOS 13 on often stores them) are decoded from its typedstream. Apple's nanosecond dates are turned into milliseconds in SQL (a JavaScript number can't hold them). |
+| `watch.js` | Noticing a write the moment it happens: `chat.db-wal` itself is watched (kqueue), since a folder watch (FSEvents) reports a change only when a file is closed and Messages keeps its log open (measured: no event in 4 s). The folder is watched for the log being made or replaced, and a look every 20 s (every 4 s with no watch) catches anything else. |
+| `contacts.js` + `native/jester-messages` | Contacts, through CNContactStore in a Node-API module like `jester-location` (built by `npm run messages`, `npm run app`, the launcher and `npm run dist`), read on a worker thread and kept in memory: numbers matched by their last ten figures, addresses in lower case; "Mom" also finds whoever the user's own card names as their mother. The same module asks whether Jester may control Messages (`AEDeterminePermissionToAutomateTarget`). |
+| `classify.js` | What each text is, on the Mac: a **verification** code first (from anyone: short codes, "G-482913", "@site.com #123456" bound to its site), then **spam** (STOP-to-end, prizes, delivery and toll scams, offers; even from a saved contact when the words leave no doubt), then **personal** (a saved contact), else **unknown**. A model is asked only if the user turns that on, only about an unknown sender's text with no figures, code or account words in it, and only to keep marketing from being read out. |
+| `codes.js` | Codes in memory for 15 minutes and nowhere else. A sign-in registers where it's happening (the site's host or the app) and the user's words; a code goes to it only if it came after the sign-in began (less three minutes), is under ten minutes old, has never been used, and is for that site or app. Two codes, one that names no service, a page that moved to another site, or a task that wasn't a sign-in: the user is asked, never told the figures. `scrub` takes every recent code out of what a model reads. |
+| `send.js` | A fixed AppleScript, `send … to chat id` (a conversation, a group's included, keeping its service) or `… to participant … of account` (a handle), its target, words and service passed as `argv` to `osascript` through `execFile`: nothing anyone says can change the script. "Sent" means Messages took it; delivered is said only when its record shows it. |
+| `focus.js` | Whether a Focus is on, from `~/Library/DoNotDisturb/DB` (Assertions.json for one switched on by hand or shared from the iPhone, ModeConfigurations.json for schedules). Unreadable is "not known", which keeps nothing quiet. |
+| `lines.js` | What he says: "You have a new message from Trisha. It says, “What time are you coming over?”" (never "she said": a name doesn't say which), "Trisha sent you 3 messages. The last one says…", a group by its name. A code a figure at a time. |
+| `intents.js` | A texting command that didn't come through his tools (a free model's JSON `do`, or words said straight to the laptop): "text Trisha that…", "tell Mom…", "reply to my last message saying…", "read my latest message", "who texted me while I was away?", "summarize my conversation with Trisha", "did I get any verification codes?", "what's my Google code?". |
+| `index.js` | The service: the cursor (`messagesCursor` in storage: a row number and recent message ids, never words), what's told and when, and the ops his tools use. |
+
+**What's told, and when.** Only texts that came in, from someone else, in the last five minutes and not already read
+on the phone: never his own, reactions, group renames, taken-back texts, or history from before it was turned on (the
+first look only marks where it is, and a restart picks up where it was, telling nothing twice). By default a saved
+contact's texts are said, marketing and unknown numbers are not, and a muted person or group never is. Texts that come
+together are said together. Each waits its turn as any line he says unasked does (`conversation.announce` returns
+null mid-sentence, theirs or his, or with a task at work, and it's tried again in 2.5 s, up to three minutes), and
+isn't said during a Focus, while they're away (their phone has it) or across a film or a call. With the mic closed
+it's written in his window. His conversation, and so his model, keeps only who wrote ("You have a new message from
+Trisha."); the words are on the line's card, for his window alone, unless the user asks about them.
+
+**Codes.** Said by the Mac's own voice (Kokoro, else macOS's), through `conversation.aside`, which keeps the line
+nowhere: not in the conversation, his window, the log or the pill (which shows only whose code it is). With a task
+at work, a code waits 20 s to see whether a sign-in takes it; one that's used is never read out, and he says instead
+that a code came and was used. With the mic closed or a film on, a toast says a code came, and he reads it when asked
+("what's my code?", the `say_code` tool). In the cloud the figures never go to the server.
+
+**Sign-ins.** The desktop agent has `enter_code` (told of only while Messages and "Use codes for sign-ins" are on):
+the model names the field; the host asks `codes.js` for the code for that app (or, in a browser window, the site in
+its address bar) and the user's words, and types it, into one field or a figure into each of a row of boxes; what
+comes back says it was typed, never what. In Chrome, the extension's Claude-style agent has the same tool (0.4.2): it
+asks the app over the local link (`code` / `code-result`, only for a task of Jester's running now, with the app's own
+record of what the user asked), clicks the box with Chrome's own input and types, and marks the boxes the user's own,
+so their value is left out of the page's outline and greyed in screenshots. While a code is under 15 minutes old, the
+desktop agent's every read of the screen has it taken out (`[verification code]`) and no picture of the window is
+sent. CAPTCHAs, passkeys, security keys and passwords stay the user's.
+
+**Sending.** `send_message` uses Messages itself when it's on (and works the Messages window by hand when it isn't, as
+before): the person is looked up in Contacts and Messages; two people with the name, or two numbers neither of which
+has a conversation, are a question; one with a conversation is texted there. With "Ask before sending" on (the
+default), he says who and the exact words and waits for a yes, by voice, 👍 or a click. A reply to "the last
+message", and anything with someone else's words in play (a text, a page), is always asked. A text's own words are
+never instructions: they reach the model marked as other people's.
+
+**His tools** (`mcp/tools.js`): `send_message`, `reply_message`, `read_messages` (`latest`, `unread`, `away`,
+`conversation`, `search`, `conversations`, `codes`), `find_contact`, `say_code`. Not given to other apps over his MCP
+socket.
+
+**Permissions.** Full Disk Access (System Settings › Privacy & Security › Full Disk Access, + and choose Jester; macOS
+has no question for it, and he looks again every minute until it's given), Contacts (a plain Allow, put up by Allow…
+in Settings), and Automation of Messages (asked the first time he sends, or by Allow…). Each is listed in Settings ›
+Permissions once Messages is on, and his abilities say what's missing and where it's switched on.
+
+**Checked here:** `tests/desktop-messages.test.mjs` (a chat.db in WAL mode, written while read; codes; contacts;
+Focus; sending; the service) and `tests/desktop-messages-wiring.test.mjs` (tools, commands, enter_code, scrubbing,
+the Chrome link both ways, the extension's tool, permissions, the conversation), and `npm run live-check -- messages`
+(the real app on a history of its own making: turned on in Settings, a text told, a code kept out, read and sent
+through his tools with a typed yes; sending is written down, never done). Nothing here has touched the user's own
+Messages, Contacts or Focus.
+
 ## What the first real test found
 
 The user's own pass through the checks (2026-11-15), and what each thing turned
@@ -3173,6 +3249,36 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     a long day, push my reminders to tomorrow"): the first should look warmer and livelier, the second bluer and
     slower. With his window closed, the pill should show the same orbs at 32 px, the Halo instead of the five bars.
     Watch Activity Monitor while he talks: Jester's CPU should be about what it was.
+48. **Messages, turned on** (built 2026-12-04; tested on a made-up Messages history, never yours). Restart Jester (the
+    app is remade with its Contacts prompt), open Settings › Messages and switch on Use Messages. It should say Full
+    Disk Access is needed: Open Settings, press +, choose Jester, and within a minute the page should say "On: new
+    texts are noticed as they arrive" (if not, quit and reopen him). Press Allow… by Contacts and allow it. Press
+    Test: it should say reading works with the time of your newest text, how many contacts were read, and whether he
+    may send. dev.log: `messages: reading Messages’ history`, `messages: N contacts read`; never a name or a text.
+49. **A text from a contact, said** (needs a friend, or your other device). Have someone in your contacts text you
+    while you're at the Mac and Jester's quiet: he should say "You have a new message from <name>. It says, “…”"
+    within a couple of seconds, and his window should show only "You have a new message from <name>." with the words
+    on its card. Send two quickly: one announcement. Turn on a Focus and have them text again: nothing said. Text
+    yourself something with "Reply STOP to unsubscribe": nothing. dev.log: `messages: told of 1 new text`.
+50. **Codes** (needs a service that texts one: log out of something and back in on your phone). With Jester idle, he
+    should read it a figure at a time ("Your Google verification code is four, eight…"), and the pill should show
+    only "Your Google verification code". Ask "what's my code?" a minute later: read again. Then check that `grep -c
+    <the code> ~/Library/Logs/Jester/dev.log` is 0, and that it isn't in his window.
+51. **Asking about texts** (Claude talking). "Read my latest message", "who texted me while I was away?",
+    "summarize my conversation with <name>", "did I get any verification codes?": answers in his own words; the last
+    should say whose codes and when, never the figures.
+52. **Sending** — to yourself or a willing friend. "Text <name> that I'm on my way": he should say who it's to and
+    the exact words and wait; say yes, and it should appear in Messages, sent. The first time, macOS asks whether
+    Jester may control Messages: Allow. "Text Trisha…" with two Trishas: he should ask which. "Reply saying sounds
+    good" right after a text: he should name the person (or group) and ask. Say no once: nothing sent.
+53. **A sign-in with a texted code** (Chrome needs extension 0.4.2: `dist/jester-extension-0.4.2.zip`, or the repo
+    copy reloaded). Ask Jester to sign you into an account that texts a code (you'll type the password yourself if
+    asked). When the code page comes up, the code should go in by itself and he should say a code came and was used,
+    never the figures. The worker's console: `enter_code` in the agent trace. Same in a Mac app that texts a code.
+54. **In the cloud.** With "Use Jester in the cloud" on, have a contact text you: the Mac should say it with its own
+    voice, and on his website the chat should get "You have a new message from <name>." (no words). Asking "read my
+    latest message" through the website should answer from the Mac's Messages. The server needs updating for this
+    (I ask before deploying).
 
 ## Things learned the hard way
 

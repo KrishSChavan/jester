@@ -19,6 +19,7 @@ import { routeOf } from './route.js';
 import { secretIn } from './vault-memory.js';
 import { asksFirst, matchApp, parseSequence } from './voice-commands.js';
 import { timedWords } from './script-words.js';
+import { messageIntent } from './messages/intents.js';
 import { sourcesOf } from './research-sources.js';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -222,7 +223,8 @@ export function createVoiceRunner({
   toDipFrame = (frame) => frame,
   quietly = (task) => task(),
   browser = null,
-  scripts = null
+  scripts = null,
+  messages = null
 }) {
   const mac = platform === 'darwin';
   const primary = mac ? 'cmd' : 'ctrl';
@@ -588,6 +590,18 @@ export function createVoiceRunner({
       log('voice: again:', JSON.stringify(again.said || again.text));
       return runSentence(again.text, depth + 1, { ...context, ...(again.where ? { where: again.where } : {}), talking: true, said: again.said, again: text, runGeneration });
     }
+    // Texts (messages/intents.js): sent, read and answered through Messages itself, never by working its window by
+    // hand, when Messages is turned on for him. Only what plainly is about texts; the log says which kind, never what.
+    const texting = messages?.ready?.() ? messageIntent(text) : null;
+    if (texting) {
+      log('voice: texts:', texting.op);
+      const done = await messages.run(texting, { said }).catch((err) => ({ ok: false, text: err.message, said: 'Messages didn’t answer just then.' }));
+      if (superseded()) return cancelled();
+      if (done && !done.off) {
+        const outcome = done.ok === false ? bad(done.said || done.text) : ok(done.said ?? done.text);
+        return { steps: [{ kind: 'messages', op: texting.op }], outcome: { ...outcome, ...(done.untrusted ? { untrusted: true } : {}) } };
+      }
+    }
     // Live information is read before app discovery, browser focus, local
     // search shortcuts or learned UI replay. Research is always fresh.
     let researched = false;
@@ -813,6 +827,8 @@ export function createVoiceRunner({
      * goes to the assistant doesn't: it asks for itself, at the step that needs it.
      */
     async risky(text) {
+      // A text sent or a reply is something said for them: with other people's words in play, it's asked first.
+      if (['send', 'reply'].includes(messageIntent(text)?.op)) return true;
       // Search routing supplies its own approval before any interaction.
       if (assistant?.canResearch?.(text)) return false;
       const taught = learned ? await learned.phrase(text).catch(() => null) : null;

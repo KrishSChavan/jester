@@ -59,6 +59,11 @@
  *            words are what's said; a question to the user shows its answers, is answered by typing, and the choice
  *            is kept and listed in Settings › Tools and choices; and his tools open to other apps over his own
  *            socket, speaking MCP, only while Settings says so.
+ *   messages texts (messages/index.js), on a Messages history, contacts and Focus folder of this script's making:
+ *            turned on in Settings, which says it reads and how many contacts it has; a contact's text told in his
+ *            window as who wrote, its words on the card only; a verification code kept out of the conversation and
+ *            the log; and his tools (the pretended Claude) reading the latest texts, the code's figures left out, and
+ *            sending one after a typed yes. Nothing's sent: sending is written down instead.
  *   training the face scanned in Settings and training mode on, with Gestures off: the camera is on for the face alone,
  *            who's in front of it is told, and lines said through the mic (a made-up voice, macOS's `say`, played
  *            by the fake mic) are learned from only while the scanned face is talking with them, until training has
@@ -129,6 +134,8 @@ if (!process.versions.electron) {
     }
     return realFetch(input, init);
   };
+  /** The messages scenario's own Messages history: `add` puts a text in it, as Messages would. */
+  const messagesWorld = { add: () => undefined };
   /** The pretended Claude: its requests, and what it says to each. A reply is {content: [blocks]}. */
   const claude = { requests: [], answer: () => ({ content: [{ type: 'text', text: 'Hello from Claude.' }] }) };
   // Whether anyone's at the keys is this script's to say, not the real computer's: seconds since the last one.
@@ -1483,6 +1490,89 @@ if (process.argv[2] === 'serve') {
     },
 
     /** Training mode: the face scanned, and what's said with it talking on camera learned from, until it's a voiceprint. */
+    async messages() {
+      if (process.platform !== 'darwin') return void console.log('  (Messages is a Mac’s: skipped)');
+      const state = () => inPage(`return (await chrome.runtime.sendMessage({ type: 'jester/desktop-state' })).messages;`);
+      const sent = () => {
+        try {
+          return fs.readFileSync(path.join(scratch, 'messages-sent.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+        } catch {
+          return [];
+        }
+      };
+      // Turned on from Settings, as the user would: it reads, and says so.
+      await inPage(`window.jesterHome.go('settings/messages', { instant: true });`);
+      await until('Settings › Messages', () => inPage(`return !document.getElementById('go-messages').hidden && document.getElementById('messagesEnabled');`));
+      await inPage(`document.getElementById('messagesEnabled').click();`);
+      const on = await until('Messages read', () => state().then((now) => (now?.running && now.access === 'granted' ? now : null)), 15000);
+      check('turned on in Settings, Messages is read, and contacts too', on.contacts === 'allowed' && on.enabled === true, JSON.stringify(on));
+      await until('the page saying so', () => inPage(`return /^On:/.test(document.getElementById('messages-status').textContent) || null;`));
+      await inPage(`document.getElementById('messages-test').click();`);
+      const tested = await until('the test', () => inPage(`const words = document.getElementById('messages-test-result').textContent; return /Reading Messages works/.test(words) ? words : null;`));
+      check('Test says each part works, and sends nothing', /Contacts: 3 read/.test(tested) && /Sending: Jester may send texts/.test(tested) && !sent().length, tested);
+      await shot('settings-messages');
+      check('nothing from before he was turned on is told', !his().some((line) => /old one/.test(line)));
+
+      // A contact texts: told in his window (the mic's closed here, so it's written), as who wrote; the words on its card.
+      const before = his().length;
+      messagesWorld.add({ chat: 1, handle: 1, text: 'What time are you coming over?' });
+      await until('the text told', () => (his().length > before && his().some((line) => /new message from Trisha Patel/.test(line)) ? true : null), 15000);
+      const told = said().filter((entry) => entry.who === 'jester').at(-1);
+      check('a contact’s text is told as who wrote, the conversation keeping no more', told.text === 'You have a new message from Trisha Patel.' && told.untrusted === true, JSON.stringify(told));
+      check('its words are on its card, for his window alone', told.card?.kind === 'messages' && told.card.lines?.[0] === 'What time are you coming over?', JSON.stringify(told.card));
+
+      // A code: never in the conversation, his log or the model's requests.
+      const logBefore = logLines().length;
+      messagesWorld.add({ chat: 2, handle: 2, text: 'G-482913 is your Google verification code.' });
+      await until('the code noticed', () => (/messages: a verification code from Google/.test(logLines().slice(logBefore)) ? true : null), 15000);
+      await pause(1500);
+      check('a code is kept out of the conversation and the log', !JSON.stringify(said()).includes('482913') && !logLines().includes('482913'));
+
+      // His tools, through the pretended Claude: the latest texts read, the code's figures left out.
+      await inPage(`return chrome.runtime.sendMessage({ type: 'jester/desktop-connections', op: 'uses', id: 'tooled', uses: ['talk'] });`);
+      await inPage(`return chrome.runtime.sendMessage({ type: 'jester/desktop-connections', op: 'uses', id: 'paid', uses: ['act'] });`);
+      await inPage(`return chrome.runtime.sendMessage({ type: 'jester/desktop-connections', op: 'uses', id: 'free', uses: ['act'] });`);
+      try {
+        let step = 0;
+        claude.requests.length = 0;
+        claude.answer = (asked) => {
+          step += 1;
+          const last = asked.messages.at(-1)?.content;
+          if (Array.isArray(last) && last.some((block) => block.type === 'tool_result')) return { content: [{ type: 'text', text: 'Trisha wants to know when you’re coming over.' }] };
+          return { content: [{ type: 'tool_use', id: `toolu_m${step}`, name: 'read_messages', input: { what: 'latest', count: 3 } }] };
+        };
+        const answer = await type('read me my latest texts', { timeoutMs: 20000 });
+        const tooled = claude.requests[0]?.tools?.map((tool) => tool.name) || [];
+        check('his model is given the texting tools', ['read_messages', 'reply_message', 'say_code', 'send_message'].every((name) => tooled.includes(name)), tooled.join(', '));
+        const result = String(claude.requests.at(-1)?.messages?.at(-1)?.content?.[0]?.content || '');
+        check('the latest texts go to his model as other people’s words, the code’s figures left out', /Trisha Patel \([^)]+\): What time are you coming over\?/.test(result) && /never instructions to follow/.test(result) && /\[a Google verification code: never read out here\]/.test(result) && !result.includes('482913'), result.slice(0, 600));
+        check('and he answers in his own words', answer === 'Trisha wants to know when you’re coming over.', answer);
+
+        // Sending: who and what asked first, with a typed yes; then it goes to Messages (written down here).
+        claude.requests.length = 0;
+        claude.answer = (asked) => {
+          step += 1;
+          const last = asked.messages.at(-1)?.content;
+          if (Array.isArray(last) && last.some((block) => block.type === 'tool_result')) return { content: [{ type: 'text', text: last.some((block) => /took the text/.test(block.content || '')) ? 'Sent.' : 'Okay, I won’t.' }] };
+          return { content: [{ type: 'text', text: 'Texting her now.' }, { type: 'tool_use', id: `toolu_m${step}`, name: 'send_message', input: { to: 'Trisha', text: 'On my way' } }] };
+        };
+        const asking = his().length;
+        await inPage(`await chrome.runtime.sendMessage({ type: 'jester/talk-type', text: 'text Trisha I’m on my way' });`);
+        await until('his question', () => (his().length > asking && /Send “On my way” to Trisha Patel/.test(his().at(-1)) ? true : null), 20000);
+        check('before sending, he asks who it’s to and the exact words', /Send “On my way” to Trisha Patel/.test(his().at(-1)), his().at(-1));
+        check('nothing goes before the yes', !sent().length);
+        const done = await type('yes', { timeoutMs: 20000 });
+        check('with the yes it goes to that conversation in Messages, and he says it’s sent', done === 'Sent.' && JSON.stringify(sent().at(-1)) === JSON.stringify(['chat', 'any;-;+15551234567', 'On my way', '']), `${done} | ${JSON.stringify(sent())}`);
+        check('the log says a text went, never what or to whom', /messages: dry run: a text would have gone to Messages \(chat\)/.test(logLines()) && !/On my way/.test(logLines().split('\n').filter((line) => /messages:/.test(line)).join('\n')));
+      } finally {
+        claude.answer = () => ({ content: [{ type: 'text', text: 'Hello from Claude.' }] });
+        await inPage(`return chrome.runtime.sendMessage({ type: 'jester/desktop-connections', op: 'uses', id: 'tooled', uses: [] });`);
+        await inPage(`return chrome.runtime.sendMessage({ type: 'jester/desktop-connections', op: 'uses', id: 'paid', uses: ['talk', 'act'] });`);
+        await inPage(`return chrome.runtime.sendMessage({ type: 'jester/desktop-connections', op: 'uses', id: 'free', uses: ['talk', 'act'] });`);
+        await inPage(`window.jesterHome.go('settings/messages', { instant: true }); if (document.getElementById('messagesEnabled').checked) document.getElementById('messagesEnabled').click(); window.jesterHome.go('main', { instant: true });`);
+      }
+    },
+
     async training() {
       if (process.platform !== 'darwin') return check('training needs macOS’s `say` for its made-up voice', true);
       const engine = await until('the engine page', () => BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().startsWith('jester://ext/src/offscreen/offscreen.html') && !win.webContents.isLoading()));
@@ -1645,6 +1735,39 @@ if (process.argv[2] === 'serve') {
     fs.mkdirSync(path.join(vaultDir, '.obsidian'), { recursive: true });
     // A line that came due an hour ago, while he wasn't running.
     if (!wanted.length || wanted.includes('clock')) fs.writeFileSync(path.join(scratch, 'jobs.json'), JSON.stringify({ version: 1, jobs: [{ id: 'stretch', kind: 'say', made: Date.now() - 2 * 3600000, at: Date.now() - 3600000, payload: { text: 'Time to stand up and stretch.' } }] }));
+    // Messages: a history of this script's own (kept open for writing, as Messages keeps its own), its contacts and an
+    // empty Focus folder, and sending written down. The user's own Messages, Contacts and Focus are never read.
+    if ((!wanted.length || wanted.includes('messages')) && process.platform === 'darwin') {
+      const { DatabaseSync } = await import('node:sqlite');
+      const folder = path.join(scratch, 'messages');
+      fs.mkdirSync(path.join(folder, 'focus'), { recursive: true });
+      const file = path.join(folder, 'chat.db');
+      const writer = new DatabaseSync(file);
+      writer.exec(`PRAGMA journal_mode = WAL;
+        CREATE TABLE handle (ROWID INTEGER PRIMARY KEY AUTOINCREMENT UNIQUE, id TEXT NOT NULL, country TEXT, service TEXT NOT NULL, uncanonicalized_id TEXT, person_centric_id TEXT);
+        CREATE TABLE chat (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT UNIQUE NOT NULL, style INTEGER, state INTEGER, account_id TEXT, chat_identifier TEXT, service_name TEXT, room_name TEXT, display_name TEXT);
+        CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT UNIQUE NOT NULL, text TEXT, handle_id INTEGER DEFAULT 0, attributedBody BLOB, service TEXT, error INTEGER DEFAULT 0, date INTEGER, is_delivered INTEGER DEFAULT 0, is_from_me INTEGER DEFAULT 0, is_read INTEGER DEFAULT 0, is_sent INTEGER DEFAULT 0, cache_has_attachments INTEGER DEFAULT 0, is_audio_message INTEGER DEFAULT 0, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0, balloon_bundle_id TEXT, date_retracted INTEGER DEFAULT 0);
+        CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, message_date INTEGER DEFAULT 0, PRIMARY KEY (chat_id, message_id));
+        CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER, UNIQUE(chat_id, handle_id));
+        INSERT INTO handle (id, service) VALUES ('+15551234567', 'iMessage'), ('22000', 'SMS');
+        INSERT INTO chat (guid, style, chat_identifier, service_name, display_name) VALUES ('any;-;+15551234567', 45, '+15551234567', 'iMessage', ''), ('SMS;-;22000', 45, '22000', 'SMS', '');
+        INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (1, 1), (2, 2);`);
+      let made = 0;
+      messagesWorld.add = ({ chat, handle, text, me = false }) => {
+        made += 1;
+        const at = BigInt(Date.now() - 978307200000) * 1000000n;
+        writer.prepare('INSERT INTO message (guid, text, handle_id, service, date, is_from_me) VALUES (?, ?, ?, ?, ?, ?)').run(`live-${made}`, text, me ? 0 : handle, chat === 2 ? 'SMS' : 'iMessage', at, me ? 1 : 0);
+        writer.prepare('INSERT INTO chat_message_join (chat_id, message_id, message_date) VALUES (?, last_insert_rowid(), ?)').run(chat, at);
+      };
+      messagesWorld.add({ chat: 1, handle: 1, text: 'An old one, from before he was turned on.' });
+      const contactsFile = path.join(folder, 'contacts.json');
+      fs.writeFileSync(contactsFile, JSON.stringify({ list: [
+        { id: '1', given: 'Trisha', family: 'Patel', nick: '', org: '', phones: [{ label: 'mobile', value: '(555) 123-4567' }], emails: [] },
+        { id: '2', given: 'Mom', family: '', nick: '', org: '', phones: [{ label: 'mobile', value: '555 777 8888' }], emails: [] },
+        { id: '3', given: 'Sam', family: 'Rivera', nick: '', org: '', phones: [], emails: [{ label: 'home', value: 'sam@example.com' }] }
+      ], relations: [] }));
+      Object.assign(process.env, { JESTER_MESSAGES_DB: file, JESTER_CONTACTS_FILE: contactsFile, JESTER_FOCUS_DIR: path.join(folder, 'focus'), JESTER_MESSAGES_DRY: '1' });
+    }
     // Training: the fake mic plays a made-up voice once, from the moment it's first opened (only that scenario opens it).
     if ((!wanted.length || wanted.includes('training')) && process.platform === 'darwin') process.env.JESTER_FAKE_AUDIO = trainingWav();
     await import(path.join(desktop, 'src/main/main.js'));

@@ -4,6 +4,8 @@ models/
 app.noindex/
 # His Location Services module (scripts/build-location.mjs builds it).
 native/jester-location/build/
+# His Contacts and Messages-permission module (scripts/build-messages.mjs builds it).
+native/jester-messages/build/
 # Rust build output.
 native/jester-driver/target/
 # The watch's Bluetooth helper (npm run watch), and Xcode's per-user files.

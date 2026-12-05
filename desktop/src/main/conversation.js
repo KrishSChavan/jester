@@ -1021,11 +1021,12 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   /** How fast he's speaking this turn, against his usual 1: by how they seem (mood.js). */
   let pace = 1;
 
-  async function speakNow(line, { more = null, hush = hushes, clock = null } = {}) {
+  async function speakNow(line, { more = null, hush = hushes, clock = null, shown = '' } = {}) {
     const speech = { hush, startedAt: now(), overlapGeneration, words: wordsOf(line), interrupted: false };
     currentSpeech = speech;
     talking += 1;
-    show({ phase: 'speaking', text: line });
+    // `shown`: what the pill shows in its place, for a line whose words aren't for the screen (a code's figures).
+    show({ phase: 'speaking', text: shown || line });
     const said = [line];
     try {
       await speaker.say(line, { onSound: () => clock?.sound(), pace });
@@ -1057,22 +1058,24 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * pill's copy cut short). `ok`: false shows it there as something that went wrong.
    * @returns {Promise<void>} once said
    */
-  function say(text, { written = false, ok = true, clock = null, card = null, sources = null, untrusted = false, full = false } = {}) {
+  function say(text, { written = false, ok = true, clock = null, card = null, sources = null, untrusted = false, full = false, keepLine = '' } = {}) {
     // `card`: what the line is about (a timer, a reminder, a note), for his window to show with it. `untrusted`: it
-    // holds other people's words (a calendar's titles).
+    // holds other people's words (a calendar's titles). `keepLine`: what the conversation keeps of it in place of the line
+    // itself, when the line holds words that stay on this computer (a text's, read out: messages/index.js): his model
+    // is told who wrote, never what, unless the user asks.
     const sourceCards = sourcesOf(sources);
     const more = card || sourceCards.length || untrusted ? [{ ...(card ? { card } : {}), ...(sourceCards.length ? { sources: sourceCards } : {}), ...(untrusted ? { untrusted: true } : {}) }] : [];
     if (written) {
       const line = writtenLine(text);
       if (!line) return Promise.resolve();
-      memory.add('jester', line, ...more);
+      memory.add('jester', keepLine ? writtenLine(keepLine) : line, ...more);
       show({ phase: 'answer', text: line.length > PILL_CHARS ? `${line.slice(0, PILL_CHARS - 1).trimEnd()}…` : line, ok });
       return Promise.resolve();
     }
     const line = spokenLine(text, full ? { limit: 16000 } : undefined);
     if (!line) return Promise.resolve();
     // Research stays complete in chat even when its spoken version is shorter.
-    memory.add('jester', sourceCards.length ? writtenLine(text) : line, ...more);
+    memory.add('jester', keepLine ? writtenLine(keepLine) : sourceCards.length ? writtenLine(text) : line, ...more);
     const hush = hushes;
     const spoken = queue.then(() => (hush === hushes ? speakNow(line, { hush, clock }) : undefined));
     queue = spoken.catch((err) => log('couldn’t say it:', err.message));
@@ -1413,7 +1416,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       }
       // An answer read off web pages holds their words: what could do harm asks first after it, as after a calendar's.
       const sources = outcome?.ok !== false ? sourcesOf(outcome?.sources) : [];
-      if (outcome) await answer(outcome.ok !== false && outcome.answer || outcome.text, { ok: outcome.ok !== false, sources, untrusted: sources.length > 0 });
+      // `untrusted`: it holds other people's words (a page's, a text someone sent: messages/index.js).
+      if (outcome) await answer(outcome.ok !== false && outcome.answer || outcome.text, { ok: outcome.ok !== false, sources, untrusted: sources.length > 0 || outcome.untrusted === true });
       else if (!stale()) show({ active: false });
       return outcome;
     } finally {
@@ -1445,6 +1449,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         recall: vaultMemory ? (query) => vaultMemory.recall(query, []) : null,
         // Files and folders by name, on the computer (find-files.js); on a server, the Mac's, over its link.
         find: commands.find ? (name) => commands.find(name) : null,
+        // Texts on the user's Mac (messages/index.js); on a server, the Mac's, over its link.
+        messages: commands.messages ? (request) => commands.messages(request) : null,
         ways,
         log
       })
@@ -1567,7 +1573,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       return null;
     }
     const date = new Date();
-    const offered = kit.defs({ computer: can.computer !== false, mac: (can.computer ?? 'Mac') === 'Mac', chrome: !!can.chrome, web: !!can.web, notes, tasks: keepsTasks, scripts: !!scripted?.catalog, files: !!commands.find, unnamed: true }, { internal: true })
+    const offered = kit.defs({ computer: can.computer !== false, mac: (can.computer ?? 'Mac') === 'Mac', chrome: !!can.chrome, web: !!can.web, notes, tasks: keepsTasks, scripts: !!scripted?.catalog, files: !!commands.find, messages: !!can.messages && !!commands.messages, unnamed: true }, { internal: true })
       .map(({ name, description, input_schema: input }) => ({ name, description, input_schema: input }));
     const system = toolPrompt(date, earlier, { notes, live, can, tasks: keepsTasks, scripts: scripted });
     const how = ways?.lines() || [];
@@ -2498,7 +2504,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
      *   lid closed), so nobody heard it to the end. null when now isn't the moment: he's mid-sentence or mid-task,
      *   they're talking, or he's waiting on what they'll say next
      */
-    announce(text, { written = false, card = null, untrusted = false, offers = null } = {}) {
+    announce(text, { written = false, card = null, untrusted = false, offers = null, keepLine = '' } = {}) {
       // His name heard, with the rest still being said: unless it never came.
       const lookingUp = wokenEarly && now() - wokenAt < WOKEN_MS;
       if (answering || talking || acting || pending || lookingUp || assistant.asking || assistant.running || now() < openUntil || now() < quietUntil) return null;
@@ -2522,7 +2528,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       workOffer = offered;
       // Its card shows what he offered, to be answered with a click as well.
       const shown = offered ? (card ? { ...card, offerIds: asks.map((item) => item.id) } : { kind: 'offers', ids: asks.map((item) => item.id) }) : card;
-      const told = Promise.resolve(say(whole, { written, card: shown, untrusted })).then(async () => {
+      const told = Promise.resolve(say(whole, { written, card: shown, untrusted, keepLine })).then(async () => {
         if (offer && briefingOffer === offer) offer.answerBy = now() + ASKED_MS;
         if (offered && workOffer === offered) offered.answerBy = now() + ASKED_MS;
         if (reset !== resets && !written) return false;
@@ -2532,6 +2538,36 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       });
       keep(ended);
       return told;
+    },
+    /**
+     * A line of his kept in the conversation without being said here: one the Mac he works through said itself (a
+     * text that came in, messages/index.js, in the cloud), so "reply to that" has something to follow. Starts the next
+     * conversation, as an announcement would, when this one's gone quiet.
+     */
+    note(text, { untrusted = false } = {}) {
+      const line = writtenLine(text);
+      if (!line) return;
+      const ended = memory.idleFor() >= NEW_AFTER_MS ? memory.startNew() : [];
+      if (ended.length) archive(ended);
+      memory.add('jester', line, ...(untrusted ? [{ untrusted: true }] : []));
+      keep(ended);
+    },
+    /**
+     * A line said aloud by his own voice on this computer and kept nowhere: not in the conversation (so never told to
+     * his model), not in his window, not in the log, and on the pill only as `shown`. For a verification code read out
+     * (messages/index.js), which nothing may keep. Null when now isn't the moment, as announce's; false when it was
+     * cut short.
+     * @returns {Promise<boolean>|null}
+     */
+    aside(text, { shown = '' } = {}) {
+      const lookingUp = wokenEarly && now() - wokenAt < WOKEN_MS;
+      if (answering || talking || acting || pending || lookingUp || assistant.asking || assistant.running || now() < openUntil || now() < quietUntil) return null;
+      const line = spokenLine(text);
+      if (!line) return Promise.resolve(true);
+      const hush = hushes;
+      const spoken = queue.then(() => (hush === hushes ? speakNow(line, { hush, shown: shown || ' ' }) : undefined));
+      queue = spoken.catch((err) => log('couldn’t say it:', err.message));
+      return spoken.then(() => hush === hushes, () => false);
     },
     /**
      * The assistant's question: out loud, or written to someone typing to him. `options`, `open`: one they answer

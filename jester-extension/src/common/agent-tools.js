@@ -19,8 +19,11 @@ const REF = { type: 'string', description: 'A ref from read_page or find, like "
 const POINT = { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2,
   description: '[x, y] in pixels of the latest screenshot.' };
 
-/** The tools, for a model that can (`vision`) or can't read pictures. */
-export function agentTools({ vision = false } = {}) {
+/**
+ * The tools, for a model that can (`vision`) or can't read pictures. `codes`: Jester Desktop can type a verification
+ * code that came by text for a sign-in (enter_code): offered only then.
+ */
+export function agentTools({ vision = false, codes = false } = {}) {
   const tools = [
     { name: 'read_page', description: 'An outline of the page: a line for each element in view, with a ref ("ref_12") to act on. Same-named elements are separate lines with separate refs. filter "interactive" lists only controls; "all" also lists what is scrolled out of view. A ref reads only inside that element.',
       input_schema: { type: 'object', properties: { filter: { type: 'string', enum: ['visible', 'interactive', 'all'] }, ref: REF,
@@ -68,6 +71,8 @@ export function agentTools({ vision = false } = {}) {
       input_schema: { type: 'object', properties: { actions: { type: 'array', minItems: 1, maxItems: AGENT_TOOL_LIMITS.batch,
         items: { type: 'object', properties: { tool: { type: 'string', enum: BATCHABLE.filter((name) => vision || !['screenshot', 'zoom'].includes(name)) },
           input: { type: 'object' } }, required: ['tool', 'input'] } } }, required: ['actions'] } },
+    ...(codes ? [{ name: 'enter_code', description: 'Puts in the verification code that came by text to the user’s Mac, for a sign-in or check the user asked for: Jester types it into the field (ref: the code box, or the first box when there is one per figure), and you never see it. Use it instead of asking for a code. Then press the page’s Continue, Next or Verify if it doesn’t go on by itself, and check the sign-in worked. If no code came, it says so: then finish, saying the user needs to enter it.',
+      input_schema: { type: 'object', properties: { ref: REF }, required: ['ref'] } }] : []),
     { name: 'ask_user', description: 'Asks the user one short question and waits for their answer: for a choice only they can make (which profile or account, which of several people, items or plans) that the goal and their earlier choices don\'t settle. options: 2 to 4 short answers, likeliest first. about: what the choice is about ("Hulu profile"), so the answer is remembered. At most 3 per task.',
       input_schema: { type: 'object', properties: { question: { type: 'string' }, options: { type: 'array', items: { type: 'string' }, maxItems: ASK_LIMITS.options },
         about: { type: 'string' } }, required: ['question'] } },
@@ -185,6 +190,10 @@ export function checkInput(name, input = {}, { vision = false, inBatch = false }
       return { direction: input.direction, amount: number(input.amount, 'amount', 1, AGENT_TOOL_LIMITS.wheel, 5), ...place(input, { vision, optional: true }) };
     }
     case 'scroll_to':
+      only(input, ['ref'], name);
+      return { ref: refField(input.ref) };
+    case 'enter_code':
+      if (inBatch) fail('enter_code waits for a code and may ask the user: call it on its own, not in a batch.');
       only(input, ['ref'], name);
       return { ref: refField(input.ref) };
     case 'set_value': {

@@ -400,7 +400,7 @@ async function screenChars(run, rest) {
  * @param {boolean} [options.see]  the host can take a picture of the window and the model can read it:
  *   the model is offered `screenshot`
  */
-export function createRun({ goal, previous = [], host, model, confirm, inquire = null, ways = [], onChose = () => undefined, onStep = () => undefined, signal, platform = process.platform, limits = DESKTOP_LIMITS, now = Date.now, note = '', meant = '', see = false, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
+export function createRun({ goal, previous = [], host, model, confirm, inquire = null, ways = [], onChose = () => undefined, onStep = () => undefined, signal, platform = process.platform, limits = DESKTOP_LIMITS, now = Date.now, note = '', meant = '', see = false, codes = false, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   const run = {
     goal,
     meant,
@@ -420,7 +420,8 @@ export function createRun({ goal, previous = [], host, model, confirm, inquire =
     memory: createMemory(goal),
     startedAt: now(),
     see,
-    system: systemPrompt(platform, { see }),
+    // `codes`: a code that comes by text can be typed for a sign-in (enter_code): told of only when it can.
+    system: systemPrompt(platform, { see, codes }),
     lastResult: null,
     /** The last step that changed something, for when the screen can't be read to check it. */
     lastDone: '',
@@ -595,7 +596,11 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
   let result;
   try {
     // The last of a group is checked: what it changed, read once, is the next step's screen.
-    result = await host.execute(action, seen.snapshot, { verify, signal, patient, goal: [goal, run.meant].filter(Boolean).join(' ') });
+    // A code that came by text may need the user's word on which, or whether (messages/codes.js): asked as any question is.
+    const ask = action.action === 'enter_code'
+      ? { confirm: (label) => confirm({ label, reason: 'a verification code that came by text' }), pick: (question, options) => (run.inquire ? run.inquire({ question, options, about: '' }) : null) }
+      : undefined;
+    result = await host.execute(action, seen.snapshot, { verify, signal, patient, goal: [goal, run.meant].filter(Boolean).join(' '), ...(ask ? { ask } : {}) });
   } catch (err) {
     result = { ok: false, detail: tidy(err?.message || err, 200) };
   }

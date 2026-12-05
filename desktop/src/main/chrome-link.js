@@ -14,9 +14,9 @@
  * Messages are JSON objects with a `type`:
  *   from the extension: hello {version, settings}, settings {settings}, pill {voice},
  *     ask {id, label, open?, options?}, done {id, ok, say, trace?, chose?}, reply {id, result}, voice {},
- *     scrape {id, request}, scrape-cancel {id}
- *   to it: welcome {version, scraping}, task {id, text, meant?, ways?}, answer {id, approved, text?}, cancel {},
- *     scrape-result {id, result},
+ *     scrape {id, request}, scrape-cancel {id}, code {id, host}, code-cancel {id}
+ *   to it: welcome {version, scraping, codes}, task {id, text, meant?, ways?}, answer {id, approved, text?}, cancel {},
+ *     scrape-result {id, result}, code-result {id, ok, code?, service?, why?},
  *     request {id, op, ...}, op being knows {text}, aim {x, y, radius} or act {action, source, gesture}
  */
 
@@ -39,14 +39,19 @@ export const browserish = (text) => BROWSERISH.test(String(text || ''));
  * @param {(label:string) => Promise<boolean>} [deps.onAsk]  the user's yes or no to a step
  * @param {() => void} [deps.onVoice]  the extension's shortcut or gesture, for the app's mic
  * @param {(request:object, options:{signal:AbortSignal}) => Promise<object>} [deps.onScrape] background web reader
+ * @param {(request:{host:string, said:string, since:number}, options:{signal:AbortSignal}) => Promise<{ok:boolean, code?:string, service?:string, why?:string}>} [deps.onCode]
+ *   a verification code that came by text, for the site the extension's task (one of Jester's, running now) is
+ *   signing in at: matched and asked about by the app (messages/codes.js), and only ever sent over this link
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createChromeLink({ send, version, onChange = () => undefined, onPill = () => undefined, onAsk = async () => false, onVoice = () => undefined, onScrape, log = () => undefined }) {
+export function createChromeLink({ send, version, onChange = () => undefined, onPill = () => undefined, onAsk = async () => false, onVoice = () => undefined, onScrape, onCode = null, log = () => undefined }) {
   let linked = null;
   let browser = null;
   let next = 0;
   const pending = new Map();
   const scraping = new Map();
+  /** Codes asked for by the extension's task and not yet answered: id → AbortController. */
+  const coding = new Map();
   let task = null;
 
   function settle(id, result) {
@@ -85,6 +90,9 @@ export function createChromeLink({ send, version, onChange = () => undefined, on
   function finishTask(result) {
     const current = task;
     task = null;
+    // A code asked for by a task that's over isn't handed over after it.
+    for (const controller of coding.values()) controller.abort();
+    coding.clear();
     current?.resolve(result);
   }
 
@@ -105,7 +113,7 @@ export function createChromeLink({ send, version, onChange = () => undefined, on
       switch (message?.type) {
         case 'hello':
           linked = { version: String(message.version || ''), settings: message.settings || {} };
-          send({ type: 'welcome', version, scraping: typeof onScrape === 'function' });
+          send({ type: 'welcome', version, scraping: typeof onScrape === 'function', codes: typeof onCode === 'function' });
           log('chrome link: linked to Jester', linked.version);
           return onChange();
         case 'settings':
@@ -159,6 +167,28 @@ export function createChromeLink({ send, version, onChange = () => undefined, on
           controller?.abort();
           return undefined;
         }
+        case 'code': {
+          // Only for a task of Jester's at work in Chrome now: what the user asked for is its authority, and its
+          // words go with the request, not the extension's.
+          if (!linked || typeof message.id !== 'string' || message.id.length > 80 || coding.has(message.id)) return undefined;
+          const id = message.id;
+          const answer = (result) => coding.delete(id) && linked && send({ type: 'code-result', id, ...result });
+          if (typeof onCode !== 'function') return void send({ type: 'code-result', id, ok: false, why: 'This Jester Desktop can’t hand over codes that come by text.' });
+          if (!task) return void send({ type: 'code-result', id, ok: false, why: 'No task of Jester’s is running in Chrome, so no code is handed over.' });
+          const controller = new AbortController();
+          coding.set(id, controller);
+          return void Promise.resolve()
+            .then(() => onCode({ host: String(message.host || '').slice(0, 253), said: task?.text || '', since: task?.at || 0 }, { signal: controller.signal }))
+            .then(
+              (got) => answer(got?.ok && typeof got.code === 'string' ? { ok: true, code: got.code, service: String(got.service || '').slice(0, 60) } : { ok: false, why: String(got?.why || 'No code came by text for this.').slice(0, 300) }),
+              () => answer({ ok: false, why: 'The code couldn’t be had.' })
+            );
+        }
+        case 'code-cancel': {
+          coding.get(message.id)?.abort();
+          coding.delete(message.id);
+          return undefined;
+        }
         default:
           return undefined;
       }
@@ -170,6 +200,8 @@ export function createChromeLink({ send, version, onChange = () => undefined, on
       browser = null;
       for (const controller of scraping.values()) controller.abort();
       scraping.clear();
+      for (const controller of coding.values()) controller.abort();
+      coding.clear();
       for (const id of [...pending.keys()]) settle(id, null);
       finishTask({ ok: false, text: 'The link to Chrome closed before that was done.' });
       if (was) {
@@ -211,7 +243,7 @@ export function createChromeLink({ send, version, onChange = () => undefined, on
       cancel();
       const id = String(++next);
       return new Promise((resolve) => {
-        task = { id, resolve };
+        task = { id, resolve, text: String(text || ''), at: Date.now() };
         signal?.addEventListener('abort', () => task?.id === id && cancel(), { once: true });
         // ways: how the user likes things done ("Hulu profile: Krish"), which the extension's agent goes by.
         // They come the newest first (ways.js lines); the extension reads them the oldest first (chooser.js), so

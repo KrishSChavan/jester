@@ -18,10 +18,14 @@
  *   view() → {ok, width, height, scrollX, scrollY, docWidth, docHeight, dpr, visible, url, masks}
  *   scrollTo(ref) → {ok, detail}
  *   layer({glow?, cursor?: {x, y, press?}, hidden?, done?}) → {ok}
+ *   codeField(ref) → {ok, name, points} — a verification code's box (or row of boxes, a figure each), marked the
+ *     user's own (never read out again, greyed in pictures), with where each is to be pressed; never its value
+ *   codeFilled() → {ok, boxes, filled} — how many of those boxes hold something: never what
  */
 (() => {
   'use strict';
-  if (globalThis.__jesterRefs?.version === 1) return;
+  // 2: codeField and codeFilled (2026-12-04). An older copy already in the page is replaced.
+  if (globalThis.__jesterRefs?.version === 2) return;
 
   const LIMITS = Object.freeze({ visibleChars: 12000, allChars: 30000, maxChars: 60000, maxNodes: 12000, timeMs: 600,
     name: 100, text: 200, href: 90, options: 12 });
@@ -163,6 +167,8 @@
   }
 
   function secretField(el) {
+    // A box a verification code was typed into (codeField): the user's own from then on, like a password's.
+    if (el?.getAttribute?.('data-jester-secret')) return true;
     const helper = tools();
     if (helper) return helper.secret(el);
     return /password|one-time-code|cc-/i.test(`${el.type || ''} ${attr(el, 'autocomplete')}`);
@@ -333,6 +339,11 @@
       if (el.nodeType !== 1 || SKIP.has(el.tagName) || ownLayer(el)) return;
       const visibility = shown(el, filter);
       if (visibility === 'no') return;
+      // Where a texted code was typed (codeField): one line, and nothing of what it shows.
+      if (el.hasAttribute('data-jester-secret-area')) {
+        emit(line(el, depth, 'group', 'Verification code, typed by Jester (never shown)', inViewport(el.getBoundingClientRect()), ''));
+        return;
+      }
       if (visibility === 'through') {
         for (const child of el.children) walk(child, depth, mode);
         if (el.shadowRoot) for (const child of el.shadowRoot.children) walk(child, depth, mode);
@@ -444,7 +455,7 @@
     };
     const walk = (el) => {
       if (++visited > LIMITS.maxNodes * 2 || performance.now() - started > LIMITS.timeMs * 2) return;
-      if (el.nodeType !== 1 || SKIP.has(el.tagName) || ownLayer(el)) return;
+      if (el.nodeType !== 1 || SKIP.has(el.tagName) || ownLayer(el) || el.hasAttribute('data-jester-secret-area')) return;
       const visibility = shown(el, 'visible');
       if (visibility === 'no') return;
       if (visibility === 'yes') consider(el);
@@ -684,7 +695,12 @@
   function text({ maxChars } = {}) {
     const max = Math.min(60000, Math.max(500, Number(maxChars) || 20000));
     const root = document.querySelector('main,[role="main"],article') || document.body || document.documentElement;
-    const raw = root.innerText || '';
+    let raw = root.innerText || '';
+    // Where a texted code was typed (codeField): left out, whatever it draws.
+    for (const area of root.querySelectorAll('[data-jester-secret-area]')) {
+      const shownThere = area.innerText || '';
+      if (shownThere.trim()) raw = raw.replace(shownThere, '[verification code, typed by Jester]');
+    }
     const clean = raw.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
     const helper = tools();
     const safe = helper ? helper.redact(clean, max) : clean.slice(0, max);
@@ -695,6 +711,10 @@
   const PAYMENT_FRAME = /(?:^|\.)(?:stripe\.com|stripe\.network|braintreegateway\.com|braintree-api\.com|paypal\.com|paypalobjects\.com|adyen\.com|checkout\.com|squareup\.com|squarecdn\.com|recurly\.com|chargebee\.com|klarna\.com|affirm\.com|authorize\.net|worldpay\.com|cybersource\.com|spreedly\.com|basistheory\.com|vgs\.io)$/i;
   function masks() {
     const out = [];
+    for (const el of document.querySelectorAll('[data-jester-secret-area]')) {
+      const rect = el.getBoundingClientRect();
+      if (inViewport(rect)) out.push({ x: rect.left, y: rect.top, w: rect.width, h: rect.height });
+    }
     for (const el of document.querySelectorAll('input,textarea,iframe')) {
       if (out.length >= 20) break;
       if (el.tagName === 'IFRAME' ? !PAYMENT_FRAME.test(frameHost(el)) : !secretField(el)) continue;
@@ -804,6 +824,54 @@
     return { ok: true };
   }
 
-  globalThis.__jesterRefs = Object.freeze({ version: 1, read: outline, find, point, pointForAgent, about, setValue, text, view,
-    scrollTo, layer });
+  // ---------------------------------------------------------------------------
+  // A verification code's field (agent-hands.js enter_code)
+  // ---------------------------------------------------------------------------
+  /** One box a figure, in a row: inputs that take a single character, together, in order from this one. */
+  function codeBoxes(el) {
+    const single = (box) => box.tagName === 'INPUT' && (Number(box.maxLength) === 1 || Number(attr(box, 'size')) === 1);
+    if (!single(el)) return [el];
+    let group = el.parentElement;
+    for (let up = 0; up < 4 && group; up++, group = group.parentElement) {
+      const row = Array.from(group.querySelectorAll('input')).filter((box) => single(box) && !box.disabled && String(box.type).toLowerCase() !== 'hidden');
+      if (row.length >= 4 && row.includes(el)) return row.slice(row.indexOf(el));
+    }
+    return [el];
+  }
+
+  function codeField(ref) {
+    const found = lookup(ref);
+    if (found.error) return { ok: false, gone: true, detail: found.error };
+    const el = found.el;
+    if (!/^(INPUT|TEXTAREA)$/.test(el.tagName) && !el.isContentEditable) return { ok: false, detail: 'That isn’t a text field: give the ref of the box the code goes in.' };
+    const type = String(el.type || '').toLowerCase();
+    if (type === 'password' || /current-password|new-password|cc-/i.test(attr(el, 'autocomplete'))) return { ok: false, detail: 'That’s a password or payment field: only the user types there.' };
+    if (el.disabled || el.readOnly) return { ok: false, detail: 'That field can’t be typed into.' };
+    const boxes = codeBoxes(el);
+    for (const box of boxes) box.setAttribute('data-jester-secret', 'code');
+    // What draws the code beside the boxes (a figure a box, shown in its own text): the smallest wrapper of the boxes
+    // with nothing in it to press or follow, up to three levels, is the user's own too.
+    const pressable = 'button,a[href],[role="button"],[role="link"],input[type="submit"],input[type="button"],select';
+    let area = null;
+    let at = boxes.length > 1 ? boxes[0].parentElement : el.parentElement;
+    for (let up = 0; at && up < 3 && at !== document.body; up++, at = at.parentElement) {
+      if (!boxes.every((box) => at.contains(box)) || at.querySelector(pressable) || (at.innerText || '').replace(/[\s\d•*·]/g, '').length > 40) break;
+      area = at;
+    }
+    if (area) area.setAttribute('data-jester-secret-area', 'code');
+    el.scrollIntoView?.({ block: 'center', inline: 'center' });
+    const points = boxes.map((box) => {
+      const rect = box.getBoundingClientRect();
+      return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+    });
+    return { ok: true, name: nameOf(el, roleOf(el)) || 'the code field', points };
+  }
+
+  function codeFilled() {
+    const boxes = Array.from(document.querySelectorAll('[data-jester-secret="code"]'));
+    return { ok: true, boxes: boxes.length, filled: boxes.filter((box) => String(box.value ?? box.textContent ?? '').length > 0).length };
+  }
+
+  globalThis.__jesterRefs = Object.freeze({ version: 2, read: outline, find, point, pointForAgent, about, setValue, text, view,
+    scrollTo, layer, codeField, codeFilled });
 })();

@@ -59,7 +59,7 @@ function keptLine(entry, fallbackAt, { follows = '' } = {}) {
 
 /** A line's card as it's kept: what it's of and where to find it, each a short string, and nothing else. */
 export function cardOf(card) {
-  if (!card || typeof card !== 'object' || !['task', 'note', 'remembered', 'brief', 'mail', 'offers'].includes(card.kind)) return null;
+  if (!card || typeof card !== 'object' || !['task', 'note', 'remembered', 'brief', 'mail', 'messages', 'offers'].includes(card.kind)) return null;
   // Work he offered (offers.js): only which ones, by id. What they are, and how each went, is main's to say.
   const ids = (value) => (Array.isArray(value) ? value.filter((id) => typeof id === 'string' && id && id.length <= 80).slice(0, 3) : []);
   if (card.kind === 'offers') return ids(card.ids).length ? { kind: 'offers', ids: ids(card.ids) } : null;
@@ -68,7 +68,8 @@ export function cardOf(card) {
   // Briefing snapshots keep their detailed coverage notes as well as facts;
   // legacy cards and mail retain the compact representation they had before.
   const snapshot = card.kind === 'brief' && typeof card.id === 'string' && !!card.id;
-  const lines = (card.kind === 'brief' || card.kind === 'mail') && Array.isArray(card.lines) ? card.lines.filter((line) => typeof line === 'string' && line).slice(0, snapshot ? 24 : 8).map((line) => line.slice(0, snapshot ? 2000 : 160)) : [];
+  // Texts that came in (messages/index.js): who, and with "read the whole message" what, for his window only.
+  const lines = (card.kind === 'brief' || card.kind === 'mail' || card.kind === 'messages') && Array.isArray(card.lines) ? card.lines.filter((line) => typeof line === 'string' && line).slice(0, snapshot ? 24 : 8).map((line) => line.slice(0, snapshot ? 2000 : 160)) : [];
   const items = card.kind === 'brief' ? briefingItemsOf(card.items) : [];
   const status = card.kind === 'brief' && ['ready', 'offered', 'reading', 'read', 'later', 'dismissed', 'replaced'].includes(card.status) ? card.status : '';
   return { ...Object.fromEntries(Object.entries(kept).filter(([, value]) => value !== undefined)), ...(lines.length ? { lines } : {}),

@@ -3121,6 +3121,8 @@
             case 'view': return refs.view();
             case 'scrollTo': return refs.scrollTo(message.ref);
             case 'layer': return refs.layer(message.options || {});
+            case 'codeField': return refs.codeField ? refs.codeField(message.ref) : {ok:false,detail:'This page’s tools are older: read the page again.'};
+            case 'codeFilled': return refs.codeFilled ? refs.codeFilled() : {ok:false};
             default: return {ok:false,detail:'Unknown page tool.'};
           }
         }).then(result => sendResponse(result || {ok:false,detail:'The page gave no answer.'}),

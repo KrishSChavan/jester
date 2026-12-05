@@ -15,6 +15,7 @@ import { PROVIDERS } from '../ext/src/common/credentials.js';
 import { calibrationGrade, loadCalibration, usableModel } from '../ext/src/common/gaze-store.js';
 import { DESKTOP_LABELS, bindable, describePlan, parseShortcut, wakeHint } from '../main/os-actions.js';
 import { watchPairing, watchStatus } from '../main/watch-status.js';
+import { createMessagesPage } from './messages-page.js';
 
 const $ = (id) => document.getElementById(id);
 const SHORTCUTS = ['SHORTCUT_1', 'SHORTCUT_2', 'SHORTCUT_3'];
@@ -1049,6 +1050,7 @@ function render() {
   renderBindings();
   renderCameraHint();
   renderIndex();
+  messagesPage.draw(desktop?.messages ?? null, settings, { aside });
   $('dev-note').hidden = !desktop?.fakeMedia;
   told();
 }
@@ -1386,6 +1388,9 @@ const mailOp = async (op) => {
 for (const [id, op] of [['mail-client', 'client'], ['mail-connect', 'connect'], ['mail-cancel', 'cancel'], ['mail-signout', 'signout'], ['mail-forget', 'forget']]) $(id).addEventListener('click', () => mailOp(op));
 for (const id of ['mailWatch', 'mailJudge']) $(id).addEventListener('change', (event) => save({ [id]: event.target.checked }));
 mailOp('state');
+
+// ——— Messages: texts on this Mac (main/messages/index.js; the page is messages-page.js) ———
+const messagesPage = createMessagesPage({ save });
 
 // ——— Your phone: the topic to subscribe to in the ntfy app, a test, and the switch (main.js jester/phone) ———
 

@@ -71,6 +71,33 @@ export const PERMISSIONS = {
     platforms: ['darwin'],
     whenKnown: true,
     cant: 'open the folder your vault is in'
+  },
+  // Messages (Settings › Messages): listed once it's turned on.
+  fullDisk: {
+    label: 'Full Disk Access',
+    why: 'Lets Jester read Messages’ history on this Mac, read-only, to tell you about new texts and read them back when you ask. macOS has no question for it: add Jester in System Settings.',
+    tier: 'optional',
+    platforms: ['darwin'],
+    whenKnown: true,
+    cant: 'read your texts'
+  },
+  contacts: {
+    label: 'Contacts',
+    why: 'Puts names to the numbers texts come from, and finds who you mean when you ask him to text someone.',
+    tier: 'optional',
+    platforms: ['darwin'],
+    whenKnown: true,
+    cant: 'tell who your texts are from',
+    thing: 'your contacts'
+  },
+  automation: {
+    label: 'Automation: Messages',
+    why: 'Lets Jester send the texts you ask him to through the Messages app, after your yes.',
+    tier: 'optional',
+    platforms: ['darwin'],
+    whenKnown: true,
+    cant: 'send texts through Messages',
+    thing: 'Messages'
   }
 };
 
@@ -83,7 +110,9 @@ const MAC_PANES = {
   location: 'Location Services',
   bluetooth: 'Bluetooth',
   files: 'Files and Folders',
-  automation: 'Automation'
+  automation: 'Automation',
+  fullDisk: 'Full Disk Access',
+  contacts: 'Contacts'
 };
 const WINDOWS_PANES = { camera: 'Camera', microphone: 'Microphone', location: 'Location' };
 
@@ -104,7 +133,7 @@ export function allowedIn(id, platform = process.platform, { macMajor = 15 } = {
 }
 
 /** Those macOS asks about with a plain Allow / Don't Allow; the others it sends to System Settings to switch on. */
-const PLAIN_ASK = new Set(['camera', 'microphone', 'location', 'bluetooth', 'files']);
+const PLAIN_ASK = new Set(['camera', 'microphone', 'location', 'bluetooth', 'files', 'contacts', 'automation']);
 
 /**
  * What's said when something asked of him needs a permission he hasn't got: what he can't do, that the OS hasn't
@@ -143,7 +172,9 @@ function action(id, status, platform) {
   // macOS prompts only for media it hasn't asked about (Screen Recording's
   // prompt also puts Jester in its list); Accessibility's prompt adds Jester
   // to the list and points at Settings, every time.
-  if (platform === 'darwin' && ['camera', 'microphone', 'screen', 'location'].includes(id) && status === 'not-determined') return 'request';
+  if (platform === 'darwin' && ['camera', 'microphone', 'screen', 'location', 'contacts'].includes(id) && status === 'not-determined') return 'request';
+  // Whether he may control Messages is asked by asking Messages something, which also says whether it was allowed.
+  if (platform === 'darwin' && id === 'automation' && (status === 'not-determined' || status === 'unknown')) return 'request';
   if (platform === 'darwin' && id === 'accessibility') return 'request';
   return 'open-settings';
 }

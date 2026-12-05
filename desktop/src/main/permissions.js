@@ -44,7 +44,9 @@ const SETTINGS_URLS = {
     location: 'x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices',
     bluetooth: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth',
     files: 'x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders',
-    automation: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Automation'
+    automation: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Automation',
+    fullDisk: 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles',
+    contacts: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts'
   },
   win32: {
     camera: 'ms-settings:privacy-webcam',

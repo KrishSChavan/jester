@@ -1775,7 +1775,9 @@ const agentHands = createAgentHands({
   pageAccess,
   cover:coverFields,
   seen:(run,addresses) => noteHosts(run,addresses),
-  mac:onMac
+  mac:onMac,
+  // A verification code that came by text to the Mac, for this tab's site: from Jester Desktop over the local link.
+  codeFor:(run,host) => assistantRun === run ? desktop.code(host,{signal:run.signal}) : Promise.resolve({ok:false,why:'That task is over.'})
 });
 
 /**
@@ -2096,7 +2098,7 @@ async function handleVoiceCommand(text, explicitResume = false, {fromDesktop = f
         console.info('[jester] browser agent',JSON.stringify({provider:paid.provider,model:paid.model,carried:!!carried}));
         try {
           const outcome = await runBrowserAgent({goal:asked,meant:taken,previous:recent,ways:kept,trace,chose,signal,saved:carried,
-            vision:supportsImages(paid) && settings.agentScreenshots !== false,mac:onMac,
+            vision:supportsImages(paid) && settings.agentScreenshots !== false,mac:onMac,codes:desktop.codes,
             model:options => pooledModel({...options,accept:connection => connection.id === paid.id}),
             host:{
               act:(tool,input,extra) => agentHands.act(run,tool,input,extra),

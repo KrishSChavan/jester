@@ -38,6 +38,9 @@
  * @property {boolean} [mail]  their Gmail is connected, to read (google.js, mail.js)
  * @property {boolean} [phone]  their phone is set up for what he tells them when they're away (phone.js)
  * @property {boolean} [scripts]  at least one of the user's script folders is in Controls (scripts.js)
+ * @property {boolean} [messages]  Messages is turned on for him and its history can be read (messages/index.js)
+ * @property {string} [messagesOff]  Messages is turned on, and what's in the way: 'no-access' (Full Disk Access),
+ *   'missing' (no Messages here)
  * @property {string} [computer]  'Mac', or 'computer' elsewhere
  * @property {Record<string, string>} [blocked]  permissions something switched on needs and the OS hasn't given, each
  *   with where it's allowed ("System Settings › Privacy & Security › Accessibility"): accessibility, microphone,
@@ -114,9 +117,18 @@ export const ABILITIES = Object.freeze([
     off: 'Their email (Settings › Email): until it’s connected you can’t see it, so asked about their email, have the laptop open it and look, with "do".'
   },
   {
+    id: 'messages',
+    on: (state) => !!state.messages,
+    // messages/index.js: texts told as they come (contacts only, by default), read and searched when asked, sent and
+    // replied to with the user's yes, codes read out by the Mac's own voice and typed into a sign-in he's doing.
+    can: () => 'Texts, through Messages on their Mac: tell them when a saved contact texts (marketing, spam and unknown numbers are left out unless they change that), read and search their texts and conversations when asked, say who texted while they were away, and send or reply to texts, with their yes to who and what first. Verification codes that come by text are read aloud by the Mac’s own voice when they ask, and typed into a sign-in you’re doing for them: you never see the figures.',
+    off: 'Reading their texts (Settings › Messages): until it’s on, you can still send a text with send_message, which works the Messages app by hand, but you can’t read or announce texts.',
+    blocked: (state) => (state.messagesOff === 'no-access' ? `Reading their texts: Messages is turned on, but ${os(state)} hasn’t given Jester Full Disk Access, which is switched on in System Settings › Privacy & Security › Full Disk Access. Sending a text still works.` : '')
+  },
+  {
     id: 'phone',
     on: (state) => !!state.phone,
-    can: () => 'Reach them on their phone when they’re away from the computer: a reminder, a timer or a word before class goes there as a notification. You can’t text or call anyone, and you don’t hear back from the phone.',
+    can: () => 'Reach them on their phone when they’re away from the computer: a reminder, a timer or a word before class goes there as a notification. Those are your own notifications, not texts: nothing comes back from the phone through them, and you can’t call anyone.',
     off: 'Their phone (Settings › Assistant and voice › Your phone): until it’s set up, what’s due while they’re away waits until they’re back.'
   },
   {
