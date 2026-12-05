@@ -2,11 +2,13 @@
  * Settings › Messages (main/messages/index.js): the switch, what macOS allows (Full Disk Access, Contacts,
  * Automation of Messages), a test, how he tells of texts, and who's muted. On a Mac only: his website has no Messages
  * of its own, and a Mac in the cloud keeps these settings itself. In the Mac's own window, his website's Settings lists
- * Messages all the same, and it opens the Mac's page there (home.js MAC_PAGES).
+ * Messages all the same, and it opens the Mac's page there (places.js MAC_PAGES).
  *
  * What the page is told (main.js messagesState): what's on and what's allowed, and the muted list by name. Never a
  * message, and never a code.
  */
+
+import { messagesSummary } from './places.js';
 
 const $ = (id) => document.getElementById(id);
 const ask = (message) => chrome.runtime.sendMessage({ type: 'jester/messages', ...message }).catch(() => null);
@@ -29,12 +31,8 @@ export function createMessagesPage({ save }) {
   function draw(next, values, { aside = () => undefined } = {}) {
     if (next !== undefined) state = next;
     if (values) settings = values;
-    // His website in the Mac's own window: the row leads to the Mac's page, which says how it stands.
-    if (globalThis.jesterWeb?.macWindow) {
-      $('go-messages').hidden = false;
-      aside('sum-messages', 'On this Mac', '');
-      return;
-    }
+    // His website in the Mac's own window: its line is the Mac's, drawn from what the Mac says (home.js, places.js).
+    if (globalThis.jesterWeb?.macWindow) return;
     const supported = !!state && state.supported !== false;
     $('go-messages').hidden = !supported;
     if (!supported || !settings) return;
@@ -101,7 +99,8 @@ export function createMessagesPage({ save }) {
         return row;
       })
     );
-    aside('sum-messages', !on ? 'Off' : reading ? (people === 'allowed' ? 'On' : 'On, no names') : access === 'no-access' ? 'Needs Full Disk Access' : 'On', on && (access === 'no-access' || people === 'denied') ? 'warn' : '');
+    const line = messagesSummary(state, settings);
+    aside('sum-messages', line.text, line.tone);
   }
 
   /** The conversations of late, for the mute list: by name only. */

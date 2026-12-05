@@ -110,12 +110,11 @@
 }
 
 /* Settings that are the Mac's alone: nothing on a server can use them. Getting started leaves out its steps for
-   them on his website too (main/setup.js COMPUTER_ONLY). */
+   them on his website too (main/setup.js COMPUTER_ONLY). In the Mac's own window they're listed all the same and
+   open on the Mac (home/places.js): rows of a page here, as an "On this Mac" row; its own pages, in a browser only,
+   are `.not-here`. */
 .computer-only,
-[data-go='settings/permissions'],
-[data-go='settings/watch'],
-[data-go='settings/gestures'],
-[data-go='settings/chrome'] {
+.not-here {
   display: none !important;
 }
 

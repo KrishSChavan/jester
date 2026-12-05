@@ -69,12 +69,79 @@ test('typed in this Mac’s own window while linked, the website takes its place
   assert.match(main, /case 'jester\/home-cloud':\n\s+if \(SERVER \|\| !cloudTarget \|\| !url\.startsWith\('jester:\/\/app\/home\/'\)\) return \{ ok: false \};\n\s+backToCloud\(/);
   const home = read('home/home.js');
   assert.match(home, /elsewhere: inCloudWindow,/);
-  assert.match(home, /if \(website \|\| !state\(\)\.desktop\?\.cloud\?\.on\) return false;/);
-  assert.match(home, /if \(name\.startsWith\('settings'\) \|\| name === 'setup'\) return false;/);
+  // Linked, this window keeps only what's the Mac's own; the rest goes to the website, back to where it came from.
+  assert.match(home, /if \(!linked\(\) \|\| MAC_PAGES\.includes\(name\) \|\| MAC_PARTS\.includes\(name\)\) return false;/);
+  assert.match(home, /const to = backTo && name === backOf\(screens\.current\) \? backTo : name;/);
   const windows = read('main/windows.js');
   // This Mac's settings open where the website is, and it steps aside.
   assert.match(windows, /const spot = cloudPage \? cloudSpot\(\) : null;/);
   assert.match(windows, /if \(spot && cloud && !cloud\.isDestroyed\(\)\) cloud\.hide\(\);/);
+});
+
+test('linked, Settings is one: the menu bar’s is his website’s, and only what’s the Mac’s own opens on the Mac', () => {
+  const windows = read('main/windows.js');
+  assert.match(windows, /import \{ MAC_PAGES, macScreenOf \} from '\.\.\/home\/places\.js';/);
+  assert.match(windows, /if \(cloudPage && from !== 'website' && !MAC_PAGES\.includes\(goTo\) && goTo !== 'setup'\) return showCloud\(\{ quiet, screen: goTo \}\);/);
+  // The website's own hand-off: what it asks for, put back on the screen it's on, which back returns to.
+  assert.match(windows, /contents\.on\('did-navigate-in-page', \(_event, url, isMainFrame\) => \{\n\s+const page = isMainFrame \? macScreenOf\(new URL\(url\)\.hash\.slice\(1\)\) : null;/);
+  assert.match(windows, /\.then\(\(on\) => showHome\(\{ screen: page, from: 'website', back: on \}\)\);/);
+  assert.match(windows, /home\.loadURL\(`\$\{HOME_PAGE\}\$\{from === 'website' \? `\?from=website&back=\$\{encodeURIComponent\(back\)\}` : ''\}#\$\{goTo\}`\);/);
+  // The website in the Mac's window: the Mac's pages go in its address; in a browser, they're nowhere.
+  const home = read('home/home.js');
+  assert.match(home, /if \(inMacWindow\) \{\n\s+if \(!MAC_PAGES\.includes\(name\)\) return false;\n\s+handToMac\(name\);\n\s+return true;/);
+  // The address put back at once to the screen showing, which the Mac reads as where back from it comes to.
+  assert.match(home, /location\.replace\(`#mac\/\$\{screen\}`\);\n\s+history\.replaceState\(null, '', `#\$\{screens\.current\}`\);/);
+  assert.match(read('main/windows.js'), /\.executeJavaScript\("decodeURIComponent\(location\.hash\.slice\(1\)\) \|\| 'settings'"\)/);
+  assert.match(home, /if \(website && !inMacWindow\) for \(const page of MAC_PAGES\) document\.querySelector\(`\.index \[data-go="\$\{page\}"\]`\)\?\.classList\.add\('not-here'\);/);
+  assert.match(read('web/web.css'), /\.computer-only,\n\.not-here \{\n\s+display: none !important;/);
+  assert.doesNotMatch(read('web/web.css'), /\[data-go='settings\//, 'the website’s list of the Mac’s pages is places.js alone');
+  // Which window it is, said once, by the website's shim; how the Mac's pages stand, sent in by the Mac.
+  assert.match(read('web/shim.js'), /globalThis\.jesterWeb = \{ claim: \(\) => claim\(\), installPrompt: null, macWindow: inMacWindow \};/);
+  assert.match(read('main/main.js'), /if \(cloudTarget && settings\) tellCloudWindow\(macSummaries\(\{ settings, desktop: state, platform: process\.platform \}\)\);/);
+});
+
+test('the Mac’s own pages and parts are all in Settings, each part with rows that are the Mac’s', async () => {
+  const { MAC_PAGES, MAC_PARTS } = await import('../desktop/src/home/places.js');
+  const html = read('home/home.html');
+  const index = html.slice(html.indexOf('<nav class="cards index"'), html.indexOf('</nav>', html.indexOf('<nav class="cards index"')));
+  for (const page of [...MAC_PAGES, ...MAC_PARTS]) {
+    assert.match(html, new RegExp(`data-screen="${page}"`), `${page} is a screen`);
+    assert.match(index, new RegExp(`data-go="${page}"`), `${page} is in Settings’ list`);
+  }
+  for (const part of MAC_PARTS.filter((name) => name !== 'setup')) {
+    const at = html.indexOf(`data-screen="${part}"`);
+    assert.match(html.slice(at, html.indexOf('</section>', at)), /class="[^"]*computer-only/, `${part} has rows that are the Mac’s`);
+  }
+});
+
+test('where the website asks for a page of the Mac’s, only those are taken', async () => {
+  const { macScreenOf } = await import('../desktop/src/home/places.js');
+  assert.equal(macScreenOf('mac/settings/messages'), 'settings/messages');
+  assert.equal(macScreenOf('#mac/settings/general'), 'settings/general');
+  assert.equal(macScreenOf('mac/setup'), 'setup');
+  assert.equal(macScreenOf('settings/messages'), null, 'the website’s own page');
+  assert.equal(macScreenOf('mac/settings/models'), null, 'not the Mac’s');
+  assert.equal(macScreenOf('mac/../../etc'), null);
+});
+
+test('how the Mac’s pages stand is worked out once, for this window and the website’s alike', async () => {
+  const { macSummaries, messagesSummary } = await import('../desktop/src/home/places.js');
+  const lines = macSummaries({
+    settings: { enabled: true, gesturesEnabled: true, pointerEnabled: true, watchEnabled: true, messagesEnabled: true },
+    desktop: { permissions: [{ id: 'camera' }, { id: 'fullDisk' }], missing: ['fullDisk'], watch: { paired: true }, chrome: { linked: true }, messages: { supported: true, access: 'no-access', contacts: 'allowed' } },
+    platform: 'darwin'
+  });
+  assert.deepEqual(lines['settings/permissions'], { shown: true, text: '1 needed', tone: 'warn' });
+  assert.deepEqual(lines['settings/watch'], { shown: true, text: 'Steering', tone: '' });
+  assert.equal(lines['settings/chrome'].text, 'Linked');
+  assert.deepEqual(lines['settings/messages'], { shown: true, text: 'Needs Full Disk Access', tone: 'warn' });
+  assert.equal(lines['settings/general'].text, 'Gestures on, cursor on');
+  assert.equal(macSummaries({ platform: 'win32' })['settings/watch'].shown, false);
+  assert.equal(messagesSummary(null, {}).shown, false, 'no Messages here (his website, Windows)');
+  assert.deepEqual(messagesSummary({ supported: true, access: 'granted', contacts: 'allowed' }, { messagesEnabled: false }), { shown: true, text: 'Off', tone: '' });
+  // Settings' list here uses the same.
+  assert.match(read('home/settings.js'), /const mac = macSummaries\(\{ settings, desktop, platform: platform\(\) \}\);/);
+  assert.match(read('home/messages-page.js'), /const line = messagesSummary\(state, settings\);/);
 });
 
 /** A page with every element messages-page.js looks up, as plain objects. */
@@ -92,43 +159,21 @@ function messagesPageWorld(web) {
   return { element, asides, aside: (id, text) => asides.push([id, text]) };
 }
 
-test('Settings › Messages is listed in the Mac’s own window, his website’s there included, and nowhere else', async () => {
+test('Settings › Messages’ line: the Mac’s window draws it; his website leaves it to what the Mac says, or to nothing', async () => {
   const { createMessagesPage } = await import('../desktop/src/home/messages-page.js');
   const settings = { messagesEnabled: false };
-  // His website, in the Mac's window: the server has no Messages state, and the row leads to the Mac's page.
-  let world = messagesPageWorld({ macWindow: true });
-  createMessagesPage({ save: async () => undefined }).draw(null, settings, { aside: world.aside });
-  assert.equal(world.element('go-messages').hidden, false);
-  assert.deepEqual(world.asides, [['sum-messages', 'On this Mac']]);
   // His website in a browser: no Messages.
-  world = messagesPageWorld({ macWindow: false });
+  let world = messagesPageWorld({ macWindow: false });
   createMessagesPage({ save: async () => undefined }).draw(null, settings, { aside: world.aside });
   assert.equal(world.element('go-messages').hidden, true);
+  // In the Mac's window: untouched here (home.js draws it from the Mac's own line).
+  world = messagesPageWorld({ macWindow: true });
+  createMessagesPage({ save: async () => undefined }).draw(null, settings, { aside: world.aside });
+  assert.deepEqual(world.asides, []);
   // The Mac's own window: the page itself, drawn from the Mac's state.
   world = messagesPageWorld(null);
   createMessagesPage({ save: async () => undefined }).draw({ supported: true, access: 'unknown', contacts: 'unavailable', automation: 'unknown', muted: [] }, settings, { aside: world.aside });
   assert.equal(world.element('go-messages').hidden, false);
   assert.deepEqual(world.asides, [['sum-messages', 'Off']]);
   delete globalThis.jesterWeb;
-});
-
-test('his website in the Mac’s window hands a page of the Mac’s to the Mac, and back from it is the website’s Settings', () => {
-  const home = read('home/home.js');
-  const windows = read('main/windows.js');
-  const pages = (source) => /const MAC_PAGES = new Set\((\[[^\]]*\])\);/.exec(source)?.[1];
-  assert.ok(pages(home), 'home.js lists the Mac’s pages');
-  assert.equal(pages(windows), pages(home), 'the website asks for the pages the Mac opens');
-  assert.match(pages(home), /'settings\/messages'/);
-  // The website, in the Mac's window: the page goes in the address, not on its own strip.
-  assert.match(home, /if \(inMacWindow\) \{\n\s+if \(!MAC_PAGES\.has\(name\)\) return false;\n\s+location\.replace\(`#\$\{name\}`\);\n\s+return true;/);
-  // The Mac sees it there and opens its own, the website's address back on Settings.
-  assert.match(windows, /contents\.on\('did-navigate-in-page', \(_event, url, isMainFrame\) => \{\n\s+const page = isMainFrame \? macPageOf\(url\) : null;/);
-  assert.match(windows, /history\.replaceState\(null, '', '#settings'\)/);
-  assert.match(windows, /showHome\(\{ screen: page, from: 'website' \}\)/);
-  assert.match(windows, /home\.loadURL\(`\$\{HOME_PAGE\}\$\{from === 'website' \? '\?from=website' : ''\}#\$\{goTo\}`\);/);
-  // Back from it: to the website's Settings, once; opened any other way, its own Settings.
-  assert.match(home, /if \(fromWebsite && name === 'settings'\) \{\n\s+fromWebsite = false;\n\s+chrome\.runtime\.sendMessage\(\{ type: 'jester\/home-cloud', screen: 'settings' \}\)/);
-  assert.match(home, /case 'jester\/home-go':\n\s+fromWebsite = !website && message\.from === 'website';/);
-  // Which window it is, said once, by the website's shim.
-  assert.match(read('web/shim.js'), /globalThis\.jesterWeb = \{ claim: \(\) => claim\(\), installPrompt: null, macWindow: inMacWindow \};/);
 });

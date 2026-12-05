@@ -10,7 +10,8 @@
 import { ENGINE, MSG } from '../ext/src/common/constants.js';
 import { chatElements, createChats, dividerElement, lineElement } from './chats.js';
 import { createOrb, ORB_STATES } from './orb.js';
-import { createScreens } from './screens.js';
+import { backOf, createScreens } from './screens.js';
+import { MAC_PAGES, MAC_PARTS } from './places.js';
 import { createTasksPanel } from './tasks.js';
 import { cardElement, refreshBriefingCards, refreshCards, shelfOf, tookOffers, watchCards } from './cards.js';
 import { onRender, save, showing, startSettings, state } from './settings.js';
@@ -509,39 +510,44 @@ setInterval(refreshCards, 60_000);
 const website = !!globalThis.jesterWeb;
 const inMacWindow = !!globalThis.jesterWeb?.macWindow;
 
-/**
- * Settings' pages that are the Mac's alone, which his website's Settings lists all the same in the Mac's own window:
- * there, they open the Mac's own page in the website's place (windows.js MAC_PAGES). Before, Messages was nowhere in
- * the window's Settings while the Mac was linked, only in the menu bar's Settings… (the user, 2026-12-04).
- */
-const MAC_PAGES = new Set(['settings/messages']);
-/** This window opened on a page of the Mac's from his website's Settings (windows.js): back is to that Settings. */
-let fromWebsite = !website && new URLSearchParams(location.search).get('from') === 'website';
+/** Back from what this window shows of the Mac's, when his website's Settings opened it (windows.js): the screen there. */
+const opened = new URLSearchParams(location.search);
+let backTo = !website && opened.get('from') === 'website' ? opened.get('back') || 'settings' : '';
+/** Linked to his server, this Mac's window: only what's the Mac's own, his website's Settings having the rest. */
+const linked = () => !website && !!state().desktop?.cloud?.on;
 
 /**
- * A Mac linked to the cloud: this window (the app's own page, not the website's) is only this Mac's settings and its
- * Getting started. His screen, Chats and Controls are his website's, in the window it's in, which comes back where
- * this one is while this one closes (main.js `jester/home-cloud`, windows.js backToCloud). Before, the orb's screen
- * here took typing that opened the website's window over this one (the user, 2026-11-19).
+ * Linked to his server, one Settings: his website's, in the Mac's window and from the menu bar alike (places.js).
  *
- * His website, in the Mac's window: a page of the Mac's is put in the address, where the Mac sees it and opens its own
- * (windows.js); the website stays on Settings, for coming back to.
+ * This Mac's own window (the app's page, not the website's) shows only what's the Mac's: its own pages (MAC_PAGES),
+ * the Mac's rows of pages that are partly its own (MAC_PARTS), and its Getting started. Anything else is his
+ * website's, in the window it's in, which comes back where this one is while this one closes (main.js
+ * `jester/home-cloud`, windows.js backToCloud); back from where the website sent it is the website's screen it was
+ * on. Before 2026-11-19 the orb's screen here took typing that opened the website's window over this one; before
+ * 2026-12-05 this window had a Settings list of its own, different from the website's (the user).
+ *
+ * His website in the Mac's window: a page of the Mac's goes in the address (`#mac/settings/messages`), where the
+ * Mac sees it and opens its own (windows.js); the website stays where it is, for coming back to.
  */
+/**
+ * His website in the Mac's window: a screen of the Mac's asked for in the address, which the Mac sees (windows.js),
+ * and the address put back at once to the screen showing here, which is where back from there comes to.
+ */
+function handToMac(screen) {
+  location.replace(`#mac/${screen}`);
+  history.replaceState(null, '', `#${screens.current}`);
+}
+
 function inCloudWindow(screen) {
   const name = String(screen);
   if (inMacWindow) {
-    if (!MAC_PAGES.has(name)) return false;
-    location.replace(`#${name}`);
+    if (!MAC_PAGES.includes(name)) return false;
+    handToMac(name);
     return true;
   }
-  if (website || !state().desktop?.cloud?.on) return false;
-  if (fromWebsite && name === 'settings') {
-    fromWebsite = false;
-    chrome.runtime.sendMessage({ type: 'jester/home-cloud', screen: 'settings' }).catch(() => undefined);
-    return true;
-  }
-  if (name.startsWith('settings') || name === 'setup') return false;
-  chrome.runtime.sendMessage({ type: 'jester/home-cloud', screen: name }).catch(() => undefined);
+  if (!linked() || MAC_PAGES.includes(name) || MAC_PARTS.includes(name)) return false;
+  const to = backTo && name === backOf(screens.current) ? backTo : name;
+  chrome.runtime.sendMessage({ type: 'jester/home-cloud', screen: to }).catch(() => undefined);
   return true;
 }
 
@@ -561,6 +567,72 @@ const screens = createScreens({
     history.replaceState(null, '', `#${screen}`);
   }
 });
+
+// Linked to his server, this Mac's window shows only the Mac's rows of a page that's partly the server's (home.css).
+onRender(() => document.body.classList.toggle('linked-mac', linked()));
+
+/**
+ * His website: the Mac's own pages (places.js). In a browser, nowhere: nothing on a server can use them. In the Mac's
+ * own window, listed as they stand on the Mac (main.js sends that in, as `jester-mac`), and each page that's partly
+ * the Mac's has an "On this Mac" row, the names of its Mac rows under it, which opens them there.
+ */
+let macLines = null;
+function drawMacRows() {
+  for (const page of MAC_PAGES) {
+    const row = document.querySelector(`.index [data-go="${page}"]`);
+    if (!row) continue;
+    const line = macLines?.[page];
+    row.hidden = line?.shown === false;
+    sayAside(row, line?.text || 'On this Mac', line?.tone);
+  }
+  for (const row of document.querySelectorAll('.mac-part')) sayAside(row, macLines?.[row.dataset.mac]?.text || '', macLines?.[row.dataset.mac]?.tone);
+}
+function sayAside(row, text, tone) {
+  const side = row.querySelector('.aside');
+  if (!side) return;
+  side.textContent = text;
+  if (tone) side.dataset.tone = tone;
+  else delete side.dataset.tone;
+}
+function macPartRow(part) {
+  const section = document.querySelector(`[data-screen="${part}"]`);
+  const scroll = section?.querySelector('.scroll');
+  const names = [...(section?.querySelectorAll('.computer-only strong') || [])].map((el) => el.textContent.trim()).filter(Boolean);
+  if (!scroll || (part !== 'setup' && !names.length)) return;
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.className = 'row go mac-part';
+  row.dataset.mac = part;
+  const words = document.createElement('span');
+  const title = document.createElement('strong');
+  title.textContent = 'On this Mac';
+  const under = document.createElement('small');
+  under.textContent = part === 'setup' ? 'Its own steps: what macOS allows, and what it watches and listens with.' : names.join(', ');
+  words.append(title, under);
+  const side = document.createElement('span');
+  side.className = 'aside';
+  const chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  chev.setAttribute('class', 'chev');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', '#i-forward');
+  chev.append(use);
+  row.append(words, side, chev);
+  row.addEventListener('click', () => handToMac(part));
+  const cards = document.createElement('div');
+  cards.className = 'cards';
+  cards.append(row);
+  scroll.prepend(cards);
+}
+if (website && !inMacWindow) for (const page of MAC_PAGES) document.querySelector(`.index [data-go="${page}"]`)?.classList.add('not-here');
+if (inMacWindow) {
+  for (const part of MAC_PARTS) macPartRow(part);
+  addEventListener('jester-mac', (event) => {
+    macLines = event.detail && typeof event.detail === 'object' ? event.detail : null;
+    drawMacRows();
+  });
+  onRender(drawMacRows);
+  drawMacRows();
+}
 
 // Controls (src/controls/), on its screen: the user's scripts. On his website it's the Mac's scripts, through the
 // cloud link: choosing a folder there opens a dialog on the Mac, so it's offered only in the Mac's own window.
@@ -703,7 +775,7 @@ chrome.runtime.onMessage.addListener((message) => {
       break;
     // Opened again from the menu bar or the Dock: to the screen asked for, with the intro if it wasn't on screen.
     case 'jester/home-go':
-      fromWebsite = !website && message.from === 'website';
+      if (!website) backTo = message.from === 'website' ? message.back || 'settings' : '';
       screens.go(message.screen, { instant: !!message.intro });
       if (message.intro && message.screen === 'main') intro({ now: true });
       break;

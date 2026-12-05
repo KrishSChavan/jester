@@ -16,6 +16,7 @@ import { calibrationGrade, loadCalibration, usableModel } from '../ext/src/commo
 import { DESKTOP_LABELS, bindable, describePlan, parseShortcut, wakeHint } from '../main/os-actions.js';
 import { watchPairing, watchStatus } from '../main/watch-status.js';
 import { createMessagesPage } from './messages-page.js';
+import { macSummaries } from './places.js';
 
 const $ = (id) => document.getElementById(id);
 const SHORTCUTS = ['SHORTCUT_1', 'SHORTCUT_2', 'SHORTCUT_3'];
@@ -201,7 +202,8 @@ function renderControls() {
 
 /** Only on a Mac: there's no Apple Watch to steer with on Windows. */
 function renderWatch() {
-  $('go-watch').hidden = platform() !== 'darwin';
+  // On his website, the Mac says (home.js drawMacRows).
+  if (!globalThis.jesterWeb) $('go-watch').hidden = platform() !== 'darwin';
   const watch = desktop?.watch || {};
   const pairing = watchPairing(watch, settings);
   $('watchEnabled').checked = !!settings.watchEnabled;
@@ -1065,12 +1067,12 @@ function aside(id, text, tone = '') {
 /** Settings' list of pages, each with how it stands. */
 function renderIndex() {
   if (!settings) return;
-  const missing = stillMissing();
-  aside('sum-permissions', missing.length ? `${missing.length} needed` : desktop?.permissions?.length ? 'All set' : '', missing.length ? 'warn' : '');
+  // The Mac's own pages, worked out as his website in the Mac's window is told them (places.js, main.js). On his
+  // website they're the Mac's to say (home.js drawMacRows), or nowhere.
+  const mac = macSummaries({ settings, desktop, platform: platform() });
+  if (!globalThis.jesterWeb) for (const page of ['settings/permissions', 'settings/watch', 'settings/gestures', 'settings/chrome']) aside(`sum-${page.slice(9)}`, mac[page].text, mac[page].tone);
   // His website has no camera to use (web.css hides those rows): only whether he's on.
   aside('sum-general', !settings.enabled ? 'Off' : globalThis.jesterWeb ? '' : [settings.gesturesEnabled === false ? 'Gestures off' : 'Gestures on', settings.pointerEnabled ? 'cursor on' : ''].filter(Boolean).join(', '));
-  const watch = desktop?.watch || {};
-  aside('sum-watch', settings.watchEnabled && watch.paired ? 'Steering' : watch.paired ? 'Paired' : '');
   const continuous = desktop?.continuous || {};
   aside('sum-assistant', continuous.listening ? (continuous.knowsYou ? 'Listening for you' : 'Listening') : settings.continuousAssistant && continuous.problem ? 'Can’t listen' : 'Not listening', settings.continuousAssistant && continuous.problem ? 'warn' : '');
   const memory = desktop?.memory || {};
@@ -1097,9 +1099,7 @@ function renderIndex() {
   );
   const talker = inOrder(savedModels).find((connection) => connection.uses?.includes('talk'));
   aside('sum-models', talker ? talker.model : localUses().includes('talk') && ollama?.chosen ? ollama.chosen : savedModels.length ? `${savedModels.length} saved` : '');
-  aside('sum-chrome', desktop?.chrome?.linked ? 'Linked' : 'Not linked');
   aside('sum-cloud', desktop?.server ? (desktop.server.mac ? 'Mac connected' : 'No Mac') : desktop?.cloud?.on ? (desktop.cloud.connected ? 'On' : 'Can’t reach it') : 'Off', desktop?.cloud?.on && !desktop.cloud.connected ? 'warn' : '');
-  aside('sum-gestures', settings.windowedBindingsEnabled ? 'Two sets' : '');
 }
 
 function gestureName(message) {

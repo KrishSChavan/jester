@@ -2188,3 +2188,12 @@ code.snippet {
   overflow-wrap: anywhere;
   user-select: text;
 }
+
+/*
+ * Linked to his server, this Mac's own window shows only what's the Mac's (home/places.js): of a page that's partly
+ * the server's (General, Assistant and voice), its rows marked .computer-only. The rest is his website's Settings.
+ */
+body.linked-mac .page:has(.computer-only) .scroll > :not(.cards:has(.computer-only)),
+body.linked-mac .page:has(.computer-only) .cards > :not(.computer-only) {
+  display: none !important;
+}

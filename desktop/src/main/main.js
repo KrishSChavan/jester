@@ -128,6 +128,8 @@ import { createDevices } from './devices.js';
 import { createPush } from './push.js';
 import { createWebLogin } from './web-login.js';
 import { apply as applyMove, collect as collectMove } from './move-in.js';
+import { checkedSettings, createMacSync, createServerSync } from './settings-sync.js';
+import { macSummaries } from '../home/places.js';
 import { createSessions, following, sessionFile, sessionKeyOf } from './sessions.js';
 import { trayModel } from './tray-menu.js';
 import { createVault, detectObsidianVaults, findVaultRoot, PATHS } from './vault.js';
@@ -142,7 +144,7 @@ import { createFaceWitness } from './face-witness.js';
 import { createVoiceTrainer } from './voice-training.js';
 import { createVoiceRunner, runFile } from './voice-runner.js';
 import { createWindowShot } from './window-shot.js';
-import { backToCloud, closeSafely, cloudWindow, createEngineWindow, homeWindow, noteHomeScreen, onHomeVisibility, reopenHome, setCloudPage, showCalibration, showHome, showSettings, showTalk, talkWindow } from './windows.js';
+import { backToCloud, closeSafely, cloudWindow, tellCloudWindow, createEngineWindow, homeWindow, noteHomeScreen, onHomeVisibility, reopenHome, setCloudPage, showCalibration, showHome, showSettings, showTalk, talkWindow } from './windows.js';
 import { createScriptsRemote } from './script-remote.js';
 import { createDeviceZone } from './device-zone.js';
 
@@ -548,7 +550,7 @@ async function seedSettings() {
 }
 
 function desktopState() {
-  return {
+  const state = {
     type: 'jester/desktop-state',
     platform: process.platform,
     // His tools, for other apps: Settings › Tools.
@@ -593,6 +595,9 @@ function desktopState() {
     // `refused`: the server no longer takes this Mac's key (it was replaced): signing in again mends it.
     cloud: cloudTarget ? { on: true, server: cloudTarget.origin, connected: !!cloudLink?.connected, refused: !!cloudLink?.refused } : { on: false }
   };
+  // Linked, his website's Settings in this Mac's window lists the Mac's own pages as they stand here (places.js).
+  if (cloudTarget && settings) tellCloudWindow(macSummaries({ settings, desktop: state, platform: process.platform }));
+  return state;
 }
 
 /**
@@ -3301,6 +3306,13 @@ let cloudTarget = null;
 let cloudLink = null;
 /** What the Mac can do, for the server's conversation: worked out every few seconds, as some of it is asked of a model. */
 let macAbilities = { computer: 'Mac' };
+/**
+ * His settings, one set while linked (settings-sync.js): on a Mac, its side (`macSync`), with what the server sent
+ * before this Mac's Jester had moved in held till that's settled (`heldFromServer`); on a server, what each Mac's had.
+ */
+let macSync = null;
+let heldFromServer = [];
+const serverSync = createServerSync();
 
 /** A sign-in's page, opened on a server: where's open is the browsers with his window, which ask for the address it lands on. */
 let signInPage = null;
@@ -3364,6 +3376,11 @@ function startWebGateway() {
   webLogin = createWebLogin({ storage: storage.local, log });
   webLogin.start().catch((err) => log('sign-in: the password couldn’t be read:', err.message));
   remoteHands = createRemoteHands({
+    // His settings, one set everywhere (settings-sync.js): sent to a Mac as it links; a Mac's own change kept here and
+    // sent on to any other Mac; nothing more for one that's gone.
+    onJoin: (client) => settingsToMacs(client).catch((err) => log('settings: couldn’t send them to the Mac:', err.message)),
+    onSettings: (values, client) => takeMacSettings(values, client).catch((err) => log('settings: couldn’t keep the Mac’s:', err.message)),
+    onLeave: (client) => serverSync.forget(client),
     // A computer's task has a question: asked in the chat that started it, aloud or written, and answered there.
     onAsk: (label, chat, more) => sessions?.get(chat && chat !== 'local' ? chat : sessions.frontKey).conversation.ask(label, more),
     // Typed in a computer's own window: said to him in that computer's chat.
@@ -3507,8 +3524,47 @@ function cloudFocused() {
   endCloudPill();
 }
 
+/** On a server: his shared settings and models, to one Mac or each, as far as it hasn't had them (settings-sync.js). */
+async function settingsToMacs(only = null) {
+  if (!SERVER || !remoteHands) return;
+  const { settings: stored, modelConnections } = await storage.local.get(['settings', 'modelConnections']);
+  for (const client of only ? [only] : remoteHands.clients()) {
+    for (const frame of serverSync.framesFor(client, { settings: stored || {}, models: modelConnections || [] })) client.send(frame);
+  }
+}
+
+/** On a server: a setting changed on a Mac, kept as his; the server's storage changing sends it on to any other Mac. */
+async function takeMacSettings(values, client) {
+  const checked = checkedSettings(values);
+  if (!SERVER || !checked) return;
+  serverSync.took(client, checked);
+  await saveSettings(checked);
+  log('settings: changed on a Mac, kept here:', Object.keys(checked).join(', '));
+}
+
+/**
+ * On a Mac: the server's settings or models. Before this Mac's Jester has moved to the server, the server's aren't
+ * taken (they'd be an empty server's, over this Mac's, before they've gone there): held till the move's settled.
+ */
+async function fromServer(frame, { moved = false } = {}) {
+  if (!macSync) return;
+  if (!moved && (await storage.local.get('cloudMoved')).cloudMoved !== cloudTarget.origin) {
+    heldFromServer.push(frame);
+    return;
+  }
+  if (frame.t === 'models') await macSync.models(frame.connections);
+  else await macSync.apply(frame.values, { all: frame.all === true });
+}
+
 function startCloudLink() {
   setCloudPage(cloudTarget.page, { onFocus: cloudFocused });
+  macSync = createMacSync({
+    send: (frame) => !!cloudLink?.send(frame),
+    save: (patch) => saveSettings(patch),
+    readModels: async () => (await storage.local.get('modelConnections')).modelConnections || [],
+    writeModels: (connections) => storage.local.set({ modelConnections: connections }),
+    log
+  });
   let voiceOpen = false;
   cloudLink = createCloudLink({
     link: cloudTarget,
@@ -3549,15 +3605,27 @@ function startCloudLink() {
     onFrame: (frame) => {
       // His conversation, for this Mac's pill while his window here isn't in front of the user.
       if (frame?.t === 'pill') return showCloudPill(frame.voice);
+      // His settings and models as the server has them (settings-sync.js).
+      if (frame?.t === 'settings' || frame?.t === 'models') return fromServer(frame).catch((err) => log('settings: couldn’t keep the server’s:', err.message));
       if (frame?.t !== 'moved-in') return;
       log(frame.ok ? 'cloud: this Mac’s Jester moved to the server: it’s starting again with it' : `cloud: nothing moved to the server: ${frame.why || 'it didn’t say why'}`);
-      if (frame.ok || frame.already) storage.local.set({ cloudMoved: cloudTarget.origin }).catch(() => undefined);
+      if (frame.ok || frame.already) {
+        storage.local.set({ cloudMoved: cloudTarget.origin }).catch(() => undefined);
+        // Moved: the server starts again with this Mac's, and sends them back as it links. Already one there: its own,
+        // sent as this Mac linked and held till now, are the ones.
+        const held = heldFromServer;
+        heldFromServer = [];
+        if (frame.already) for (const one of held) fromServer(one, { moved: true }).catch(() => undefined);
+      }
     },
     handsState: () => ({ running: assistant.running, asking: assistant.asking, abilities: macAbilities, doing: assistant.doing || '', engine: engine.state === ENGINE.SLEEPING ? 'sleeping' : String(engine.state || ''),
       switches: { enabled: settings?.enabled !== false, gestures: settings?.gesturesEnabled !== false, pointer: settings?.pointerEnabled !== false, training: trainingWanted() } }),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
     onChange: (connected) => {
       post(desktopState());
+      // The server says its settings again as the Mac links: till then, nothing changed here is sent.
+      macSync?.reset();
+      heldFromServer = [];
       if (connected) moveIn().catch((err) => log('cloud: couldn’t send this Mac’s Jester:', err.message));
       // The server gone mid-sentence: nothing more will come to end what's on the pill.
       else endCloudPill();
@@ -4511,6 +4579,9 @@ async function start() {
   listenToPages();
   onStorageChanged((changes, area) => {
     if (area === 'local' && changes.settings) refresh();
+    // His settings, one set while linked (settings-sync.js): the server's to its Macs, a Mac's own to the server.
+    if (area === 'local' && SERVER && (changes.settings || changes.modelConnections)) settingsToMacs().catch((err) => log('settings: couldn’t send them to the Mac:', err.message));
+    if (area === 'local' && macSync && changes.settings) storage.local.get('settings').then(({ settings: stored }) => macSync?.changed(stored || {})).catch(() => undefined);
   });
 
   if (cloudTarget) {

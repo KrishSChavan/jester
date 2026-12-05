@@ -95,7 +95,7 @@ export function namedIn(text, computers) {
  * @param {() => string} [deps.adopt]   the chat that takes a computer's task no chat here started (begun on the computer itself): the one in front
  * @param {() => number} [deps.now]
  */
-export function createRemoteHands({ onAsk = () => undefined, onTold = () => undefined, onNote = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now } = {}) {
+export function createRemoteHands({ onAsk = () => undefined, onTold = () => undefined, onNote = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now } = {}) {
   /** The computers connected, by the gateway's client: { client, id, name, state, idle, joinedAt, owner }. */
   const macs = new Map();
   let nextId = 0;
@@ -317,12 +317,15 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
       }
       macs.set(client, { client, id, name: String(client.device?.name || 'your Mac'), state: { ...EMPTY }, idle: null, joinedAt: ++joins, owner: '' });
       log('hands: connected,', macs.size === 1 ? 'the Mac' : `${macs.size} computers`);
+      // His settings and models, as the server has them, go to it (settings-sync.js).
+      onJoin(client);
       onChange();
       onScriptsChanged({ mac: true });
     },
     /** A client went: if it was a computer, its hands go with it. */
     leave(client) {
       if (!macs.delete(client)) return;
+      onLeave(client);
       settleAll(client, NO_MAC);
       log('hands: a computer is gone;', macs.size, 'left');
       onChange();
@@ -356,6 +359,9 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
         onTold(frame.text.trim().slice(0, 12000), listed(mac));
       } else if (frame.t === 'note' && typeof frame.text === 'string' && frame.text.trim()) {
         onNote(frame.text.trim().slice(0, 400), listed(mac));
+      } else if (frame.t === 'settings') {
+        // A setting changed on the Mac (its menu bar, a voice command there): his, everywhere (settings-sync.js).
+        onSettings(frame.values, client);
       } else if (frame.t === 'presence' && Number.isFinite(frame.idleSeconds)) {
         mac.idle = { seconds: Math.max(0, frame.idleSeconds), at: now() };
       } else if (frame.t === 'scripts') {
@@ -371,6 +377,8 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
     get connected() {
       return macs.size > 0;
     },
+    /** The computers' clients, to send each what's theirs (settings-sync.js). */
+    clients: () => [...macs.keys()],
     /** The computers connected, the one being used first. */
     list: () => [...macs.values()].sort((a, b) => idleOf(a) - idleOf(b) || b.joinedAt - a.joinedAt).map(listed),
     /** What the computer being used says it can do (abilities.js's state), or null with none connected. */
