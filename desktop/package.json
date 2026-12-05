@@ -27,6 +27,7 @@
     "hear-check": "node scripts/hear-check.mjs",
     "task-check": "node scripts/task-check.mjs",
     "speed-check": "node scripts/speed-check.mjs",
+    "noise-check": "node scripts/noise-check.mjs",
     "voice-check": "node scripts/voice-check.mjs"
   },
   "dependencies": {
