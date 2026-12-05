@@ -1,7 +1,8 @@
 /**
  * Settings › Messages (main/messages/index.js): the switch, what macOS allows (Full Disk Access, Contacts,
  * Automation of Messages), a test, how he tells of texts, and who's muted. On a Mac only: his website has no Messages
- * of its own, and a Mac in the cloud keeps these settings itself.
+ * of its own, and a Mac in the cloud keeps these settings itself. In the Mac's own window, his website's Settings lists
+ * Messages all the same, and it opens the Mac's page there (home.js MAC_PAGES).
  *
  * What the page is told (main.js messagesState): what's on and what's allowed, and the muted list by name. Never a
  * message, and never a code.
@@ -28,6 +29,12 @@ export function createMessagesPage({ save }) {
   function draw(next, values, { aside = () => undefined } = {}) {
     if (next !== undefined) state = next;
     if (values) settings = values;
+    // His website in the Mac's own window: the row leads to the Mac's page, which says how it stands.
+    if (globalThis.jesterWeb?.macWindow) {
+      $('go-messages').hidden = false;
+      aside('sum-messages', 'On this Mac', '');
+      return;
+    }
     const supported = !!state && state.supported !== false;
     $('go-messages').hidden = !supported;
     if (!supported || !settings) return;

@@ -505,18 +505,42 @@ refreshCards();
 // A reminder's time passing changes what it says ("overdue") with nothing else happening: looked at each minute.
 setInterval(refreshCards, 60_000);
 
-// His website: this page in a browser, or in the Mac's own window when that's linked to the cloud.
+// His website: this page in a browser, or in the Mac's own window when that's linked to the cloud (web/shim.js).
 const website = !!globalThis.jesterWeb;
+const inMacWindow = !!globalThis.jesterWeb?.macWindow;
+
+/**
+ * Settings' pages that are the Mac's alone, which his website's Settings lists all the same in the Mac's own window:
+ * there, they open the Mac's own page in the website's place (windows.js MAC_PAGES). Before, Messages was nowhere in
+ * the window's Settings while the Mac was linked, only in the menu bar's Settings… (the user, 2026-12-04).
+ */
+const MAC_PAGES = new Set(['settings/messages']);
+/** This window opened on a page of the Mac's from his website's Settings (windows.js): back is to that Settings. */
+let fromWebsite = !website && new URLSearchParams(location.search).get('from') === 'website';
 
 /**
  * A Mac linked to the cloud: this window (the app's own page, not the website's) is only this Mac's settings and its
  * Getting started. His screen, Chats and Controls are his website's, in the window it's in, which comes back where
  * this one is while this one closes (main.js `jester/home-cloud`, windows.js backToCloud). Before, the orb's screen
  * here took typing that opened the website's window over this one (the user, 2026-11-19).
+ *
+ * His website, in the Mac's window: a page of the Mac's is put in the address, where the Mac sees it and opens its own
+ * (windows.js); the website stays on Settings, for coming back to.
  */
 function inCloudWindow(screen) {
   const name = String(screen);
-  if (website || !state().desktop?.cloud?.on || name.startsWith('settings') || name === 'setup') return false;
+  if (inMacWindow) {
+    if (!MAC_PAGES.has(name)) return false;
+    location.replace(`#${name}`);
+    return true;
+  }
+  if (website || !state().desktop?.cloud?.on) return false;
+  if (fromWebsite && name === 'settings') {
+    fromWebsite = false;
+    chrome.runtime.sendMessage({ type: 'jester/home-cloud', screen: 'settings' }).catch(() => undefined);
+    return true;
+  }
+  if (name.startsWith('settings') || name === 'setup') return false;
   chrome.runtime.sendMessage({ type: 'jester/home-cloud', screen: name }).catch(() => undefined);
   return true;
 }
@@ -543,7 +567,7 @@ const screens = createScreens({
 const controls = mountControls($('controls-host'), {
   active: () => screens.current === 'controls',
   leave: () => screens.go('main'),
-  onMac: !website || /\bElectron\//.test(navigator.userAgent),
+  onMac: !website || inMacWindow,
   canDrop: !!globalThis.jesterFiles
 });
 // His website: Settings › Devices, and the computer whose switches the hand and the moon throw from here.
@@ -679,6 +703,7 @@ chrome.runtime.onMessage.addListener((message) => {
       break;
     // Opened again from the menu bar or the Dock: to the screen asked for, with the intro if it wasn't on screen.
     case 'jester/home-go':
+      fromWebsite = !website && message.from === 'website';
       screens.go(message.screen, { instant: !!message.intro });
       if (message.intro && message.screen === 'main') intro({ now: true });
       break;

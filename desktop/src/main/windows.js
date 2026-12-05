@@ -55,6 +55,22 @@ const changedHome = (visible) => { for (const listener of homeListeners) listene
 const showable = (screen) => (/^(main|chats|controls|settings(\/[a-z-]+)?)$/.test(String(screen)) ? String(screen) : 'main');
 
 /**
+ * Settings' pages that are this Mac's alone, which his website's Settings lists all the same in its window here
+ * (home.js MAC_PAGES): asked for in that window's address, this Mac's own opens on them, in the website's place.
+ */
+const MAC_PAGES = new Set(['settings/messages']);
+
+/** The page of this Mac's that an address of his website's asks for (…#settings/messages), or null. */
+function macPageOf(url) {
+  try {
+    const name = decodeURIComponent(new URL(url).hash.slice(1));
+    return MAC_PAGES.has(name) ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Jester shows in the Dock and ⌘-Tab while a window of his own is open (his window, or calibration's), minimized
  * or not, and leaves once none is. The click-through windows over each display are always "visible", so they don't
  * count.
@@ -69,10 +85,11 @@ function leaveDockIfAlone() {
  * sliding in beside it (src/home/). Opening it puts him in the Dock and ⌘-Tab
  * while it's open; otherwise he lives in the menu bar only. Opened where it
  * wasn't on screen, the orb's intro plays, unless it opens on another screen.
- * `quiet` shows it without taking focus (tests).
- * @param {{screen?:string, quiet?:boolean}} [options]
+ * `quiet` shows it without taking focus (tests). `from: 'website'`: opened from his website's Settings, in the cloud,
+ * where its way back goes (home.js fromWebsite).
+ * @param {{screen?:string, quiet?:boolean, from?:string}} [options]
  */
-export function showHome({ screen = 'main', quiet = false } = {}) {
+export function showHome({ screen = 'main', quiet = false, from = '' } = {}) {
   const goTo = showable(screen);
   // Using him in the cloud, talking to him, his chats and Controls are the server's: its page, in a window of its own.
   if (cloudPage && !goTo.startsWith('settings')) return showCloud({ quiet, screen: goTo });
@@ -82,7 +99,7 @@ export function showHome({ screen = 'main', quiet = false } = {}) {
     const away = !home.isVisible() || home.isMinimized();
     if (home.isMinimized()) home.restore();
     if (spot) home.setBounds(spot);
-    const go = { type: 'jester/home-go', screen: goTo, intro: away };
+    const go = { type: 'jester/home-go', screen: goTo, intro: away, from };
     postTo(home.webContents, go);
     // Still loading, the page isn't listening yet: it's told again once it is.
     if (home.webContents.isLoading()) home.webContents.once('did-finish-load', () => postTo(home.webContents, go));
@@ -134,7 +151,7 @@ export function showHome({ screen = 'main', quiet = false } = {}) {
   });
   for (const event of ['show', 'restore']) home.on(event, () => changedHome(true));
   for (const event of ['hide', 'minimize']) home.on(event, () => changedHome(false));
-  home.loadURL(`${HOME_PAGE}#${goTo}`);
+  home.loadURL(`${HOME_PAGE}${from === 'website' ? '?from=website' : ''}#${goTo}`);
   return home;
 }
 
@@ -251,6 +268,15 @@ function showCloud({ quiet = false, screen = '', bounds = null } = {}) {
   });
   cloud.webContents.on('will-navigate', (event, url) => {
     if (new URL(url).origin !== new URL(cloudPage).origin) event.preventDefault();
+  });
+  // Its Settings asking for a page that's this Mac's (home.js inCloudWindow): this Mac's own opens on it, in this
+  // window's place, and this one's address goes back to its Settings, for coming back to.
+  const contents = cloud.webContents;
+  contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+    const page = isMainFrame ? macPageOf(url) : null;
+    if (!page) return;
+    contents.executeJavaScript("history.replaceState(null, '', '#settings')").catch(() => undefined);
+    showHome({ screen: page, from: 'website' });
   });
   cloud.once('ready-to-show', () => {
     if (quiet) cloud.showInactive();

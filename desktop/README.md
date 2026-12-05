@@ -2179,7 +2179,10 @@ someone texts, reads texts back and sums up conversations when asked, sends and 
 verification codes to a sign-in he's doing for them, without a model ever seeing one. Off until Settings › Messages
 turns it on. Everything is on the Mac: no server, no paid API, no SIP change, nothing installed by hand. In the cloud
 setup it's still the Mac's: his server's tools reach it over the hands link (op `messages`), and the Mac says what
-comes in with its own voice.
+comes in with its own voice. Its settings are the Mac's too. His window there is his website, whose Settings lists
+Messages "On this Mac": a click opens the Mac's own page in the website's place, and back is the website's Settings
+(home.js and windows.js `MAC_PAGES`; added 2026-12-05, when the user found no Messages in the window's Settings).
+The menu bar's Settings… opens the Mac's own Settings directly.
 
 **What it's made of** (`src/main/messages/`):
 
@@ -3250,7 +3253,10 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     slower. With his window closed, the pill should show the same orbs at 32 px, the Halo instead of the five bars.
     Watch Activity Monitor while he talks: Jester's CPU should be about what it was.
 48. **Messages, turned on** (built 2026-12-04; tested on a made-up Messages history, never yours). Restart Jester (the
-    app is remade with its Contacts prompt), open Settings › Messages and switch on Use Messages. It should say Full
+    app is remade with its Contacts prompt), open Settings › Messages and switch on Use Messages. Linked to the cloud,
+    Settings in his window should list Messages "On this Mac" once the server's updated, and a click should open the
+    Mac's page where the window was, with ‹ going back to the website's Settings; the menu-bar icon › Settings… ›
+    Messages works with or without the update. It should say Full
     Disk Access is needed: Open Settings, press +, choose Jester, and within a minute the page should say "On: new
     texts are noticed as they arrive" (if not, quit and reopen him). Press Allow… by Contacts and allow it. Press
     Test: it should say reading works with the time of your newest text, how many contacts were read, and whether he

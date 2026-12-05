@@ -149,7 +149,9 @@
   document.addEventListener('visibilitychange', () => send({ t: 'here', visible: document.visibilityState !== 'hidden' }));
 
   // For pages that do something else in a browser: Settings' card for putting him on a Home Screen (home/install.js).
-  globalThis.jesterWeb = { claim: () => claim(), installPrompt: null };
+  // And whether this is the Mac's own window, where Settings opens the pages that are the Mac's (home.js MAC_PAGES).
+  const inMacWindow = /\bElectron\//.test(navigator.userAgent);
+  globalThis.jesterWeb = { claim: () => claim(), installPrompt: null, macWindow: inMacWindow };
 
   // ---------------------------------------------------------------------------
   // His website as an app (a phone's Home Screen)
@@ -158,7 +160,6 @@
   // The worker shows a page of his own when the server can't be reached (sw.js). Not in the Mac's own window, which
   // is an app already. A browser that can install him says so before his page's scripts run: its prompt is kept
   // for Settings' Install button.
-  const inMacWindow = /\bElectron\//.test(navigator.userAgent);
   if (!inMacWindow && 'serviceWorker' in navigator) {
     addEventListener('load', () => navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => undefined));
   }
