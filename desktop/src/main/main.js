@@ -67,7 +67,8 @@ import { researchWeb } from '../../../jester-extension/src/background/web-resear
 import { createChromeLink } from './chrome-link.js';
 import { createClock } from './clock.js';
 import { createCalendars } from './calendars.js';
-import { cardOf, createChatArchive } from './chat-archive.js';
+import { cardOf, createChatArchive, keptMsOf } from './chat-archive.js';
+import { createMacChatSync, createServerChatSync } from './chat-sync.js';
 import { createChatKeeper } from './chat-keeper.js';
 import { askModel, createConversation, LOCAL_KEEP_ALIVE, NEW_AFTER_MS, ollamaModels, pickModel, warmOllama } from './conversation.js';
 import { createConversationLog } from './conversation-log.js';
@@ -146,7 +147,7 @@ import { createFaceWitness } from './face-witness.js';
 import { createVoiceTrainer } from './voice-training.js';
 import { createVoiceRunner, runFile } from './voice-runner.js';
 import { createWindowShot } from './window-shot.js';
-import { backToCloud, closeSafely, cloudWindow, tellCloudWindow, createEngineWindow, homeWindow, noteHomeScreen, onHomeVisibility, reopenHome, setCloudPage, showCalibration, showHome, showSettings, showTalk, talkWindow } from './windows.js';
+import { backToCloud, closeSafely, cloudBack, cloudGone, cloudWindow, tellCloudWindow, createEngineWindow, homeWindow, noteHomeScreen, onHomeVisibility, reopenHome, setCloudPage, showCalibration, showHome, showSettings, showTalk, talkWindow } from './windows.js';
 import { createScriptsRemote } from './script-remote.js';
 import { createDeviceZone } from './device-zone.js';
 
@@ -284,6 +285,9 @@ let recollections = null;
 /** The conversation going on, word for word (conversation-log.js), and what becomes of each once it's over (chat-keeper.js). */
 let conversationLog = null;
 let keeper = null;
+/** The chats kept (chat-archive.js), and the copy of them kept on a linked Mac (chat-sync.js): its side here. */
+let chatArchive = null;
+let chatSync = null;
 /** What the saved models have cost this month (spend.js). */
 let spend = null;
 /** Taught phrases, learned tasks and shortcuts (learned.js). */
@@ -626,7 +630,7 @@ function desktopState() {
     // On a server: whether the Mac's connected. On a Mac: whether it uses him in the cloud, and where.
     server: SERVER ? { mac: !!remoteHands?.connected } : null,
     // `refused`: the server no longer takes this Mac's key (it was replaced): signing in again mends it.
-    cloud: cloudTarget ? { on: true, server: cloudTarget.origin, connected: !!cloudLink?.connected, refused: !!cloudLink?.refused } : { on: false }
+    cloud: cloudTarget ? { on: true, server: cloudTarget.origin, connected: !!cloudLink?.connected, reachable: cloudReachable(), refused: !!cloudLink?.refused } : { on: false }
   };
   // Linked, his website's Settings in this Mac's window lists the Mac's own pages as they stand here (places.js).
   if (cloudTarget && settings) tellCloudWindow(macSummaries({ settings, desktop: state, platform: process.platform }));
@@ -1073,16 +1077,64 @@ function replied(key) {
   const mark = `${line.at}|${line.text.length}`;
   if (repliedAt.get(key) === mark) return;
   repliedAt.set(key, mark);
-  if (!push.has(key) || devices.inFront(key)) return;
-  push.send({ title: 'Jester', text: line.text, tag: 'reply' }, { devices: [key] }).catch(() => undefined);
+  // One chat across devices: it goes to the device they last talked from, when they've left it.
+  const to = key === 'local' && ONE_CHAT ? lastUserDevice : key;
+  if (!to || !push.has(to) || devices.inFront(to)) return;
+  push.send({ title: 'Jester', text: line.text, tag: 'reply' }, { devices: [to] }).catch(() => undefined);
 }
 
-/** What a chat's device is called, for the chat kept of it: nothing in the app on its own, where there's only the one. */
-const deviceLabel = (key) => (SERVER && key !== 'local' ? devices?.get(key)?.name || '' : '');
+/**
+ * What a chat's device is called, for the chat kept of it: nothing in the app on its own, where there's only the one.
+ * One chat across devices: the devices it was talked to from ("iPhone, Krish’s MacBook Pro"), given its lines' chat.
+ */
+function deviceLabel(key, entries = []) {
+  if (!SERVER) return '';
+  if (key !== 'local') return devices?.get(key)?.name || '';
+  const id = (Array.isArray(entries) ? entries : []).find((entry) => entry?.chat)?.chat || '';
+  const names = [...(chatDevices.get(id) || [])];
+  if (id) chatDevices.delete(id);
+  return names.join(', ').slice(0, 80);
+}
 
 /** On a server: which chat a page is showing. Its own device's, unless it's looking at another's (jester/chats view). */
+/**
+ * One chat across all their devices (the user, 2026-12-06, choosing it over the chat per device they'd chosen on
+ * 2026-11-18): every device on his server shows the one conversation and talks into it, and Chats lists it as it goes.
+ * Which device each turn came from is still known (activeDevice): for where he's told they are, the devices a chat is
+ * kept as being on, and a notification to the one they've left.
+ */
+const ONE_CHAT = true;
+
 function viewingOf(remote) {
-  return (remote?.viewing && sessions?.has(remote.viewing) && remote.viewing) || devices?.idOf(remote) || 'local';
+  return (remote?.viewing && sessions?.has(remote.viewing) && remote.viewing) || (ONE_CHAT ? '' : devices?.idOf(remote)) || 'local';
+}
+
+/** On a server: the device the user's using now, by its id: the one talked through, or the page last heard from. */
+function activeDevice() {
+  const voice = webGateway?.voiceClient;
+  if (voice) return devices?.idOf(voice) || '';
+  const page = (webGateway?.clients || []).filter((client) => client.role === 'page').sort((a, b) => (b.activeAt || 0) - (a.activeAt || 0))[0];
+  return page ? devices?.idOf(page) || '' : '';
+}
+
+/** The device the user last said or typed something from (one chat: where a reply they've left goes as a notification). */
+let lastUserDevice = '';
+/** The devices each chat going on has been talked to from, by its id: kept with it, as where it was. */
+const chatDevices = new Map();
+/** The words just typed came from this device (the page that sent them): when voice is elsewhere, it's this one. */
+let typedFrom = { device: '', at: 0 };
+/** A line of the user's was added to a chat: the device it came from is noted, for the chat and for notifications. */
+function userSpoke(chatId) {
+  if (!SERVER || !chatId) return;
+  const device = Date.now() - typedFrom.at < 3000 ? typedFrom.device : activeDevice();
+  if (!device) return;
+  lastUserDevice = device;
+  const name = devices?.get(device)?.name;
+  if (!name) return;
+  if (!chatDevices.has(chatId)) chatDevices.set(chatId, new Set());
+  chatDevices.get(chatId).add(name);
+  // Only chats going on are kept here: what's over is in Chats, with its devices.
+  while (chatDevices.size > 50) chatDevices.delete(chatDevices.keys().next().value);
 }
 
 /** On a server: the device the user's at, whose chat is the one in front: talked through, or last typed on. */
@@ -1109,6 +1161,39 @@ function otherChats(remote) {
     })
     .sort((a, b) => Number(b.running) - Number(a.running) || b.at - a.at);
   return { others, viewing: showing === own ? null : { key: showing, name: devices.get(showing)?.name || 'another device' } };
+}
+
+/**
+ * The chats going on, for the top of Chats (the user, 2026-12-06: "Live chats in the list"): each with something the
+ * user said in it, newest first, with the devices it's been talked to from, and `here` for the one this page shows.
+ */
+function liveChats(remote = null) {
+  if (!sessions) return [];
+  const showing = SERVER && remote ? viewingOf(remote) : 'local';
+  const computers = SERVER ? remoteHands?.list() || [] : [];
+  return sessions.list()
+    .map((session) => {
+      const lines = session.log.entries();
+      const first = lines.find((line) => line.who === 'you' && !line.hidden && String(line.text || '').trim());
+      if (!first) return null;
+      const id = session.log.chatId();
+      const opening = String(first.text).replace(/\s+/g, ' ').trim();
+      const names = !SERVER ? [] : session.key === 'local' ? [...(chatDevices.get(id) || [])] : [devices?.get(session.key)?.name].filter(Boolean);
+      return {
+        key: session.key,
+        id,
+        // Picked up from Chats, it has its sentence already.
+        title: keeper.get(id)?.title || (opening.length > 120 ? `${opening.slice(0, 119).trimEnd()}…` : opening),
+        lines: lines.length,
+        startedAt: Date.parse(lines[0]?.at) || 0,
+        lastAt: Date.parse(lines.at(-1)?.at) || 0,
+        ...(names.length ? { device: names.join(', ') } : {}),
+        running: !!session.conversation.acting || computers.some((computer) => computer.running && computer.chat === session.key),
+        here: session.key === showing
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.lastAt - a.lastAt);
 }
 
 let othersTimer = null;
@@ -1153,7 +1238,7 @@ function resumeChat(id, text, session = sessions.front()) {
     // Whatever he was saying for the conversation going on stops with it.
     talk.end();
     over = going.restore(chat.lines, id);
-    keeper.keep(over, { device: deviceLabel(session.key) });
+    keeper.keep(over, { device: deviceLabel(session.key, over) });
     log('chat carried on:', chat.lines.length, 'lines');
   }
   const typed = String(text ?? '').trim().slice(0, TYPED_MAX);
@@ -2985,9 +3070,12 @@ function listenToPages() {
         // In the cloud, typed here is said to him there; his answer's in his window, which is the server's, and takes
         // this one's place rather than opening over it (home.js keeps this window to this Mac's settings then).
         if (cloudTarget) {
+          // Out of reach: nothing's sent anywhere, and this window stays (its chats kept here are to read).
+          if (!cloudReachable()) return { ok: false, error: 'Jester’s server can’t be reached right now. Try again in a moment.' };
           if (url.startsWith('jester://app/home/')) backToCloud('main');
           return cloudLink?.told(String(message.text).slice(0, TYPED_MAX)) ? { ok: true } : { ok: false, error: 'Jester’s server isn’t reachable right now.' };
         }
+        if (SERVER && sender?.remote) typedFrom = { device: devices?.idOf(sender.remote) || '', at: Date.now() };
         sessionOf(sender).conversation.told(String(message.text).slice(0, TYPED_MAX), { typed: true });
         return { ok: true };
       // On a server: the address Google's sign-in landed on, pasted in a browser (web/shim.js), taken to his own port.
@@ -3058,12 +3146,18 @@ function listenToPages() {
         }
         return { ok: true, ...(await webSearchState({ fresh: message.op === 'state' })) };
       }
-      // His window's Chats: what's over, for a week. One opened again is carried on.
+      // His window's Chats: the chats going on, then what's over, newest first, a page at a time. One opened again is
+      // carried on.
       case 'jester/chats': {
         const id = String(message.id ?? '');
-        if (message.op === 'list') return { chats: keeper.list() };
+        if (message.op === 'list') {
+          const before = Number(message.before);
+          return { ...keeper.page({ limit: Number(message.limit) || 100, before: Number.isFinite(before) && before > 0 ? before : Infinity }), live: liveChats(SERVER ? sender?.remote : null) };
+        }
         if (message.op === 'get') return { chat: keeper.get(id) };
         if (message.op === 'current') return { chat: currentChat(SERVER && sender?.remote ? viewingOf(sender.remote) : 'local'), ...(SERVER && sender?.remote ? otherChats(sender.remote) : {}) };
+        // A Mac linked to his server carries chats on there: here, with it out of reach, they're only to read.
+        if (message.op === 'resume' && cloudTarget && !SERVER) return { ok: false, error: 'Jester’s server can’t be reached right now: you can read this chat here, and carry it on once he’s back.' };
         if (message.op === 'resume') return resumeChat(id, message.text, sessionOf(sender));
         // On a server: another device's chat, looked at from this one (and typed into); '' goes back to its own.
         if (message.op === 'view' && SERVER && sender?.remote) {
@@ -3579,7 +3673,13 @@ function startWebGateway() {
       devices.leave(client);
     },
     onSeen: (client, seen) => devices.seen(client, seen),
-    onOther: (client, frame) => (frame?.t === 'move-in' && client.role === 'mac' ? void movedIn(client, frame) : remoteHands.frame(client, frame)),
+    onOther: (client, frame) => {
+      if (frame?.t === 'move-in' && client.role === 'mac') return void movedIn(client, frame);
+      // A Mac's copy of the chats (chat-sync.js): what it has, and what it was asked to send up.
+      if (client.role === 'mac' && frame?.t === 'chats-have') return void chatSync?.have(client, frame);
+      if (client.role === 'mac' && frame?.t === 'chats-up') return void chatSync?.up(client, frame);
+      return remoteHands.frame(client, frame);
+    },
     onMessage: (client, message) => {
       webActiveAt = Date.now();
       // The page last heard from is the device in use, when none has been talked through (device-location.js).
@@ -3713,8 +3813,18 @@ async function fromServer(frame, { moved = false } = {}) {
   else await macSync.apply(frame.values, { all: frame.all === true });
 }
 
+/** When the link to his server was last found down: out of reach this long, his window here is this Mac's. */
+let cloudDownSince = Date.now();
+const CLOUD_GONE_MS = 20_000;
+let cloudGoneTimer = null;
+/** His server can be reached: linked now, or not down for long (a restart there takes a few seconds). */
+const cloudReachable = () => !!cloudLink?.connected || Date.now() - cloudDownSince < CLOUD_GONE_MS;
+
 function startCloudLink() {
-  setCloudPage(cloudTarget.page, { onFocus: cloudFocused });
+  setCloudPage(cloudTarget.page, { onFocus: cloudFocused, reachable: cloudReachable });
+  // Never linked once since starting: out of reach, as if it went down just now.
+  cloudGoneTimer = setTimeout(() => !cloudLink?.connected && (post(desktopState()), cloudGone()), CLOUD_GONE_MS);
+  cloudGoneTimer.unref?.();
   macSync = createMacSync({
     send: (frame) => !!cloudLink?.send(frame),
     save: (patch) => saveSettings(patch),
@@ -3765,6 +3875,10 @@ function startCloudLink() {
       if (frame?.t === 'pill') return showCloudPill(frame.voice);
       // His settings and models as the server has them (settings-sync.js).
       if (frame?.t === 'settings' || frame?.t === 'models' || frame?.t === 'search') return fromServer(frame).catch((err) => log('settings: couldn’t keep the server’s:', err.message));
+      // The server's chats, for the copy kept here (chat-sync.js): only once this Mac's own have moved there.
+      if (frame?.t === 'chats') {
+        return void storage.local.get('cloudMoved').then(({ cloudMoved }) => cloudMoved === cloudTarget.origin && chatSync?.fromServer(frame)).catch((err) => log('chats: couldn’t keep the server’s:', err.message));
+      }
       if (frame?.t !== 'moved-in') return;
       log(frame.ok ? 'cloud: this Mac’s Jester moved to the server: it’s starting again with it' : `cloud: nothing moved to the server: ${frame.why || 'it didn’t say why'}`);
       if (frame.ok || frame.already) {
@@ -3780,11 +3894,25 @@ function startCloudLink() {
       switches: { enabled: settings?.enabled !== false, gestures: settings?.gesturesEnabled !== false, pointer: settings?.pointerEnabled !== false, training: trainingWanted() } }),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
     onChange: (connected) => {
+      // Out of reach for a while: his window here is this Mac's, with the chats kept here (windows.js cloudGone).
+      clearTimeout(cloudGoneTimer);
+      if (connected) cloudBack();
+      else {
+        cloudDownSince = Date.now();
+        cloudGoneTimer = setTimeout(() => {
+          if (cloudLink?.connected) return;
+          post(desktopState());
+          cloudGone();
+        }, CLOUD_GONE_MS);
+        cloudGoneTimer.unref?.();
+      }
       post(desktopState());
       // The server says its settings again as the Mac links: till then, nothing changed here is sent.
       macSync?.reset();
       heldFromServer = [];
       if (connected) moveIn().catch((err) => log('cloud: couldn’t send this Mac’s Jester:', err.message));
+      // The chats kept here and there made the same (chat-sync.js), once this Mac's Jester has moved to the server.
+      if (connected) storage.local.get('cloudMoved').then(({ cloudMoved }) => cloudMoved === cloudTarget.origin && chatSync?.linked()).catch(() => undefined);
       // The server gone mid-sentence: nothing more will come to end what's on the pill.
       else endCloudPill();
     }
@@ -4328,8 +4456,24 @@ async function start() {
     summarize: async (entries) => (await vaultMemory.ended(entries, { wanted: () => keeper.wanted(entries) })).summary,
     log
   });
+  chatArchive = createChatArchive({
+    file: path.join(app.getPath('userData'), 'chats.json'),
+    // Until they're deleted, unless Settings says how long (the user, 2026-12-06: kept forever).
+    keptMs: () => keptMsOf(settings?.chatsKeptDays),
+    // A copy kept elsewhere follows (chat-sync.js): the server's, on each Mac linked to it.
+    onChanged: (change) => chatSync?.changed(change),
+    log
+  });
+  // The same chats on his server and on each linked Mac, to read there with the server out of reach (chat-sync.js).
+  chatSync = SERVER
+    ? createServerChatSync({ archive: chatArchive, macs: () => remoteHands?.clients() || [], onChats: () => chatsChanged(), log })
+    : cloudTarget
+      ? createMacChatSync({ archive: chatArchive, send: (frame) => !!cloudLink?.send(frame), onChats: () => chatsChanged(), log })
+      : null;
+  // Linked before the chats were ready here: said now (cloud-link's onChange says it each time after).
+  if (!SERVER && cloudLink?.connected) storage.local.get('cloudMoved').then(({ cloudMoved }) => cloudMoved === cloudTarget?.origin && chatSync?.linked()).catch(() => undefined);
   keeper = createChatKeeper({
-    chats: createChatArchive({ file: path.join(app.getPath('userData'), 'chats.json'), log }),
+    chats: chatArchive,
     recollections,
     // Every chat going on, on any device (sessions.js).
     live: () => (sessions ? sessions.list().map((session) => session.log.chatId()).filter(Boolean) : []),
@@ -4340,8 +4484,19 @@ async function start() {
   sessions = createSessions({ make: makeSession, frontKey: () => (SERVER ? frontDevice() : '') });
   conversation = following(() => sessions.front().conversation);
   conversationLog = following(() => sessions.front().log);
-  // Chats that were going on when he last stopped, on devices that aren't back yet: theirs to end and keep.
-  for (const file of fs.readdirSync(app.getPath('userData'))) if (sessionKeyOf(file)) sessions.get(sessionKeyOf(file));
+  // Chats that were going on when he last stopped, on devices that aren't back yet: theirs to end and keep. One chat
+  // across devices (ONE_CHAT): a device's own chat from before is over now, kept in Chats, and its file goes.
+  for (const file of fs.readdirSync(app.getPath('userData'))) {
+    const key = sessionKeyOf(file);
+    if (!key) continue;
+    const session = sessions.get(key);
+    if (!(SERVER && ONE_CHAT && key !== 'local')) continue;
+    const over = session.log.startNew();
+    if (over.length) keeper.over(over, { device: deviceLabel(key) }).catch(() => undefined);
+    sessions.drop(key);
+    fs.rmSync(path.join(app.getPath('userData'), file), { force: true });
+    log('chats: a device’s own chat from before is in Chats now: one chat across devices');
+  }
   sessions.get('local');
   // The hour, and the week a chat's kept for, are kept to even with nothing said.
   setInterval(() => {
@@ -4369,9 +4524,14 @@ async function start() {
     endAfterMs: NEW_AFTER_MS,
     // Not while a task he handed on is at work, or its result is being said: that's still this conversation.
     busy: () => !!own?.acting,
-    onEnded: (entries) => keeper.over(entries, { device: deviceLabel(key) }),
-    // His window shows the conversation going on, as it goes.
-    onChange: () => (showChat(key), replied(key))
+    onEnded: (entries) => keeper.over(entries, { device: deviceLabel(key, entries) }),
+    // His window shows the conversation going on, as it goes; which device the user's words came from is noted.
+    onChange: () => {
+      const last = memory.entries().at(-1);
+      if (last?.who === 'you' && !last.earlier) userSpoke(memory.chatId());
+      showChat(key);
+      replied(key);
+    }
   });
   own = createConversation({
     chat: (request) => askModel({ ...request, request: talking }),
@@ -4380,7 +4540,7 @@ async function start() {
     speaker: voice,
     memory,
     // What's over is in Chats at once, word for word, and summed up for him once he's answered, whichever way it ended.
-    archive: (entries) => keeper.keep(entries, { device: deviceLabel(key) }),
+    archive: (entries) => keeper.keep(entries, { device: deviceLabel(key, entries) }),
     recollections: {
       keep: (entries) => keeper.sumUp(entries),
       // A chat picked up again is the one going on, not one that's over.
@@ -4440,7 +4600,7 @@ async function start() {
       live: () => situation.live(),
       brief: async (text, options) => {
         const got = await situation.brief(text, options);
-        const open = devices?.lines(key) || '';
+        const open = devices?.lines(ONE_CHAT && key === 'local' ? activeDevice() : key, { oneChat: ONE_CHAT }) || '';
         return open ? { ...got, block: [got.block, open].filter(Boolean).join('\n') } : got;
       }
     },

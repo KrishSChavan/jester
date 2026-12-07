@@ -1,13 +1,20 @@
 /**
- * Chats: every conversation that's over, word for word, kept a week on this
- * computer for the window's Chats panel, where one can be read again or carried
- * on (conversation-log.js restore). recollections.js keeps what the model is
+ * Chats: every conversation that's over, word for word, kept for the window's
+ * Chats panel, where one can be read again or carried on (conversation-log.js
+ * restore). Kept until deleted (the user, 2026-12-06: "have the cloud instance
+ * store the chats", choosing forever over the week they'd been kept), unless
+ * Settings › Memory says for how long. recollections.js keeps what the model is
  * told of them, a sentence each, which becomes each chat's title here once the
  * model has written it. A line holding what looks like a password, a card
  * number or a key is kept as only that it did.
  *
  * A chat is known by the id its lines carry (conversation-log.js `chat`): one
  * carried on and over again replaces what was kept of it.
+ *
+ * The same chats are kept on his server and on each Mac linked to it, so they can
+ * be read on the Mac with the server out of reach (chat-sync.js): each chat has a
+ * version (when it ended, how many lines, when it was titled), and a chat deleted
+ * is remembered as gone, so a copy elsewhere is deleted too rather than brought back.
  */
 
 import fs from 'node:fs';
@@ -16,9 +23,15 @@ import { randomUUID } from 'node:crypto';
 import { secretIn } from './vault-memory.js';
 import { sourceAddress, sourcesOf } from './research-sources.js';
 
-export const CHATS_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
-/** At most this many chats, and lines in each: a week of talking is far fewer. */
-const MOST = 300;
+/** Kept until deleted, unless Settings › Memory says otherwise (keptMsOf). */
+export const CHATS_KEPT_MS = Infinity;
+/** How long chats may be kept, in days, as Settings › Memory offers it: 0 is until they're deleted. */
+export const KEEP_DAYS = Object.freeze([0, 365, 30, 7]);
+export const keptMsOf = (days) => (KEEP_DAYS.includes(Number(days)) && Number(days) > 0 ? Number(days) * 24 * 60 * 60 * 1000 : Infinity);
+/** At most this many chats, and lines in each: years of talking are fewer (about 25 chats a week, 2 KB each). */
+const MOST = 100_000;
+/** Chats deleted, remembered as gone (their ids), at most. */
+const MOST_GONE = 50_000;
 const MOST_LINES = 600;
 const MOST_CHARS = 4000;
 const TITLE_CHARS = 300;
@@ -119,24 +132,90 @@ function opening(lines) {
   return text.length > OPENING_CHARS ? `${text.slice(0, OPENING_CHARS - 1).trimEnd()}…` : text;
 }
 
+/** A chat's version: later ended, more lines, or titled later is newer. */
+export const versionOf = (chat) => `${Number(chat?.endedAt) || 0}.${Array.isArray(chat?.lines) ? chat.lines.length : 0}.${Number(chat?.titledAt) || 0}`;
+const parts = (version) => String(version || '0.0.0').split('.').map((part) => Number(part) || 0);
+/** Whether version `a` is newer than `b`. */
+export function newerVersion(a, b) {
+  const [x, y] = [parts(a), parts(b)];
+  for (let i = 0; i < 3; i += 1) if (x[i] !== y[i]) return x[i] > y[i];
+  return false;
+}
+
+const ID = /^[A-Za-z0-9_.:-]{1,80}$/;
+/**
+ * A whole chat from elsewhere (another computer's copy, chat-sync.js), as it may be kept: its own shape and nothing
+ * more, each line as keptLine would leave it. Null when it isn't one.
+ */
+export function checkedChat(chat) {
+  if (!chat || typeof chat !== 'object' || !ID.test(String(chat.id ?? '')) || !Array.isArray(chat.lines) || !chat.lines.length) return null;
+  const endedAt = Number(chat.endedAt);
+  if (!Number.isFinite(endedAt)) return null;
+  const lines = chat.lines.slice(-MOST_LINES).map((line) => {
+    const text = typeof line?.text === 'string' ? line.text.slice(0, MOST_CHARS) : '';
+    const at = Number.isFinite(Date.parse(line?.at)) ? new Date(Date.parse(line.at)).toISOString() : new Date(endedAt).toISOString();
+    const who = line?.who === 'jester' ? 'jester' : 'you';
+    if (line?.hidden) return { who, text, at, hidden: true };
+    // What looks like a secret is left out here too, whatever the other copy did.
+    const secret = secretIn(text);
+    if (secret) return { who, text: `Left out: this held ${secret}.`, at, hidden: true };
+    const sources = sourcesOf(line?.sources);
+    return { who, text, at, ...(cardOf(line?.card) ? { card: cardOf(line.card) } : {}), ...(sources.length ? { sources } : {}), ...(line?.untrusted ? { untrusted: true } : {}) };
+  });
+  const title = typeof chat.title === 'string' ? chat.title.replace(/\s+/g, ' ').trim().slice(0, TITLE_CHARS) : '';
+  const device = typeof chat.device === 'string' ? chat.device.slice(0, 80) : '';
+  const startedAt = Number(chat.startedAt);
+  return {
+    id: String(chat.id),
+    startedAt: Number.isFinite(startedAt) ? startedAt : Date.parse(lines[0].at),
+    endedAt,
+    title: title && !secretIn(title) ? title : '',
+    ...(Number.isFinite(Number(chat.titledAt)) && Number(chat.titledAt) > 0 ? { titledAt: Number(chat.titledAt) } : {}),
+    lines,
+    ...(device ? { device } : {})
+  };
+}
+
 /**
  * @param {object} options
  * @param {string} options.file
  * @param {() => number} [options.now]
  * @param {() => string} [options.newId]  for a chat whose lines carry none (a log from before chats were kept)
+ * @param {() => number} [options.keptMs]  how long a chat's kept after it ends (Settings › Memory): Infinity, until deleted
+ * @param {(changed:{kept:string[], gone:string[]}) => void} [options.onChanged]  chats kept or changed, and gone: for
+ *   copies kept elsewhere (chat-sync.js)
  * @param {(...parts:any[]) => void} [options.log]
  */
-export function createChatArchive({ file, now = Date.now, newId = randomUUID, log = () => undefined }) {
-  /** Oldest first: {id, startedAt, endedAt, title, lines:{who, text, at, hidden?}[]} */
+export function createChatArchive({ file, now = Date.now, newId = randomUUID, keptMs = () => CHATS_KEPT_MS, onChanged = () => undefined, log = () => undefined }) {
+  /** Oldest first: {id, startedAt, endedAt, title, titledAt?, lines:{who, text, at, hidden?}[], device?} */
   let chats = [];
+  /** Chats deleted (or past how long they're kept): id → when. A copy elsewhere is deleted, never brought back. */
+  let gone = new Map();
 
   function write() {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     // Written beside it and swapped in: a crash never leaves half a file.
     const next = `${file}.tmp`;
-    fs.writeFileSync(next, `${JSON.stringify({ chats }, null, 2)}\n`, { mode: 0o600 });
+    fs.writeFileSync(next, `${JSON.stringify({ chats, gone: [...gone] }, null, 2)}\n`, { mode: 0o600 });
     fs.renameSync(next, file);
   }
+  const saved = (what) => {
+    try {
+      write();
+      return true;
+    } catch (err) {
+      log(`couldn’t ${what}:`, err.message);
+      return false;
+    }
+  };
+  const changed = (kept = [], away = []) => {
+    if (!kept.length && !away.length) return;
+    try {
+      onChanged({ kept, gone: away });
+    } catch (err) {
+      log('chats: telling of a change failed:', err.message);
+    }
+  };
 
   try {
     const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -147,24 +226,49 @@ export function createChatArchive({ file, now = Date.now, newId = randomUUID, lo
         return { ...line, ...(kept.length ? { sources: kept } : {}) };
       })
     }));
+    if (Array.isArray(stored?.gone)) gone = new Map(stored.gone.filter((pair) => Array.isArray(pair) && typeof pair[0] === 'string').map(([id, at]) => [id, Number(at) || 0]));
   } catch {
     /* none yet, or not ours: start with nothing */
   }
 
-  /** What's older than a week goes. @returns {boolean} whether anything went */
-  function fresh() {
-    const limit = now() - CHATS_KEPT_MS;
-    const before = chats.length;
-    chats = chats.filter((chat) => chat.endedAt >= limit).slice(-MOST);
-    return chats.length !== before;
+  /** Remembered as gone, the oldest forgotten past the most kept. */
+  function bury(ids) {
+    const at = now();
+    for (const id of ids) {
+      gone.delete(id);
+      gone.set(id, at);
+    }
+    while (gone.size > MOST_GONE) gone.delete(gone.keys().next().value);
   }
 
-  if (fresh()) write();
+  /** What's past how long chats are kept goes, remembered as gone. @returns {string[]} the ids that went */
+  function fresh() {
+    const kept = keptMs();
+    const limit = Number.isFinite(kept) ? now() - kept : -Infinity;
+    const old = chats.filter((chat) => chat.endedAt < limit).map((chat) => chat.id);
+    const over = chats.length - old.length > MOST ? chats.filter((chat) => chat.endedAt >= limit).slice(0, chats.length - old.length - MOST).map((chat) => chat.id) : [];
+    const away = [...old, ...over];
+    if (!away.length) return [];
+    const leaving = new Set(away);
+    chats = chats.filter((chat) => !leaving.has(chat.id));
+    bury(away);
+    return away;
+  }
+  /** Past how long they're kept: gone now, written, and told. @returns {boolean} whether anything went */
+  function expire() {
+    const away = fresh();
+    if (!away.length) return false;
+    saved('drop old chats');
+    changed([], away);
+    return true;
+  }
+
+  expire();
 
   const lastOf = (chat) => Date.parse(chat.lines.at(-1)?.at) || chat.endedAt;
   const summary = ({ id, startedAt, endedAt, title, lines, device }) => ({
     id,
-    // The device it was on, where there's more than one (sessions.js).
+    // The devices it was on, where there's more than one (sessions.js).
     ...(device ? { device } : {}),
     startedAt,
     endedAt,
@@ -173,6 +277,8 @@ export function createChatArchive({ file, now = Date.now, newId = randomUUID, lo
     title: title || opening(lines),
     lines: lines.length
   });
+  const newest = () => [...chats].sort((a, b) => lastOf(b) - lastOf(a));
+  const copy = (chat) => JSON.parse(JSON.stringify(chat));
 
   return {
     /**
@@ -196,15 +302,14 @@ export function createChatArchive({ file, now = Date.now, newId = randomUUID, lo
         return line;
       });
       const old = chats.find((chat) => chat.id === id);
-      fresh();
+      const away = fresh();
       chats = chats.filter((chat) => chat.id !== id);
-      const on = String(device || old?.device || '').slice(0, 40);
+      // A chat kept again after it was deleted (picked up from a window that still showed it) is wanted after all.
+      gone.delete(id);
+      const on = String(device || old?.device || '').slice(0, 80);
       chats.push({ id, startedAt: Date.parse(lines[0].at), endedAt: at, title: old?.title || '', lines, ...(on ? { device: on } : {}) });
-      try {
-        write();
-      } catch (err) {
-        log('couldn’t keep a chat:', err.message);
-      }
+      saved('keep a chat');
+      changed([id], away);
       return id;
     },
     /** Its sentence, from recollections.js, once the model has written it. */
@@ -213,31 +318,37 @@ export function createChatArchive({ file, now = Date.now, newId = randomUUID, lo
       const text = String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, TITLE_CHARS);
       if (!chat || !text || chat.title === text) return;
       chat.title = text;
-      write();
+      chat.titledAt = Math.max(now(), (chat.titledAt || 0) + 1);
+      saved('title a chat');
+      changed([id]);
     },
     /** Newest first by when the last thing was said in each, as the Chats screen dates them; without their lines. */
     list() {
-      if (fresh()) write();
-      return [...chats].sort((a, b) => lastOf(b) - lastOf(a)).map(summary);
+      expire();
+      return newest().map(summary);
     },
-    /** Whether a chat's still kept: not deleted, forgotten, or a week old. */
+    /**
+     * A page of them for the Chats screen, newest first: up to `limit`, said in before `before` (the last one's lastAt,
+     * for the next page). `more`: there are older ones.
+     */
+    page({ limit = 100, before = Infinity, except = [] } = {}) {
+      expire();
+      const skip = new Set(except);
+      const older = newest().filter((chat) => !skip.has(chat.id) && lastOf(chat) < before);
+      const most = Math.max(1, Math.min(500, Number(limit) || 100));
+      return { chats: older.slice(0, most).map(summary), more: older.length > most };
+    },
+    /** Whether a chat's still kept: not deleted, forgotten, or past how long they're kept. */
     has(id) {
       const chat = chats.find((item) => item.id === id);
-      return !!chat && chat.endedAt >= now() - CHATS_KEPT_MS;
+      const kept = keptMs();
+      return !!chat && (!Number.isFinite(kept) || chat.endedAt >= now() - kept);
     },
-    /** What's a week old goes now, rather than when next read. @returns {boolean} whether anything went */
-    sweep() {
-      if (!fresh()) return false;
-      try {
-        write();
-      } catch (err) {
-        log('couldn’t drop old chats:', err.message);
-      }
-      return true;
-    },
+    /** What's past how long they're kept goes now, rather than when next read. @returns {boolean} whether anything went */
+    sweep: () => expire(),
     /** One chat, lines and all, or null once it's gone. */
     get(id) {
-      if (fresh()) write();
+      expire();
       const chat = chats.find((item) => item.id === id);
       return chat ? { ...summary(chat), lines: chat.lines.map(({ sources, ...line }) => {
         const kept = line.hidden ? [] : sourcesOf(sources);
@@ -249,12 +360,67 @@ export function createChatArchive({ file, now = Date.now, newId = randomUUID, lo
       const before = chats.length;
       chats = chats.filter((chat) => chat.id !== id);
       if (chats.length === before) return false;
-      write();
+      bury([id]);
+      saved('delete a chat');
+      changed([], [id]);
       return true;
     },
     clear() {
+      const away = chats.map((chat) => chat.id);
       chats = [];
-      write();
+      bury(away);
+      saved('clear the chats');
+      changed([], away);
+    },
+
+    // What's kept, for the copy on another computer (chat-sync.js).
+
+    /** Every chat's version, and what's been deleted. */
+    digest() {
+      expire();
+      return { have: Object.fromEntries(chats.map((chat) => [chat.id, versionOf(chat)])), gone: [...gone.keys()] };
+    },
+    /** Whole chats, as kept, for another computer's copy. */
+    full(ids) {
+      const wanted = new Set(ids);
+      return chats.filter((chat) => wanted.has(chat.id)).map(copy);
+    },
+    /** Whether a chat was deleted here. */
+    wasDeleted: (id) => gone.has(id),
+    /**
+     * Whole chats from another computer's copy: each kept where it's newer than what's here, never one deleted here.
+     * @returns {string[]} the ids kept
+     */
+    merge(incoming) {
+      const kept = [];
+      for (const raw of Array.isArray(incoming) ? incoming : []) {
+        const chat = checkedChat(raw);
+        if (!chat || gone.has(chat.id)) continue;
+        const here = chats.find((item) => item.id === chat.id);
+        if (here && !newerVersion(versionOf(chat), versionOf(here))) continue;
+        chats = chats.filter((item) => item.id !== chat.id);
+        chats.push(chat);
+        kept.push(chat.id);
+      }
+      if (!kept.length) return kept;
+      chats.sort((a, b) => a.endedAt - b.endedAt);
+      const away = fresh();
+      saved('keep chats from elsewhere');
+      changed(kept.filter((id) => !away.includes(id)), away);
+      return kept;
+    },
+    /** Chats deleted elsewhere: deleted here too, and remembered as gone. @returns {string[]} the ids that were here */
+    forgetIds(ids) {
+      const leaving = new Set((Array.isArray(ids) ? ids : []).filter((id) => typeof id === 'string' && ID.test(id)));
+      if (!leaving.size) return [];
+      const here = chats.filter((chat) => leaving.has(chat.id)).map((chat) => chat.id);
+      const newly = [...leaving].filter((id) => !gone.has(id));
+      chats = chats.filter((chat) => !leaving.has(chat.id));
+      if (!here.length && !newly.length) return [];
+      bury(newly);
+      saved('delete chats deleted elsewhere');
+      changed([], here);
+      return here;
     }
   };
 }

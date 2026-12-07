@@ -102,7 +102,7 @@
         </footer>
       </section>
 
-      <!-- Chats: every conversation that's over, for a week. -->
+      <!-- Chats: the chat going on, then every conversation that's over, kept until it's deleted. -->
       <section id="chats" class="screen" data-screen="chats" aria-labelledby="chats-title" inert>
         <header class="top">
           <h1 id="chats-title">Chats</h1>
@@ -110,8 +110,8 @@
         </header>
         <div class="scroll">
           <div id="chat-list" class="chat-list"></div>
-          <p id="chats-none" class="empty" hidden>No chats yet. Once a conversation with Jester is over, it’s kept here, word for word, for a week.</p>
-          <p class="note">Kept on this computer for a week, then gone. A line that looks like a password or a card number is left out. Deleting a chat here deletes its words and the sentence he remembers it by; what’s already in your Obsidian vault (Jester › Conversations, About me) stays until you delete it there.</p>
+          <p id="chats-none" class="empty" hidden>No chats yet. A conversation with Jester shows here as it goes, and is kept, word for word, until you delete it.</p>
+          <p class="note">Kept until you delete them, or for as long as “Keep chats” in Settings › Assistant and voice says. With Jester in the cloud they’re the same on every device, and kept on your Mac too, to read there when his server can’t be reached. A line that looks like a password or a card number is left out. Deleting a chat here deletes its words and the sentence he remembers it by, everywhere; what’s already in your Obsidian vault (Jester › Conversations, About me) stays until you delete it there.</p>
         </div>
       </section>
 
@@ -403,8 +403,17 @@
                 <button id="jester-voice-hear" type="button">Hear it</button>
               </span>
             </div>
+            <label class="row">
+              <span><strong>Keep chats</strong><small>How long each chat is kept, word for word, to read again in Chats or carry on.</small></span>
+              <select id="chatsKeptDays" aria-label="Keep chats">
+                <option value="0">Until I delete them</option>
+                <option value="365">A year</option>
+                <option value="30">A month</option>
+                <option value="7">A week</option>
+              </select>
+            </label>
             <div class="row">
-              <span><strong>What he remembers</strong><small>Each chat is kept word for word for a week, to read again in Chats or carry on, and as one sentence for him to remember it by: a line that looks like a password or card number is left out. Forget it all clears those. What’s in your vault stays until you delete it there.</small></span>
+              <span><strong>What he remembers</strong><small>Each chat is kept word for word in Chats, and as one sentence for him to remember it by: a line that looks like a password or card number is left out. Forget it all clears those. What’s in your vault stays until you delete it there.</small></span>
               <button id="forget-conversations" type="button">Forget it all</button>
             </div>
           </div>
@@ -445,7 +454,7 @@
               <button id="chats-learn" type="button">Learn from them</button>
             </div>
             <label class="row">
-              <span><strong>Remember conversations</strong><small>In your vault, after each one: a summary in Jester › Conversations and what you said about yourself in Jester › About me, word for word only when you say “remember this”, and never passwords or card numbers. (Chats, in this window, keep each conversation word for word on this computer for a week.)</small></span>
+              <span><strong>Remember conversations</strong><small>In your vault, after each one: a summary in Jester › Conversations and what you said about yourself in Jester › About me, word for word only when you say “remember this”, and never passwords or card numbers. (Chats, in this window, keep each conversation word for word until you delete it.)</small></span>
               <input type="checkbox" id="memoryConversations" />
             </label>
           </div>

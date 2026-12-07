@@ -1,6 +1,7 @@
 /**
  * A chat per device (the user, 2026-11-18: "I want a chat per device", so the phone and the laptop can each be asked
- * something at once, and neither's turn cuts the other's off).
+ * something at once, and neither's turn cuts the other's off). Since 2026-12-06 his server keeps one chat across all
+ * the devices (main.js ONE_CHAT, the user's choice that day): this still holds it, as the session 'local'.
  *
  * A session is one conversation going on (conversation.js) and its log (conversation-log.js), made by main.js for a
  * key: a device's id on a server, 'local' in the app on its own, where there's only ever the one. Everything else is
@@ -34,6 +35,13 @@ export function createSessions({ make, frontKey = () => '' }) {
   return {
     get,
     has: (key) => all.has(String(key)),
+    /** A session no longer wanted (one chat across devices: a device's own from before), forgotten. */
+    drop(key) {
+      const name = String(key);
+      if (name === 'local') return false;
+      if (last === name) last = 'local';
+      return all.delete(name);
+    },
     list: () => [...all.values()],
     /** The session a chat that's going on is in, or null. */
     ofChat: (id) => (id ? [...all.values()].find((session) => session.log.chatId() === id) || null : null),

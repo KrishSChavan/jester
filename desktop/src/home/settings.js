@@ -340,6 +340,8 @@ function renderFace() {
 /** The always-on assistant: whether it can listen, and how he sounds. */
 function renderContinuous() {
   const { listening, problem, voice, knowsYou, teaching } = desktop?.continuous || {};
+  // How long chats are kept (chat-archive.js keptMsOf): until deleted, unless chosen otherwise.
+  $('chatsKeptDays').value = ['0', '365', '30', '7'].includes(String(settings.chatsKeptDays ?? 0)) ? String(settings.chatsKeptDays ?? 0) : '0';
   $('continuousAssistant').checked = !!settings.continuousAssistant;
   $('continuousAssistant').disabled = !settings.enabled || !settings.voiceEnabled;
   $('continuous-hint').textContent = problem || (listening
@@ -1278,6 +1280,7 @@ $('keepUnsureSpeech').addEventListener('change', (event) => save({ keepUnsureSpe
 for (const id of ['briefMorning', 'briefEvening', 'checkIns', 'offerWork']) $(id).addEventListener('change', (event) => save({ [id]: event.target.checked }));
 $('eveningAt').addEventListener('change', (event) => /^\d\d:\d\d$/.test(event.target.value) && save({ eveningAt: event.target.value }));
 $('memoryConversations').addEventListener('change', (event) => save({ memoryConversations: event.target.checked }));
+$('chatsKeptDays').addEventListener('change', (event) => save({ chatsKeptDays: Number(event.target.value) || 0 }));
 $('assistantTools').addEventListener('change', (event) => save({ assistantTools: event.target.checked }));
 $('toolsForOthers').addEventListener('change', (event) => save({ toolsForOthers: event.target.checked }));
 $('tools-copy').addEventListener('click', async (event) => {

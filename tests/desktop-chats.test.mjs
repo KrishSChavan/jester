@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createChatArchive, CHATS_KEPT_MS } from '../desktop/src/main/chat-archive.js';
+import { checkedChat, createChatArchive, CHATS_KEPT_MS, keptMsOf, newerVersion, versionOf } from '../desktop/src/main/chat-archive.js';
 import { createChatKeeper } from '../desktop/src/main/chat-keeper.js';
 import { createConversation, NEW_AFTER_MS } from '../desktop/src/main/conversation.js';
 import { createConversationLog } from '../desktop/src/main/conversation-log.js';
@@ -33,7 +33,7 @@ function ids(prefix = 'chat') {
   return () => `${prefix}-${++n}`;
 }
 
-// ——— The archive: every chat that's over, word for word, for a week ———
+// ——— The archive: every chat that's over, word for word, until it's deleted ———
 
 test('a chat that is over is kept word for word, newest first, titled by how it opened until it has its sentence', () => {
   const file = path.join(scratch(), 'chats.json');
@@ -71,17 +71,25 @@ test('a line holding a card number or a password is kept only as that it did', (
   assert.equal(archive.list()[0].title, 'Got it.');
 });
 
-test('nothing the user said, nothing kept; a week on, a chat is gone', () => {
+test('nothing the user said, nothing kept; kept until deleted, or for as long as Settings says', () => {
   let time = Date.UTC(2026, 10, 1);
-  const archive = createChatArchive({ file: path.join(scratch(), 'chats.json'), now: () => time });
+  const file = path.join(scratch(), 'chats.json');
+  let days = 0;
+  const archive = createChatArchive({ file, now: () => time, keptMs: () => keptMsOf(days) });
+  assert.equal(CHATS_KEPT_MS, Infinity);
   assert.equal(archive.keep([{ who: 'jester', text: 'Your timer is done.', at: iso(time), chat: 'x' }]), '');
   assert.equal(archive.keep([]), '');
   archive.keep([{ who: 'you', text: 'hello', at: iso(time), chat: 'y' }]);
-  time += CHATS_KEPT_MS - 1;
+  // Years later, still there (the user, 2026-12-06: kept forever).
+  time += 3 * 365 * 24 * 60 * 60 * 1000;
   assert.equal(archive.list().length, 1);
-  time += 2;
+  // Settings › Memory says a week: what's older goes, remembered as gone so no other copy brings it back.
+  days = 7;
   assert.deepEqual(archive.list(), []);
   assert.equal(archive.get('y'), null);
+  assert.equal(archive.wasDeleted('y'), true);
+  assert.equal(keptMsOf(30), 30 * 24 * 60 * 60 * 1000);
+  assert.equal(keptMsOf(12), Infinity, 'only the choices Settings offers');
 });
 
 test('a chat carried on and over again takes the place of what was kept of it, title and all until it is summed up again', () => {
@@ -545,11 +553,11 @@ test('Chats are grouped by day: today, yesterday, then the day itself', () => {
 
 // ——— The keeper: what's kept, and when ———
 
-function keeperWith({ summarize } = {}) {
+function keeperWith({ summarize, keptMs } = {}) {
   let time = Date.UTC(2026, 10, 12, 15);
   const dir = scratch();
   const file = path.join(dir, 'chats.json');
-  const chats = createChatArchive({ file, now: () => time });
+  const chats = createChatArchive({ file, now: () => time, ...(keptMs ? { keptMs } : {}) });
   const recollections = createRecollections({ file: path.join(dir, 'kept.json'), now: () => time, summarize: summarize || (async (entries) => `About ${entries[0].text}`) });
   let live = '';
   let told = 0;
@@ -615,11 +623,11 @@ test('the keeper: a chat picked up and left alone keeps its place, its title and
   assert.deepEqual(k.keeper.list().map((chat) => chat.id), ['today', 'trip']);
 });
 
-test('the keeper: what is a week old goes on the minute, not when next read', () => {
-  const k = keeperWith();
+test('the keeper: what is past how long chats are kept goes on the minute, not when next read', () => {
+  const k = keeperWith({ keptMs: () => keptMsOf(7) });
   k.keeper.keep([{ who: 'you', text: 'hi', at: iso(k.now()), chat: 'a' }]);
   const before = k.told();
-  k.pass(CHATS_KEPT_MS + 1);
+  k.pass(keptMsOf(7) + 1);
   k.keeper.sweep();
   assert.equal(k.told(), before + 1, 'the Chats screen is told');
   assert.deepEqual(JSON.parse(fs.readFileSync(k.file, 'utf8')).chats, [], 'gone from chats.json, not just from view');
@@ -767,4 +775,84 @@ test('a typed task’s late result keeps the conversation whole: a new subject d
       assert.deepEqual(going, ['what is the weather like tomorrow?', 'Sunny, 64 degrees.']);
     }
   }
+});
+
+
+// ——— Kept on more than one computer (chat-sync.js): versions, what's gone, pages ———
+
+test('a chat’s version grows as it’s carried on and titled; newer is later, longer, then titled later', () => {
+  assert.equal(versionOf({ endedAt: 5, lines: [1, 2], titledAt: 9 }), '5.2.9');
+  assert.equal(newerVersion('6.1.0', '5.9.9'), true);
+  assert.equal(newerVersion('5.3.0', '5.2.9'), true);
+  assert.equal(newerVersion('5.2.10', '5.2.9'), true);
+  assert.equal(newerVersion('5.2.9', '5.2.9'), false);
+  let time = Date.UTC(2026, 11, 6, 22);
+  const archive = createChatArchive({ file: path.join(scratch(), 'chats.json'), now: () => time });
+  archive.keep([{ who: 'you', text: 'nfl games today', at: iso(time), chat: 'nfl' }]);
+  const first = archive.digest().have.nfl;
+  time += 1000;
+  archive.titled('nfl', 'The user asked about tonight’s NFL games.');
+  assert.ok(newerVersion(archive.digest().have.nfl, first));
+});
+
+test('chats from another copy are kept when newer, never when deleted here; deleted elsewhere, deleted here; all told of', () => {
+  let time = Date.UTC(2026, 11, 6, 22);
+  const told = [];
+  const file = path.join(scratch(), 'chats.json');
+  const archive = createChatArchive({ file, now: () => time, onChanged: (change) => told.push(change) });
+  archive.keep([{ who: 'you', text: 'lights off', at: iso(time), chat: 'mine' }]);
+  const theirs = { id: 'phone-chat', startedAt: time - 60000, endedAt: time, title: 'NFL games', titledAt: time, device: 'iPhone', lines: [{ who: 'you', text: 'nfl games today', at: iso(time - 60000) }, { who: 'jester', text: 'The Chiefs lead.', at: iso(time), sources: [{ url: 'https://www.nfl.com/scores/', title: 'NFL' }] }] };
+  assert.deepEqual(archive.merge([theirs]), ['phone-chat']);
+  assert.equal(archive.get('phone-chat').device, 'iPhone');
+  assert.equal(archive.get('phone-chat').lines[1].sources[0].url, 'https://www.nfl.com/scores/');
+  assert.deepEqual(archive.merge([theirs]), [], 'the same again: nothing');
+  assert.deepEqual(archive.merge([{ ...theirs, endedAt: time - 1 }]), [], 'older: nothing');
+  assert.deepEqual(archive.merge([{ ...theirs, lines: [...theirs.lines, { who: 'you', text: 'thanks', at: iso(time + 5) }], endedAt: time + 10 }]), ['phone-chat'], 'carried on there: newer');
+  assert.equal(archive.get('phone-chat').lines.length, 3);
+  // A secret in another copy's lines is left out here too; anything not a chat isn't kept.
+  archive.merge([{ id: 'secret', endedAt: time, lines: [{ who: 'you', text: 'my card is 4111 1111 1111 1111', at: iso(time) }] }, { id: '../../etc', endedAt: time, lines: [{ who: 'you', text: 'x' }] }, null, 'junk']);
+  assert.match(archive.get('secret').lines[0].text, /^Left out: this held a card number\.$/);
+  assert.equal(archive.get('../../etc'), null);
+  // Deleted here: remembered, and another copy can't bring it back.
+  assert.equal(archive.remove('phone-chat'), true);
+  assert.deepEqual(archive.merge([{ ...theirs, endedAt: time + 99 }]), []);
+  assert.equal(archive.get('phone-chat'), null);
+  // Deleted elsewhere: gone here too.
+  assert.deepEqual(archive.forgetIds(['mine', 'never-here']), ['mine']);
+  assert.deepEqual(archive.list().map((chat) => chat.id), ['secret']);
+  assert.ok(archive.digest().gone.includes('never-here'));
+  // Read back after a restart, gone ones and all.
+  const again = createChatArchive({ file, now: () => time });
+  assert.ok(again.wasDeleted('phone-chat') && again.wasDeleted('mine'));
+  assert.deepEqual(Object.keys(again.digest().have), ['secret']);
+  assert.deepEqual(told.map((change) => [change.kept.join(), change.gone.join()]), [['mine', ''], ['phone-chat', ''], ['phone-chat', ''], ['secret', ''], ['', 'phone-chat'], ['', 'mine']]);
+  // Forget it all: every chat remembered as gone.
+  again.clear();
+  assert.ok(again.wasDeleted('secret'));
+});
+
+test('a chat kept again after it was deleted is wanted after all', () => {
+  const archive = createChatArchive({ file: path.join(scratch(), 'chats.json') });
+  archive.keep([{ who: 'you', text: 'hi', at: iso(Date.now()), chat: 'back' }]);
+  archive.remove('back');
+  archive.keep([{ who: 'you', text: 'hi again', at: iso(Date.now()), chat: 'back' }]);
+  assert.equal(archive.wasDeleted('back'), false);
+  assert.equal(archive.get('back').lines[0].text, 'hi again');
+});
+
+test('Chats reads them a page at a time, newest first, leaving out the ones going on', () => {
+  let time = Date.UTC(2026, 11, 1);
+  const archive = createChatArchive({ file: path.join(scratch(), 'chats.json'), now: () => time });
+  for (let n = 1; n <= 5; n += 1) {
+    time += minutes(10);
+    archive.keep([{ who: 'you', text: `chat ${n}`, at: iso(time), chat: `c${n}` }]);
+  }
+  const first = archive.page({ limit: 2 });
+  assert.deepEqual(first.chats.map((chat) => chat.id), ['c5', 'c4']);
+  assert.equal(first.more, true);
+  const second = archive.page({ limit: 2, before: first.chats.at(-1).lastAt });
+  assert.deepEqual(second.chats.map((chat) => chat.id), ['c3', 'c2']);
+  const last = archive.page({ limit: 2, before: second.chats.at(-1).lastAt, except: ['c1'] });
+  assert.deepEqual(last, { chats: [], more: false });
+  assert.equal(checkedChat({ id: 'x', endedAt: 1, lines: [] }), null, 'a chat with no lines isn’t one');
 });

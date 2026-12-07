@@ -1,8 +1,11 @@
 /**
- * Chats: every conversation that's over, word for word, for a week (main.js
- * keeps them, chat-archive.js), in the screens to the left of the orb. One
- * opened can be read, deleted, or carried on: picked up, it's the chat going
- * on again, under the orb, and he has all of it to go on.
+ * Chats: the chat going on, at the top (the user, 2026-12-06: "Live chats in the
+ * list"), then every conversation that's over, word for word, kept until it's
+ * deleted (main.js keeps them, chat-archive.js), in the screens to the left of
+ * the orb, a page at a time. One opened can be read, deleted, or carried on:
+ * picked up, it's the chat going on again, under the orb, and he has all of it
+ * to go on. On his server it's one chat across every device, so what was said on
+ * the phone is here on the Mac too.
  */
 
 import { cardElement } from './cards.js';
@@ -85,13 +88,52 @@ export function createChats({ go, onPickedUp }) {
   let openId = '';
   let confirmTimer = null;
   let confirmAt = 0;
+  let goingTimer = null;
 
-  async function drawList() {
-    const chats = (await ask({ op: 'list' }))?.chats || [];
-    $('chats-none').hidden = chats.length > 0;
+  /** The chats kept so far, newest first, and whether there are older ones to show. */
+  let kept = [];
+  let more = false;
+  let drawing = 0;
+
+  /** A row of the list: what it's about, when, how long, and where it was talked to from. */
+  function chatButton(chat, { live = false } = {}) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = live ? 'chat-item live' : 'chat-item';
+    const title = document.createElement('span');
+    title.className = 'title';
+    title.textContent = chat.title;
+    const when = document.createElement('time');
+    when.dateTime = new Date(chat.lastAt).toISOString();
+    // Where it was talked to from, on his website: one device or several.
+    const where = chat.device ? ` · ${chat.device}` : '';
+    when.textContent = live
+      ? `${chat.running ? 'Working on it' : 'Going on'} · ${chat.lines} line${chat.lines === 1 ? '' : 's'}${where}`
+      : `${clock(chat.lastAt)} · ${chat.lines} line${chat.lines === 1 ? '' : 's'}${where}`;
+    button.append(title, when);
+    return button;
+  }
+
+  /** The chats going on, as the list's first part: the one this window shows goes back to the orb; another is shown here. */
+  function liveParts(live) {
+    if (!live.length) return [];
+    const heading = document.createElement('h2');
+    heading.textContent = 'Now';
+    return [heading, ...live.map((chat) => {
+      const button = chatButton(chat, { live: true });
+      button.addEventListener('click', async () => {
+        if (!chat.here) await ask({ op: 'view', key: chat.key });
+        go('main');
+      });
+      return button;
+    })];
+  }
+
+  /** What's kept, by day, and a button for older ones when there are more. */
+  function keptParts() {
     const parts = [];
     let day = '';
-    for (const chat of chats) {
+    for (const chat of kept) {
       const label = dayLabel(chat.lastAt);
       if (label !== day) {
         day = label;
@@ -99,21 +141,33 @@ export function createChats({ go, onPickedUp }) {
         heading.textContent = label;
         parts.push(heading);
       }
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'chat-item';
-      const title = document.createElement('span');
-      title.className = 'title';
-      title.textContent = chat.title;
-      const when = document.createElement('time');
-      when.dateTime = new Date(chat.lastAt).toISOString();
-      // On his website, a chat per device: which one it was on.
-      when.textContent = `${clock(chat.lastAt)} · ${chat.lines} line${chat.lines === 1 ? '' : 's'}${chat.device ? ` · ${chat.device}` : ''}`;
-      button.append(title, when);
+      const button = chatButton(chat);
       button.addEventListener('click', () => open(chat.id));
       parts.push(button);
     }
-    $('chat-list').replaceChildren(...parts);
+    if (more) {
+      const older = document.createElement('button');
+      older.type = 'button';
+      older.className = 'chat-older';
+      older.textContent = 'Show older chats';
+      older.addEventListener('click', () => drawList({ older: true }));
+      parts.push(older);
+    }
+    return parts;
+  }
+
+  /** The list drawn again: from the newest, or with the next page of older ones added (`older`). */
+  async function drawList({ older = false } = {}) {
+    const mine = ++drawing;
+    const before = older && kept.length ? kept.at(-1).lastAt : undefined;
+    const got = await ask({ op: 'list', ...(before ? { before } : {}) });
+    // A newer drawing began meanwhile: this one's out of date.
+    if (mine !== drawing || !got) return;
+    kept = older ? [...kept, ...(got.chats || []).filter((chat) => !kept.some((had) => had.id === chat.id))] : got.chats || [];
+    more = got.more === true;
+    const live = Array.isArray(got.live) ? got.live : [];
+    $('chats-none').hidden = kept.length > 0 || live.length > 0;
+    $('chat-list').replaceChildren(...liveParts(live), ...keptParts());
   }
 
   function resetDelete() {
@@ -205,6 +259,12 @@ export function createChats({ go, onPickedUp }) {
     /** What's kept has changed (main.js says so): the list, if it's showing, is drawn again. */
     changed(screen) {
       if (screen === 'chats') drawList();
+    },
+    /** The chat going on changed: the list's "Now", if it's showing, is drawn again (a moment later, once for a burst). */
+    going(screen) {
+      if (screen !== 'chats') return;
+      clearTimeout(goingTimer);
+      goingTimer = setTimeout(() => drawList(), 400);
     }
   };
 }

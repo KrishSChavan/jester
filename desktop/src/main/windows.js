@@ -98,8 +98,10 @@ export function showHome({ screen = 'main', quiet = false, from = '', back = 'se
   // Using him in the cloud, all of it is the server's (Settings too, the same from the menu bar as in its window):
   // its page, in a window of its own. But for what's this Mac's own (places.js), opened here, back being the website.
   // The website's own hand-off (`from: 'website'`) brings the Mac's part of a page that's partly its own, too.
-  if (cloudPage && from !== 'website' && !MAC_PAGES.includes(goTo) && goTo !== 'setup') return showCloud({ quiet, screen: goTo });
-  if (cloudPage) from = 'website';
+  // With his server out of reach, this window instead: his screen and Chats, kept on this Mac (chat-sync.js).
+  const viaCloud = !!cloudPage && cloudReachable();
+  if (viaCloud && from !== 'website' && !MAC_PAGES.includes(goTo) && goTo !== 'setup') return showCloud({ quiet, screen: goTo });
+  if (viaCloud) from = 'website';
   back = showable(back);
   // And this Mac's own settings, which only this window has, open in that window's place, so there's one (cloudSpot).
   const spot = cloudPage ? cloudSpot() : null;
@@ -200,12 +202,38 @@ export function reopenHome() {
 let cloudPage = null;
 let cloud = null;
 let onCloudFocus = () => undefined;
+/** Whether his server can be reached (main.js cloudReachable): out of reach a while, his window here is this Mac's. */
+let cloudReachable = () => true;
 
-/** Using him in the cloud from here on, or not (null). `onFocus`: his window was clicked into, so it's the Mac he's talking to. */
-export function setCloudPage(page, { onFocus = () => undefined } = {}) {
+/**
+ * Using him in the cloud from here on, or not (null). `onFocus`: his window was clicked into, so it's the Mac he's
+ * talking to. `reachable`: whether his server can be reached now.
+ */
+export function setCloudPage(page, { onFocus = () => undefined, reachable = () => true } = {}) {
   cloudPage = page || null;
   onCloudFocus = onFocus;
+  cloudReachable = reachable;
   if (!cloudPage && cloud && !cloud.isDestroyed()) cloud.close();
+}
+
+/**
+ * His server out of reach a while (the user, 2026-12-06: "Readable offline on Mac"): the website's window, if it's up,
+ * gives way to this Mac's, where it was, on his screen, which says so and has the chats kept here to read.
+ */
+export function cloudGone() {
+  if (!cloud || cloud.isDestroyed() || !cloud.isVisible()) return;
+  const spot = cloud.isMinimized() || cloud.isFullScreen() ? null : cloud.getBounds();
+  const win = showHome({ screen: 'main' });
+  if (spot) win.setBounds(spot);
+  const gone = cloud;
+  if (win.isVisible()) closeSafely(gone);
+  else win.once('show', () => closeSafely(gone));
+}
+
+/** His server back: this Mac's window, if it's on his screen, gives way to the website's again. Chats being read stay. */
+export function cloudBack() {
+  if (!cloudPage || !home || home.isDestroyed() || !home.isVisible() || homeScreen !== 'main') return;
+  backToCloud('main');
 }
 
 /**

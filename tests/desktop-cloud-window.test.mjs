@@ -64,7 +64,7 @@ test('without the hook, every screen is this window’s', () => {
 test('typed in this Mac’s own window while linked, the website takes its place rather than opening over it', () => {
   const main = read('main/main.js');
   const typed = main.slice(main.indexOf("case 'jester/talk-type':"), main.indexOf("case 'jester/sign-in-return':"));
-  assert.match(typed, /if \(cloudTarget\) \{\n\s+if \(url\.startsWith\('jester:\/\/app\/home\/'\)\) backToCloud\('main'\);/);
+  assert.match(typed, /if \(cloudTarget\) \{\n(?:\s+\/\/[^\n]*\n)?\s+if \(!cloudReachable\(\)\) return \{ ok: false, error: 'Jester’s server can’t be reached right now\. Try again in a moment\.' \};\n\s+if \(url\.startsWith\('jester:\/\/app\/home\/'\)\) backToCloud\('main'\);/, 'out of reach, this window stays: its chats kept here are to read');
   assert.doesNotMatch(typed, /showTalk\(\)/);
   assert.match(main, /case 'jester\/home-cloud':\n\s+if \(SERVER \|\| !cloudTarget \|\| !url\.startsWith\('jester:\/\/app\/home\/'\)\) return \{ ok: false \};\n\s+backToCloud\(/);
   const home = read('home/home.js');
@@ -81,7 +81,8 @@ test('typed in this Mac’s own window while linked, the website takes its place
 test('linked, Settings is one: the menu bar’s is his website’s, and only what’s the Mac’s own opens on the Mac', () => {
   const windows = read('main/windows.js');
   assert.match(windows, /import \{ MAC_PAGES, macScreenOf \} from '\.\.\/home\/places\.js';/);
-  assert.match(windows, /if \(cloudPage && from !== 'website' && !MAC_PAGES\.includes\(goTo\) && goTo !== 'setup'\) return showCloud\(\{ quiet, screen: goTo \}\);/);
+  // With his server out of reach a while, this Mac's window instead (chat-sync.js: the chats kept here, to read).
+  assert.match(windows, /const viaCloud = !!cloudPage && cloudReachable\(\);\n\s+if \(viaCloud && from !== 'website' && !MAC_PAGES\.includes\(goTo\) && goTo !== 'setup'\) return showCloud\(\{ quiet, screen: goTo \}\);/);
   // The website's own hand-off: what it asks for, put back on the screen it's on, which back returns to.
   assert.match(windows, /contents\.on\('did-navigate-in-page', \(_event, url, isMainFrame\) => \{\n\s+const page = isMainFrame \? macScreenOf\(new URL\(url\)\.hash\.slice\(1\)\) : null;/);
   assert.match(windows, /\.then\(\(on\) => showHome\(\{ screen: page, from: 'website', back: on \}\)\);/);

@@ -303,6 +303,16 @@ function drawBanner() {
   const desktop = state().desktop;
   const missing = (desktop?.permissions || []).filter((item) => (desktop?.missing || []).includes(item.id));
   const left = setup?.left || 0;
+  // Linked, with his server out of reach: said first, with the way to the chats kept here.
+  if (offline()) {
+    $('banner').hidden = false;
+    $('banner-text').textContent = 'Jester’s server can’t be reached right now. Your chats are kept on this Mac to read.';
+    $('banner-fix').textContent = 'Chats';
+    $('banner-fix').dataset.go = 'chats';
+    return;
+  }
+  $('banner-fix').textContent = 'Set up';
+  $('banner-fix').dataset.go = 'setup';
   $('banner').hidden = !missing.length && !left;
   // All that's left is a download he's already at: how far it's got, rather than a thing for them to do.
   const fetching = models()?.fetching;
@@ -515,6 +525,11 @@ const opened = new URLSearchParams(location.search);
 let backTo = !website && opened.get('from') === 'website' ? opened.get('back') || 'settings' : '';
 /** Linked to his server, this Mac's window: only what's the Mac's own, his website's Settings having the rest. */
 const linked = () => !website && !!state().desktop?.cloud?.on;
+/**
+ * Linked, with his server out of reach a while (main.js cloudReachable): his screen and Chats stay in this window, with
+ * the chats kept on this Mac to read (chat-sync.js; the user, 2026-12-06: "Readable offline on Mac").
+ */
+const offline = () => linked() && state().desktop?.cloud?.reachable === false;
 
 /**
  * Linked to his server, one Settings: his website's, in the Mac's window and from the menu bar alike (places.js).
@@ -546,6 +561,7 @@ function inCloudWindow(screen) {
     return true;
   }
   if (!linked() || MAC_PAGES.includes(name) || MAC_PARTS.includes(name)) return false;
+  if (offline() && ['main', 'chats', 'chat'].includes(name)) return false;
   const to = backTo && name === backOf(screens.current) ? backTo : name;
   chrome.runtime.sendMessage({ type: 'jester/home-cloud', screen: to }).catch(() => undefined);
   return true;
@@ -743,6 +759,8 @@ chrome.runtime.onMessage.addListener((message) => {
       break;
     case 'jester/chat':
       drawChat(message.chat, { forgotten: message.forgotten === true });
+      // It's at the top of Chats too, while it goes on.
+      chats.going(screens.current);
       break;
     // A download's progress: the banner and Getting started say how far it's got.
     case 'jester/desktop-models':

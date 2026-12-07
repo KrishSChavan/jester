@@ -86,16 +86,18 @@ export function createChatKeeper({ chats, recollections, live = () => '', onChat
       chats.clear();
       onChats();
     },
-    /** What's a week old goes now, rather than when next read. */
+    /** What's past how long chats are kept goes now, rather than when next read. */
     sweep() {
       if (chats.sweep()) onChats();
     },
-    /** For the Chats screen: all but the one going on. */
+    /** For the Chats screen: all but the ones going on. */
     list() {
-      // A chat per device (sessions.js): every one going on, on any of them.
+      // Every chat going on, on any device (sessions.js): those are shown as going on, not as kept.
       const going = [live()].flat();
       return chats.list().filter((chat) => !going.includes(chat.id));
     },
+    /** A page of them for the Chats screen, newest first, but the ones going on (chat-archive.js page). */
+    page: (options = {}) => chats.page({ ...options, except: [live()].flat() }),
     get: (id) => chats.get(id)
   };
 }

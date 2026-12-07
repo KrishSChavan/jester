@@ -186,11 +186,12 @@ export function createDevices({ storage, computers = () => [], voiceClient = () 
     /**
      * For him, with the user's words: where he's open and what each is being used for, and where he isn't.
      * @param {string} from  the device these words came from
+     * @param {{oneChat?:boolean}} [options]  one conversation across them all (main.js ONE_CHAT), not one each
      */
-    lines(from = '') {
+    lines(from = '', { oneChat = false } = {}) {
       const devices = all();
       if (!devices.length) return '';
-      const out = ['Where you are open on the user’s devices right now (you are one Jester on all of them; each has its own chat with you):'];
+      const out = [`Where you are open on the user’s devices right now (you are one Jester on all of them; ${oneChat ? 'one conversation follows them from one to another' : 'each has its own chat with you'}):`];
       for (const device of devices.slice(0, 8)) {
         const parts = [];
         if (device.id === from) parts.push('these words came from here');
