@@ -30,6 +30,9 @@
  * @property {boolean} [where]  where the user is is known, and so the weather (whereabouts.js)
  * @property {boolean} [calendars]  at least one calendar is connected (calendars.js)
  * @property {boolean} [chrome]  Jester's Chrome extension is linked (chrome-link.js)
+ * @property {boolean} [web]  something to search or read the web with (main.js webReady)
+ * @property {boolean} [google]  his own search goes to Google, through the user's SerpApi key (web-search.js)
+ * @property {boolean} [read]  pages can be read in the background (main.js readReady): read_page is offered
  * @property {boolean} [pictures]  the laptop may take pictures of a window: Screen Recording allowed, not turned off
  * @property {boolean} [voice]  a voiceprint knows the user's voice (voiceprint.js)
  * @property {boolean} [gestures]  Gestures is on in the menu bar
@@ -85,8 +88,9 @@ export const ABILITIES = Object.freeze([
   { id: 'learn', on: (state) => state.computer !== false, can: () => 'Learn the user’s own commands ("when I say focus mode, open Notes and put it on the left"; "forget focus mode"), and do a task that worked again, faster, the next time it’s asked for.' },
   {
     id: 'web', on: (state) => !!state.web,
-    // On only when something can read pages: the Scrapling helper set up, or Chrome linked (main.js webReady).
-    can: () => 'Search the web and read pages in the background, without touching the screen, and answer with the sources it read; with Chrome linked, it reads Canvas and pages already open there too, when asked about them. When reading can’t do it, it asks before doing it by hand.'
+    // On when there's something to search or read with: his own search (web-search.js: Google through SerpApi, or
+    // Claude's), the Scrapling helper set up, or Chrome linked (main.js webReady). On his server too, with no Mac.
+    can: (state) => `Search the web${state.google ? ' (Google’s own results: its answers, live game scores, news and the pages behind them)' : ''} and read pages in the background, without touching the screen and with no computer needed, and answer with the sources it read; with Chrome linked, it reads Canvas and pages already open there too, when asked about them. When reading can’t do it, it asks before doing it by hand.`
   },
   {
     id: 'pictures',

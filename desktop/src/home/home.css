@@ -1953,7 +1953,8 @@ code {
 .binding .controls,
 .row.model .controls,
 #connection-form .controls,
-#place-form .controls {
+#place-form .controls,
+#web-search .controls {
   display: flex;
   flex-shrink: 0;
   gap: 10px;
@@ -1999,6 +2000,31 @@ code {
 /* Models. */
 #connection-form input:not([type='checkbox']) {
   width: 220px;
+}
+
+/* Web search: the key's field, and on a phone the row stacks so the field has room. */
+#search-key {
+  width: 220px;
+}
+
+#search-error {
+  margin: 0;
+}
+
+@media (max-width: 520px) {
+  #search-form {
+    flex-wrap: wrap;
+  }
+
+  #search-form .controls {
+    width: 100%;
+  }
+
+  #search-key {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
 }
 
 #connection-form select {

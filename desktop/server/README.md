@@ -195,6 +195,15 @@ ssh ubuntu@<server IP> sudo systemctl restart jester
 | Update him | run the setup line again: it pulls the latest and restarts him |
 | A new key (everyone signs in again) | `rm ~/.config/Jester/web-key && sudo systemctl restart jester` |
 
+## Searching the web
+
+He searches on the server itself, so a question from your phone is answered with the Mac shut. Put a SerpApi key in
+Settings › Models › Web search (serpapi.com, 250 free searches a month) and his searches are Google's own results,
+live game scores and Google's answers included. When those run out, or SerpApi isn't answering, he uses Claude's web
+search on your Claude key (about 1¢ a search; the switch is on the same page). The setup line installs his page
+reader (`npm run scraping:setup -- --browser`), so he can read a result's page too. Searching from a cloud server
+without one of those doesn't work: DuckDuckGo answers a bot check there, and Google asks for JavaScript.
+
 ## What doesn't work on the server (yet)
 
 - **Where you are, from the device.** Pick a place in Settings.
@@ -202,7 +211,5 @@ ssh ubuntu@<server IP> sudo systemctl restart jester
   script set for a time (“lights off at 11”) is the server's, and can't reach your lights.
 - **Importing chats from Claude or ChatGPT.** Import them on the Mac before switching: they land in the vault,
   which syncs.
-- **Web research on the server itself.** Briefs that research the web need `npm run scraping:setup` on the server;
-  research you ask for is done by the Mac.
 - **Always-on listening streams the microphone to the server** (about 30 KB a second) while it's on. Over Tailscale
   that's encrypted end to end.

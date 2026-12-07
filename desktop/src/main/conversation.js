@@ -184,6 +184,7 @@ export function leadIn(call) {
   const who = String(input.to ?? '').replace(/\s+/g, ' ').trim();
   if (call?.name === 'send_message') return who && who.length <= 30 && !/[^\p{L}\p{N} .'’()+-]/u.test(who) ? `Starting a text to ${/^(?:mom|dad|mum|grandma|grandpa)$/i.test(who) ? who[0].toUpperCase() + who.slice(1).toLowerCase() : who}.` : 'Starting that text.';
   if (call?.name === 'search_web') return 'Let me look that up.';
+  if (call?.name === 'read_page') return 'Let me read that page.';
   if (call?.name === 'use_browser' || call?.name === 'use_computer') return 'Give me a moment with that.';
   return '';
 }
@@ -1461,6 +1462,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         messages: commands.messages ? (request) => commands.messages(request) : null,
         // The computer's own settings, done directly (system-settings.js); on a server, the Mac's, over its link.
         setting: commands.setting ? (request) => commands.setting(request) : null,
+        // His own web search (web-search.js) and page reader: wherever he's thinking, his server included.
+        search: commands.search ? (question, options) => commands.search(question, options) : null,
+        read: commands.read ? (url, options) => commands.read(url, options) : null,
         ways,
         log
       })
@@ -1583,7 +1587,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       return null;
     }
     const date = new Date();
-    const offered = kit.defs({ computer: can.computer !== false, mac: (can.computer ?? 'Mac') === 'Mac', chrome: !!can.chrome, web: !!can.web, notes, tasks: keepsTasks, scripts: !!scripted?.catalog, files: !!commands.find, messages: !!can.messages && !!commands.messages, unnamed: true }, { internal: true })
+    const offered = kit.defs({ computer: can.computer !== false, mac: (can.computer ?? 'Mac') === 'Mac', chrome: !!can.chrome, web: !!can.web, read: !!can.read && !!commands.read, notes, tasks: keepsTasks, scripts: !!scripted?.catalog, files: !!commands.find, messages: !!can.messages && !!commands.messages, unnamed: true }, { internal: true })
       .map(({ name, description, input_schema: input }) => ({ name, description, input_schema: input }));
     const system = toolPrompt(date, earlier, { notes, live, can, tasks: keepsTasks, scripts: scripted });
     const how = ways?.lines() || [];

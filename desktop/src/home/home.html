@@ -666,6 +666,31 @@
               </span>
             </div>
           </div>
+          <h2 class="group" id="search-heading">Web search</h2>
+          <div class="cards" id="web-search" aria-labelledby="search-heading">
+            <div class="row">
+              <span><strong>Google, through SerpApi</strong><small id="search-google-words">Google’s own results for him (its answers, live game scores, news), on his server too, so he can look things up with no computer on. SerpApi’s free plan is 250 searches a month: make a key at serpapi.com and paste it here.</small></span>
+              <span class="controls">
+                <button id="search-remove" type="button" hidden>Remove</button>
+              </span>
+            </div>
+            <form class="row" id="search-form">
+              <span><strong>SerpApi key</strong><small>Stored encrypted, and never shown again.</small></span>
+              <span class="controls">
+                <input id="search-key" type="password" spellcheck="false" autocomplete="off" aria-label="SerpApi key" placeholder="Paste your key" />
+                <button id="search-save" type="submit">Save</button>
+              </span>
+            </form>
+            <label class="row">
+              <span><strong>Claude’s search when Google can’t</strong><small id="search-claude-words">When SerpApi’s searches run out or it isn’t answering, he searches with your Claude key instead: about 1¢ a search.</small></span>
+              <input type="checkbox" id="webSearchClaude" />
+            </label>
+            <div class="row">
+              <span><strong>Try it</strong><small id="search-try-words">Ask what NFL games are on today, and see what comes back.</small></span>
+              <button id="search-try" type="button">Search</button>
+            </div>
+            <p class="row error" id="search-error" role="alert" hidden></p>
+          </div>
           <p class="intro">For actions, Jester asks you first before anything that sends, buys, deletes or changes settings — answer with 👍, the pill’s Allow, or by saying yes — and never types into password fields.</p>
           <form id="connection-form" class="cards">
             <label class="row">

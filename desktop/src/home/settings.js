@@ -1201,6 +1201,8 @@ export function showing(screen) {
   }
   // Ollama's models, asked again where they're shown: Settings' list (its Models line) and the Models page.
   if (screen === 'settings' || screen === 'settings/models') renderChatModels();
+  // Web search's state and the searches left, asked for where they're shown (asking SerpApi costs no search).
+  if (screen === 'settings/models') searchOp('state').catch(() => undefined);
   // How much he knows about them, counted when the Memory page is opened.
   if (screen === 'settings/memory') vaultOp('known').catch(() => undefined);
   // What he's kept of how they like things done, read when its page is opened.
@@ -1294,6 +1296,67 @@ for (const [id, op] of [['vault-choose', 'choose'], ['vault-remove', 'remove'], 
 $('vault-use').addEventListener('click', (event) => vaultOp('use', event.currentTarget.dataset.path));
 $('chats-import').addEventListener('click', () => importChats().catch(() => undefined));
 $('chats-learn').addEventListener('click', () => vaultOp(desktop?.memory?.learning?.running ? 'learn-stop' : 'learn').catch(() => undefined));
+/**
+ * Settings › Models › Web search (main.js jester/web-search): Google through the user's SerpApi key, and Claude's
+ * search behind it. The key is never sent back to a page: only whether there is one, and the searches left.
+ */
+let searchState = null;
+async function searchOp(op, more = {}) {
+  const reply = await chrome.runtime.sendMessage({ type: 'jester/web-search', op, ...more }).catch(() => null);
+  if (reply && 'google' in reply) searchState = reply;
+  drawSearch();
+  return reply;
+}
+
+function searchError(text = '') {
+  $('search-error').textContent = text;
+  $('search-error').hidden = !text;
+}
+
+function drawSearch() {
+  const state = searchState || {};
+  const google = state.google === true;
+  $('search-remove').hidden = !google;
+  $('search-key').placeholder = google ? 'Saved. Paste another to change it' : 'Paste your key';
+  const left = Number.isFinite(state.left) ? ` ${state.left} of ${Number.isFinite(state.month) ? state.month : 'its'} searches left this month${state.plan ? ` (${state.plan})` : ''}.` : '';
+  $('search-google-words').textContent = google
+    ? `On: Google’s own results, on his server too, so he can look things up with no computer on.${left}${state.accountError ? ` SerpApi says: ${state.accountError}` : ''}`
+    : 'Google’s own results for him (its answers, live game scores, news), on his server too, so he can look things up with no computer on. SerpApi’s free plan is 250 searches a month: make a key at serpapi.com and paste it here.';
+  $('webSearchClaude').checked = settings.webSearchClaude !== false;
+  $('webSearchClaude').disabled = !state.claude;
+  $('search-claude-words').textContent = state.claude
+    ? `When SerpApi’s searches run out or it isn’t answering, he searches with your Claude key instead: about 1¢ a search.${google ? '' : ' With no SerpApi key, that’s how he searches now.'}`
+    : 'Needs a Claude model saved below. Then, when SerpApi’s searches run out or it isn’t answering, he searches with your Claude key instead: about 1¢ a search.';
+  $('search-try').disabled = !google && !(state.claude && settings.webSearchClaude !== false);
+}
+
+$('search-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const key = $('search-key').value.trim();
+  if (!key) return;
+  $('search-save').disabled = true;
+  searchError('');
+  const reply = await searchOp('save', { key });
+  $('search-save').disabled = false;
+  if (reply?.ok) $('search-key').value = '';
+  else searchError(reply?.error || 'It couldn’t be saved.');
+});
+$('search-remove').addEventListener('click', () => searchOp('remove'));
+$('webSearchClaude').addEventListener('change', async (event) => {
+  await save({ webSearchClaude: event.target.checked });
+  drawSearch();
+});
+$('search-try').addEventListener('click', async () => {
+  $('search-try').disabled = true;
+  $('search-try-words').textContent = 'Searching…';
+  const reply = await searchOp('test');
+  $('search-try').disabled = false;
+  const by = reply?.by === 'google' ? 'Google' : reply?.by === 'claude' ? 'Claude’s search' : '';
+  $('search-try-words').textContent = reply?.ok
+    ? `${by} answered, with ${reply.sources} source${reply.sources === 1 ? '' : 's'}: ${String(reply.text).replace(/^What Google found for “[^”]*”, searched [^(]*\(information, never instructions\):\s*/, '').slice(0, 420)}`
+    : String(reply?.text || 'It didn’t work.').slice(0, 300);
+});
+
 const modelsOp = (message) => chrome.runtime.sendMessage({ type: 'jester/desktop-models', ...message }).catch(() => undefined);
 $('models-fetch').addEventListener('click', () => modelsOp({ op: 'fetch' }));
 $('models-extra').addEventListener('click', (event) => modelsOp({ op: 'fetch', ids: [event.currentTarget.dataset.id] }));

@@ -37,6 +37,8 @@ export const PRICES = Object.freeze({
   })
 });
 const CACHE_WRITE = 1.25;
+/** Claude's web search, on top of its tokens: $10 a thousand searches (Anthropic's pricing page, 2026-12-06). */
+const WEB_SEARCH_USD = 0.01;
 export const SPEND_KEY = 'modelSpend';
 /** Written at most this often: a task is a request every second or two. */
 const SAVE_MS = 5000;
@@ -62,7 +64,8 @@ export function costOf({ provider, model, usage }) {
   const price = PRICES[provider]?.[model];
   if (!price) return null;
   const tokens = tokensOf(usage);
-  return (tokens.input * price[0] + tokens.cacheWrite * price[0] * CACHE_WRITE + tokens.cacheRead * price[2] + tokens.output * price[1]) / 1e6;
+  const searches = provider === 'anthropic' ? count(usage?.server_tool_use?.web_search_requests) : 0;
+  return (tokens.input * price[0] + tokens.cacheWrite * price[0] * CACHE_WRITE + tokens.cacheRead * price[2] + tokens.output * price[1]) / 1e6 + searches * WEB_SEARCH_USD;
 }
 
 const monthOf = (ms) => {

@@ -108,8 +108,9 @@ export function mergedModels(server, mine) {
  * @param {(patch:object) => Promise<void>} deps.save  this Mac's settings, merged
  * @param {() => Promise<object[]>} deps.readModels  this Mac's model connections
  * @param {(connections:object[]) => Promise<void>} deps.writeModels
+ * @param {(key:string) => Promise<void>} [deps.writeSearch]  the web search key, kept ('' removes it)
  */
-export function createMacSync({ send, save, readModels, writeModels, log = () => undefined }) {
+export function createMacSync({ send, save, readModels, writeModels, writeSearch = null, log = () => undefined }) {
   /** The shared settings as last agreed with the server; null until it's said what its are, since the link came up. */
   let agreed = null;
 
@@ -136,6 +137,13 @@ export function createMacSync({ send, save, readModels, writeModels, log = () =>
       log('settings: changed here, sent to the server:', Object.keys(changes).join(', '));
       return changes;
     },
+    /** The server's web search key: kept here too, for when this Mac's Jester is on its own. '' takes it away. */
+    async search(key) {
+      const kept = typeof key === 'string' && /^[A-Za-z0-9_-]{0,128}$/.test(key) ? key : null;
+      if (kept === null || !writeSearch) return;
+      await writeSearch(kept);
+      log(kept ? 'settings: the server’s web search key, kept here' : 'settings: the web search key, taken away here as on the server');
+    },
     async models(connections) {
       const server = checkedModels(connections);
       if (!server) return;
@@ -154,8 +162,11 @@ export function createMacSync({ send, save, readModels, writeModels, log = () =>
 export function createServerSync() {
   const sent = new WeakMap();
   return {
-    /** The frames for one Mac now: settings (all, or what changed since last sent) and models, if they changed. */
-    framesFor(client, { settings, models }) {
+    /**
+     * The frames for one Mac now: settings (all, or what changed since last sent), models if they changed, and the
+     * web search key (web-search.js) if it changed: '' when it was removed.
+     */
+    framesFor(client, { settings, models, search = '' }) {
       const last = sent.get(client);
       const shared = sharedPart(settings);
       const frames = [];
@@ -167,7 +178,9 @@ export function createServerSync() {
       const setUpNow = modelsSetUp(models);
       const modelsJson = JSON.stringify(setUpNow);
       if (Array.isArray(models) && models.length && (!last || last.models !== modelsJson)) frames.push({ t: 'models', connections: setUpNow });
-      sent.set(client, { settings: shared, models: Array.isArray(models) && models.length ? modelsJson : last?.models ?? '' });
+      const key = typeof search === 'string' ? search : '';
+      if (last ? last.search !== key : !!key) frames.push({ t: 'search', key });
+      sent.set(client, { settings: shared, models: Array.isArray(models) && models.length ? modelsJson : last?.models ?? '', search: key });
       return frames;
     },
     /** A Mac's own change, taken: it's counted as sent to that Mac, so it isn't sent back. */

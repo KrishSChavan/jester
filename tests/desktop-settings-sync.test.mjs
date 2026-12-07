@@ -142,7 +142,29 @@ test('the link carries settings both ways, and a Mac takes none before its own h
   const main = read('main/main.js');
   assert.match(main, /if \(!moved && \(await storage\.local\.get\('cloudMoved'\)\)\.cloudMoved !== cloudTarget\.origin\) \{\n\s+heldFromServer\.push\(frame\);/);
   assert.match(main, /if \(frame\.already\) for \(const one of held\) fromServer\(one, \{ moved: true \}\)/);
-  assert.match(main, /if \(area === 'local' && SERVER && \(changes\.settings \|\| changes\.modelConnections\)\) settingsToMacs\(\)/);
+  // The web search key goes to its Macs too (web-search.js): kept there for when one's Jester is on its own.
+  assert.match(main, /if \(area === 'local' && SERVER && \(changes\.settings \|\| changes\.modelConnections \|\| changes\.webSearch\)\) settingsToMacs\(\)/);
+  assert.match(main, /else if \(frame\.t === 'search'\) await macSync\.search\(frame\.key\);/);
   assert.match(main, /if \(area === 'local' && macSync && changes\.settings\) storage\.local\.get\('settings'\)\.then\(\(\{ settings: stored \}\) => macSync\?\.changed\(stored \|\| \{\}\)\)/);
   assert.match(main, /serverSync\.took\(client, checked\);\n\s+await saveSettings\(checked\);/);
+});
+
+test('the web search key goes from the server to its Macs when it’s set or changed, and its removal too', async () => {
+  const server = createServerSync();
+  const mac = {};
+  const settings = { voiceEnabled: true };
+  assert.deepEqual(server.framesFor(mac, { settings, models: [], search: '' }).map((frame) => frame.t), ['settings'], 'no key: nothing about it');
+  assert.deepEqual(server.framesFor(mac, { settings, models: [], search: 'serp-key-0123456789abcdef' }), [{ t: 'search', key: 'serp-key-0123456789abcdef' }]);
+  assert.deepEqual(server.framesFor(mac, { settings, models: [], search: 'serp-key-0123456789abcdef' }), [], 'the same key: nothing');
+  assert.deepEqual(server.framesFor(mac, { settings, models: [], search: '' }), [{ t: 'search', key: '' }], 'removed on the server: removed on the Mac');
+  const fresh = {};
+  assert.deepEqual(server.framesFor(fresh, { settings, models: [], search: 'serp-key-0123456789abcdef' }).map((frame) => frame.t), ['settings', 'search'], 'a Mac that links is sent it');
+
+  const kept = [];
+  const sync = createMacSync({ send: () => true, save: async () => undefined, readModels: async () => [], writeModels: async () => undefined, writeSearch: async (key) => kept.push(key) });
+  await sync.search('serp-key-0123456789abcdef');
+  await sync.search('');
+  await sync.search('not a key; rm -rf');
+  await sync.search({ key: 'x' });
+  assert.deepEqual(kept, ['serp-key-0123456789abcdef', ''], 'only a key or nothing is kept');
 });
