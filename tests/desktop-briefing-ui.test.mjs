@@ -82,7 +82,8 @@ test('item Open sends only authoritative snapshot and item IDs and retains expan
   const details = elements(card).find((node) => node.tag === 'details'); details.open = true;
   const open = buttons(details).find((node) => node.attributes['aria-label'] === 'Open Course page');
   await open.listeners.click();
-  assert.deepEqual(sent, [{ type: 'jester/briefings', op: 'open', id: 'brief-1', itemId: 'page-1' }]);
+  // IDs, and only a hint that it's a web page (his website opens its window in the tap: shim.js), never the address.
+  assert.deepEqual(sent, [{ type: 'jester/briefings', op: 'open', id: 'brief-1', itemId: 'page-1', web: true }]);
   assert.equal(elements(card).find((node) => node.tag === 'details').open, true);
 });
 

@@ -154,15 +154,34 @@ export function createConversationLog({ file, now = Date.now, endAfterMs = Infin
     expire: () => expire(),
     /**
      * @param {'you'|'jester'} who
-     * @param {{card?:object, sources?:object[], untrusted?:boolean}} [more]  card: what the line is about, for his window to show with it
-     *   (cards.js); untrusted: it holds someone else's words (a calendar's titles), so what's asked after it is
-     *   treated as carefully as if they'd been read out
+     * @param {{card?:object, cards?:object[], sources?:object[], untrusted?:boolean}} [more]  card: what the line is about, for his window to show with it
+     *   (cards.js); cards: more of them, for the phone's row (chat-archive.js cardsOf); untrusted: it holds someone
+     *   else's words (a calendar's titles), so what's asked after it is treated as carefully as if they'd been read out
      */
-    add(who, text, { card = null, sources = null, untrusted = false } = {}) {
+    add(who, text, { card = null, cards = null, sources = null, untrusted = false } = {}) {
       expire(who === 'jester');
-      data.entries.push(safeSources({ at: new Date(now()).toISOString(), who, text: String(text), conversation: data.conversation, chat: data.chat, ...(card ? { card } : {}), sources, ...(untrusted ? { untrusted: true } : {}) }));
+      const more = Array.isArray(cards) && cards.length ? { cards: cards.slice(0, 6) } : {};
+      data.entries.push(safeSources({ at: new Date(now()).toISOString(), who, text: String(text), conversation: data.conversation, chat: data.chat, ...(card ? { card } : {}), ...more, sources, ...(untrusted ? { untrusted: true } : {}) }));
       write();
       changed();
+    },
+    /**
+     * A card come late for a line of his already said (the weather, fetched while he answered): added to his newest
+     * line, if it's his and was said at or after `since` (an ISO time: the turn's own words). False when there's no
+     * such line, or it's hidden; the card is then dropped. `untrusted`: it holds other people's words, as the line
+     * then does.
+     */
+    attach(card, { since = '', untrusted = false } = {}) {
+      const last = data.entries.at(-1);
+      if (!card || typeof card !== 'object' || !last || last.who !== 'jester' || last.hidden || (since && String(last.at) < String(since))) return false;
+      const cards = Array.isArray(last.cards) ? last.cards : [];
+      if (cards.length >= 6) return false;
+      last.cards = [...cards, card];
+      // A card of other people's words (a calendar's events): the line holds them now.
+      if (untrusted) last.untrusted = true;
+      write();
+      changed();
+      return true;
     },
     /** The newest line taken back out, when it's `who`'s and says `text`: words that turned out not to be said to him. */
     take(who, text) {
@@ -201,7 +220,7 @@ export function createConversationLog({ file, now = Date.now, endAfterMs = Infin
         // A line kept as only that it held a secret stays so: it's a placeholder, not the user's words.
         const hidden = entry?.hidden ? { hidden: true } : {};
         // What a line was about, and whether it held someone else's words, come back with it.
-        const more = { ...(entry?.card && typeof entry.card === 'object' ? { card: entry.card } : {}), ...(entry?.untrusted ? { untrusted: true } : {}) };
+        const more = { ...(entry?.card && typeof entry.card === 'object' ? { card: entry.card } : {}), ...(Array.isArray(entry?.cards) && entry.cards.length ? { cards: entry.cards.slice(0, 6) } : {}), ...(entry?.untrusted ? { untrusted: true } : {}) };
         data.entries.push(safeSources({ at: String(entry?.at ?? new Date(now()).toISOString()), who, text: String(entry?.text ?? ''), conversation: data.conversation, chat: data.chat, earlier: true, ...hidden, ...more, sources: entry?.sources }));
       }
       write();

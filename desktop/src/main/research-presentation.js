@@ -14,8 +14,16 @@ export function homeVisible(win) {
 /** Clears the pill (overlay.js hideVoice, never his speaking): the search, and what led up to it, are in his window. */
 const OVER = { type: MSG.VOICE, voice: { active: false } };
 
-export function createResearchPresentation({ home, post, postTo, overlays = () => [], stopButton }) {
+/**
+ * `postRemote`: his window where it's a website (the phone, on his server), which shows a search's progress too (the
+ * user, 2026-12-07): before then only the Mac's own window had the bar. Only the pages on the chat whose search it is
+ * (`viewingOf`, main.js: which chat a page shows), as jester/work goes: another device's search isn't this phone's to
+ * see, or to stop.
+ */
+export function createResearchPresentation({ home, post, postTo, postRemote = () => undefined, viewingOf = null, overlays = () => [], stopButton }) {
   let research = { active: false, phase: 'idle', label: '' };
+  /** The chat the search is for, on a server (main.js sessions): its pages get the bar. Null: every page, as before. */
+  let chat = null;
   /** Whose search the bar shows, and what its Stop does: only they clear it, so an older one ending can't. */
   let owner = null;
   let halt = null;
@@ -37,8 +45,11 @@ export function createResearchPresentation({ home, post, postTo, overlays = () =
   }
 
   function sendState() {
+    const message = { type: 'jester/research-state', research };
     const win = home();
-    if (win && !win.isDestroyed()) postTo(win.webContents, { type: 'jester/research-state', research });
+    if (win && !win.isDestroyed()) postTo(win.webContents, message);
+    const key = chat;
+    postRemote(message, key && typeof viewingOf === 'function' ? (remote) => viewingOf(remote) === key : undefined);
   }
 
   /** The search, where it's seen. Only on a change, so the × isn't made again under a click on it. */
@@ -57,6 +68,12 @@ export function createResearchPresentation({ home, post, postTo, overlays = () =
 
   return {
     state: () => ({ ...research }),
+    /** A search tied to one chat (a server's): pages elsewhere aren't to be told of it by desktop-state. */
+    scoped: () => !!chat,
+    /** What a page showing chat `key` is to see: the search on its chat, or none (idle) on another's. */
+    stateFor(key) {
+      return !chat || key === undefined || key === chat ? { ...research } : { active: false, phase: 'idle', label: '' };
+    },
     /** His window asked for it, or was shown, hidden, minimized or closed (`visible`: what the event said). */
     sync({ visible } = {}) {
       if (typeof visible === 'boolean') told = { window: home(), visible };
@@ -67,8 +84,8 @@ export function createResearchPresentation({ home, post, postTo, overlays = () =
     observe() {
       if (searching) place();
     },
-    /** The bar in his window. `owner`: whose search it is; `stop`: what its Stop does. */
-    update(next, { owner: who = null, stop = null } = {}) {
+    /** The bar in his window. `owner`: whose search it is; `stop`: what its Stop does; `key`: the chat it's for. */
+    update(next, { owner: who = null, stop = null, key = null } = {}) {
       if (!next.active && who && owner && who !== owner) return;
       const score = Number.isFinite(next.scrapeConfidence)
         ? { scrapeConfidence: Math.round(Math.max(0, Math.min(100, next.scrapeConfidence))), strategyReason: String(next.strategyReason || '').slice(0, 300) }
@@ -79,16 +96,29 @@ export function createResearchPresentation({ home, post, postTo, overlays = () =
       if (next.active) {
         owner = who;
         halt = stop;
+        chat = key;
+        sendState();
       } else {
         owner = null;
         halt = null;
         latest = null;
+        // Over: said to the pages that were shown it, then to every page again (one on another chat may have been
+        // told of it by a desktop-state, or moved off this chat mid-search).
+        const was = chat;
+        sendState();
+        chat = null;
+        if (was) sendState();
       }
-      sendState();
     },
-    /** The bar's Stop: whatever it's showing, and nothing else. */
-    stop() {
+    /**
+     * The bar's Stop: whatever it's showing, and nothing else. `key`: the chat of the page whose Stop it was, on a
+     * server: a page on another chat stops nothing (it was never shown this search).
+     * @returns {boolean} whether it was stopped
+     */
+    stop({ key } = {}) {
+      if (key !== undefined && chat && key !== chat) return false;
       halt?.();
+      return true;
     },
     /** A task begun or over (assistant.js onBusy): a search's × goes where the search is; any other's, as ever. */
     busy(on, { kind = 'task' } = {}) {

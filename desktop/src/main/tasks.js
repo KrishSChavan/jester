@@ -463,7 +463,9 @@ const capital = (text) => (text ? text.charAt(0).toUpperCase() + text.slice(1) :
  * @param {object} deps
  * @param {string} deps.file  tasks.json
  * @param {{add:Function, remove:Function}} deps.clock  clock.js: a job of kind "task", {id}, for each one with a time
- * @param {() => void} [deps.onChange]  the list changed: his window's panel is told
+ * @param {(change:{event?:'set'|'rang'|'cancelled'|'done'|'snoozed'|'removed', task?:{id:string, type:'timer'|'reminder'|'task', text:string, due?:number}}) => void} [deps.onChange]
+ *   the list changed: his window's panel is told, and with what happened to which, when that's known (the phone's
+ *   pills: a reminder ringing, a timer cancelled)
  */
 export function createTasks({ file, clock, fs = nodeFs, now = Date.now, log = () => undefined, onChange = () => undefined }) {
   /**
@@ -512,11 +514,14 @@ export function createTasks({ file, clock, fs = nodeFs, now = Date.now, log = ()
     return true;
   }
 
-  function changed() {
+  /** A task as a change to it is told: which, what kind, its words and its time. */
+  const changeOf = (task) => ({ id: task.id, type: task.timer ? 'timer' : Number.isFinite(task.due) && !task.allDay ? 'reminder' : 'task', text: task.text, ...(Number.isFinite(task.due) ? { due: task.due } : {}) });
+
+  function changed(event = '', task = null) {
     const limit = now() - DONE_KEPT_MS;
-    tasks = tasks.filter((task) => !task.done || task.done >= limit);
+    tasks = tasks.filter((item) => !item.done || item.done >= limit);
     write();
-    onChange();
+    onChange(event && task ? { event, task: changeOf(task) } : {});
   }
 
   const open = () => tasks.filter((task) => !task.done);
@@ -534,7 +539,7 @@ export function createTasks({ file, clock, fs = nodeFs, now = Date.now, log = ()
       return null;
     }
     touch(task);
-    changed();
+    changed('set', task);
     return task;
   }
 
@@ -544,7 +549,7 @@ export function createTasks({ file, clock, fs = nodeFs, now = Date.now, log = ()
     tasks = tasks.filter((item) => item !== task);
     clock.remove(jobId(id));
     touch(task);
-    changed();
+    changed(task.timer ? 'cancelled' : 'removed', task);
     return task;
   }
 
@@ -617,11 +622,11 @@ export function createTasks({ file, clock, fs = nodeFs, now = Date.now, log = ()
     }
     touch(task);
     schedule(task);
-    changed();
+    changed(on ? 'done' : 'set', task);
     return task;
   }
 
-  function moveTo(id, { due, allDay = false }) {
+  function moveTo(id, { due, allDay = false }, event = 'set') {
     const task = tasks.find((item) => item.id === id);
     if (!task || task.timer || !Number.isFinite(due)) return null;
     task.due = due;
@@ -632,7 +637,7 @@ export function createTasks({ file, clock, fs = nodeFs, now = Date.now, log = ()
     delete task.failed;
     touch(task);
     schedule(task);
-    changed();
+    changed(event, task);
     return task;
   }
 
@@ -826,7 +831,7 @@ export function createTasks({ file, clock, fs = nodeFs, now = Date.now, log = ()
     /** Put off by so many minutes from now: the user's click on its card. */
     snooze(id, minutes = 10) {
       const span = Math.min(Math.max(Number(minutes) || 10, 1), 24 * 60);
-      return moveTo(id, { due: now() + span * MIN });
+      return moveTo(id, { due: now() + span * MIN }, 'snoozed');
     },
     /** How many are open, timers aside: for the button that opens the panel. */
     get count() {
@@ -863,7 +868,7 @@ export function createTasks({ file, clock, fs = nodeFs, now = Date.now, log = ()
         task.done = now();
       } else task.failed = String(why || 'It didn’t work.').slice(0, 200);
       touch(task);
-      changed();
+      changed(ok ? 'done' : '', task);
     },
     /** Its time came and they were told: a timer's over with, a reminder stays until they say it's done. */
     rang(id) {
@@ -874,7 +879,7 @@ export function createTasks({ file, clock, fs = nodeFs, now = Date.now, log = ()
       clock.remove(jobId(id));
       if (task.timer) tasks = tasks.filter((item) => item !== task);
       else task.told = now();
-      changed();
+      changed('rang', task);
     },
     /** Every job the clock should hold, put back: after a clock file lost or set aside. */
     reschedule() {

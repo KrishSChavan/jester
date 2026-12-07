@@ -13,7 +13,7 @@ import { createOrb, ORB_STATES } from './orb.js';
 import { backOf, createScreens } from './screens.js';
 import { MAC_PAGES, MAC_PARTS } from './places.js';
 import { createTasksPanel } from './tasks.js';
-import { cardElement, refreshBriefingCards, refreshCards, shelfOf, tookOffers, watchCards } from './cards.js';
+import { cardElement, refreshBriefingCards, refreshCards, shelfOf, tookAsking, tookOffers, watchCards } from './cards.js';
 import { onRender, save, showing, startSettings, state } from './settings.js';
 import { renderResearchState } from './research.js';
 import { fitBox, putInBox, typingBox } from './typing.js';
@@ -21,6 +21,7 @@ import { mountControls } from '../controls/controls.js';
 import { startInstall } from './install.js';
 import { createOthers } from './others.js';
 import { createDevicesPage } from './devices-page.js';
+import { createPhone, PHONE_ORB_PX } from './phone.js';
 
 const $ = (id) => document.getElementById(id);
 document.documentElement.dataset.platform = /^Win/i.test(navigator.platform) ? 'win' : 'mac';
@@ -69,18 +70,27 @@ function drawResearch(next) {
   research = next || null;
   renderResearchState($('research-progress'), research);
   document.body.classList.toggle('researching', research?.active === true);
+  // On a phone, a pill at the top that stays while it goes (phone.js), rather than the strip.
+  phone.research(research);
   if (research?.active) mood('thinking', THINKING_MS);
   else drawPending();
 }
 
 // ——— The orb ———
 
-const orbSize = () => Math.max(120, Math.min(ORB_PX, Math.floor(innerHeight * 0.3)));
+// On a phone it's in its corner over the box (phone.js), one size.
+const orbSize = () => (document.documentElement.classList.contains('phone') ? PHONE_ORB_PX : Math.max(120, Math.min(ORB_PX, Math.floor(innerHeight * 0.3))));
 const orb = createOrb($('orb'), {
   size: orbSize(),
   color: getComputedStyle(document.documentElement).getPropertyValue('--orb'),
   tune: ORB_TUNE
 });
+
+/**
+ * His screen as a phone's (phone.js, phone.css): the reply big at the top, a row of cards under it, the orb in the
+ * corner as the mic. Nothing at all on the Mac's windows, where every one of these calls does nothing.
+ */
+const phone = createPhone({ orb, go: (screen) => screens.go(screen), current: () => screens.current, state, onRender });
 
 function mood(next, ms = 0) {
   clearTimeout(moodTimer);
@@ -180,12 +190,15 @@ function drawChat(next, { forgotten = false } = {}) {
   document.body.classList.toggle('chatting', chat.lines.length > 0);
   drawPending();
   drawHint();
+  phone.chat(chat);
 }
 
 // ——— What he's listening for, and the words under the orb ———
 
 /** A word at the end of the chat going on, for a moment: what a command said aloud did. */
 function flash(text) {
+  // On a phone, a note at the top (toasts.js).
+  if (phone.note(text)) return;
   const note = dividerElement(text);
   note.classList.add('note');
   $('live-lines').append(note);
@@ -194,6 +207,7 @@ function flash(text) {
 }
 
 function say(text) {
+  if (phone.note(text)) return;
   note = text;
   clearTimeout(noteTimer);
   noteTimer = setTimeout(() => {
@@ -222,7 +236,9 @@ function drawHint() {
                 ? 'Say “Jester”, or type to him.'
                 : wanted && problem
                   ? problem
-                  : 'Not listening. Type to him, or start listening.');
+                  : phone.on
+                    ? 'Tap the orb to talk to him, or type.'
+                    : 'Not listening. Type to him, or start listening.');
 }
 
 /** The light at the top: whose voice he's listening for, or why he isn't. A click opens where that's set. */
@@ -471,6 +487,8 @@ function drawBriefings(cards = []) {
   // Today's, waiting to be read: yesterday's offer left unanswered isn't news any more. One put off ("later", said
   // or clicked) leaves the shelf until he offers it again: it isn't asking anything meanwhile.
   const waiting = cards.filter((card) => ['offered', 'ready'].includes(card.status) && card.day === today()).slice(0, 3);
+  // A phone has them in its row of cards instead (phone.js), its shelves hidden.
+  phone.shelves({ briefings: waiting });
   const key = JSON.stringify(waiting);
   if (key === briefingShelfKey) return;
   briefingShelfKey = key;
@@ -485,6 +503,7 @@ let offerShelfKey = '';
 function drawOffers(list = []) {
   tookOffers(list);
   const waiting = list.filter((offer) => ['open', 'asked'].includes(offer.status)).slice(0, 3).map((offer) => offer.id);
+  phone.shelves({ offers: waiting });
   const key = waiting.join(',');
   if (key === offerShelfKey) return;
   offerShelfKey = key;
@@ -589,6 +608,7 @@ const screens = createScreens({
     if (screen === 'main' || screen === 'setup') askSetup();
     chats.shown(screen);
     tasksPanel.shown(screen);
+    phone.screen(screen);
     if (screen === 'controls') controls.opened();
     if (!keepsAddress) history.replaceState(null, '', `#${screen}`);
   }
@@ -673,7 +693,12 @@ const controls = mountControls($('controls-host'), {
 const devicesPage = createDevicesPage({ onChange: () => (drawControls(), askSetup()) });
 if (website) devicesPage.load();
 // His website: the banner for a chat going on on another device.
-const others = createOthers({ onChat: (chat) => drawChat(chat) });
+const others = createOthers({
+  onChat: (chat, reply) => {
+    drawChat(chat);
+    tookLive(reply);
+  }
+});
 // His website only: Settings' card for putting him on a Home Screen.
 startInstall();
 // Asked for from elsewhere (the Mac's menu bar, "open controls", for his website in the Mac's window): a screen's
@@ -793,7 +818,17 @@ chrome.runtime.onMessage.addListener((message) => {
       chats.changed(screens.current);
       break;
     case 'jester/tasks-changed':
+      phone.tasks(message);
       refreshCards();
+      break;
+    // A slow tool of his starting, done or not (main.js: around each in the conversation, and the assistant's tasks).
+    case 'jester/work':
+      phone.work(message.work);
+      break;
+    // A question waiting on their OK, or null once it's answered: its cards say so (cards.js).
+    case 'jester/asking':
+      tookAsking(message.asking);
+      phone.asking(message.asking);
       break;
     case 'jester/briefings-changed':
       drawBriefings(message.cards);
@@ -847,10 +882,33 @@ chrome.runtime
   })
   .catch(() => undefined);
 mood(document.body.dataset.state);
-chrome.runtime.sendMessage({ type: 'jester/chats', op: 'current' }).then((reply) => {
-  if (reply?.chat) drawChat(reply.chat);
-  others.draw(reply || {});
-});
+/** What's going on in the chat shown, as his server says with it (jester/chats): a question waiting, what he's doing. */
+function tookLive(reply) {
+  if (!reply || !Object.hasOwn(reply, 'asking')) return;
+  tookAsking(reply.asking);
+  phone.live({ asking: reply.asking, working: reply.working });
+}
+function askCurrent() {
+  return chrome.runtime.sendMessage({ type: 'jester/chats', op: 'current' }).then((reply) => {
+    if (reply?.chat) drawChat(reply.chat);
+    tookLive(reply);
+    others.draw(reply || {});
+  });
+}
+askCurrent();
+// His website, back in touch with his server (the phone put away and back, say): what it missed meanwhile is asked
+// for again, so a "done" or an answer that went while it wasn't listening doesn't leave a card or a pill up.
+if (website) {
+  let wasOff = false;
+  new MutationObserver(() => {
+    const server = document.documentElement.dataset.server;
+    if (server === 'off') wasOff = true;
+    else if (server === 'on' && wasOff) {
+      wasOff = false;
+      askCurrent().catch(() => undefined);
+    }
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-server'] });
+}
 chrome.runtime.sendMessage({ type: 'jester/briefings', op: 'list' }).then((reply) => reply?.ok && drawBriefings(reply.cards));
 chrome.runtime.sendMessage({ type: 'jester/offers', op: 'list' }).then((reply) => reply?.ok && drawOffers(reply.offers)).catch(() => undefined);
 document.addEventListener('jester/briefing-navigate', (event) => {

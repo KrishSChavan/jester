@@ -139,9 +139,70 @@
   globalThis.chrome.runtime = {
     id: RUNTIME_ID,
     getURL: (file = '') => `/app/ext/${String(file).replace(/^\/+/, '')}`,
-    sendMessage: (message) => ask({ t: 'msg', message }),
+    sendMessage: (message) => (opensHere(message) ? openAsked(message) : ask({ t: 'msg', message })),
     onMessage: event(messageListeners)
   };
+
+  /*
+   * Something to open, tapped on his website in a phone's or a laptop's browser (a search's page, a briefing's item,
+   * a letter in Gmail): the server says where it is, but the browser only lets a page open a window in the tap
+   * itself, and the server's answer (or its jester/open-url) comes after the tap is over, so Safari kept every one
+   * from opening and nothing said so (2026-12-07). So the window's opened here, in the tap, blank, and sent where the
+   * answer says; the server's told the page opens it itself (`opens`), so it doesn't send jester/open-url as well.
+   * A browser that kept even that from opening gets a link to tap instead. His iPhone app (which lets the server's
+   * jester/open-url open a page: Browser.swift) and the Mac's own window go on as they did.
+   */
+  // A briefing's item only when it leads to a web page (`web`, cards.js: a page or a letter): a task or an event
+  // shown in his window, opened blank, would flash a tab open and shut. A note opens in Obsidian, never a web page.
+  const OPENED_BY_TAP = new Set(['jester/research', 'jester/mail', 'jester/briefings']);
+  function opensHere(message) {
+    if (message?.op !== 'open' || !OPENED_BY_TAP.has(message.type)) return false;
+    if (message.type === 'jester/briefings' && message.web !== true) return false;
+    return !/\b(?:Electron|JesterPhone)\//.test(navigator.userAgent) && !document.documentElement.classList?.contains('phone-app');
+  }
+  function openAsked(message) {
+    let tab = null;
+    try {
+      tab = window.open('', '_blank');
+      // Nothing of this page's for the page it shows (noopener, which would leave `tab` null).
+      if (tab) tab.opener = null;
+    } catch {
+      tab = null;
+    }
+    const done = (reply) => {
+      const url = String(reply?.url || '');
+      if (reply?.ok !== false && /^https:\/\//i.test(url)) {
+        if (tab && !tab.closed) tab.location.href = url;
+        else offerOpen(url);
+      } else if (tab && !tab.closed) tab.close();
+      return reply;
+    };
+    return ask({ t: 'msg', message: { ...message, opens: true } }).then(done);
+  }
+  /** The browser kept a window from opening: a link to tap, which it lets open. */
+  function offerOpen(url) {
+    document.getElementById('jester-open')?.remove();
+    const box = document.createElement('div');
+    box.id = 'jester-open';
+    box.className = 'jester-landing jester-hear';
+    const words = document.createElement('p');
+    words.textContent = 'Your browser kept that from opening.';
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.className = 'primary';
+    link.textContent = 'Open it';
+    link.addEventListener('click', () => setTimeout(() => box.remove(), 0));
+    const later = document.createElement('button');
+    later.type = 'button';
+    later.textContent = 'Not now';
+    later.onclick = () => box.remove();
+    const buttons = document.createElement('div');
+    buttons.append(later, link);
+    box.append(words, buttons);
+    document.body.append(box);
+  }
   globalThis.chrome.storage = { local: area('local'), session: area('session'), onChanged: event(storageListeners) };
   // His window can't close a browser's tab.
   globalThis.close = () => undefined;
@@ -152,6 +213,27 @@
   // And whether this is the Mac's own window, where Settings opens the pages that are the Mac's (home.js MAC_PAGES).
   const inMacWindow = /\bElectron\//.test(navigator.userAgent);
   globalThis.jesterWeb = { claim: () => claim(), installPrompt: null, macWindow: inMacWindow };
+
+  /*
+   * A phone: his iPhone app (its page.js marks the page `phone-app` before this runs; its agent says JesterPhone too),
+   * or his website in a phone's browser, told by a finger for a pointer and a screen a phone's size. Never by the
+   * window's width alone: the Mac's own window can be narrowed to 380 px, and must look as it always has. Marked
+   * `phone` on the page, for home/phone.css and home/phone.js, before the page's own scripts and styles look.
+   */
+  const root = document.documentElement;
+  const inApp = /\bJesterPhone\//.test(navigator.userAgent) || !!root.classList?.contains('phone-app');
+  const touchPhone = () => {
+    try {
+      const small = Math.min(globalThis.screen?.width || Infinity, globalThis.screen?.height || Infinity) <= 500;
+      return !!globalThis.matchMedia?.('(hover: none) and (pointer: coarse)').matches && small;
+    } catch {
+      return false;
+    }
+  };
+  if (!inMacWindow && (inApp || touchPhone())) {
+    root.classList?.add('phone');
+    if (inApp) root.classList?.add('phone-app');
+  }
 
   // ---------------------------------------------------------------------------
   // His website as an app (a phone's Home Screen)

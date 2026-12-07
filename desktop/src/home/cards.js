@@ -37,6 +37,13 @@ const SHELF_MOST = 4;
  *   snooze, remove, cancel, open, quiet (a ringing timer's Stop); due and span: a running timer's end and length
  */
 export function cardView(card, state = {}) {
+  // What his reply was made of, for the phone's row of cards (phone.js) and the line it's on: the web's results, the
+  // weather asked about, what he did with his tools, a question waiting on their OK, a calendar event.
+  if (card?.kind === 'search') return searchView(card.sources);
+  if (card?.kind === 'weather') return weatherView(card);
+  if (card?.kind === 'tool') return toolView(card);
+  if (card?.kind === 'ok') return okView(card, state.asking);
+  if (card?.kind === 'event') return eventView(card, state.now);
   if (card?.kind === 'note' || card?.kind === 'remembered') {
     const kept = card.kind === 'remembered';
     return { label: kept ? 'Remembered' : 'Note', title: String(card.title || 'A note'), detail: kept ? '' : String(card.snippet || ''), icon: kept ? 'i-book' : 'i-note', tick: null, tone: '', actions: card.rel ? ['open'] : [] };
@@ -114,6 +121,211 @@ export function offerRows(ids, known) {
   });
 }
 
+// ——— The kinds his reply brings with it (the server's chat line: `card`, `cards[]`, `sources`) ———
+//
+// All of it came over the wire, some from web pages: words are kept as words (never markup), a picture or an icon
+// only from an https address, and a link only to a web page.
+
+/** Words fit for a card: no control characters, one line, at most `most` long. */
+const plain = (value, most) =>
+  String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, most);
+
+/** An address a picture can come from: https, no one's password in it, not absurdly long. '' for any other. */
+function httpsUrl(value) {
+  try {
+    const url = new URL(String(value ?? ''));
+    return url.protocol === 'https:' && !url.username && !url.password && url.href.length <= 2048 ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+/** An address a link can go to: a web page, http or https. */
+function pageUrl(value) {
+  try {
+    const url = new URL(String(value ?? ''));
+    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && url.href.length <= 4096 ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The web's results behind his answer, as a card: the sites, the first result's picture and words, and the first
+ * few links, each with its site's icon. Those he cited first.
+ * @param {{url:string, title?:string, site?:string, icon?:string, image?:string, snippet?:string, cited?:boolean}[]} sources
+ */
+export function searchView(sources) {
+  const seen = new Set();
+  const kept = [];
+  const listed = Array.isArray(sources) ? sources : [];
+  for (const source of [...listed.filter((one) => one?.cited), ...listed.filter((one) => !one?.cited)]) {
+    const url = pageUrl(source?.url);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    const host = new URL(url).hostname.replace(/^www\./, '');
+    kept.push({ url, title: plain(source.title, 200) || host, site: plain(source.site, 60) || host, icon: httpsUrl(source.icon), image: httpsUrl(source.image), snippet: plain(source.snippet, 240) });
+    if (kept.length >= 12) break;
+  }
+  const pictured = kept.find((one) => one.image);
+  return {
+    label: 'Web results',
+    title: '',
+    detail: kept.length ? '' : 'No pages to show',
+    icon: 'i-search',
+    tick: null,
+    tone: '',
+    actions: [],
+    search: {
+      sites: [...new Set(kept.map((one) => one.site))].slice(0, 4),
+      image: pictured ? { src: pictured.image, url: pictured.url, title: pictured.title } : null,
+      snippet: kept.find((one) => one.snippet)?.snippet || '',
+      links: kept.slice(0, 4).map(({ url, title, site, icon }) => ({ url, title, site, icon }))
+    }
+  };
+}
+
+/** The weather's code (WMO, as weather.js has it) as one of his icons. */
+export function weatherIcon(code) {
+  const n = Number(code);
+  if (code === null || code === undefined || code === '' || !Number.isFinite(n)) return 'i-cloud';
+  if (n <= 1) return 'i-sun';
+  if (n <= 48) return 'i-cloud';
+  if ((n >= 71 && n <= 77) || n === 85 || n === 86) return 'i-snow';
+  return 'i-rain';
+}
+
+const number = (value) => (value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Math.round(Number(value)));
+const degrees = (value) => (number(value) === null ? '' : `${number(value)}°`);
+
+/**
+ * The weather for the day asked about: where, which day, how warm, the chance of rain, the wind, and the hours.
+ * @param {{place?:string, label?:string, day?:string, now?:object, high?:number, low?:number, chance?:number, wind?:number, code?:number, summary?:string, units?:string, hours?:object[]}} card
+ */
+export function weatherView(card) {
+  const units = card.units === 'C' ? 'C' : 'F';
+  const now = card.now && typeof card.now === 'object' ? card.now : null;
+  const temp = number(now?.temp) ?? number(card.high);
+  const wind = number(card.wind) ?? number(now?.wind);
+  const facts = [
+    number(card.chance) !== null ? { icon: 'i-rain', text: `${number(card.chance)}%`, label: 'Chance of rain' } : null,
+    number(now?.humidity) !== null ? { icon: 'i-drop', text: `${number(now.humidity)}%`, label: 'Humidity' } : null,
+    wind !== null ? { icon: 'i-wind', text: `${wind} ${units === 'F' ? 'mph' : 'km/h'}`, label: 'Wind' } : null,
+    number(now?.feels) !== null ? { icon: 'i-thermo', text: degrees(now.feels), label: 'Feels like' } : null
+  ].filter(Boolean);
+  const hours = (Array.isArray(card.hours) ? card.hours : [])
+    .slice(0, 6)
+    .map((hour) => ({ t: plain(hour?.t, 12), temp: degrees(hour?.temp), icon: weatherIcon(hour?.code), chance: number(hour?.chance) }))
+    .filter((hour) => hour.t && hour.temp);
+  return {
+    label: plain(card.label, 30) ? `Weather · ${plain(card.label, 30)}` : 'Weather',
+    title: plain(card.place, 80) || 'Here',
+    detail: '',
+    icon: weatherIcon(card.code ?? now?.code),
+    tick: null,
+    tone: '',
+    actions: [],
+    // A day ahead has no "now": its high is the big number, and only its low beside it.
+    weather: { temp: temp === null ? '' : `${temp}°`, units, high: number(now?.temp) === null ? '' : degrees(card.high), low: degrees(card.low), facts, summary: plain(card.summary, 160), hours }
+  };
+}
+
+const TOOL_STATES = ['doing', 'ok', 'failed'];
+/** Where a tool's card can take them: Controls for his scripts, Tasks for the list. */
+export const GO_PLACES = { controls: { text: 'Controls', label: 'Open Controls' }, tasks: { text: 'All tasks', label: 'See all your tasks' } };
+
+/**
+ * What he did with his tools this turn (or is doing now: phone.js makes one from `jester/work`), a row each: going,
+ * done or not, with how it went.
+ * @param {{items?:{tool?:string, label?:string, ok?:boolean, state?:string, text?:string, go?:string}[]}} card
+ */
+export function toolView(card) {
+  const steps = (Array.isArray(card.items) ? card.items : []).slice(0, 6).map((item) => ({
+    tool: plain(item?.tool, 40),
+    label: plain(item?.label, 80) || 'Something',
+    text: plain(item?.text, 140),
+    state: TOOL_STATES.includes(item?.state) ? item.state : item?.ok === true ? 'ok' : item?.ok === false ? 'failed' : 'doing',
+    go: Object.hasOwn(GO_PLACES, item?.go) ? item.go : ''
+  }));
+  const doing = steps.some((step) => step.state === 'doing');
+  const failed = steps.filter((step) => step.state === 'failed').length;
+  const go = [...new Set(steps.flatMap((step) => (step.go ? [step.go] : step.tool === 'run_scripts' ? ['controls'] : [])))];
+  return {
+    label: doing ? 'Working on it' : failed && failed === steps.length ? 'Didn’t work' : failed ? 'Partly done' : 'Done',
+    title: '',
+    detail: steps.length ? '' : 'Nothing to show',
+    icon: go.includes('controls') ? 'i-sliders' : 'i-pulse',
+    tick: null,
+    tone: doing ? 'doing' : '',
+    actions: [],
+    steps,
+    go
+  };
+}
+
+/**
+ * A question waiting on their OK (the assistant's approval, or his ask_user), with its answers as buttons, the first
+ * the one he'd go with. Once it's answered, or he's stopped asking, the answer instead and no buttons.
+ * @param {{id?:string, question?:string, options?:string[], status?:string, answer?:string}} card
+ * @param {{current?:{id:string}|null, seen?:Set<string>}} [asking]  what's being asked now (`jester/asking`)
+ */
+export function okView(card, asking = null) {
+  const id = String(card.id ?? '');
+  let status = ['open', 'answered', 'gone'].includes(card.status) ? card.status : 'open';
+  // Asked live, and not any more: it's been answered, here or by voice.
+  if (status === 'open' && id && asking?.seen?.has(id) && asking.current?.id !== id) status = 'answered';
+  const options = (Array.isArray(card.options) ? card.options : []).map((option) => plain(option, 40)).filter(Boolean).slice(0, 4);
+  const answer = plain(card.answer, 80);
+  // No options: a question they answer in their own words (main.js and work-cards.js give every yes-or-no question
+  // its Yes and No). A Yes put there would be sent as their answer to "What should the text say?".
+  return {
+    label: status === 'open' ? (options.length ? 'Needs your OK' : 'Needs your answer') : status === 'gone' ? 'No longer asking' : 'Answered',
+    title: plain(card.question, 300) || 'Should I go ahead?',
+    detail: status === 'answered' && answer ? `You said: ${answer}` : status === 'open' && !options.length ? 'Answer in the box, or say it.' : '',
+    icon: 'i-shield',
+    tick: null,
+    tone: status === 'open' ? '' : 'settled',
+    actions: [],
+    options: status !== 'open' ? [] : options,
+    status
+  };
+}
+
+const dayStart = (ms) => {
+  const date = new Date(ms);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+};
+
+/** When an event is: "Today · 3:00 PM–4:00 PM", "Tomorrow · All day", "Fri, Dec 11 · 9:30 AM". */
+export function eventWhen(card, now = Date.now()) {
+  const start = Number(card?.start);
+  if (!Number.isFinite(start) || start <= 0) return '';
+  const days = Math.round((dayStart(start) - dayStart(now)) / 86_400_000);
+  const day = days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : new Date(start).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  if (card.allDay) return `${day} · All day`;
+  const time = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const end = Number(card.end);
+  return `${day} · ${time(start)}${Number.isFinite(end) && end > start ? `–${time(end)}` : ''}`;
+}
+
+/** A calendar event he mentioned: what, when, where, and its page when it has one. */
+export function eventView(card, now = Date.now()) {
+  return {
+    label: 'Event',
+    title: plain(card.title, 200) || 'An event',
+    detail: [eventWhen(card, now), plain(card.where, 120)].filter(Boolean).join(' · '),
+    icon: 'i-calendar',
+    tick: null,
+    tone: '',
+    actions: [],
+    link: httpsUrl(card.url)
+  };
+}
+
 const ACTIONS = {
   quiet: { label: 'Stop the ringing', icon: 'i-close', text: 'Stop' },
   cancel: { label: 'Cancel', icon: 'i-close' },
@@ -140,6 +352,8 @@ const briefingCards = new Map();
 let briefingSnapshotKnown = false;
 /** What he's offered to do, by id (offers.js), as main last said. */
 const offersKnown = new Map();
+/** What's being asked now (`jester/asking`), and every question asked live this time the page has been open. */
+const asking = { current: null, seen: new Set() };
 
 const ask = (message) => chrome.runtime.sendMessage({ type: 'jester/tasks', ...message }).catch(() => null);
 
@@ -298,12 +512,26 @@ function responseCard(result, previous) {
     status: record.status, offer: record.status === 'offered' };
 }
 
-async function briefingAction(el, op, itemId = '') {
+/**
+ * Whether a briefing's item opens a web page (its own address, not a calendar feed's, or a letter in Gmail), for his
+ * website, which opens the window for one in the tap itself (shim.js); a task or an event is shown in his window.
+ */
+function opensPage(item) {
+  if (item?.kind === 'mail' && item.mailId) return true;
+  try {
+    const address = new URL(String(item?.url || ''));
+    return address.protocol === 'https:' && !/(?:\.ics$|\/(?:ical|feeds?)(?:\/|$))/i.test(address.pathname);
+  } catch {
+    return false;
+  }
+}
+
+async function briefingAction(el, op, itemId = '', web = false) {
   if (el.briefingPending) return;
   el.briefingPending = true;
   fill(el);
   try {
-    const result = await chrome.runtime.sendMessage({ type: 'jester/briefings', op, id: el.card.id, ...(itemId ? { itemId } : {}) });
+    const result = await chrome.runtime.sendMessage({ type: 'jester/briefings', op, id: el.card.id, ...(itemId ? { itemId } : {}), ...(web ? { web: true } : {}) });
     if (result?.ok) {
       const card = responseCard(result, el.card);
       if (card) {
@@ -414,7 +642,7 @@ function briefingDetails(el, view) {
       open.textContent = 'Open';
       open.disabled = !!el.briefingPending;
       open.setAttribute('aria-label', `Open ${item.title}`);
-      open.addEventListener('click', () => briefingAction(el, 'open', item.id));
+      open.addEventListener('click', () => briefingAction(el, 'open', item.id, opensPage(item)));
       row.append(open);
     }
     list.append(row);
@@ -423,13 +651,199 @@ function briefingDetails(el, view) {
   return details;
 }
 
+// ——— Drawing the new kinds: words as text, pictures from https only, links to the system's browser ———
+
+const make = (tag, className = '', text = '') => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+};
+
+/** A picture from the web: lazy, sent nowhere it came from, and gone if it doesn't load. */
+function picture(src, className, hide = null) {
+  const img = make('img', className);
+  img.src = src;
+  img.alt = '';
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.referrerPolicy = 'no-referrer';
+  img.addEventListener('error', () => {
+    img.hidden = true;
+    if (hide) hide.hidden = true;
+  });
+  return img;
+}
+
+/** A link out: a page of the web, opened by the system (the iPhone app sends other sites to Safari). */
+function outLink(url, className) {
+  const link = make('a', className);
+  link.href = url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return link;
+}
+
+function searchBody(search) {
+  const body = make('div', 'search-body');
+  if (search.sites.length) {
+    const sites = make('div', 'search-sites');
+    sites.append(...search.sites.map((site) => make('span', 'site-chip', site)));
+    body.append(sites);
+  }
+  if (search.image) {
+    const thumb = outLink(search.image.url, 'search-thumb');
+    thumb.setAttribute('aria-label', search.image.title);
+    thumb.append(picture(search.image.src, '', thumb));
+    body.append(thumb);
+  }
+  if (search.snippet) body.append(make('p', 'search-snippet', search.snippet));
+  if (search.links.length) {
+    const list = make('ul', 'search-links');
+    for (const one of search.links) {
+      const item = make('li');
+      const link = outLink(one.url, 'search-link');
+      // The site's icon, or its first letter where it has none (or it doesn't load).
+      const mark = make('span', 'favicon', one.site.charAt(0).toUpperCase());
+      if (one.icon) {
+        const image = picture(one.icon, '');
+        image.addEventListener('load', () => mark.classList.add('pictured'));
+        mark.append(image);
+      }
+      const words = make('span', 'search-link-words');
+      words.append(make('span', 'search-link-title', one.title), make('span', 'search-link-site', one.site));
+      link.append(mark, words);
+      item.append(link);
+      list.append(item);
+    }
+    body.append(list);
+  }
+  return body;
+}
+
+function weatherBody(weather) {
+  const body = make('div', 'weather-body');
+  const now = make('div', 'wx-now');
+  if (weather.temp) now.append(make('span', 'wx-temp', weather.temp));
+  if (weather.high || weather.low) {
+    const range = make('span', 'wx-range');
+    if (weather.high) range.append(make('span', '', `H ${weather.high}`));
+    if (weather.low) range.append(make('span', '', `L ${weather.low}`));
+    now.append(range);
+  }
+  if (now.children?.length !== 0) body.append(now);
+  if (weather.facts.length) {
+    const facts = make('ul', 'wx-facts');
+    for (const fact of weather.facts) {
+      const item = make('li');
+      item.title = fact.label;
+      item.setAttribute('aria-label', `${fact.label}: ${fact.text}`);
+      item.append(icon(fact.icon), fact.text);
+      facts.append(item);
+    }
+    body.append(facts);
+  }
+  if (weather.summary) body.append(make('p', 'wx-summary', weather.summary));
+  if (weather.hours.length) {
+    const hours = make('ol', 'wx-hours');
+    for (const hour of weather.hours) {
+      const item = make('li');
+      item.append(make('span', 'wx-hour', hour.t), icon(hour.icon), make('span', 'wx-hour-temp', hour.temp));
+      if (hour.chance) item.append(make('span', 'wx-hour-chance', `${hour.chance}%`));
+      hours.append(item);
+    }
+    body.append(hours);
+  }
+  return body;
+}
+
+/** What he did, a row each: a spinner while it goes, then a tick or a cross, and how it went. */
+function stepsList(steps) {
+  const list = make('ul', 'tool-steps');
+  for (const step of steps) {
+    const item = make('li', step.state);
+    const dot = make('span', 'step-dot');
+    dot.setAttribute('aria-hidden', 'true');
+    if (step.state !== 'doing') dot.append(icon(step.state === 'ok' ? 'i-tick' : 'i-close'));
+    const words = make('div', 'step-words');
+    words.append(make('strong', '', step.label));
+    if (step.text) words.append(make('span', 'detail', step.text));
+    item.setAttribute('aria-label', `${step.label}: ${step.state === 'doing' ? 'working on it' : step.state === 'ok' ? 'done' : 'didn’t work'}${step.text ? `. ${step.text}` : ''}`);
+    item.append(dot, words);
+    list.append(item);
+  }
+  return list;
+}
+
+/** Their answer to his question, typed for them: what he'd take from the box (conversation.js `told`). */
+async function okAnswer(node, option) {
+  if (node.okPending) return;
+  node.okPending = true;
+  node.okError = '';
+  fill(node);
+  try {
+    const result = await chrome.runtime.sendMessage({ type: 'jester/talk-type', text: option });
+    if (result?.ok === false) throw new Error(String(result.error || ''));
+    node.okAnswer = option;
+  } catch {
+    node.okError = 'That didn’t go through. Try again.';
+  } finally {
+    node.okPending = false;
+    fill(node);
+  }
+}
+
+function okOptions(node, view) {
+  const row = make('div', 'ok-options');
+  view.options.forEach((option, index) => {
+    const button = make('button', `act worded ok-option${index === 0 ? ' yes' : ''}`, option);
+    button.type = 'button';
+    button.disabled = !!node.okPending;
+    button.setAttribute('aria-label', `${option}: ${view.title}`);
+    button.addEventListener('click', () => okAnswer(node, option));
+    row.append(button);
+  });
+  return row;
+}
+
+function linkButton(url, title) {
+  const link = outLink(url, 'act worded');
+  link.setAttribute('aria-label', `Open ${title}`);
+  link.append(icon('i-open'), 'Open');
+  return link;
+}
+
+function goButton(place) {
+  const button = make('button', 'act worded go');
+  button.type = 'button';
+  button.dataset.go = place;
+  button.title = GO_PLACES[place].label;
+  button.setAttribute('aria-label', GO_PLACES[place].label);
+  button.append(GO_PLACES[place].text, icon('i-forward'));
+  return button;
+}
+
+/**
+ * What he's asking now, from `jester/asking` ({id, question, options, chat} or null): every card of a question asked
+ * live that isn't being asked any more shows it answered.
+ */
+export function tookAsking(next) {
+  asking.current = next && typeof next === 'object' && next.id ? { ...next, id: String(next.id) } : null;
+  if (asking.current) asking.seen.add(asking.current.id);
+  for (const node of document.querySelectorAll('.card')) if (node.card?.kind === 'ok') fill(node);
+}
+
 function fill(el) {
   const card = el.card;
-  let view = cardView(card, { ...state, offers: offersKnown });
+  let view = cardView(card, { ...state, offers: offersKnown, asking });
+  // Answered from this card: what was said, at once, rather than when he's next heard from.
+  if (card.kind === 'ok' && el.okAnswer && view.status === 'open') view = { ...view, label: 'Answered', detail: `You said: ${el.okAnswer}`, options: [], status: 'answered', tone: 'settled' };
   // His line can reach the page before the list that holds what it made: until the list's been asked again, a card
   // that isn't in it is shown as what it's of, and not as finished.
   if (view.gone && !el.settled) view = { ...view, detail: '', tone: '', gone: false };
   const offered = view.rows || (card.offerIds?.length ? offerRows(card.offerIds.map(String), offersKnown) : null);
+  // Its kind, for the colour of its edge on the phone (phone.css: --card-edge).
+  el.dataset.kind = String(card.kind || 'task');
   el.className = `card${card.kind === 'brief' ? ' briefing-card' : ''}${offered || card.kind === 'offers' ? ' offer-card' : ''}${el.dataset.compact ? ' compact' : ''}${view.tone ? ` ${view.tone}` : ''}${view.due ? ' timer' : ''}`;
   const parts = [];
   if (view.tick === null) {
@@ -457,7 +871,8 @@ function fill(el) {
   const title = document.createElement('span');
   title.className = 'title';
   title.textContent = view.title;
-  words.append(label, title);
+  words.append(label);
+  if (view.title) words.append(title);
   if (view.due) {
     const count = document.createElement('span');
     count.className = 'detail count';
@@ -482,6 +897,17 @@ function fill(el) {
       list.append(item);
     }
     words.append(list);
+  }
+  if (view.search) words.append(searchBody(view.search));
+  if (view.weather) words.append(weatherBody(view.weather));
+  if (view.steps?.length) words.append(stepsList(view.steps));
+  if (view.options?.length) words.append(okOptions(el, view));
+  if (el.okError) {
+    const error = document.createElement('span');
+    error.className = 'briefing-error';
+    error.setAttribute('role', 'status');
+    error.textContent = el.okError;
+    words.append(error);
   }
   const details = briefingDetails(el, view);
   if (details) words.append(details);
@@ -523,6 +949,9 @@ function fill(el) {
     } else button.addEventListener('click', () => act(action, card));
     acts.append(button);
   }
+  if (view.link) acts.append(linkButton(view.link, view.title));
+  // Where this card leads: Controls from what his scripts did, all the tasks from one of them.
+  for (const place of [...new Set([...(view.go || []), ...(el.goTo ? [el.goTo] : [])])].filter((name) => GO_PLACES[name])) acts.append(goButton(place));
   if (acts.childElementCount) parts.push(acts);
   el.replaceChildren(...parts);
 }
@@ -530,12 +959,15 @@ function fill(el) {
 /**
  * A card's element, drawn from the list as it stands and again whenever it changes.
  * @param {object} card  what it's of: {kind:'task', id, type, text}, or {kind:'note'|'remembered', title, rel, snippet}
- * @param {{compact?:boolean}} [options]  compact: one line, for the shelf
+ * @param {{compact?:boolean, go?:string}} [options]  compact: one line, for the shelf; go: a button to there too
+ *   (GO_PLACES), as the phone's row has on its tasks
  */
-export function cardElement(card, { compact = false } = {}) {
+export function cardElement(card, { compact = false, go = '' } = {}) {
   const el = document.createElement('div');
   el.card = currentBriefingCard(card);
   if (compact) el.dataset.compact = '1';
+  // Not data-go on the card itself: a tap anywhere on it would go there (home.js).
+  if (go && GO_PLACES[go]) el.goTo = go;
   fill(el);
   // Once it's on the page: a timer on it starts the count. One the list doesn't hold yet asks for the list.
   queueMicrotask(counting);

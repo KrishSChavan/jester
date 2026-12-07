@@ -29,6 +29,7 @@ export const REST_MS = Object.freeze({ down: 60_000, out: 6 * 60 * 60_000, key: 
 const MOST_TEXT = 6000;
 const MOST_QUESTION = 400;
 
+const firstOf = (value) => (Array.isArray(value) ? value[0] : null);
 const clean = (value, most = 400) => (typeof value === 'string' || typeof value === 'number' ? String(value).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, most) : '');
 /** Asked about something happening now: Google is asked afresh, not given SerpApi's copy from up to an hour ago. */
 const LIVE = /\b(?:live|now|right now|currently|current|today|tonight|this (?:morning|afternoon|evening|week|weekend)|scores?|latest|breaking|open now|weather|forecast|happening|playing|on tv)\b/i;
@@ -105,8 +106,45 @@ export function sportsText(sports) {
   return lines.join('\n');
 }
 
-/** Where a result came from, kept as a source for the line that gives the answer. */
-const sourceOf = (url, title, fetchedAt) => (typeof url === 'string' && /^https?:\/\//i.test(url) ? { url, title: clean(title, 200) || url, fetchedAt, kind: 'search result' } : null);
+/**
+ * Where a result came from, kept as a source for the line that gives the answer. `more`: what the phone's search
+ * card shows of it (the user, 2026-12-07, from their "AI Helper" design): what the result says of itself, its
+ * picture, its site's icon and name. These go to the card only, never into his model's words (googleText's `text`
+ * leaves pictures out on purpose: NOT_FACTS); research-sources.js sourcesOf checks each again as it's kept.
+ */
+const sourceOf = (url, title, fetchedAt, { snippet = '', image = '', icon = '', site = '' } = {}) => (typeof url === 'string' && /^https?:\/\//i.test(url)
+  ? { url, title: clean(title, 200) || url, fetchedAt, kind: 'search result',
+    ...(clean(snippet, 240) ? { snippet: clean(snippet, 240) } : {}),
+    ...(httpsPicture(image) ? { image: httpsPicture(image) } : {}),
+    ...(httpsPicture(icon) ? { icon: httpsPicture(icon) } : {}),
+    ...(clean(site, 60) ? { site: clean(site, 60) } : {}) }
+  : null);
+
+/** A picture's address, only when it's https (SerpApi's thumbnails are sometimes a data: address, left out). */
+const httpsPicture = (value) => (typeof value === 'string' && value.length <= 500 && /^https:\/\/[^\s]+$/i.test(value) ? value : '');
+
+/** A site's name from its address, as a card shows it: "www.espn.com" → "espn.com". */
+export const siteOf = (url) => {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
+};
+
+/** A site's own icon, where nearly every site keeps one: for a result that came with none (Claude's search). */
+export const iconOf = (url) => {
+  try {
+    const address = new URL(url);
+    return address.protocol === 'https:' ? `https://${address.host}/favicon.ico` : '';
+  } catch {
+    return '';
+  }
+};
+
+/** A story's or result's source as SerpApi gives it: a name, or {name, icon}. */
+const sourceName = (source) => clean(source && typeof source === 'object' ? source.name : source, 60);
+const sourceIcon = (source) => (source && typeof source === 'object' ? source.icon || source.logo || '' : '');
 
 /**
  * What SerpApi found, as words for his model: Google's own answers first (the answer box, scores, the knowledge
@@ -124,7 +162,7 @@ export function googleText(json, { fetchedAt = new Date().toISOString() } = {}) 
   const answer = factsOf(answerBox, 1000);
   push('Google’s answer', answer);
   if (answer) {
-    const source = sourceOf(answerBox?.link, answerBox?.title, fetchedAt);
+    const source = sourceOf(answerBox?.link, answerBox?.title, fetchedAt, { snippet: answerBox?.snippet || answerBox?.answer, image: answerBox?.thumbnail, icon: answerBox?.favicon, site: sourceName(answerBox?.source) || siteOf(answerBox?.link) });
     if (source) sources.push(source);
   }
   push('Sports', sportsText(json?.sports_results));
@@ -145,7 +183,7 @@ export function googleText(json, { fetchedAt = new Date().toISOString() } = {}) 
     const title = clean(story?.title, 200);
     if (!title) continue;
     storyLines.push(`- ${title}${story?.source ? ` (${clean(typeof story.source === 'object' ? story.source.name : story.source, 60)}${story?.date ? `, ${clean(story.date, 40)}` : ''})` : ''}`);
-    const source = sourceOf(story?.link, title, fetchedAt);
+    const source = sourceOf(story?.link, title, fetchedAt, { snippet: story?.snippet, image: story?.thumbnail, icon: sourceIcon(story?.source), site: sourceName(story?.source) || siteOf(story?.link) });
     if (source) sources.push(source);
   }
   push('Top stories', storyLines.join('\n'));
@@ -159,7 +197,7 @@ export function googleText(json, { fetchedAt = new Date().toISOString() } = {}) 
     const when = clean(item?.date, 40);
     resultLines.push(`${resultLines.length + 1}. ${title}${when ? ` (${when})` : ''}: ${snippet} <${url}>`);
     results.push({ url, title, snippet: [when, snippet].filter(Boolean).join(' · ') });
-    const source = sourceOf(url, title, fetchedAt);
+    const source = sourceOf(url, title, fetchedAt, { snippet, image: item?.thumbnail, icon: item?.favicon, site: sourceName(item?.source) || siteOf(url) });
     if (source) sources.push(source);
   }
   push('Results', resultLines.join('\n'));
@@ -174,6 +212,10 @@ export function googleText(json, { fetchedAt = new Date().toISOString() } = {}) 
   const googleUrl = typeof json?.search_metadata?.google_url === 'string' ? json.search_metadata.google_url : '';
   if (lead && (answerBox?.link || googleUrl)) results.unshift({ url: answerBox?.link || googleUrl, title: 'Google’s own answer', snippet: lead });
   const unique = [...new Map(sources.map((source) => [source.url, source])).values()].slice(0, 12);
+  // The picture Google shows with its answer (a knowledge panel's, the first of its images), for the first source's
+  // card when that has none of its own.
+  const picture = httpsPicture(firstOf(json?.inline_images)?.thumbnail) || httpsPicture(firstOf(json?.knowledge_graph?.header_images)?.image) || httpsPicture(json?.knowledge_graph?.image) || httpsPicture(answerBox?.thumbnail);
+  if (unique[0] && !unique[0].image && picture) unique[0] = { ...unique[0], image: picture };
   return { text, sources: unique, results: results.slice(0, 8), found: !!text };
 }
 
@@ -332,9 +374,12 @@ export function createWebSearch({ key, claude = async () => null, claudeReady = 
         const fetchedAt = new Date(at).toISOString();
         const cited = [];
         const seen = [];
+        // No pictures come with Claude's search: each page's site, its icon where sites keep one, and for a page it
+        // cited, the words it cited, for the phone's card.
+        const card = (url, snippet = '') => ({ snippet, icon: iconOf(url), site: siteOf(url) });
         for (const block of content) {
-          if (block?.type === 'text') for (const citation of Array.isArray(block.citations) ? block.citations : []) cited.push({ ...sourceOf(citation?.url, citation?.title, fetchedAt), cited: true });
-          if (block?.type === 'web_search_tool_result' && Array.isArray(block.content)) for (const result of block.content) seen.push(sourceOf(result?.url, result?.title, fetchedAt));
+          if (block?.type === 'text') for (const citation of Array.isArray(block.citations) ? block.citations : []) cited.push({ ...sourceOf(citation?.url, citation?.title, fetchedAt, card(citation?.url, citation?.cited_text)), cited: true });
+          if (block?.type === 'web_search_tool_result' && Array.isArray(block.content)) for (const result of block.content) seen.push(sourceOf(result?.url, result?.title, fetchedAt, card(result?.url)));
         }
         const text = content.filter((block) => block?.type === 'text').map((block) => block.text).join('').replace(/\s+/g, ' ').trim();
         const searchFailed = content.find((block) => block?.type === 'web_search_tool_result' && block.content?.type === 'web_search_tool_result_error');

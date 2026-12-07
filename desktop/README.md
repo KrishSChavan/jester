@@ -3409,6 +3409,30 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     is it" as your voice and answered aloud, knowing where you were from the app (±11 m). Only the very first open
     said `waiting for a tap`: iOS's mic question came up as the mic was starting, and a tap on his page, or the next
     open, starts it. Settings › Devices wasn't looked at.
+67. **The phone's new look** (2026-12-07, from your Figma "AI Helper"). Open the app: Chats top-left, Settings
+    top-right, nothing else up there; the orb bottom-right over the message box, "Tap to talk" under it. Ask
+    "what's the weather on Friday?": your words small at the top, his answer big under them, and right under that a
+    row of cards you swipe sideways (weather with a teal edge, and a calendar card if you have something Friday).
+    Pull down on his answer: the earlier lines of this chat. Swipe right anywhere outside the cards: Chats; left:
+    Settings. Tasks and Controls are the first two rows of Settings now, and every timer card has "All tasks".
+    Typing: the box and the orb ride up over the keyboard, and the top corners stay clear of the island.
+68. **The orb is the mic.** Tap it and just talk, no "Jester" needed, for that one request; it closes again after
+    unless listening for his name is on. Hold it half a second: listening for his name turns on or off, and the
+    island says which.
+69. **Cards for what he does.** "Who designed the Eiffel Tower?": a web results card (blue edge) with a picture when
+    Google has one, a few lines from the top result, and links that open in Safari. "Turn on the projector": a pill
+    out of the island while it runs ("Running …"), then Done or Didn't work, and an amber card saying what ran with
+    a Controls button. "Set a timer for 1 minute": a lilac timer card counting down; when it rings, a pill out of
+    the island with Stop that stays until you stop it. Something he must ask first (sending a text, say): a rose
+    "Needs your OK" card with the choices; tap one, or say it, and it says what you answered.
+70. **Pills out of the island** (dynaura). With his answer coming while you're in Settings or Chats: a pill with its
+    first words, tap it to go back. "That chat is in Chats now" and the like: a small pill that goes by itself. On a
+    phone without an island (or Safari) the same things come as a card at the top.
+71. **Notifications on the iPhone app** (APNs, needs the key on the server: `npm run apns-key -- <AuthKey.p8>
+    --server` prints how). Settings › Devices › this iPhone: turn notifications on, and allow them when iOS asks.
+    Send the test: with the app open it comes out of the island; with the app closed or the phone locked it's a
+    notification. Then set a timer for 2 minutes, close the app and wait: it should arrive as a notification. The
+    server log says `push:` for each one sent or refused.
 
 ## Things learned the hard way
 

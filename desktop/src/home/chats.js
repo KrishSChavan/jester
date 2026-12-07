@@ -36,17 +36,26 @@ export function dayLabel(ms, now = Date.now()) {
 
 export const clock = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 
+/** The cards a line has besides its one `card` (the server's `cards[]`, six at most): each a card's object. */
+export const lineCards = (line) => (Array.isArray(line?.cards) ? line.cards.filter((card) => card && typeof card === 'object' && typeof card.kind === 'string').slice(0, 6) : []);
+
 /** A line of a chat: yours in a bubble, his as words. */
 export function lineElement(line) {
   const item = document.createElement('li');
   const classes = ['line', line.who === 'jester' ? 'jester' : 'you'];
   if (line.hidden) classes.push('hidden-text');
   if (line.earlier) classes.push('earlier');
-  if (line.card) classes.push('carded');
+  // Only on a phone (phone.css, phone.js): the Mac's windows draw a line as they always have, its one card and its
+  // sources, and ask their questions in their own window.
+  const more = globalThis.document?.documentElement?.classList?.contains('phone') ? lineCards(line) : [];
+  if (line.card || more.length) classes.push('carded');
   item.className = classes.join(' ');
   item.textContent = line.text;
-  // What the line was about, to look at and act on: the timer it set, the reminder, the note (cards.js).
+  // What the line was about, to look at and act on: the timer it set, the reminder, the note (cards.js); then any
+  // more it brought on a phone (the weather asked about, what his tools did, a question for their OK): there, in the
+  // chat going on, they're in the row of cards instead (phone.css hides them here), and in Chats they're on the line.
   if (line.card && !line.hidden) item.append(cardElement(line.card));
+  if (!line.hidden) for (const card of more) item.append(cardElement(card));
   if (line.who === 'jester' && !line.hidden) {
     const sources = sourceCardsElement(line.sources);
     if (sources) item.append(sources);

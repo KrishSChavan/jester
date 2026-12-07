@@ -67,7 +67,7 @@ import { researchWeb } from '../../../jester-extension/src/background/web-resear
 import { createChromeLink } from './chrome-link.js';
 import { createClock } from './clock.js';
 import { createCalendars } from './calendars.js';
-import { cardOf, createChatArchive, keptMsOf } from './chat-archive.js';
+import { cardOf, cardsOf, createChatArchive, keptMsOf } from './chat-archive.js';
 import { createMacChatSync, createServerChatSync } from './chat-sync.js';
 import { createChatKeeper } from './chat-keeper.js';
 import { askModel, createConversation, LOCAL_KEEP_ALIVE, NEW_AFTER_MS, ollamaModels, pickModel, warmOllama } from './conversation.js';
@@ -110,7 +110,7 @@ import { registerScheme, serveFiles } from './protocol.js';
 import { startKokoro } from './kokoro.js';
 import { createRecollections } from './recollections.js';
 import { setupSteps, setupSummary } from './setup.js';
-import { createSituation } from './situation.js';
+import { asksAbout, createSituation } from './situation.js';
 import { createSpeaker, systemVoice } from './speaker.js';
 import { startSpeech } from './speech.js';
 import { createModelFetcher, fetchWords, FIRST_SET, MODEL_FILES, modelsAt } from './speech/model-fetch.js';
@@ -124,11 +124,13 @@ import { createSystemSettings } from './system-settings.js';
 import { createTeller, SETTLE_MS } from './tell.js';
 import { createTray } from './tray.js';
 import { bridgePath, createWatch } from './watch.js';
-import { createWeather, unitsFor, weatherLines } from './weather.js';
+import { createWeather, placeName, unitsFor, weatherCard, weatherLines } from './weather.js';
+import { calendarDayOf, eventCards } from './work-cards.js';
 import { createWhereabouts } from './whereabouts.js';
 import { createDeviceLocate } from './device-location.js';
 import { createDevices } from './devices.js';
 import { createPush } from './push.js';
+import { createApns } from './apns.js';
 import { createWebLogin } from './web-login.js';
 import { apply as applyMove, collect as collectMove } from './move-in.js';
 import { checkedSettings, createMacSync, createServerSync } from './settings-sync.js';
@@ -408,7 +410,7 @@ async function noteSearchKeys() {
 }
 /** A search's progress and its ×: in his window while it's open, else on the pill (research-presentation.js). */
 const researchPresentation = createResearchPresentation({
-  home: homeWindow, post, postTo,
+  home: homeWindow, post, postTo, postRemote, viewingOf: (remote) => viewingOf(remote),
   overlays: () => overlays?.windows() || [],
   stopButton: () => stopButton
 });
@@ -540,6 +542,106 @@ function followLocation() {
   if (chosen !== 'off') noteWeather({ fresh: first });
 }
 
+/**
+ * The phone's weather card for the user's words about the weather (conversation.js, the user 2026-12-07): the day
+ * they asked about, where they are, or the place they named ("in Chicago"). Null with no place or no forecast: then
+ * his answer goes without one. Never waits long for a position.
+ */
+async function weatherCardFor(text) {
+  if (!weather) return null;
+  // A place they named needs nothing of theirs: only "here" needs a source of where they are (Settings), on or off.
+  const elsewhere = asksAbout(text).elsewhere;
+  const there = elsewhere ? await weather.findPlace(elsewhere).catch(() => null) : null;
+  if (!there && !whereabouts?.connected) return null;
+  const here = there ? null : await whereabouts.here({ waitMs: 3000 }).catch(() => null);
+  const spot = there || here;
+  if (!spot || !Number.isFinite(spot.lat) || !Number.isFinite(spot.lon)) return null;
+  const place = there ? placeName(there) : [here.city, here.countryCode === 'US' ? here.regionCode || here.region : here.country].filter(Boolean).join(', ') || here.town || '';
+  const units = unitsFor(settings?.weatherUnits, app.getLocaleCountryCode());
+  const forecast = await weather.forecast({ lat: spot.lat, lon: spot.lon, units }).catch(() => null);
+  return forecast ? weatherCard(forecast, { now: Date.now(), asked: text, place }) : null;
+}
+
+/**
+ * The phone's event cards for the user's words about their calendar (conversation.js, the user 2026-12-07): the
+ * events of the day they asked about, from the calendars he reads (calendars.js, as situation.js tells him of them),
+ * at most four. None with no calendar connected. On his server the clock is the device's (device-time-zone), so
+ * "tomorrow" is theirs.
+ */
+function eventCardsFor(text) {
+  if (!calendars?.connected) return [];
+  const now = Date.now();
+  const asked = calendarDayOf(text, now);
+  return eventCards(calendars.between(asked.from, asked.to), { ...asked, now });
+}
+
+/**
+ * The assistant's question window (approval.js), and the same question as a card in his window (jester/asking): on
+ * this computer, the chat's 'local'. Whatever it's asked, it's the window's to show as ever.
+ */
+function askingPrompt(window_) {
+  return {
+    show(question, more = {}) {
+      window_.show(question, more);
+      macAnswered = null;
+      const options = Array.isArray(more?.options) && more.options.length ? more.options : more?.open === true ? [] : ['Yes', 'No'];
+      showAsking('local', { question: `${String(question ?? '').replace(/[.?!]+$/, '')}?`, options });
+    },
+    /** `answer`: what the user answered (Allow, Don't, 👍, an option, their words), undefined when no one did. */
+    hide(answer) {
+      window_.hide();
+      macAnswered = answer === true || answer === false || (typeof answer === 'string' && answer) ? answer : null;
+      askingAnswered('local', answer);
+      showAsking('local', null);
+    }
+  };
+}
+/**
+ * The answer to this Mac's last question, for a server it's linked to (handsState `answered`): its card there says
+ * what was answered here, not "No longer asking". Null when none was, or a new question's up.
+ */
+let macAnswered = null;
+
+/** The assistant's task at work, as the phone's live card (jester/work): {id, key, own} while one is. */
+let assistantAt = null;
+/** What was ringing when the ring last changed, for what's said when it stops. */
+let ringWas = null;
+let assistantWorks = 0;
+/**
+ * An assistant's task begun or over (assistant.js onBusy). Begun by a tool of his (use_computer, use_browser, a
+ * text), it's that tool's card, which says how it ended; begun otherwise (a spoken command, a gesture), it's a card
+ * of its own. A question asked on its own isn't work.
+ */
+function assistantWork(busy, { kind = 'task', ok = true, stopped = false } = {}) {
+  const key = SERVER ? sessions?.frontKey || 'local' : 'local';
+  if (!busy) {
+    const was = assistantAt;
+    assistantAt = null;
+    // As it ended (assistant.js end): done, called off ("Stopped", as the conversation's own cards say it), or not.
+    if (was?.own) showWork({ ...was.work, ...(ok && !stopped ? { state: 'done' } : { state: 'failed', text: stopped ? 'Stopped' : 'Didn’t work' }), at: Date.now() }, was.key);
+    return;
+  }
+  if (kind === 'question') return;
+  const tool = workNow.get(key);
+  if (tool) {
+    assistantAt = { key, work: tool, own: false, step: '' };
+    return;
+  }
+  const work = { id: `task-${Date.now().toString(36)}-${(assistantWorks += 1).toString(36)}`, tool: kind === 'research' ? 'search_web' : 'use_computer',
+    label: kind === 'research' ? 'Searching the web' : `Working on your ${process.platform === 'darwin' ? 'Mac' : 'computer'}` };
+  assistantAt = { key, work, own: true, step: '' };
+  showWork({ ...work, state: 'doing', at: Date.now() }, key);
+}
+
+/** A step of the assistant's task (its pill's words), on that card while it's at work: "Click “Play”". */
+function assistantStep(voice) {
+  if (!assistantAt || voice?.phase !== 'thinking' || voice.done) return;
+  const step = String(voice.step || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+  if (!step || step === assistantAt.step) return;
+  assistantAt.step = step;
+  showWork({ ...assistantAt.work, state: 'doing', text: step, at: Date.now() }, assistantAt.key);
+}
+
 /** The weather where the user is, for Settings: once there's a position. */
 async function noteWeather({ fresh = false } = {}) {
   try {
@@ -606,7 +708,8 @@ function desktopState() {
     speechModel: speech?.model || null,
     speechChoices: speech?.choices || [],
     models: modelsState(),
-    research: researchPresentation.state(),
+    // A search on one chat (a server's) is told its pages by jester/research-state alone: never every page.
+    ...(researchPresentation.scoped() ? {} : { research: researchPresentation.state() }),
     watch: watch?.state || null,
     continuous: {
       listening,
@@ -755,7 +858,8 @@ function updateTray() {
 function updateListening() {
   if (!conversation) return;
   // In the cloud the conversation is the server's, and so is when the mic opens (cloud-link.js).
-  const on = !cloudTarget && (!!settings?.continuousAssistant || !!teaching) && !voiceProblem() && !away.size;
+  // A tap on the phone's orb opens it too, for one request, with listening for his name off (talkNow).
+  const on = !cloudTarget && (!!settings?.continuousAssistant || !!teaching || Date.now() < talkNowUntil) && !voiceProblem() && !away.size;
   if (on === listening) return;
   listening = on;
   log(on ? 'continuous assistant: listening' : 'continuous assistant: stopped');
@@ -775,6 +879,50 @@ function updateListening() {
     conversation.reset();
     voicePage.close();
   }
+}
+
+/** How long a tap on the phone's orb listens for what's said, with no name needed. */
+const TALK_NOW_MS = 12000;
+/** Until when the mic's open for a tap on the orb, whatever the setting; 0 when it isn't. */
+let talkNowUntil = 0;
+let talkNowTimer = null;
+
+/**
+ * The orb tapped on the phone (jester/talk-now): the mic opens, if listening for his name hasn't it open already,
+ * and he listens as if called by name for the next thing said in that chat. It stays open while he answers or works
+ * on it, and closes after, unless the setting has it open anyway.
+ * @returns {{ok:boolean, error?:string}}
+ */
+function talkNow(sender) {
+  if (cloudTarget) return { ok: false, error: 'Jester’s server listens for this computer: tap the orb in his window there.' };
+  if (!conversation || !sessions) return { ok: false, error: 'Jester is still starting.' };
+  const problem = voiceProblem();
+  if (problem) return { ok: false, error: problem };
+  talkNowUntil = Math.max(talkNowUntil, Date.now() + TALK_NOW_MS);
+  updateListening();
+  if (!listening) {
+    talkNowUntil = 0;
+    return { ok: false, error: away.size ? 'He can’t listen while the computer’s locked or asleep.' : 'He can’t listen right now.' };
+  }
+  if (SERVER && sender?.remote && webGateway?.voiceClient !== sender.remote) log('talk now: tapped on a page that hasn’t taken the mic (yet)');
+  sessionOf(sender).conversation.listenNow({ ms: TALK_NOW_MS });
+  holdTalkNow();
+  return { ok: true };
+}
+
+/** The mic a tap opened closes once nothing's going on: not while he's answering, working or waiting on an answer. */
+function holdTalkNow() {
+  clearTimeout(talkNowTimer);
+  talkNowTimer = setTimeout(() => {
+    talkNowTimer = null;
+    if (sessions?.list().some((session) => session.conversation?.busy)) {
+      talkNowUntil = Date.now() + 2000;
+      return void holdTalkNow();
+    }
+    talkNowUntil = 0;
+    updateListening();
+  }, Math.max(500, talkNowUntil - Date.now()));
+  talkNowTimer.unref?.();
 }
 
 /**
@@ -1021,13 +1169,119 @@ function endCloudPill() {
   for (const ending of endings) post({ type: MSG.VOICE, voice: { position: 'bottom-center', ...ending } });
 }
 
-/** The conversation going on, as his window shows it: what was said before it was picked up marked so, and a line kept as only that it held a secret, too. */
+/**
+ * The conversation going on, as his window shows it: what was said before it was picked up marked so, and a line kept
+ * as only that it held a secret, too. A line's other cards (`cards`: the phone's row) come with it; a question card
+ * says how it stands now: still waiting (its id is the one jester/asking shows), answered by the user's next line, or
+ * gone.
+ */
 function currentChat(key = sessions.frontKey) {
   const going = sessions.get(key).log;
+  const entries = going.entries();
+  const waiting = askingNow.get(key)?.id || '';
+  const stands = (card) => (card.kind !== 'ok' || card.status !== 'open' || card.id === waiting ? card : { ...card, ...(askingEnded.get(card.id) || { status: 'gone' }) });
   return {
     id: going.chatId(),
-    lines: going.entries().map(({ who, text, at, earlier, hidden, card, sources }) => ({ who, text, at, ...(earlier ? { earlier: true } : {}), ...(hidden ? { hidden: true } : {}), ...(!hidden && cardOf(card) ? { card: cardOf(card) } : {}), ...(!hidden && sourcesOf(sources).length ? { sources: sourcesOf(sources) } : {}) }))
+    lines: entries.map(({ who, text, at, earlier, hidden, card, cards, sources }) => {
+      const more = hidden ? [] : cardsOf(cards).map(stands).map((one) => cardOf(one)).filter(Boolean);
+      return { who, text, at, ...(earlier ? { earlier: true } : {}), ...(hidden ? { hidden: true } : {}), ...(!hidden && cardOf(card) ? { card: cardOf(card) } : {}), ...(more.length ? { cards: more } : {}), ...(!hidden && sourcesOf(sources).length ? { sources: sourcesOf(sources) } : {}) };
+    })
   };
+}
+
+/**
+ * A message about a chat (jester/work, jester/asking), to wherever it's shown, exactly as jester/chat goes (showChat):
+ * on a server, the pages on that chat; in the app, his window.
+ */
+function toChat(message, key = 'local') {
+  if (SERVER) postRemote(message, (remote) => viewingOf(remote) === key);
+  else toHome(message);
+}
+
+/** The id of a chat going on, for a message about it; '' before there are any. */
+const chatIdOf = (key) => (sessions?.has(key) ? sessions.get(key).log.chatId() : '');
+
+/**
+ * A tool of his at work, or done (conversation.js workBegun): the phone's live card, "Searching the web", then how it
+ * went (the user, 2026-12-07). The Mac's pill and overlays get nothing new from this.
+ */
+function showWork(work, key = 'local') {
+  if (!work || typeof work !== 'object') return;
+  const message = { type: 'jester/work', work: { id: String(work.id || '').slice(0, 80), chat: chatIdOf(key), tool: String(work.tool || '').slice(0, 40), label: String(work.label || '').slice(0, 120),
+    state: ['doing', 'done', 'failed'].includes(work.state) ? work.state : 'doing', ...(work.text ? { text: String(work.text).slice(0, 140) } : {}), at: Number(work.at) || Date.now() } };
+  if (message.work.state === 'doing') workNow.set(key, message.work);
+  else if (workNow.get(key)?.id === message.work.id) workNow.delete(key);
+  toChat(message, key);
+}
+/** Each chat's tool at work, if one is: an assistant's task begun by it takes its card (assistantWork). */
+const workNow = new Map();
+/**
+ * What's going on in a chat now, with the chat for a page that asks (jester/chats current, view): his tool at work and
+ * his question waiting, or null. A page that missed one ending (put away as it went, or showing another chat then)
+ * takes its card and its pill down by this.
+ */
+const chatLive = (key) => ({ working: workNow.get(key) || null, asking: askingNow.get(key) || null });
+
+/** Each chat's question waiting on the user, as the phone's card shows it: {id, question, options, chat}. */
+const askingNow = new Map();
+const askingTimers = new Map();
+/** How questions that were waiting ended, by id, for their cards: {status:'answered', answer} or {status:'gone'}. */
+const askingEnded = new Map();
+/** Each chat's answer to its question, as the user gave it aloud or typed (conversation.js onAnswered): {id, answer}. */
+const askingSaid = new Map();
+/**
+ * The user's answer to the question waiting in a chat: kept for its card, for when the question's taken down. A
+ * spoken yes isn't a line of theirs, so the card said "No longer asking" though they'd said yes and he'd gone ahead.
+ * Said before the answer is given (it may take the question down at once, or once a Mac says it's over).
+ */
+function askingAnswered(key = 'local', answer) {
+  const waiting = askingNow.get(key);
+  if (!waiting) return;
+  const words = answer === true ? 'Yes' : answer === false ? 'No' : String(answer ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (words) askingSaid.set(key, { id: waiting.id, answer: words });
+}
+/** A question no one settled is taken down after this: its computer may have gone without saying. */
+const ASKING_KEPT_MS = 10 * 60 * 1000;
+let askings = 0;
+/**
+ * A question of the assistant's waiting on the user (approval.js's window on the Mac, the conversation's on his
+ * server): the phone's card to answer with a tap, or null when it's answered or gone. Asked again, it keeps its id.
+ * The answer comes back as words typed (jester/talk-type: "Yes", "No", an option), which conversation.js told() takes.
+ * @returns {string} its id; '' when taken down
+ */
+function showAsking(key = 'local', asking = null) {
+  const was = askingNow.get(key);
+  clearTimeout(askingTimers.get(key));
+  askingTimers.delete(key);
+  if (!asking) {
+    if (!was) return '';
+    askingNow.delete(key);
+    // How it ended, for its card in the chat: answered by what the user said after it (typed, or their own words to
+    // a question only they can settle), or just over (a spoken yes isn't kept as a line, nor is a question let go).
+    // Their answer as given (a spoken yes, or typed: askingAnswered) is what it was, before any line of theirs.
+    const said = askingSaid.get(key);
+    askingSaid.delete(key);
+    const entries = sessions?.has(key) ? sessions.get(key).log.entries() : [];
+    const at = entries.findLastIndex((entry) => Array.isArray(entry.cards) && entry.cards.some((card) => card?.kind === 'ok' && card.id === was.id));
+    const reply = at >= 0 ? entries.slice(at + 1).find((entry) => entry.who === 'you' && !entry.hidden) : null;
+    const answer = said?.id === was.id ? said.answer : reply ? String(reply.text || '').slice(0, 200) : '';
+    askingEnded.set(was.id, answer ? { status: 'answered', answer } : { status: 'gone' });
+    if (askingEnded.size > 100) askingEnded.delete(askingEnded.keys().next().value);
+    toChat({ type: 'jester/asking', asking: null, chat: was.chat }, key);
+    showChat(key);
+    return '';
+  }
+  const question = String(asking.question || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  const options = (Array.isArray(asking.options) ? asking.options : []).map((option) => String(option ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean).slice(0, 4);
+  if (!question) return '';
+  const id = was && was.question === question ? was.id : `ask-${Date.now().toString(36)}-${(askings += 1).toString(36)}`;
+  const shown = { id, question, options, chat: chatIdOf(key) };
+  askingNow.set(key, shown);
+  const timer = setTimeout(() => showAsking(key, null), ASKING_KEPT_MS);
+  timer.unref?.();
+  askingTimers.set(key, timer);
+  toChat({ type: 'jester/asking', asking: shown }, key);
+  return id;
 }
 
 const chatTimers = new Map();
@@ -2094,7 +2348,8 @@ async function researchForBriefing({ goal, context = '', signal }) {
   const researchSignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
   try {
     // The bar's Stop stops this, and nothing else at work.
-    const shown = { owner: abort, stop: () => abort.abort() };
+    // On a server, the pages on the chat in front see it (the device asking for the briefing): no other device's.
+    const shown = { owner: abort, stop: () => abort.abort(), key: SERVER ? sessions?.frontKey || null : null };
     researchPresentation.update({ active: true, phase: 'reading', label: 'Gathering sources for your briefing…', goal }, shown);
     return await researchWeb({ goal, context, signal: researchSignal, model: (request) => talking(request), scrape: readWeb,
       onStep: ({ phase, label }) => {
@@ -2684,20 +2939,31 @@ function listenToPages() {
         else if (message.op === 'remove') done = await webLogin.remove({ current: String(message.current ?? ''), source });
         return { ...done, ...webLogin.state() };
       }
-      // His website's Settings › Devices: notifications to this device, from his own app (push.js).
+      // His website's Settings › Devices: notifications to this device, from his own app (push.js). His iPhone app
+      // hands over Apple's token for it instead of a browser's subscription (apns.js).
       case 'jester/push': {
         if (!SERVER || !push || !sender?.remote) return { ok: false };
         const device = devices.idOf(sender.remote);
+        const apple = () => ({ ready: push.appleReady, on: push.hasApple(device) });
         if (message.op === 'subscribe') {
           const ok = await push.subscribe(device, message.subscription);
           return { ok, on: push.has(device), error: ok ? '' : 'That isn’t a subscription a browser’s push service gave.' };
+        }
+        if (message.op === 'apns-subscribe') {
+          if (!push.appleReady) return { ok: false, on: push.has(device), apns: apple(), error: 'Notifications on this iPhone need Jester’s server to have its Apple key.' };
+          const ok = await push.subscribeApple(device, { token: message.token, env: message.env, bundle: message.bundle });
+          return { ok, on: push.has(device), apns: apple(), error: ok ? '' : 'That isn’t a token Apple gives an app.' };
+        }
+        if (message.op === 'apns-unsubscribe') {
+          await push.unsubscribeApple(device);
+          return { ok: true, on: push.has(device), apns: apple() };
         }
         if (message.op === 'unsubscribe') await push.unsubscribe(device);
         else if (message.op === 'test') {
           const sent = await push.send({ title: 'Jester', text: 'This is Jester, on this device. What you’re due while you’re away from your devices comes here.' }, { devices: [device], anyway: true });
           return { ok: sent.went, on: push.has(device), error: sent.went ? '' : `It didn’t go: ${push.state().last?.problem || 'this device isn’t taking notifications'}.` };
         }
-        return { ok: true, on: push.has(device), key: push.publicKey };
+        return { ok: true, on: push.has(device), key: push.publicKey, apns: apple() };
       }
       // His website's Settings › Devices: where he's open, a device's name, one forgotten.
       // A computer's switches, thrown from another device (the phone as a remote).
@@ -2722,15 +2988,15 @@ function listenToPages() {
         if (!url.startsWith('jester://app/home/')) return { ok: false };
         // The bar's Stop: what it shows (a search, or a briefing's reading), and nothing else at work.
         if (message.op === 'stop') {
-          researchPresentation.stop();
-          return { ok: true };
+          // From a page on his server: only a search of the chat it's showing.
+          const stopped = researchPresentation.stop(SERVER && sender?.remote ? { key: viewingOf(sender.remote) } : {});
+          return { ok: stopped };
         }
         if (message.op === 'open') {
           const address = sourceAddress(message.url);
           if (!address) return { ok: false, error: 'That source is not a valid web address.' };
           try {
-            await shell.openExternal(address.href);
-            return { ok: true };
+            return await openFor(sender, address.href, message);
           } catch { return { ok: false, error: 'The source could not be opened.' }; }
         }
         return { ok: false };
@@ -2756,12 +3022,17 @@ function listenToPages() {
         try {
           const id = String(message.id || '');
           if (message.op === 'list') return { ok: true, cards: briefingManager.list().map((record) => briefingManager.card(record)) };
-          if (message.op === 'open') return openBriefingItem({ manager: briefingManager, id, itemId: String(message.itemId || ''),
-            openExternal: (address) => shell.openExternal(address),
-            openMail: async (mailId) => {
-              const who = google?.state().email;
-              await shell.openExternal(`https://mail.google.com/mail/${who ? `?authuser=${encodeURIComponent(who)}` : ''}#inbox/${mailId}`);
-            } });
+          if (message.op === 'open') {
+            // From a page elsewhere (the phone), that page opens it: the server's own openExternal shows nobody anything.
+            let opened = null;
+            const result = await openBriefingItem({ manager: briefingManager, id, itemId: String(message.itemId || ''),
+              openExternal: async (address) => (opened = await openFor(sender, address, message)),
+              openMail: async (mailId) => {
+                const who = google?.state().email;
+                opened = await openFor(sender, `https://mail.google.com/mail/${who ? `?authuser=${encodeURIComponent(who)}` : ''}#inbox/${mailId}`, message);
+              } });
+            return result?.ok && opened?.url ? { ...result, url: opened.url, sent: opened.sent } : result;
+          }
           if (message.op === 'read') {
             const record = briefingManager.get(id);
             if (!record || record.status === 'reading' || briefingReadRequests.has(id)) return { ok: false, error: 'That briefing is already being read or is no longer available.' };
@@ -2793,7 +3064,7 @@ function listenToPages() {
         return { ok: true };
       case 'jester/desktop-state':
         researchPresentation.sync();
-        return desktopState();
+        return { ...desktopState(), research: researchPresentation.stateFor(SERVER && sender?.remote ? viewingOf(sender.remote) : undefined) };
       case 'jester/desktop-permission':
         // Location's question is put by asking for a position, with him in front (mac-location.js).
         if (message.action === 'request' && message.id === 'location') await locateHere?.({ timeoutMs: 60000 }).then(() => whereabouts?.locate({ patient: true }).then(() => noteWeather()));
@@ -2867,8 +3138,8 @@ function listenToPages() {
         if (message.op === 'open') {
           const rel = String(message.rel ?? '');
           const known = !!vault && vault.listNotes().some((note) => note.rel === rel);
-          if (known) await shell.openExternal(vault.openUrl(rel));
-          return { ok: known };
+          if (!known) return { ok: false };
+          return openFor(sender, vault.openUrl(rel), message);
         }
         const cards = [currentChat(), ...keeper.list().map((chat) => keeper.get(chat.id)).filter(Boolean)]
           .flatMap((chat) => chat.lines.map((line) => ({ ...line.card, at: Date.parse(line.at) })))
@@ -2965,7 +3236,9 @@ function listenToPages() {
           } else if (message.op === 'open') {
             const id = String(message.id ?? '');
             const who = google.state().email;
-            await shell.openExternal(`https://mail.google.com/mail/${who ? `?authuser=${encodeURIComponent(who)}` : ''}#inbox${/^[0-9a-f]{6,32}$/.test(id) ? `/${id}` : ''}`);
+            const opened = await openFor(sender, `https://mail.google.com/mail/${who ? `?authuser=${encodeURIComponent(who)}` : ''}#inbox${/^[0-9a-f]{6,32}$/.test(id) ? `/${id}` : ''}`, message);
+            syncMail();
+            return { ok: true, ...google.state(), ...(opened.url ? { url: opened.url, sent: opened.sent } : {}) };
           }
           syncMail();
           return { ok: true, ...google.state() };
@@ -3121,6 +3394,10 @@ function listenToPages() {
       case 'jester/talk-listen':
         await saveSettings({ continuousAssistant: message.on === true });
         return { ok: true };
+      // The phone's orb tapped (the user, 2026-12-07): he listens on that device now, for one thing said with no name
+      // needed, the mic open for it even with listening for his name off. The page claims the mic itself (web/shim.js).
+      case 'jester/talk-now':
+        return talkNow(sender);
       // Settings › Models › Web search: Google through SerpApi (a key of the user's), and Claude's search behind it.
       case 'jester/web-search': {
         if (message.op === 'save') {
@@ -3155,7 +3432,10 @@ function listenToPages() {
           return { ...keeper.page({ limit: Number(message.limit) || 100, before: Number.isFinite(before) && before > 0 ? before : Infinity }), live: liveChats(SERVER ? sender?.remote : null) };
         }
         if (message.op === 'get') return { chat: keeper.get(id) };
-        if (message.op === 'current') return { chat: currentChat(SERVER && sender?.remote ? viewingOf(sender.remote) : 'local'), ...(SERVER && sender?.remote ? otherChats(sender.remote) : {}) };
+        if (message.op === 'current') {
+          const key = SERVER && sender?.remote ? viewingOf(sender.remote) : 'local';
+          return { chat: currentChat(key), ...chatLive(key), ...(SERVER && sender?.remote ? otherChats(sender.remote) : {}) };
+        }
         // A Mac linked to his server carries chats on there: here, with it out of reach, they're only to read.
         if (message.op === 'resume' && cloudTarget && !SERVER) return { ok: false, error: 'Jester’s server can’t be reached right now: you can read this chat here, and carry it on once he’s back.' };
         if (message.op === 'resume') return resumeChat(id, message.text, sessionOf(sender));
@@ -3164,7 +3444,7 @@ function listenToPages() {
           const key = String(message.key ?? '');
           sender.remote.viewing = key && sessions.has(key) ? key : '';
           showOtherChats();
-          return { ok: true, chat: currentChat(viewingOf(sender.remote)), ...otherChats(sender.remote) };
+          return { ok: true, chat: currentChat(viewingOf(sender.remote)), ...chatLive(viewingOf(sender.remote)), ...otherChats(sender.remote) };
         }
         // Deleted, it's forgotten: he isn't told of it again either.
         if (message.op === 'remove') return { ok: keeper.remove(id) };
@@ -3564,6 +3844,28 @@ const serverSync = createServerSync();
 
 /** A sign-in's page, opened on a server: where's open is the browsers with his window, which ask for the address it lands on. */
 let signInPage = null;
+/**
+ * Something to open, asked for from a page: on this computer, opened here, as ever. Asked from a page elsewhere (his
+ * website on the phone), it's that page that opens it, for shell.openExternal on his server opens it for nobody: an
+ * https address goes to that page alone as jester/open-url (web/shim.js opens it), and comes back in the answer as
+ * `url`, with `sent` saying it's been sent so the page doesn't open it twice. Any other address (an Obsidian link)
+ * comes back for the page to follow itself. A page that opens it itself (`opens`: his website in a browser, which
+ * opened a window in the tap, as a browser only lets a page do then: web/shim.js) is sent nothing, only the answer.
+ * @param {{remote?:object}} sender
+ * @param {string} url
+ * @param {{opens?:boolean}} [message]  what the page asked: `opens` true when it opens what's answered itself
+ * @returns {Promise<{ok:true, url?:string, sent?:boolean}>}
+ */
+async function openFor(sender, url, message = {}) {
+  if (SERVER && sender?.remote) {
+    const send = /^https:\/\//i.test(String(url)) && message?.opens !== true;
+    if (send) postRemote({ type: 'jester/open-url', url }, (remote) => remote === sender.remote);
+    return { ok: true, url, sent: send };
+  }
+  await shell.openExternal(url);
+  return { ok: true };
+}
+
 function openInBrowser(url) {
   signInPage = url;
   postRemote({ type: 'jester/open-url', url, landing: true });
@@ -3631,6 +3933,16 @@ function startWebGateway() {
     onLeave: (client) => serverSync.forget(client),
     // A computer's task has a question: asked in the chat that started it, aloud or written, and answered there.
     onAsk: (label, chat, more) => sessions?.get(chat && chat !== 'local' ? chat : sessions.frontKey).conversation.ask(label, more),
+    // That question's over: its card on the phone goes (showAsking).
+    onSettled: (chat, answered) => {
+      if (!sessions) return;
+      const key = chat && chat !== 'local' ? chat : sessions.frontKey;
+      // Answered on the Mac itself (its window, a 👍): what, for the question's card here.
+      if (answered !== undefined) askingAnswered(key, answered);
+      showAsking(key, null);
+      // Asked of the chat in front, it may have been shown as another's: none is left up.
+      if (chat === 'local' || !chat) for (const other of [...askingNow.keys()]) if (!sessions.get(other).conversation.busy) showAsking(other, null);
+    },
     // Typed in a computer's own window: said to him in that computer's chat.
     onTold: (text, computer) => {
       webActiveAt = Date.now();
@@ -3890,7 +4202,7 @@ function startCloudLink() {
         if (frame.already) for (const one of held) fromServer(one, { moved: true }).catch(() => undefined);
       }
     },
-    handsState: () => ({ running: assistant.running, asking: assistant.asking, abilities: macAbilities, doing: assistant.doing || '', engine: engine.state === ENGINE.SLEEPING ? 'sleeping' : String(engine.state || ''),
+    handsState: () => ({ running: assistant.running, asking: assistant.asking, ...(!assistant.asking && macAnswered !== null ? { answered: macAnswered } : {}), abilities: macAbilities, doing: assistant.doing || '', engine: engine.state === ENGINE.SLEEPING ? 'sleeping' : String(engine.state || ''),
       switches: { enabled: settings?.enabled !== false, gestures: settings?.gesturesEnabled !== false, pointer: settings?.pointerEnabled !== false, training: trainingWanted() } }),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
     onChange: (connected) => {
@@ -4191,7 +4503,8 @@ async function start() {
     openUrl: (url) => (process.platform === 'darwin' ? runTool('open', [url]) : runTool('rundll32.exe', ['url.dll,FileProtocolHandler', url])),
     dispatch,
     place: (request) => voiceRunner.place(request),
-    prompt: createApprovalPrompt(),
+    // Its question window, and the same question as a card in his window (jester/asking), answered with a click there.
+    prompt: askingPrompt(createApprovalPrompt()),
     // Jester's own windows (Settings, say) are never the app meant.
     exclude: process.pid,
     // A question can be answered aloud: the mic opens for it, or is open, and he asks it.
@@ -4210,10 +4523,15 @@ async function start() {
     onBusy: (busy, task) => {
       // A task's beginning: the moment a picture of the window may first be wanted.
       if (busy) void askForPictures().catch(() => undefined);
+      assistantWork(busy, task);
       return researchPresentation.busy(busy, task);
     },
-    onVoice: (voice, task) => researchPresentation.voice(voice, task),
-    onResearch: (state, task) => researchPresentation.update(state, { owner: task, stop: () => assistant.cancel(task) }),
+    onVoice: (voice, task) => {
+      assistantStep(voice, task);
+      return researchPresentation.voice(voice, task);
+    },
+    // On a server, the chat whose task it is (assistantWork has it from the moment the task began).
+    onResearch: (state, task) => researchPresentation.update(state, { owner: task, stop: () => assistant.cancel(task), key: SERVER ? assistantAt?.key || sessions?.frontKey || null : null }),
     log,
     logScreens: !!env.JESTER_LOG_SCREENS,
     // Tasks go to this computer's model when no saved one can take them.
@@ -4427,8 +4745,9 @@ async function start() {
     file: path.join(app.getPath('userData'), 'tasks.json'),
     clock,
     log,
-    // His window's Tasks panel, and the count on its button.
-    onChange: () => post({ type: 'jester/tasks-changed', count: tasks.count })
+    // His window's Tasks panel, and the count on its button; with what happened to which, for the phone's pills
+    // (tasks.js: set, rang, cancelled, done, snoozed, removed).
+    onChange: (change = {}) => post({ type: 'jester/tasks-changed', count: tasks.count, ...(change?.event && change.task ? { event: change.event, task: change.task } : {}) })
   });
   // A clock file lost or set aside mustn't lose a reminder: each is put back on it.
   tasks.reschedule();
@@ -4670,6 +4989,12 @@ async function start() {
     brain: { ready: async () => settings?.assistantTools !== false && (await talking.usesTools()), ask: (request) => talking(request) },
     ways,
     show: (frame) => showConversation(frame, key),
+    // The phone's cards (the user, 2026-12-07): his tools at work, a question to answer with a tap, and the weather.
+    onWork: (work) => showWork(work, key),
+    onAsking: (asking) => showAsking(key, asking),
+    onAnswered: (answer) => askingAnswered(key, answer),
+    weatherCard: (text) => weatherCardFor(text),
+    eventCards: (text) => eventCardsFor(text),
     log
   });
   return { conversation: own, log: memory };
@@ -4703,7 +5028,11 @@ async function start() {
     ringMs: Number(env.JESTER_RING_MS) || undefined,
     log,
     onChange: () => {
-      post({ type: 'jester/tasks-changed', count: tasks.count });
+      // Begun, it's rung; ended, it's quiet: for the phone's pill with its Stop.
+      const now = ring?.ringing || null;
+      const event = now ? { event: 'rang', task: { id: now.id, type: 'timer', text: now.label } } : ringWas ? { event: 'quiet', task: { id: ringWas.id, type: 'timer', text: ringWas.label } } : {};
+      ringWas = now;
+      post({ type: 'jester/tasks-changed', count: tasks.count, ...event });
       updateTray();
     }
   });
@@ -4761,7 +5090,8 @@ async function start() {
   phone = createPhone({ storage: storage.local, log, onChange: () => post(desktopState()) });
   await phone.start();
   if (SERVER) {
-    push = createPush({ storage: storage.local, log, onChange: devicesChanged });
+    // His iPhone app's notifications go through Apple, with the key kept in <userData>/apns (scripts/apns-key.mjs).
+    push = createPush({ storage: storage.local, apns: createApns({ dir: path.join(app.getPath('userData'), 'apns'), log }), log, onChange: devicesChanged });
     await push.start();
   }
   // Their Gmail: signed in to with Google, to read only, and watched for what matters.

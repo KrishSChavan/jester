@@ -39,11 +39,20 @@ export function deviceLine(device, now = Date.now()) {
   return parts.join(' · ');
 }
 
-/** What this browser can do about notifications: '' if it can take them now, else why not, in words. */
-export function pushProblem({ agent = navigator.userAgent, standalone = false, has = 'PushManager' in globalThis && 'serviceWorker' in navigator, permission = globalThis.Notification?.permission } = {}) {
+/**
+ * What this browser can do about notifications: '' if it can take them now, else why not, in words.
+ * In his iPhone app (`phone`, native/jester-phone page.js) they come through Apple instead (main/apns.js): `apns` is
+ * the server's word on that ({ready}: it has Apple's key), `phoneStatus` what iOS says of notifications for the app.
+ */
+export function pushProblem({ agent = navigator.userAgent, standalone = false, has = 'PushManager' in globalThis && 'serviceWorker' in navigator, permission = globalThis.Notification?.permission, phone = globalThis.jesterPhone, apns = null, phoneStatus = '' } = {}) {
   const ios = /\b(iPhone|iPad|iPod)\b/.test(agent) || (/\bMacintosh\b/.test(agent) && (navigator.maxTouchPoints || 0) > 1);
   if (/\bElectron\//.test(agent)) return 'On this Mac, Jester speaks and shows what he has to tell you himself.';
-  // His iPhone app (native/jester-phone) is WebKit in an app, which takes no website's notifications.
+  if (phone?.push) {
+    if (apns && apns.ready === false) return 'Notifications on this iPhone need Jester’s server to have its Apple key.';
+    if (phoneStatus === 'denied') return 'Notifications are turned off for Jester in the iPhone’s Settings (Apps › Jester › Notifications). Allow them there, then turn them on here.';
+    return '';
+  }
+  // His iPhone app from before it took notifications (no jesterPhone.push): WebKit in an app takes no website's.
   if (/\bJesterPhone\//.test(agent)) return 'Jester’s iPhone app doesn’t take notifications yet. Jester added to your Home Screen from Safari does: keep him there for them.';
   if (ios && !standalone) return 'On an iPhone or iPad, notifications come to Jester on your Home Screen: add him there (Share › Add to Home Screen), open him from it, and turn them on here.';
   if (!has) return 'This browser can’t take notifications from a website.';
@@ -72,6 +81,14 @@ export function createDevicesPage({ onChange = () => undefined } = {}) {
   let pushOn = false;
   let note = '';
   const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  /** His iPhone app's own notifications (native/jester-phone page.js), or null in a browser. */
+  const phone = () => globalThis.jesterPhone?.push || null;
+  /** The server's word on Apple's ({ready, on}), and iOS's on the app's: for pushProblem. */
+  let apns = null;
+  let phoneStatus = '';
+  /** The app's token sent again once a launch: Apple may give the app a new one any time it opens. */
+  let resent = false;
+  const problem = () => pushProblem({ standalone: standalone(), apns, phoneStatus });
 
   /** The computer whose switches the hand and the moon on his screen throw: this one, if it's one, else the one in use. */
   const computer = () => devices.find((device) => device.here && device.computer) || devices.find((device) => device.computer) || null;
@@ -84,6 +101,7 @@ export function createDevicesPage({ onChange = () => undefined } = {}) {
   /** On or off for this device: from Settings › Devices, or Getting started's "Turn on" (home.js). */
   async function setPush(on) {
     note = '';
+    if (phone()) return setAppPush(on);
     try {
       // Asked for as the button's pressed, before anything is waited on: a browser only asks the user then, and an
       // iPhone's only while the tap is still going on.
@@ -106,11 +124,71 @@ export function createDevicesPage({ onChange = () => undefined } = {}) {
     return load();
   }
 
+  /** In his iPhone app: iOS asked (once), and Apple's token for it handed to the server. */
+  async function setAppPush(on) {
+    try {
+      if (!on) {
+        wanted(false);
+        const reply = await ask({ type: 'jester/push', op: 'apns-unsubscribe' });
+        if (!reply?.ok) throw new Error('Jester’s server didn’t hear that. Try again.');
+      } else {
+        const given = await phone().enable();
+        phoneStatus = given?.status || '';
+        if (given?.status !== 'authorized' && given?.status !== 'provisional') throw new Error('Notifications weren’t allowed. Allow them for Jester in the iPhone’s Settings (Apps › Jester › Notifications), then turn them on here.');
+        if (!given.token) throw new Error('The iPhone didn’t give Jester an address for notifications yet. Try again in a moment.');
+        const reply = await ask({ type: 'jester/push', op: 'apns-subscribe', token: given.token, env: given.env, bundle: given.bundle });
+        if (reply?.apns) apns = reply.apns;
+        if (!reply?.ok) throw new Error(reply?.error || 'Jester’s server didn’t take it.');
+        wanted(true);
+        resent = true;
+      }
+    } catch (err) {
+      note = err?.message || 'That didn’t work.';
+    }
+    return load();
+  }
+
+  /** Whether the user turned the app's notifications on here, kept on this phone (if it can keep anything). */
+  function wanted(on) {
+    try {
+      if (on === undefined) return localStorage.getItem('jester-app-push') === 'on';
+      localStorage.setItem('jester-app-push', on ? 'on' : 'off');
+    } catch {
+      // Not kept: the server's word (apns.on) still says.
+    }
+    return !!on;
+  }
+
+  /**
+   * In the app, as it opens: what iOS says of its notifications, and its token sent again if they're on (Apple may
+   * have changed it; the server keeps the newest, and does nothing for the same one). Not if the user turned them off.
+   */
+  async function refreshApp() {
+    const given = await phone().state().catch(() => null);
+    const before = phoneStatus;
+    phoneStatus = given?.status || '';
+    if (!resent && apns?.ready && (apns.on || wanted()) && given?.token && (given.status === 'authorized' || given.status === 'provisional')) {
+      resent = true;
+      const reply = await ask({ type: 'jester/push', op: 'apns-subscribe', token: given.token, env: given.env, bundle: given.bundle });
+      if (reply?.apns) apns = reply.apns;
+      if (reply?.ok && !pushOn) {
+        pushOn = true;
+        draw();
+        onChange();
+        return;
+      }
+    }
+    if (phoneStatus !== before) {
+      draw();
+      onChange();
+    }
+  }
+
   function draw() {
     const list = $('devices-list');
     if (!list) return;
     const mine = devices.find((device) => device.here);
-    const problem = pushProblem({ standalone: standalone() });
+    const problem = pushProblem({ standalone: standalone(), apns, phoneStatus });
     $('push-hint').textContent = problem || (pushOn ? 'On: what he has to tell you while you’re away from your devices, a task finishing, or a yes-or-no he needs, comes here. A line that looks like a password is never sent.' : 'What he has to tell you while you’re away from your devices (a reminder, a timer, a word before class), a task finishing, or a yes-or-no he needs, can come to this device as a notification.');
     $('push-note').textContent = note;
     $('push-on').hidden = !!problem || pushOn;
@@ -149,15 +227,18 @@ export function createDevicesPage({ onChange = () => undefined } = {}) {
       here = reply.here || '';
     }
     pushOn = !!push?.on;
+    if (push && 'apns' in push) apns = push.apns || null;
     draw();
     onChange();
+    if (phone()) refreshApp();
   }
 
   $('push-on')?.addEventListener('click', () => setPush(true));
   $('push-off')?.addEventListener('click', () => setPush(false));
   $('push-test')?.addEventListener('click', async () => {
     const reply = await ask({ type: 'jester/push', op: 'test' });
-    note = reply?.ok ? 'Sent. It shows when Jester isn’t in front, so close him or lock the screen to see it.' : reply?.error || 'It didn’t go.';
+    // In his iPhone app, one that comes while he's in front shows as his own note at the top (phone.js), not iOS's.
+    note = reply?.ok ? (phone() ? 'Sent. It shows at the top now; with Jester closed or the screen locked, it comes as a notification.' : 'Sent. It shows when Jester isn’t in front, so close him or lock the screen to see it.') : reply?.error || 'It didn’t go.';
     draw();
   });
   // The password that signs a new device in (main/web-login.js): set here, on a device that's signed in.
@@ -187,5 +268,5 @@ export function createDevicesPage({ onChange = () => undefined } = {}) {
     load();
   });
 
-  return { load, computer, throwSwitch, setPush, problem: () => pushProblem({ standalone: standalone() }), get note() { return note; }, get devices() { return devices; } };
+  return { load, computer, throwSwitch, setPush, problem, get note() { return note; }, get devices() { return devices; } };
 }

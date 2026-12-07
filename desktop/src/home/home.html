@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Jester</title>
     <link rel="stylesheet" href="home.css" />
+    <!-- A phone's own layout (phone.js): every rule there is html.phone's, so this window looks as it always has. -->
+    <link rel="stylesheet" href="phone.css" />
   </head>
   <body data-state="resting" class="opening">
     <!-- Icons: 24×24, drawn with a 1.8 stroke in the text's colour. -->
@@ -41,6 +43,13 @@
       <symbol id="i-chip" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" /><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4" /></symbol>
       <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1" /><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" /></symbol>
       <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4" /></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></symbol>
+      <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.5 18.5h9.5a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 7 9.5a4.5 4.5 0 0 0 .5 9z" /></symbol>
+      <symbol id="i-rain" viewBox="0 0 24 24"><path d="M7.5 14.5h9.5a3.6 3.6 0 0 0 .5-7.15A5 5 0 0 0 7.8 6.2 4.2 4.2 0 0 0 7.5 14.5z" /><path d="M8.5 17.5l-1 2.5M12.5 17.5l-1 2.5M16.5 17.5l-1 2.5" /></symbol>
+      <symbol id="i-snow" viewBox="0 0 24 24"><path d="M7.5 14.5h9.5a3.6 3.6 0 0 0 .5-7.15A5 5 0 0 0 7.8 6.2 4.2 4.2 0 0 0 7.5 14.5z" /><path d="M8.5 18.5v.1M12 20.5v.1M15.5 18.5v.1" /></symbol>
+      <symbol id="i-drop" viewBox="0 0 24 24"><path d="M12 3.5c3 3.8 5.5 7 5.5 10a5.5 5.5 0 0 1-11 0c0-3 2.5-6.2 5.5-10z" /></symbol>
+      <symbol id="i-wind" viewBox="0 0 24 24"><path d="M3.5 9h11a2.5 2.5 0 1 0-2.5-2.5M3.5 14h15a2.5 2.5 0 1 1-2.5 2.5M3.5 11.5h7" /></symbol>
+      <symbol id="i-thermo" viewBox="0 0 24 24"><path d="M10 14.2V5a2 2 0 0 1 4 0v9.2a4 4 0 1 1-4 0z" /><path d="M12 11v5" /></symbol>
     </svg>
 
     <div id="research-progress" class="research-progress" role="status" aria-live="polite" aria-atomic="true" hidden></div>
@@ -88,14 +97,25 @@
           </div>
           <div id="live" class="live" aria-label="This chat">
             <ol id="live-lines" class="lines" aria-live="polite"></ol>
+            <!-- A phone's (phone.js): his latest reply, big, with what was said to him above it; the earlier lines are
+                 the list above, a pull down from here. -->
+            <div id="reply" class="reply" aria-live="polite" hidden>
+              <p id="reply-you" class="reply-you" hidden></p>
+              <p id="reply-text" class="reply-text"></p>
+              <span id="reply-dots" class="reply-dots" aria-label="Jester is thinking" hidden><i></i><i></i><i></i></span>
+            </div>
           </div>
+          <!-- A phone's (phone.js): what the reply brought, what he's doing, and what's waiting on you, to swipe through. -->
+          <div id="card-row" class="card-row" role="list" aria-label="Cards" hidden></div>
         </div>
         <footer class="bottom">
+          <!-- A phone's (phone.js): the orb, which is the mic there. A tap: he listens now. Held: listening for his name. -->
+          <button id="orb-dock" class="orb-dock" type="button" aria-label="Talk to Jester" hidden><span id="orb-caption" class="orb-caption" hidden></span></button>
           <button id="gestures" class="round" type="button" aria-pressed="true" aria-label="Gestures"><svg class="icon-svg"><use href="#i-hand" /></svg></button>
           <button id="sleep" class="round" type="button"><svg class="icon-svg"><use href="#i-moon" /></svg></button>
           <form id="type" class="type">
             <label class="unseen" for="text">Type to him</label>
-            <textarea id="text" rows="1" placeholder="Type to him" autocomplete="off" spellcheck="true" maxlength="12000" data-autofocus></textarea>
+            <textarea id="text" rows="1" placeholder="Type to him" data-phone-placeholder="Message Jester" autocomplete="off" spellcheck="true" maxlength="12000" data-autofocus></textarea>
             <button id="send" class="send" type="submit" aria-label="Send"><svg class="icon-svg"><use href="#i-send" /></svg></button>
           </form>
           <button id="listen" class="round mic" type="button" aria-pressed="false" aria-label="Listening for his name"><svg class="icon-svg"><use href="#i-mic" /></svg></button>
@@ -201,6 +221,9 @@
             </div>
           </div>
           <nav class="cards index" aria-label="Settings">
+            <!-- A phone's (phone.js): its main screen has no buttons for these, only their cards. -->
+            <button class="row go" type="button" data-go="tasks" data-phone-only hidden><span class="glyph"><svg class="icon-svg"><use href="#i-tasks" /></svg></span><span class="label">Tasks</span><span class="aside"></span><svg class="chev"><use href="#i-forward" /></svg></button>
+            <button class="row go" type="button" data-go="controls" data-phone-only hidden><span class="glyph"><svg class="icon-svg"><use href="#i-sliders" /></svg></span><span class="label">Controls</span><span class="aside"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="setup"><span class="glyph"><svg class="icon-svg"><use href="#i-tasks" /></svg></span><span class="label">Getting started</span><span class="aside" id="sum-setup"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/permissions"><span class="glyph"><svg class="icon-svg"><use href="#i-shield" /></svg></span><span class="label">Permissions</span><span class="aside" id="sum-permissions"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/general"><span class="glyph"><svg class="icon-svg"><use href="#i-toggle" /></svg></span><span class="label">General</span><span class="aside" id="sum-general"></span><svg class="chev"><use href="#i-forward" /></svg></button>

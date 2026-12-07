@@ -8,6 +8,8 @@
  * task there begins.
  */
 
+import { dismiss, onPhone, toast } from './toasts.js';
+
 const $ = (id) => document.getElementById(id);
 
 /** What the banner says and does, from what the server says is going on: null for none. */
@@ -23,10 +25,25 @@ export function createOthers({ onChat }) {
   const dismissed = new Set();
   let state = {};
   let shown = null;
+  /** On a phone, the note last put up for another device's chat (which mark), so it isn't put up again each time. */
+  let noted = '';
 
   function draw(next = state) {
     state = { others: Array.isArray(next.others) ? next.others : [], viewing: next.viewing || null };
     shown = bannerFor(state, dismissed);
+    // On a phone, another device's chat is news, not a place: a note at the top (toasts.js) with "See it", rather
+    // than a banner. Showing it here is a place, and keeps its banner, the way back to this device's own.
+    if (onPhone() && shown && !shown.action) {
+      $('others').hidden = true;
+      if (noted === shown.mark) return;
+      noted = shown.mark;
+      toast({ id: 'others', type: 'info', title: shown.text, ms: 12000, button: { title: 'See it', onClick: see }, secondary: { title: 'Not now', onClick: close } });
+      return;
+    }
+    if (noted) {
+      noted = '';
+      dismiss('others');
+    }
     $('others').hidden = !shown;
     if (!shown) return;
     $('others-text').textContent = shown.action ? `${shown.text} · ${shown.action}` : shown.text;
@@ -34,17 +51,19 @@ export function createOthers({ onChat }) {
     $('others-close').hidden = !!shown.action;
   }
 
-  $('others-see')?.addEventListener('click', async () => {
+  async function see() {
     if (!shown) return;
     const reply = await chrome.runtime.sendMessage({ type: 'jester/chats', op: 'view', key: shown.key }).catch(() => null);
     if (!reply?.ok) return;
-    onChat(reply.chat);
+    onChat(reply.chat, reply);
     draw(reply);
-  });
-  $('others-close')?.addEventListener('click', () => {
+  }
+  function close() {
     if (shown?.mark) dismissed.add(shown.mark);
     draw();
-  });
+  }
+  $('others-see')?.addEventListener('click', see);
+  $('others-close')?.addEventListener('click', close);
 
   return { draw };
 }

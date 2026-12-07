@@ -372,7 +372,10 @@ export function createTools({ run = null, inquire = null, recall = null, note = 
     // overheard: other people's words are in play (a note, a page), so what could do harm is asked about first.
     const { outcome } = await run(clip(sentence, TOOL_LIMITS.task), { said: ctx.said || '', context: ctx.context || '', ...(where ? { where } : {}), ways: lines(), overheard: ctx.overheard === true, typed: ctx.typed === true, ...(ctx.signal ? { signal: ctx.signal } : {}) });
     for (const { about, choice } of outcome?.chose || []) await ways?.set(about, choice).catch(() => undefined);
-    return { ...outcomeText(outcome), ...(outcome?.sources ? { sources: outcome.sources } : {}), ...(outcome ? {} : { stopped: true }) };
+    // `report`: the task's own words of how it went ("Sent to Trisha."), for the phone's card of what he did
+    // (work-cards.js): never given to his model as they are, which is outcomeText's.
+    const report = outcome && !outcome.clarification ? clip(outcome.ok !== false ? outcome.answer || outcome.text : outcome.text, 300) : '';
+    return { ...outcomeText(outcome), ...(report ? { report } : {}), ...(outcome?.sources ? { sources: outcome.sources } : {}), ...(outcome ? {} : { stopped: true }) };
   }
 
   const runs = {

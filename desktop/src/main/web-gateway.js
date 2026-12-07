@@ -196,8 +196,12 @@ export function withShim(html, { install = '' } = {}) {
     `<link rel="icon" type="image/png" sizes="192x192" href="/web/icons/icon-192.png?v=${iconVersion()}" />`,
     `<link rel="apple-touch-icon" href="/web/icons/apple-touch-icon.png?v=${iconVersion()}" />`
   ].join('\n    ');
+  // A phone draws his page edge to edge, under the status bar, the Dynamic Island and the home indicator (his iPhone
+  // app's web view goes under them too), and the page keeps clear of them with env(safe-area-inset-*). The Mac's
+  // window isn't served this way, so it's as it was.
+  const covered = html.replace(/(<meta\s+name=["']viewport["']\s+content=["'])([^"']*)(["'])/i, (whole, start, content, end) => (/viewport-fit/i.test(content) ? whole : `${start}${content}${content.trim() ? ', ' : ''}viewport-fit=cover${end}`));
   // The website's own styles, after the page's, so they win.
-  const styled = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, `    <link rel="stylesheet" href="/web/web.css" />\n    ${app}\n  </head>`) : html;
+  const styled = /<\/head>/i.test(covered) ? covered.replace(/<\/head>/i, `    <link rel="stylesheet" href="/web/web.css" />\n    ${app}\n  </head>`) : covered;
   return /<head[^>]*>/i.test(styled) ? styled.replace(/<head[^>]*>/i, (head) => `${head}\n    ${tag}`) : `${tag}\n${styled}`;
 }
 

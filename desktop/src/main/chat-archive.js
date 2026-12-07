@@ -66,13 +66,95 @@ function keptLine(entry, fallbackAt, { follows = '' } = {}) {
   const short = text.split(/\s+/).filter(Boolean).length <= ANSWER_WORDS;
   const secret = secretIn(text) || (who === 'you' && short ? follows : '');
   const sources = secret ? [] : sourcesOf(entry?.sources);
+  const cards = secret ? [] : keptCards(entry?.cards);
   // Kept too: that it held someone else's words (a calendar's titles), so a chat picked up again is as careful.
-  return { who, text: secret ? `Left out: this held ${secret}.` : text, at, ...(secret ? { hidden: true } : {}), ...(!secret && cardOf(entry?.card) ? { card: cardOf(entry.card) } : {}), ...(sources.length ? { sources } : {}), ...(entry?.untrusted ? { untrusted: true } : {}) };
+  return { who, text: secret ? `Left out: this held ${secret}.` : text, at, ...(secret ? { hidden: true } : {}), ...(!secret && keptCard(entry?.card) ? { card: keptCard(entry.card) } : {}), ...(cards.length ? { cards } : {}), ...(sources.length ? { sources } : {}), ...(entry?.untrusted ? { untrusted: true } : {}) };
+}
+
+/**
+ * A card as a chat that's over keeps it: a question that was waiting is no longer (nobody can answer it from Chats),
+ * so it's kept as gone, unless it was answered.
+ */
+function keptCard(card) {
+  const kept = cardOf(card);
+  return kept?.kind === 'ok' && kept.status === 'open' ? { ...kept, status: 'gone' } : kept;
+}
+const keptCards = (cards) => cardsOf(cards).map(keptCard).filter(Boolean);
+
+/** The most cards a line has besides its own `card` (the phone's row: the user, 2026-12-07). */
+export const MOST_CARDS = 6;
+
+/** Plain words from a card: no control characters, nor the invisible ones that turn text round, cut short. */
+const plainText = (value, most) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, most) : '');
+/** A number a card shows, whole; undefined for anything that isn't one. */
+const whole = (value) => (typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : undefined);
+const defined = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined && value !== ''));
+
+/** The tools he did in a turn (conversation.js toolCard): a row each, how it went in a few words. */
+function toolCardOf(card) {
+  const items = (Array.isArray(card.items) ? card.items : []).slice(0, MOST_CARDS).map((item) => {
+    const tool = typeof item?.tool === 'string' && /^[a-z][a-z_]{0,39}$/.test(item.tool) ? item.tool : '';
+    const label = plainText(item?.label, 80);
+    if (!tool || !label || secretIn(label)) return null;
+    const text = plainText(item?.text, 140);
+    const go = ['controls', 'tasks'].includes(item?.go) ? item.go : '';
+    return { tool, label, ok: item?.ok !== false, ...(text && !secretIn(text) ? { text } : {}), ...(go ? { go } : {}) };
+  }).filter(Boolean);
+  return items.length ? { kind: 'tool', items } : null;
+}
+
+/** The weather for a day he was asked about (weather.js weatherCard): numbers, whole, and a few words. */
+function weatherCardOf(card) {
+  const place = plainText(card.place, 80);
+  const day = typeof card.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(card.day) ? card.day : '';
+  if (!day) return null;
+  const nowOf = (now) => (now && typeof now === 'object' ? defined({ temp: whole(now.temp), feels: whole(now.feels), code: whole(now.code), wind: whole(now.wind), humidity: whole(now.humidity) }) : null);
+  const now = nowOf(card.now);
+  const hours = (Array.isArray(card.hours) ? card.hours : []).slice(0, 8).map((hour) => {
+    const t = plainText(hour?.t, 10);
+    return t && whole(hour?.temp) !== undefined ? defined({ t, temp: whole(hour.temp), chance: whole(hour.chance), code: whole(hour.code) }) : null;
+  }).filter(Boolean);
+  return defined({ kind: 'weather', place, day, label: plainText(card.label, 20), ...(now && Object.keys(now).length ? { now } : {}),
+    high: whole(card.high), low: whole(card.low), chance: whole(card.chance), wind: whole(card.wind), code: whole(card.code),
+    summary: plainText(card.summary, 140), units: card.units === 'C' ? 'C' : 'F', ...(hours.length ? { hours } : {}) });
+}
+
+/** A question waiting on the user's OK or choice (main.js showAsking): its id, its words, and the ways to answer. */
+function okCardOf(card) {
+  const id = typeof card.id === 'string' && /^[A-Za-z0-9_.:-]{1,80}$/.test(card.id) ? card.id : '';
+  const question = plainText(card.question, 300);
+  if (!id || !question) return null;
+  const options = (Array.isArray(card.options) ? card.options : []).map((option) => plainText(option, 80)).filter(Boolean).slice(0, 4);
+  const status = ['open', 'answered', 'gone'].includes(card.status) ? card.status : 'gone';
+  const answer = status === 'answered' ? plainText(card.answer, 200) : '';
+  return { kind: 'ok', id, question, options, status, ...(answer && !secretIn(answer) ? { answer } : {}) };
+}
+
+/** A calendar event he mentioned: when, and where, and its page if it has one (https only). */
+function eventCardOf(card) {
+  const title = plainText(card.title, 200);
+  const start = typeof card.start === 'number' && Number.isFinite(card.start) ? card.start : NaN;
+  if (!title || !Number.isFinite(start)) return null;
+  const end = typeof card.end === 'number' && Number.isFinite(card.end) && card.end >= start ? card.end : undefined;
+  const address = sourceAddress(card.url);
+  const where = plainText(card.where, 200);
+  return { kind: 'event', title, start, ...(end !== undefined ? { end } : {}), ...(card.allDay === true ? { allDay: true } : {}),
+    ...(where ? { where } : {}), ...(address && address.protocol === 'https:' ? { url: address.href } : {}) };
+}
+
+/** A line's other cards (`cards`), as they're kept: each as cardOf keeps it, at most MOST_CARDS. */
+export function cardsOf(cards) {
+  return (Array.isArray(cards) ? cards : []).slice(0, MOST_CARDS * 2).map(cardOf).filter(Boolean).slice(0, MOST_CARDS);
 }
 
 /** A line's card as it's kept: what it's of and where to find it, each a short string, and nothing else. */
 export function cardOf(card) {
-  if (!card || typeof card !== 'object' || !['task', 'note', 'remembered', 'brief', 'mail', 'messages', 'offers'].includes(card.kind)) return null;
+  if (!card || typeof card !== 'object') return null;
+  if (card.kind === 'tool') return toolCardOf(card);
+  if (card.kind === 'weather') return weatherCardOf(card);
+  if (card.kind === 'ok') return okCardOf(card);
+  if (card.kind === 'event') return eventCardOf(card);
+  if (!['task', 'note', 'remembered', 'brief', 'mail', 'messages', 'offers'].includes(card.kind)) return null;
   // Work he offered (offers.js): only which ones, by id. What they are, and how each went, is main's to say.
   const ids = (value) => (Array.isArray(value) ? value.filter((id) => typeof id === 'string' && id && id.length <= 80).slice(0, 3) : []);
   if (card.kind === 'offers') return ids(card.ids).length ? { kind: 'offers', ids: ids(card.ids) } : null;
@@ -160,7 +242,8 @@ export function checkedChat(chat) {
     const secret = secretIn(text);
     if (secret) return { who, text: `Left out: this held ${secret}.`, at, hidden: true };
     const sources = sourcesOf(line?.sources);
-    return { who, text, at, ...(cardOf(line?.card) ? { card: cardOf(line.card) } : {}), ...(sources.length ? { sources } : {}), ...(line?.untrusted ? { untrusted: true } : {}) };
+    const cards = keptCards(line?.cards);
+    return { who, text, at, ...(keptCard(line?.card) ? { card: keptCard(line.card) } : {}), ...(cards.length ? { cards } : {}), ...(sources.length ? { sources } : {}), ...(line?.untrusted ? { untrusted: true } : {}) };
   });
   const title = typeof chat.title === 'string' ? chat.title.replace(/\s+/g, ' ').trim().slice(0, TITLE_CHARS) : '';
   const device = typeof chat.device === 'string' ? chat.device.slice(0, 80) : '';

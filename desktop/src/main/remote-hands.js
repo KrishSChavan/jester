@@ -24,7 +24,7 @@
  * Frames, on the gateway's socket:
  *   server → Mac   { t: 'hands', id, op, ...args }            op: knows | risky | scriptsAsk | run | confirm | answer | reask | cancel | scripts | scripts-run | find | messages | where | set
  *   Mac → server   { t: 'hands-reply', id, result } | { t: 'hands-reply', id, error }
- *   Mac → server   { t: 'hands-state', running, asking, abilities, engine, switches, doing }   whenever any of it changes
+ *   Mac → server   { t: 'hands-state', running, asking, answered?, abilities, engine, switches, doing }   whenever any of it changes
  *   Mac → server   { t: 'hands-ask', label, open?, options?, again? }   its task has a question: asked in the conversation.
  *                                                             open: answered in the user's own words (one of options, if any)
  *   Mac → server   { t: 'presence', idleSeconds }             how long since the user touched it
@@ -91,6 +91,8 @@ export function namedIn(text, computers) {
 /**
  * @param {object} deps
  * @param {(label:string, chat:string) => void} [deps.onAsk]   a computer's task has a question for the user: ask it in the chat that started it
+ * @param {(chat:string, answered?:boolean|string) => void} [deps.onSettled]   that question's over (answered, left, or its computer gone): the phone's
+ *   card for it goes (main.js showAsking)
  * @param {(text:string, computer:object) => void} [deps.onTold]   typed to him in a computer's own window
  * @param {(text:string, computer:object) => void} [deps.onNote]   a line a computer said itself (a text came in), for the conversation to keep
  * @param {(state:object) => void} [deps.onChange]   a computer came, went, or its state changed
@@ -98,7 +100,7 @@ export function namedIn(text, computers) {
  * @param {() => string} [deps.adopt]   the chat that takes a computer's task no chat here started (begun on the computer itself): the one in front
  * @param {() => number} [deps.now]
  */
-export function createRemoteHands({ onAsk = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now } = {}) {
+export function createRemoteHands({ onAsk = () => undefined, onSettled = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now } = {}) {
   /** The computers connected, by the gateway's client: { client, id, name, state, idle, joinedAt, owner }. */
   const macs = new Map();
   let nextId = 0;
@@ -204,7 +206,10 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
         const timer = setTimeout(() => settle(open ? null : false), ASK_MS);
         const settle = (answer) => {
           clearTimeout(timer);
-          if (localAsk?.settle === settle) localAsk = null;
+          if (localAsk?.settle === settle) {
+            localAsk = null;
+            onSettled(chat);
+          }
           resolve(open ? (typeof answer === 'string' && answer.trim() ? answer.trim() : null) : answer === true);
         };
         localAsk = { label, settle, open, options };
@@ -341,7 +346,9 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
     },
     /** A client went: if it was a computer, its hands go with it. */
     leave(client) {
+      const gone = macs.get(client);
       if (!macs.delete(client)) return;
+      if (gone?.state.asking) onSettled(gone.owner || adopt());
       onLeave(client);
       settleAll(client, NO_MAC);
       log('hands: a computer is gone;', macs.size, 'left');
@@ -361,7 +368,11 @@ export function createRemoteHands({ onAsk = () => undefined, onTold = () => unde
         else entry.resolve(frame.result);
       } else if (frame.t === 'hands-state') {
         const switches = frame.switches && typeof frame.switches === 'object' ? Object.fromEntries(Object.entries(frame.switches).filter(([, on]) => typeof on === 'boolean').slice(0, 8)) : {};
+        const wasAsking = !!mac.state.asking;
         mac.state = { running: !!frame.running, asking: !!frame.asking, abilities: frame.abilities && typeof frame.abilities === 'object' ? frame.abilities : {}, engine: String(frame.engine || '').slice(0, 24), switches, doing: String(frame.doing || '').slice(0, 200) };
+        // Its question's over: answered there (`answered`: what), or here, or left.
+        const answered = typeof frame.answered === 'boolean' ? frame.answered : typeof frame.answered === 'string' && frame.answered.trim() ? frame.answered.slice(0, 200) : undefined;
+        if (wasAsking && !mac.state.asking) onSettled(mac.owner || adopt(), answered);
         onChange();
       } else if (frame.t === 'hands-ask') {
         if (!mac.owner) mac.owner = adopt();

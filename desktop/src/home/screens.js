@@ -60,6 +60,9 @@ export function createScreens({ root, onChange = () => undefined, elsewhere = ()
 
   /** Focus goes with the screen: the box to type in on the orb's, the way back on the others. */
   function focusIn(el) {
+    // Not the box on a phone (phone.css): focused, it would bring the keyboard up over his screen each time it's back.
+    const phone = !!globalThis.document?.documentElement?.classList?.contains('phone');
+    if (phone && el.querySelector('[data-autofocus]')) return;
     const target = el.querySelector('[data-autofocus]') || el.querySelector('.top [data-go]');
     target?.focus({ preventScroll: true });
   }

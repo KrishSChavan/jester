@@ -13,6 +13,8 @@ import SwiftUI
  */
 @main
 struct JesterPhoneApp: App {
+    /** For Apple's notification token, which only an app delegate is given (Notifier.swift). */
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var jester = Jester()
 
     var body: some Scene {
@@ -81,8 +83,9 @@ struct JesterView: View {
             Look.ink.ignoresSafeArea()
             if let server = jester.server {
                 BrowserView(jester: jester, server: server)
-                    // His page keeps clear of the keyboard itself, as it does in Safari.
-                    .ignoresSafeArea(.keyboard)
+                    // Edge to edge: his page is drawn under the status bar, the island and the home indicator, and
+                    // keeps clear of them, and of the keyboard, itself (env(safe-area-inset-*), visualViewport).
+                    .ignoresSafeArea()
                     .id(server)
                 if let trouble = jester.trouble {
                     TroubleCard(trouble: trouble, retry: jester.retry, change: jester.forget)

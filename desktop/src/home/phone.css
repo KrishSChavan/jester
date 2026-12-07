@@ -1,0 +1,1063 @@
+/*
+ * His screen on a phone (phone.js): the reply big at the top, a row of cards under it to swipe through, the orb in
+ * the bottom right over the box to type in, Chats and Settings in the two top corners. Edge to edge: under the status
+ * bar and the island at the top, and the home indicator at the foot, with room kept for each (env(safe-area-inset-*)).
+ *
+ * Every rule is `html.phone`'s (web/shim.js, or his iPhone app's page.js, marks the page): the Mac's windows load
+ * this file too, and look exactly as they always have.
+ */
+
+html.phone {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --inset-l: 16px;
+  --inset-r: 16px;
+  --orb-px: 76px;
+  /* A card's edge, by what it's of (cards.js sets data-kind). Nightshade's own, and five of the same weight. */
+  --kind-search: #6fb7ff;
+  --kind-tool: var(--warn);
+  --kind-task: var(--orb);
+  --kind-weather: #7fd6d0;
+  --kind-ok: var(--bad);
+  --kind-info: var(--ok);
+  --kind-brief: #e7a6e9;
+  --kind-note: var(--dim);
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+
+html.phone body {
+  overscroll-behavior: none;
+}
+
+/* iOS zooms in on a field under 16 px as it's tapped. */
+html.phone textarea,
+html.phone input:not([type='checkbox'], [type='radio'], [type='range'], [type='color']),
+html.phone select {
+  font-size: 16px;
+}
+
+/* ——— Every screen: clear of the status bar and the home indicator ——— */
+
+html.phone .top {
+  height: calc(var(--bar) + var(--safe-top));
+  padding-top: var(--safe-top);
+}
+
+html.phone .scroll {
+  padding-bottom: calc(28px + var(--safe-bottom));
+}
+
+/* Controls draws its own bar, in its shadow root: the room's kept around it instead. */
+html.phone .controls-host {
+  margin: var(--safe-top) 0 var(--safe-bottom);
+}
+
+html.phone .bottom {
+  padding-bottom: calc(12px + var(--safe-bottom));
+}
+
+/* What he's searching is a pill at the top on a phone (phone.js), not this strip. */
+html.phone .research-progress {
+  display: none !important;
+}
+
+html.phone body.researching .screen > .top {
+  margin-bottom: 0;
+}
+
+/* ——— His screen: two corners, the reply, the cards, the orb and the box ——— */
+
+html.phone #main {
+  background:
+    radial-gradient(ellipse 80% 34% at 86% 100%, rgba(138, 99, 216, 0.16), transparent 70%),
+    radial-gradient(ellipse 90% 40% at 10% 0%, rgba(138, 99, 216, 0.07), transparent 70%),
+    var(--ground);
+}
+
+html.phone .main-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: var(--safe-top) 12px 0;
+}
+
+html.phone .main-top .lefts,
+html.phone .main-top .rights {
+  margin: 0;
+  gap: 0;
+}
+
+html.phone #to-tasks,
+html.phone #light,
+html.phone #to-controls {
+  display: none;
+}
+
+html.phone #to-chats,
+html.phone #to-settings {
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--raised-hi) 70%, transparent);
+  color: var(--dim);
+  transition: background 0.2s, color 0.2s, transform 0.15s var(--ease);
+}
+
+html.phone #to-chats span {
+  display: none;
+}
+
+html.phone #to-chats:active,
+html.phone #to-settings:active {
+  transform: scale(0.94);
+  color: var(--text);
+}
+
+/* A slim line under the corners: what's still to set up, or his server out of reach. It's something to do, so it stays. */
+html.phone #main .banner {
+  margin: 0 16px 6px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 14px;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+html.phone #main .banner button {
+  height: 32px;
+}
+
+html.phone #main .others {
+  margin: 0 16px 6px;
+}
+
+/* The shelves are the row's cards here; the orb's middle and the words under it are gone (the orb's in its corner). */
+html.phone #shelf,
+html.phone #briefing-shelf,
+html.phone #offer-shelf,
+html.phone .presence {
+  display: none !important;
+}
+
+/* The earlier lines and the reply: one area to scroll, the reply's top at the top of it. */
+html.phone .live,
+html.phone body.chatting .live {
+  position: relative;
+  flex: 1 1 0px;
+  min-height: 140px;
+  opacity: 1;
+  padding: 0 22px;
+  transition: none;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 26px, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 26px, #000 calc(100% - 14px), transparent 100%);
+}
+
+html.phone #live-lines {
+  gap: 10px;
+  padding: 18px 0 8px;
+  font-size: 13.5px;
+}
+
+html.phone #live-lines .line.jester {
+  color: var(--dim);
+  font-size: 14px;
+}
+
+html.phone #live-lines .line.you {
+  padding: 7px 12px;
+  color: var(--dim);
+}
+
+/* The newest exchange is drawn big in #reply; the dots and what's being said too. The cards are in the row. */
+html.phone #live-lines > .in-reply,
+html.phone #live-lines > .pending,
+html.phone #live-lines > .now,
+html.phone #live-lines .card,
+html.phone #live-lines .research-sources {
+  display: none;
+}
+
+html.phone .reply {
+  padding: 8px 0 18px;
+}
+
+html.phone .reply-you {
+  margin: 0 0 10px;
+  color: var(--faint);
+  font-size: 14.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  user-select: text;
+}
+
+html.phone .reply-you.now {
+  color: var(--dim);
+  font-style: italic;
+}
+
+html.phone .reply-text {
+  margin: 0;
+  color: var(--text);
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.32;
+  letter-spacing: -0.012em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  animation: reply-in 0.45s var(--ease);
+}
+
+html.phone .reply-text.long {
+  font-size: 19px;
+  line-height: 1.38;
+}
+
+html.phone .reply-text.longer {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+html.phone .reply-text.idle {
+  color: var(--dim);
+  font-size: 20px;
+  font-weight: 600;
+}
+
+html.phone .reply-text.hidden-text {
+  color: var(--faint);
+  font-style: italic;
+  font-weight: 500;
+}
+
+html.phone .reply-dots {
+  display: inline-flex;
+  gap: 6px;
+  padding: 10px 2px;
+}
+
+html.phone .reply-dots[hidden] {
+  display: none;
+}
+
+html.phone .reply-dots i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--orb);
+  animation: pending 1.2s ease-in-out infinite;
+}
+
+html.phone .reply-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+html.phone .reply-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes reply-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+/* ——— The row of cards: one and a bit of the next in view, each snapping into place ———
+   Right under his reply (phone.js puts it in #reply), scrolling with it; out to the screen's edges, past the
+   reply's margins, so the next card peeks in from the edge. */
+
+html.phone .reply > .card-row {
+  margin: 16px -22px 0;
+}
+
+html.phone .card-row {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: 20px;
+  scroll-behavior: smooth;
+  padding: 4px 20px 14px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+html.phone .card-row::-webkit-scrollbar {
+  display: none;
+}
+
+html.phone .card[data-kind] {
+  --card-edge: var(--edge-hi);
+}
+html.phone .card[data-kind='search'] {
+  --card-edge: var(--kind-search);
+}
+html.phone .card[data-kind='tool'] {
+  --card-edge: var(--kind-tool);
+}
+html.phone .card[data-kind='task'] {
+  --card-edge: var(--kind-task);
+}
+html.phone .card[data-kind='weather'] {
+  --card-edge: var(--kind-weather);
+}
+html.phone .card[data-kind='ok'] {
+  --card-edge: var(--kind-ok);
+}
+html.phone .card:is([data-kind='mail'], [data-kind='messages'], [data-kind='event']) {
+  --card-edge: var(--kind-info);
+}
+html.phone .card:is([data-kind='brief'], [data-kind='offers']) {
+  --card-edge: var(--kind-brief);
+}
+html.phone .card:is([data-kind='note'], [data-kind='remembered']) {
+  --card-edge: var(--kind-note);
+}
+
+html.phone .card-row > .card {
+  flex: 0 0 min(78vw, 340px);
+  scroll-snap-align: start;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    'glyph words'
+    'acts acts';
+  align-items: start;
+  gap: 10px 12px;
+  max-height: min(40vh, 380px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 14px 12px;
+  border: 1px solid var(--card-edge);
+  border-radius: 20px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--card-edge) 8%, var(--raised)) 0, var(--raised) 64px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.04),
+    0 10px 30px rgba(0, 0, 0, 0.38);
+  scrollbar-width: none;
+  animation: card-in 0.4s var(--ease) both;
+}
+
+html.phone .card-row > .card::-webkit-scrollbar {
+  display: none;
+}
+
+/* Ringing, or past its time: one clean edge of its own colour, a touch brighter, and a glow inside rather than a
+   second ring around it (home.css's amber edge for .due is the Mac's; here the kind's colour is the edge). */
+html.phone .card-row > .card.due {
+  border-color: color-mix(in srgb, var(--card-edge) 85%, #fff);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--card-edge) 16%, var(--raised)) 0, var(--raised) 80px);
+}
+
+html.phone .card-row > .card > .glyph,
+html.phone .card-row > .card > .tick {
+  grid-area: glyph;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+}
+
+html.phone .card-row > .card > .glyph {
+  background: color-mix(in srgb, var(--card-edge) 14%, transparent);
+  color: var(--card-edge);
+}
+
+html.phone .card-row > .card > .glyph .icon-svg {
+  width: 18px;
+  height: 18px;
+}
+
+html.phone .card-row > .card > .words {
+  grid-area: words;
+  gap: 3px;
+  padding-top: 1px;
+}
+
+html.phone .card-row .card .label {
+  color: color-mix(in srgb, var(--card-edge) 70%, var(--faint));
+}
+
+html.phone .card-row .card .title {
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+html.phone .card-row .card .detail {
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+html.phone .card-row > .card > .acts {
+  grid-area: acts;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Fingers, not a pointer: everything to tap is 44 px. */
+html.phone .card-row .card .act {
+  min-width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  font-size: 14px;
+}
+
+html.phone .card-row .card .act.worded {
+  padding: 0 14px 0 12px;
+  border-color: color-mix(in srgb, var(--card-edge) 35%, var(--edge-hi));
+}
+
+html.phone .card-row .card .act.go {
+  gap: 2px;
+  padding: 0 8px 0 14px;
+  color: var(--text);
+}
+
+html.phone .card-row .card .act.go .icon-svg {
+  width: 16px;
+  height: 16px;
+  color: var(--faint);
+}
+
+html.phone .card-row .card .act:active {
+  transform: scale(0.97);
+}
+
+html.phone .card-row .offer-rows > li,
+html.phone .card-row .briefing-items > li {
+  gap: 8px;
+}
+
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+}
+
+/* ——— Inside the new kinds (cards.js) ——— */
+
+html.phone .search-body,
+html.phone .weather-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+/* One line of sites, each whole: those that don't fit wrap out of sight (they're in the links below anyway). */
+html.phone .search-sites {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 24px;
+  overflow: hidden;
+}
+
+html.phone .site-chip {
+  flex: none;
+  max-width: 100%;
+  padding: 3px 9px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--kind-search) 13%, transparent);
+  color: color-mix(in srgb, var(--kind-search) 80%, var(--text));
+  font-size: 11.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+html.phone .search-thumb {
+  display: block;
+  aspect-ratio: 16 / 9;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--raised-hi);
+}
+
+html.phone .search-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+html.phone .search-snippet {
+  margin: 0;
+  color: var(--dim);
+  font-size: 13.5px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+html.phone .search-links {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+html.phone .search-links li + li {
+  border-top: 1px solid var(--edge);
+}
+
+html.phone .search-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+html.phone .search-link .favicon {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--raised-hi);
+}
+
+html.phone .search-link .favicon {
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* A letter until its picture's in: then the picture alone. */
+html.phone .search-link .favicon img {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  opacity: 0;
+}
+
+html.phone .search-link .favicon.pictured {
+  color: transparent;
+}
+
+html.phone .search-link .favicon.pictured img {
+  opacity: 1;
+}
+
+html.phone .search-link-words {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+html.phone .search-link-title {
+  overflow: hidden;
+  font-size: 13.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+html.phone .search-link-site {
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+html.phone .wx-now {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+html.phone .wx-temp {
+  font-size: 44px;
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+html.phone .wx-range {
+  display: flex;
+  gap: 8px;
+  color: var(--dim);
+  font-size: 14px;
+}
+
+html.phone .wx-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+html.phone .wx-facts li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px 4px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--kind-weather) 11%, transparent);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+html.phone .wx-facts .icon-svg {
+  width: 15px;
+  height: 15px;
+  color: var(--kind-weather);
+}
+
+html.phone .wx-summary {
+  margin: 0;
+  color: var(--dim);
+  font-size: 13.5px;
+}
+
+html.phone .wx-hours {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--edge);
+  list-style: none;
+}
+
+html.phone .wx-hours li {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+}
+
+html.phone .wx-hours .icon-svg {
+  width: 18px;
+  height: 18px;
+  color: var(--kind-weather);
+}
+
+html.phone .wx-hour {
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+html.phone .wx-hour-temp {
+  font-weight: 600;
+}
+
+html.phone .wx-hour-chance {
+  color: var(--kind-search);
+  font-size: 10.5px;
+}
+
+html.phone .tool-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+html.phone .tool-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+html.phone .step-dot {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 50%;
+  color: var(--ground);
+}
+
+html.phone .step-dot .icon-svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.6;
+}
+
+html.phone .tool-steps .ok .step-dot {
+  background: var(--ok);
+}
+
+html.phone .tool-steps .failed .step-dot {
+  background: var(--bad);
+}
+
+html.phone .tool-steps .doing .step-dot {
+  border: 2px solid var(--edge-hi);
+  border-top-color: var(--kind-tool);
+  animation: research-spin 0.9s linear infinite;
+}
+
+html.phone .step-words {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+html.phone .step-words strong {
+  font-weight: 600;
+}
+
+html.phone .ok-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+html.phone .ok-options .act {
+  flex: 1 1 0;
+}
+
+html.phone .card.settled .title {
+  color: var(--dim);
+}
+
+/* ——— The orb, the mic, over the box ——— */
+
+html.phone #main .bottom {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 4px 10px;
+  padding: 0 16px calc(12px + var(--safe-bottom));
+}
+
+html.phone #gestures,
+html.phone #sleep,
+html.phone #listen {
+  display: none !important;
+}
+
+html.phone .orb-dock {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  -webkit-touch-callout: none;
+  user-select: none;
+  touch-action: manipulation;
+}
+
+html.phone .orb-dock::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  width: calc(var(--orb-px) - 4px);
+  height: calc(var(--orb-px) - 4px);
+  translate: -50% 0;
+  border: 1.5px solid transparent;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(138, 99, 216, 0.2), rgba(138, 99, 216, 0.04) 62%, transparent 72%);
+  transition: border-color 0.3s, box-shadow 0.3s, opacity 0.3s;
+  pointer-events: none;
+}
+
+html.phone .orb-dock[data-listen='on']::before {
+  border-color: color-mix(in srgb, var(--orb) 42%, transparent);
+  box-shadow: 0 0 18px rgba(182, 156, 245, 0.22);
+}
+
+html.phone .orb-dock[data-listen='problem']::before {
+  border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+}
+
+html.phone .orb-dock :is(#orb),
+html.phone body.chatting .orb-dock #orb {
+  position: relative;
+  transform: none;
+  transition: transform 0.2s var(--ease), opacity 0.3s;
+}
+
+html.phone .orb-dock:is([data-listen='off'], [data-listen='asleep']) #orb {
+  opacity: 0.45;
+}
+
+html.phone .orb-dock:active #orb,
+html.phone .orb-dock.pressed #orb {
+  transform: scale(0.92);
+}
+
+html.phone .orb-caption {
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+html.phone .orb-dock[data-listen='problem'] .orb-caption {
+  color: var(--warn);
+}
+
+html.phone #main .bottom .type {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  height: 46px;
+  padding: 0 5px 0 18px;
+  border-color: var(--edge-hi);
+  border-radius: 23px;
+  background: color-mix(in srgb, var(--raised) 88%, transparent);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+
+html.phone #main .bottom .type.grown,
+html.phone #main .bottom .type.tall {
+  height: auto;
+  border-radius: 20px;
+}
+
+html.phone #main .bottom .send {
+  width: 36px;
+  height: 36px;
+}
+
+/* The keyboard up: his screen is what's left above it (phone.js), the room for the home indicator under it too. */
+html.phone.keyboard #screens {
+  top: var(--vv-top, 0px);
+  bottom: auto;
+  height: var(--vv-height, 100%);
+}
+
+html.phone.keyboard #main .bottom {
+  padding-bottom: 8px;
+}
+
+/* Opening: what's new on this screen comes in with the rest, after the orb's dot of light. */
+html.phone body.opening #reply,
+html.phone body.opening #card-row,
+html.phone body.opening .orb-caption {
+  opacity: 0;
+  transition: none;
+}
+
+html.phone #reply,
+html.phone #card-row,
+html.phone .orb-caption {
+  transition: opacity 0.6s ease;
+}
+
+/* ——— The bars his website puts up (web/shim.js): over the box and the orb, under the island ——— */
+
+html.phone .jester-landing {
+  inset: auto 12px calc(var(--safe-bottom) + 150px) 12px;
+  border-radius: 20px;
+}
+
+html.phone .jester-landing.jester-hear {
+  inset: calc(var(--safe-top) + 8px) 12px auto 12px;
+}
+
+html.phone .jester-landing button {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 14px;
+}
+
+/* ——— Notes at the top (toasts.js): as a card where there's no island ——— */
+
+html.phone .toasts {
+  position: fixed;
+  top: calc(var(--safe-top) + 8px);
+  left: 12px;
+  right: 12px;
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+html.phone .toast {
+  --tone: var(--orb);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 12px;
+  width: min(100%, 420px);
+  padding: 12px 14px;
+  border: 1px solid var(--edge-hi);
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--raised-hi) 92%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.2);
+  backdrop-filter: blur(20px) saturate(1.2);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
+  color: var(--text);
+  pointer-events: auto;
+  touch-action: none;
+  cursor: pointer;
+}
+
+html.phone .toast[data-type='success'] {
+  --tone: var(--ok);
+}
+html.phone .toast[data-type='error'] {
+  --tone: var(--bad);
+}
+html.phone .toast[data-type='warning'] {
+  --tone: var(--warn);
+}
+html.phone .toast[data-type='loading'] {
+  --tone: var(--faint);
+}
+html.phone .toast[data-type='live'] {
+  --tone: var(--ring);
+}
+
+html.phone .toast-mark {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--tone);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--tone) 60%, transparent);
+}
+
+html.phone .toast[data-type='loading'] .toast-mark {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--edge-hi);
+  border-top-color: var(--orb);
+  background: transparent;
+  box-shadow: none;
+  animation: research-spin 0.9s linear infinite;
+}
+
+html.phone .toast[data-type='live'] .toast-mark {
+  animation: toast-live 1.2s ease-in-out infinite;
+}
+
+html.phone .toast-words {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+html.phone .toast-words strong {
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+html.phone .toast-words span {
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+html.phone .toast-buttons {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+html.phone .toast-button {
+  min-height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--edge-hi);
+  border-radius: 14px;
+  background: transparent;
+  color: var(--text);
+  font-weight: 500;
+}
+
+html.phone .toast-button.primary {
+  border-color: var(--ring-fill);
+  background: var(--ring-fill);
+}
+
+@keyframes toast-live {
+  50% {
+    transform: scale(1.35);
+    opacity: 0.6;
+  }
+}
+
+/* The island's pill (dynaura): just around the island, its words below it, a long title on a second line. */
+html.phone.island-toasts .dynaura-root[data-y='top'] {
+  top: max(0px, calc((var(--safe-top) - 37px) / 2 - 4px));
+  --dynaura-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+}
+
+html.phone.island-toasts .dynaura-row,
+html.phone.island-toasts .dynaura-island[data-expanded='true'] .dynaura-row {
+  padding-top: 48px;
+}
+
+html.phone.island-toasts .dynaura-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  max-width: 270px;
+  white-space: normal;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.phone .card-row {
+    scroll-behavior: auto;
+  }
+
+  html.phone .reply-text,
+  html.phone .card-row > .card,
+  html.phone .reply-dots i,
+  html.phone .tool-steps .doing .step-dot,
+  html.phone .toast[data-type='live'] .toast-mark,
+  html.phone .toast[data-type='loading'] .toast-mark {
+    animation: none;
+  }
+
+  html.phone #reply,
+  html.phone #card-row,
+  html.phone .orb-dock #orb,
+  html.phone #to-chats,
+  html.phone #to-settings {
+    transition: none;
+  }
+}

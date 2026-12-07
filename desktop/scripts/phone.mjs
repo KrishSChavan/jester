@@ -9,6 +9,8 @@
  * same Wi-Fi), or the one named with `--device`. Xcode signs it with the user's paid team, WEREWARDS LLC (in the
  * project; the user, 2026-12-07), so it opens for a year; running this again renews it. Under their free team it
  * opened for 7 days, and that team keeps the app's first id (com.krishchavan.jesterphone), so this one has another.
+ * The app takes notifications (Phone/Phone.entitlements, aps-environment): -allowProvisioningUpdates lets Xcode turn
+ * Push Notifications on for its id and sign it so. They're sent by his server with Apple's key (npm run apns-key).
  *
  *   npm run phone                            build, install and open it on the iPhone
  *   npm run phone -- --device "Krish’s iPhone (3)"

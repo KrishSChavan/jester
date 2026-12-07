@@ -166,6 +166,90 @@ export function weatherLines(forecast, { now, where, detail = false, days = deta
   return lines;
 }
 
+const WEEKDAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+/**
+ * Which day of a forecast the user's words ask about, counted from the place's today (0): "tomorrow" 1, a weekday's
+ * name the next one (today's, if it's today; "next Friday" a week on), "this weekend" Saturday (today, on a weekend).
+ * `tonight`: the evening of today is what's asked.
+ * @param {number} offsetSeconds  the place's offset from UTC (forecast.offset)
+ * @returns {{index:number, tonight:boolean}}
+ */
+export function weatherDayOf(text, now, offsetSeconds = 0) {
+  const line = String(text ?? '').toLowerCase();
+  const today = new Date(now + offsetSeconds * 1000).getUTCDay();
+  if (/\btonight\b/.test(line)) return { index: 0, tonight: true };
+  if (/\b(?:tomorrow|tmrw|tmr)\b/.test(line)) return { index: 1, tonight: false };
+  const named = WEEKDAY_NAMES.findIndex((day) => new RegExp(`\\b${day}\\b`).test(line));
+  if (named >= 0) {
+    const ahead = (named - today + 7) % 7;
+    return { index: ahead === 0 && new RegExp(`\\bnext ${WEEKDAY_NAMES[named]}\\b`).test(line) ? 7 : ahead, tonight: false };
+  }
+  if (/\b(?:this |the )?weekend\b/.test(line)) return { index: today === 6 || today === 0 ? 0 : 6 - today, tonight: false };
+  return { index: 0, tonight: false };
+}
+
+/**
+ * The phone's weather card (the user, 2026-12-07) for the day asked about: the place, the day, now (today only), the
+ * high and low, the chance of rain or snow, a few words, and the hours ahead, every number whole. Null with no
+ * forecast for that day.
+ * @param {object} forecast  createWeather().forecast()
+ * @param {{now:number, asked?:string, place?:string}} options
+ */
+export function weatherCard(forecast, { now, asked = '', place = '' }) {
+  if (!forecast?.daily?.time?.length) return null;
+  const f = forecast.units === 'fahrenheit';
+  const offset = Number(forecast.offset) || 0;
+  const { index, tonight } = weatherDayOf(asked, now, offset);
+  const { daily, hourly = {}, current } = forecast;
+  // `index` counts from the place's today; the forecast's first day is the day it was fetched, which a kept one (up
+  // to 3 hours old: createWeather) can have been before midnight there. So its days are found by date: asked just
+  // after midnight, "tomorrow" was its third day, and a card read from its second said "Tomorrow" with today's.
+  const localDay = (seconds) => Math.floor((seconds + offset) / 86_400);
+  const base = daily.time.findIndex((time) => Number.isFinite(time) && localDay(time) === localDay(now / 1000));
+  if (base < 0) return null;
+  const which = base + index;
+  if (which >= daily.time.length || !Number.isFinite(daily.time[which])) return null;
+  // A day past a daylight-saving change starts at its own offset, not today's (`offset`): its midnight, read at
+  // today's, was 11 PM the day before, and the card named the day before. Its date is read at its noon, and its hours
+  // at its own offset (a midnight's: within the 2 hours of a change, else today's).
+  const own = (((-daily.time[which]) % 86_400) + 86_400) % 86_400;
+  const dayOffset = [own, own - 86_400].find((candidate) => Math.abs(candidate - offset) <= 7200 && candidate !== offset) ?? offset;
+  const local = (seconds) => new Date((seconds + (index === 0 ? offset : dayOffset)) * 1000);
+  const at = new Date((daily.time[which] + 43_200 + offset) * 1000);
+  const day = `${at.getUTCFullYear()}-${String(at.getUTCMonth() + 1).padStart(2, '0')}-${String(at.getUTCDate()).padStart(2, '0')}`;
+  const label = tonight ? 'Tonight' : index === 0 ? 'Today' : index === 1 ? 'Tomorrow' : capitalized(WEEKDAY_NAMES[at.getUTCDay()]);
+  const code = round(daily.code?.[which]);
+  const high = round(daily.high?.[which]);
+  const low = round(daily.low?.[which]);
+  const chance = round(daily.chance?.[which]);
+  const deg = f ? '°F' : '°C';
+  const wet = chance >= 30 ? `, ${chance}% chance of ${SNOWY.has(code) ? 'snow' : 'rain'}` : '';
+  const summary = tonight ? `${capitalized(condition(code))}, down to ${low}${deg}${wet}` : `${capitalized(condition(code))}, a high of ${high}${deg}${wet}`;
+  const hourName = (seconds) => {
+    const hour = local(seconds).getUTCHours();
+    return `${hour % 12 || 12} ${hour < 12 ? 'AM' : 'PM'}`;
+  };
+  // The hours ahead: today's from the next one (tonight's from 6 PM), another day's from 6 AM; every other hour.
+  const dayStarts = daily.time[which];
+  const from = index === 0 ? Math.max(Number(current?.time) || now / 1000, tonight ? dayStarts + 18 * 3600 : 0) : dayStarts + 6 * 3600;
+  const until = index === 0 ? from + 24 * 3600 : dayStarts + 24 * 3600;
+  const times = Array.isArray(hourly.time) ? hourly.time : [];
+  const hours = [];
+  for (let i = times.findIndex((time) => time > from); i >= 0 && i < times.length && hours.length < 8 && times[i] < until; i += 2) {
+    const temp = round(hourly.temperature?.[i]);
+    if (temp === null) continue;
+    hours.push({ t: hourName(times[i]), temp, ...(round(hourly.chance?.[i]) !== null ? { chance: round(hourly.chance[i]) } : {}), ...(round(hourly.code?.[i]) !== null ? { code: round(hourly.code[i]) } : {}) });
+  }
+  const nowPart = index === 0 && current && round(current.temperature) !== null
+    ? { now: Object.fromEntries(Object.entries({ temp: round(current.temperature), feels: round(current.feelsLike), code: round(current.code), wind: round(current.wind), humidity: round(current.humidity) }).filter(([, value]) => value !== null)) }
+    : {};
+  const card = { kind: 'weather', place: String(place || '').slice(0, 80), day, label, ...nowPart, high, low, chance, ...(index === 0 && round(current?.wind) !== null ? { wind: round(current.wind) } : {}), code, summary, units: f ? 'F' : 'C', ...(hours.length ? { hours } : {}) };
+  return Object.fromEntries(Object.entries(card).filter(([, value]) => value !== null && value !== undefined && value !== ''));
+}
+
+const capitalized = (text) => String(text || '').replace(/^\w/, (letter) => letter.toUpperCase());
+
 /**
  * @param {object} [deps]
  * @param {typeof fetch} [deps.fetchImpl]

@@ -36,6 +36,7 @@ import { sourcesOf } from './research-sources.js';
 import { searchRequestIntent } from '../../../jester-extension/src/background/search-routing.js';
 import { timedWords } from './script-words.js';
 import { BARE_ANSWER, BARE_POLITE, offerAsked, offerReply, offersLine } from './offers.js';
+import { askingOptions, askingQuestion, calendarAsked, showsWork, toolCard, toolItem, weatherAsked, workLabel } from './work-cards.js';
 
 /** How long he waits for more: after just his name, and after answering, with no need to say it again. */
 const OPEN_MS = 12000;
@@ -837,11 +838,23 @@ export async function warmOllama({ model, fetchImpl = globalThis.fetch }) {
  * @param {() => boolean|Promise<boolean>} [deps.thinkAhead]  whether he may start on his reply at a pause that may be
  *   the end of what's being said (paused), before it's known to be: a request to his model that's thrown away when
  *   they go on talking. For a model where that costs nothing that matters; never by default
+ * @param {(work:{id:string, tool:string, label:string, state:'doing'|'done'|'failed', text?:string, at:number}) => void} [deps.onWork]
+ *   a tool of his begun or ended, for the phone's live card (main.js showWork: jester/work)
+ * @param {(asking:{question:string, options:string[]}) => string} [deps.onAsking]  a question of the assistant's is
+ *   being asked here: main.js shows it as a card to answer with a tap (jester/asking) and gives back its id
+ * @param {(answer:boolean|string) => void} [deps.onAnswered]  the user answered his question, aloud or typed: a yes
+ *   (true), a no (false) or their words, told before it's given, so its card on the phone says "You said: Yes" and
+ *   not "No longer asking" (a spoken yes isn't kept as a line of theirs: main.js showAsking)
+ * @param {(text:string) => Promise<object|null>} [deps.weatherCard]  the weather card for the user's words, when they
+ *   ask about the weather (main.js, weather.js weatherCard): shown with his answer
+ * @param {(text:string) => Promise<object[]>} [deps.eventCards]  the calendar's events for the day the user's words
+ *   ask about, as cards (main.js, work-cards.js eventCards): shown with his answer, which is marked as holding other
+ *   people's words (a calendar's titles)
  * @param {(...parts:any[]) => void} [deps.log]
  * @param {() => number} [deps.now]
  * @returns {object}  its `acting`: a command he handed on is at work, or its result being said (conversation-log.js busy)
  */
-export function createConversation({ chat, speaker, memory, recollections, commands, assistant, show, archive = () => undefined, knowsYou = () => false, expecting = () => undefined, vaultMemory = null, situation = null, tasks = null, briefs = null, work = null, ring = null, scripts = null, abilities = () => ({}), warm = () => undefined, thinkAhead = () => false, brain = null, ways = null, log = () => undefined, now = Date.now }) {
+export function createConversation({ chat, speaker, memory, recollections, commands, assistant, show, archive = () => undefined, knowsYou = () => false, expecting = () => undefined, vaultMemory = null, situation = null, tasks = null, briefs = null, work = null, ring = null, scripts = null, abilities = () => ({}), warm = () => undefined, thinkAhead = () => false, brain = null, ways = null, onWork = () => undefined, onAsking = () => '', onAnswered = () => undefined, weatherCard = null, eventCards = null, log = () => undefined, now = Date.now }) {
   /** Each thing said to him is a turn; one that's been replaced says nothing more. */
   let turns = 0;
   let controller = null;
@@ -877,6 +890,13 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   /** He's shown he's listening, for what's still being said. */
   let wokenEarly = false;
   let wokenStartedAt;
+  /**
+   * The orb tapped on the phone (main.js talkNow): what's begun in the seconds after is to him, with no name needed,
+   * once. [from, until] in ms; 0 when it's not.
+   */
+  let tappedFrom = 0;
+  let tappedUntil = 0;
+  const tappedAt = (startedAt) => tappedUntil > 0 && (Number.isFinite(startedAt) ? startedAt : now()) >= tappedFrom - EARLY_MS && (Number.isFinite(startedAt) ? startedAt : now()) < tappedUntil;
   /** When that was: what was being said may never arrive (a stranger's, or the mic closed on it). */
   let wokenAt = 0;
   /** The sound the pill is listening on for (hearing): it comes down when that turns out to be nobody's (notYours). */
@@ -1062,18 +1082,87 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   }
 
   /**
+   * Cards come for this turn's line before there is one (the weather, fetched as he thinks): held for the next line
+   * he says in the same turn. {turn, cards}.
+   */
+  let held = null;
+  function takeHeld() {
+    if (!held || held.turn !== turns) return (held = null, Object.assign([], { untrusted: false }));
+    const cards = Object.assign(held.cards, { untrusted: held.untrusted === true });
+    held = null;
+    return cards;
+  }
+  /**
+   * A card for this turn's answer, come late or early: on his line, if he's already said one since `since` (the
+   * turn's own words), else on the next he says.
+   */
+  function cardForTurn(card, { turn, since, untrusted = false }) {
+    if (!card || turn !== turns) return;
+    if (memory.attach?.(card, { since, untrusted })) return;
+    held = held?.turn === turn ? { turn, cards: [...held.cards, card].slice(0, 6), untrusted: held.untrusted || untrusted } : { turn, cards: [card], untrusted };
+  }
+
+  /** Each tool's work, for the phone's live card: its id, unique to this conversation. */
+  let works = 0;
+  /** Their answer to his question, given: main hears it first (`onAnswered`), unless it's left unanswered (null). */
+  function answerAsked(value) {
+    if (value !== null && value !== undefined) {
+      try {
+        onAnswered(value);
+      } catch (err) {
+        log('couldn’t note the answer:', err.message);
+      }
+    }
+    assistant.answer(value);
+  }
+
+  /** A tool of his begun: shown as work in progress, and the function that shows how it ended. */
+  function workBegun(name, input = {}) {
+    if (!showsWork(name)) return () => undefined;
+    const label = workLabel(name, input, { scriptLabel: name === 'run_scripts' ? scriptsLabel(input) : '', computer: lastConnected?.computer || 'Mac' });
+    const work = { id: `work-${now().toString(36)}-${(works += 1).toString(36)}`, tool: name, label };
+    tellWork({ ...work, state: 'doing', at: now() });
+    return (done) => {
+      const item = toolItem(name, input, done || {}, { scriptLabel: name === 'run_scripts' ? scriptsLabel(input) : '' });
+      if (done?.stopped) return tellWork({ ...work, state: 'failed', text: 'Stopped', at: now() });
+      tellWork({ ...work, state: done?.ok === false ? 'failed' : 'done', ...(item?.text ? { text: item.text } : {}), at: now() });
+    };
+  }
+  function tellWork(work) {
+    try {
+      onWork(work);
+    } catch (err) {
+      log('couldn’t show his work:', err.message);
+    }
+  }
+  /** run_scripts' steps as the user's scripts name them ("Projector on"), or '' when they can't be read. */
+  function scriptsLabel(input = {}) {
+    try {
+      const run = scripts?.fromModel(runIn(Array.isArray(input.steps) ? input.steps : []));
+      return run?.steps?.length ? String(scripts.label(run.steps) || '').slice(0, 80) : '';
+    } catch {
+      return '';
+    }
+  }
+
+  /**
    * Says a line after any before it. `written`: to someone typing to him, his reply is written, not said: it goes
    * in the conversation whole, which his window shows, and on the pill should the window not be showing it (the
    * pill's copy cut short). `ok`: false shows it there as something that went wrong.
    * @returns {Promise<void>} once said
    */
-  function say(text, { written = false, ok = true, clock = null, card = null, sources = null, untrusted = false, full = false, keepLine = '' } = {}) {
-    // `card`: what the line is about (a timer, a reminder, a note), for his window to show with it. `untrusted`: it
+  function say(text, { written = false, ok = true, clock = null, card = null, cards = null, sources = null, untrusted = false, full = false, keepLine = '' } = {}) {
+    // `card`: what the line is about (a timer, a reminder, a note), for his window to show with it. `cards`: more
+    // of them, for the phone's row (a tool card, the weather). `untrusted`: it
     // holds other people's words (a calendar's titles). `keepLine`: what the conversation keeps of it in place of the line
     // itself, when the line holds words that stay on this computer (a text's, read out: messages/index.js): his model
     // is told who wrote, never what, unless the user asks.
     const sourceCards = sourcesOf(sources);
-    const more = card || sourceCards.length || untrusted ? [{ ...(card ? { card } : {}), ...(sourceCards.length ? { sources: sourceCards } : {}), ...(untrusted ? { untrusted: true } : {}) }] : [];
+    const kept = takeHeld();
+    const extra = [...(Array.isArray(cards) ? cards.filter(Boolean) : []), ...kept];
+    // A calendar's events held for this line: other people's words on it, as a calendar told is.
+    if (kept.untrusted) untrusted = true;
+    const more = card || extra.length || sourceCards.length || untrusted ? [{ ...(card ? { card } : {}), ...(extra.length ? { cards: extra } : {}), ...(sourceCards.length ? { sources: sourceCards } : {}), ...(untrusted ? { untrusted: true } : {}) }] : [];
     if (written) {
       const line = writtenLine(text);
       if (!line) return Promise.resolve();
@@ -1107,14 +1196,16 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     const spoken = queue.then(() => (hush === hushes ? speakNow(first, { more, hush, clock }) : undefined));
     queue = spoken.catch((err) => log('couldn’t say it:', err.message));
     return {
-      finish(text, card = null) {
+      finish(text, card = null, cards = []) {
         if (settled) return queue;
         settled = true;
         const line = spokenLine(text);
         // What he's begun is how the line begins, unless the turn ended up saying something else (a note's outcome).
         const carried = line.startsWith(first);
         const rest = carried ? line.slice(first.length).trim() : line;
-        memory.add('jester', carried ? line : `${first} ${line}`.trim(), ...(card ? [{ card }] : []));
+        const kept = takeHeld();
+        const extra = [...(Array.isArray(cards) ? cards.filter(Boolean) : []), ...kept];
+        memory.add('jester', carried ? line : `${first} ${line}`.trim(), ...(card || extra.length ? [{ ...(card ? { card } : {}), ...(extra.length ? { cards: extra } : {}), ...(kept.untrusted ? { untrusted: true } : {}) }] : []));
         // Its sound is fetched while the first sentence plays.
         if (rest && hush === hushes) speaker.prepare?.(rest, { pace });
         settle(rest);
@@ -1410,7 +1501,20 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       if (stale()) return null;
       // How they like things done goes with it (ways.js), and what they chose on the way is kept.
       const how = ways?.lines() || [];
-      const { outcome } = await commands.run(text, said, context, how.length ? { ways: how } : {});
+      // On the phone, a live card while it works, as for his tools.
+      const tool = searchRequestIntent(text) ? 'search_web' : 'use_computer';
+      const ended = workBegun(tool, { task: text });
+      let outcome;
+      try {
+        ({ outcome } = await commands.run(text, said, context, how.length ? { ways: how } : {}));
+      } catch (err) {
+        // Its card isn't left saying he's at it.
+        ended({ ok: false });
+        throw err;
+      }
+      const report = outcome ? { ok: outcome.ok !== false, report: String((outcome.ok !== false && outcome.answer) || outcome.text || ''), untrusted: outcome.untrusted === true || !!outcome.sources?.length } : { ok: false, stopped: true };
+      ended(report);
+      const row = outcome ? toolItem(tool, { task: text }, report) : null;
       for (const { about, choice } of outcome?.chose || []) await ways?.set(about, choice).catch(() => undefined);
       await before;
       // What it came to is handed back however it's said, or not: work he offered is marked done by it (offers.js).
@@ -1426,7 +1530,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       // An answer read off web pages holds their words: what could do harm asks first after it, as after a calendar's.
       const sources = outcome?.ok !== false ? sourcesOf(outcome?.sources) : [];
       // `untrusted`: it holds other people's words (a page's, a text someone sent: messages/index.js).
-      if (outcome) await answer(outcome.ok !== false && outcome.answer || outcome.text, { ok: outcome.ok !== false, sources, untrusted: sources.length > 0 || outcome.untrusted === true });
+      if (outcome) await answer(outcome.ok !== false && outcome.answer || outcome.text, { ok: outcome.ok !== false, sources, untrusted: sources.length > 0 || outcome.untrusted === true, ...(row ? { cards: [toolCard([row])] } : {}) });
       else if (!stale()) show({ active: false });
       return outcome;
     } finally {
@@ -1653,6 +1757,13 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     let round = { say: first.say, calls: first.calls };
     /** Pages an answer was read from, for the line that gives it. */
     let sources = null;
+    /** What he's done since he last spoke (work-cards.js toolItem): a card on the line he says of it, for the phone. */
+    let didRows = [];
+    const doneCard = () => {
+      const card = toolCard(didRows);
+      didRows = [];
+      return card ? [card] : [];
+    };
     let rounds = 0;
     let spoken = Promise.resolve();
     let lastLine = '';
@@ -1679,12 +1790,23 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           } else if (!kit.get(call.name)) results.set(call.id, { ok: false, text: 'There is no such tool.' });
           else if (call.name === 'stay_quiet') results.set(call.id, { ok: false, text: 'These words were said to you: answer them.' });
           else if (kit.quick(call.name)) {
-            const done = await quickly(call, { said, lines, lastHis, typed, keptCard });
+            // Quick, but the user's scripts and the computer's settings can take a few seconds: shown as work too.
+            const ended = ['run_scripts', 'computer_settings'].includes(call.name) ? workBegun(call.name, call.input || {}) : () => undefined;
+            let outcome;
+            try {
+              outcome = await quickly(call, { said, lines, lastHis, typed, keptCard });
+            } catch (err) {
+              ended({ ok: false });
+              throw err;
+            }
+            ended(outcome);
             if (over()) return;
-            results.set(call.id, done);
-            if (done.say) told.push(done.say);
-            card = done.card || card;
-            kept ||= done.kept === true;
+            results.set(call.id, outcome);
+            if (outcome.say) told.push(outcome.say);
+            card = outcome.card || card;
+            kept ||= outcome.kept === true;
+            const row = toolItem(call.name, call.input || {}, outcome, { scriptLabel: call.name === 'run_scripts' ? scriptsLabel(call.input) : '' });
+            if (row) didRows.push(row);
           } else slow.push(call);
         }
         // What he says now. Before tools that take a while: his own few words. With none left: how it came out,
@@ -1702,9 +1824,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         // His model is told to say a few words first; when it hasn't, and nothing's been said since they last
         // spoke, he says what he's started on himself.
         const started = !line && unheard && slow.length ? leadIn(slow[0]) : '';
-        if (rounds === 0) spoken = sayFirst(line || started, card);
+        if (rounds === 0) spoken = sayFirst(line || started, card, line && !slow.length ? doneCard() : []);
         else if (line) {
-          spoken = answer(line, { card, ...(sources ? { sources, untrusted: true } : {}) });
+          spoken = answer(line, { card, cards: doneCard(), ...(sources ? { sources, untrusted: true } : {}) });
           sources = null;
         } else if (started) spoken = answer(started);
         if (line || started) {
@@ -1714,7 +1836,12 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         if (line) lastLine = line;
         if (!slow.length && !unsettled) break;
         for (const call of slow) {
+          // On the phone, a live card while it works: "Searching the web", then how it went (jester/work).
+          const ended = workBegun(call.name, call.input || {});
           const came = await kit.call(call.name, call.input, { said, context, overheard: tainted, typed });
+          ended(came);
+          const row = toolItem(call.name, call.input || {}, came);
+          if (row) didRows.push(row);
           if (over()) return;
           // Told for him that he'd started: his model is told so, or it says it again when the tool's done.
           const done = started && call === slow[0] ? { ...came, text: `${came.text} (The user has already heard that you’ve started on this: don’t say so again.)` } : came;
@@ -1890,7 +2017,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     pace = paceFor(moodOf(text, memory.current(), now()));
     if (typed) typedTurn = mine;
     // Typed to, he writes back; spoken to, he speaks.
-    const answer = (line, { ok = true, card = null, sources = null, untrusted = false, full = false } = {}) => say(line, { written: typed, ok, card, sources, untrusted, full });
+    const answer = (line, { ok = true, card = null, cards = null, sources = null, untrusted = false, full = false } = {}) => say(line, { written: typed, ok, card, cards, sources, untrusted, full });
     /** What was kept this turn, as a card: the note he was asked to remember. */
     const keptCard = () => (lastKept?.turn === mine && lastKept.rel ? { kind: 'remembered', rel: lastKept.rel, title: lastKept.title } : null);
     // What came before is over, unless a task it asked for is still at work: then this is still that conversation
@@ -1901,6 +2028,26 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     const history = memory.current(HISTORY);
     const researchContext = JSON.stringify(history.slice(-12).map(({ who, text: line }) => ({ who, text: String(line || '').slice(0, 1200) }))).slice(-12000);
     memory.add('you', text);
+    // Asked about the weather (their words, not his model's guess): the phone's weather card goes with his answer,
+    // fetched while he thinks, and put on his line whenever it comes. Nothing's waited for: no card, no matter.
+    if (weatherCard && weatherAsked(text)) {
+      const since = String(memory.current(1).at(-1)?.at || new Date(now()).toISOString());
+      Promise.resolve()
+        .then(() => weatherCard(text))
+        .then((card) => cardForTurn(card, { turn: mine, since }), (err) => log('no weather card:', err?.message || err));
+    }
+    // Asked about their calendar (their words again): the day's events as cards with his answer, the same way.
+    if (eventCards && calendarAsked(text)) {
+      const since = String(memory.current(1).at(-1)?.at || new Date(now()).toISOString());
+      Promise.resolve()
+        .then(() => eventCards(text))
+        .then(
+          (cards) => {
+            for (const card of Array.isArray(cards) ? cards.slice(0, 4) : []) cardForTurn(card, { turn: mine, since, untrusted: true });
+          },
+          (err) => log('no event cards:', err?.message || err)
+        );
+    }
     // Reaching here at all, overheard, is what a voiceprint says it was them, unless it only maybe was.
     show({ phase: 'heard', text, matched: overheard && knowsYou() && !unsure });
     answering += 1;
@@ -2086,7 +2233,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       // With tools, the turn is his model's to carry through: what it called is done, and it's told what came of it.
       if (reply.tooled) {
         // What he began on as it was written is how his first line begins; with nothing more to it, that's all of it.
-        const sayFirst = (line, card) => (early ? early.finish(line, card) : line ? say(line, { written: typed, clock, card }) : Promise.resolve());
+        const sayFirst = (line, card, cards = []) => (early ? early.finish(line, card, cards) : line ? say(line, { written: typed, clock, card, cards }) : Promise.resolve());
         if (typed) clock.tell(true);
         return void (await toolTurn(reply, { text, history, lines, theirs, around, stale, typed, overheard, sayFirst, answer, keptCard, context: researchContext }));
       }
@@ -2249,9 +2396,13 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * @returns {Promise<void>|null} his turn, or null when it wasn't one
    */
   function overheard(text, { unsure = false, lag = NaN, startedAt } = {}) {
-    const { woken, rest, before: lead = '' } = addressed(text);
-    const meant = woken ? rest : String(text).trim();
+    const { woken: called, rest, before: lead = '' } = addressed(text);
+    // The orb tapped just before: as good as his name, for this one thing said.
+    const tapped = tappedAt(startedAt);
+    const woken = called || tapped;
+    const meant = called ? rest : String(text).trim();
     if (!meant && !woken) return null;
+    if (tapped && meant) tappedUntil = 0;
     // A timer ringing is turned off by saying so, with his name or without: nothing else comes of those words, so a
     // voice that only may be theirs will do, and so will his name alone.
     if (ring?.ringing() && (ringStopAsked(meant) || (woken && !meant))) {
@@ -2334,7 +2485,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         // In the conversation, after the question it answers.
         memory.add('you', meant);
         expect(0);
-        assistant.answer(left ? null : meant);
+        answerAsked(left ? null : meant);
         return null;
       }
       // Answered aloud: what's said about it next is said aloud too. A yes is taken from a voice that only may be
@@ -2345,13 +2496,13 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         if (unsure) log('a yes in a voice that may be yours, to what he’d just asked: taken');
         typing = false;
         expect(0);
-        assistant.answer(true);
+        answerAsked(true);
         return null;
       }
       if (NO.test(meant)) {
         typing = false;
         expect(0);
-        assistant.answer(false);
+        answerAsked(false);
         return null;
       }
       // Anything else. To him (his name, or surely their voice just after he asked): he isn't deaf to it for the
@@ -2423,7 +2574,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         return;
       }
       if (talking || now() < quietUntil || assistant.asking || assistant.running) return;
-      const named = wokenEarly && startedAt === wokenStartedAt;
+      const named = (wokenEarly && startedAt === wokenStartedAt) || tappedAt(startedAt);
       if (!named && !withinWindow(startedAt)) return;
       if (named) wokenAt = now();
       heldFor = startedAt;
@@ -2446,6 +2597,32 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     /** They went on talking after the pause: what was begun then is dropped. */
     wentOn() {
       dropPending();
+    },
+    /**
+     * The orb tapped on the phone (jester/talk-now): he listens now, as if his name had been said, for one thing said
+     * in the next `ms` with no name needed. Talking, he stops for it, as for his name said over him.
+     */
+    listenNow({ ms = WOKEN_MS } = {}) {
+      if (talking || now() < quietUntil) listenInstead({ startedAt: now(), verified: true });
+      tappedFrom = now();
+      tappedUntil = tappedFrom + Math.max(1000, Math.min(Number(ms) || WOKEN_MS, 60000));
+      wokenEarly = true;
+      wokenStartedAt = undefined;
+      wokenAt = now();
+      try {
+        warm();
+      } catch (err) {
+        log('couldn’t get ready:', err.message);
+      }
+      show({ active: true, start: true, hold: tappedUntil - tappedFrom, called: true });
+      return true;
+    },
+    /**
+     * Whether he's in the middle of something: answering, talking, at work, thinking ahead, a question of the
+     * assistant's waiting, or listening on for what's said next. main.js keeps a tapped orb's mic open until he isn't.
+     */
+    get busy() {
+      return answering > 0 || talking > 0 || acting > 0 || !!pending || now() < quietUntil || now() < openUntil || now() < tappedUntil || !!assistant.asking || !!assistant.running;
     },
     woken({ startedAt } = {}) {
       if (talking || now() < quietUntil || assistant.asking || assistant.running) return;
@@ -2475,11 +2652,11 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         memory.add('you', said);
         if (assistant.asking && assistant.asked?.open) {
           // A question only they can settle: what they typed is the answer.
-          assistant.answer(STOP.test(words) || TAKEN_BACK.test(words) ? null : said);
+          answerAsked(STOP.test(words) || TAKEN_BACK.test(words) ? null : said);
         } else if (assistant.asking) {
           // Only a whole yes or no answers it: "ok, what's it sending?" is a question back, and it's asked again.
-          if (YES.test(words)) assistant.answer(true);
-          else if (NO.test(words) || STOP.test(words)) assistant.answer(false);
+          if (YES.test(words)) answerAsked(true);
+          else if (NO.test(words) || STOP.test(words)) answerAsked(false);
           else assistant.reask?.();
         } else {
           hush();
@@ -2613,11 +2790,22 @@ export function createConversation({ chat, speaker, memory, recollections, comma
      */
     ask(label, more = {}) {
       const line = questionLine(label, more);
-      if (typing) return say(line, { written: true });
+      // On the phone it's a card too, answered with a tap (jester/asking: main.js gives it its id). Asked again, the
+      // first card is still the one.
+      const question = askingQuestion(label);
+      const options = askingOptions(more);
+      let id = '';
+      try {
+        id = question ? String(onAsking({ question, options }) || '') : '';
+      } catch (err) {
+        log('couldn’t show his question:', err.message);
+      }
+      const cards = id && more?.again !== true ? [{ kind: 'ok', id, question, options, status: 'open' }] : [];
+      if (typing) return say(line, { written: true, cards });
       // Words begun before now aren't its answer.
       leaveAskedAt = now();
       const hushed = hushes;
-      const asked = say(line);
+      const asked = say(line, { cards });
       // Once it's been asked: a short answer is read whoever's voice it seems, for as long as he waits (expect), and
       // what's said next without his name is to him. Not before: nobody's heard the question yet. The pill is left
       // as it is, showing the question (stayOpen would put it back to listening).
@@ -2647,6 +2835,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       controller?.abort();
       dropPending();
       openUntil = 0;
+      tappedUntil = 0;
       expect(0);
       hush();
       memory.clear();
@@ -2661,6 +2850,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
      */
     dismiss() {
       openUntil = 0;
+      tappedUntil = 0;
       heldFor = undefined;
       wokenEarly = false;
       question = null;
@@ -2681,6 +2871,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       resets += 1;
       wokenEarly = false;
       openUntil = 0;
+      tappedUntil = 0;
       expect(0);
       hush();
       dropPending();
@@ -2705,6 +2896,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       controller?.abort();
       dropPending();
       openUntil = 0;
+      tappedUntil = 0;
       expect(0);
       hush();
       show({ phase: 'speaking', done: true });

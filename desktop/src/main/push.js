@@ -11,10 +11,15 @@
  *
  * Only to the push services browsers use, over https: a subscription is a page's word for where to send, and the
  * server sends nowhere else on it.
+ *
+ * His iPhone app (native/jester-phone) takes no Web Push: its WebKit is an app's, not Safari's. It hands over an
+ * Apple device token instead, kept here beside the subscriptions, per device, as `{apns:{token, env, bundle, at}}`,
+ * and sent to through Apple's own push service (apns.js). A device takes notifications if it has either.
  */
 
 import crypto from 'node:crypto';
 import { phoneText, WITHHELD } from './phone.js';
+import { tokenIn } from './apns.js';
 
 const SEND_MS = 10_000;
 /** A push service keeps what couldn't be delivered this long (a phone that's off). */
@@ -94,10 +99,11 @@ export function vapid(endpoint, keys, at = Date.now()) {
  * @param {object} deps
  * @param {{get:Function, set:Function}} deps.storage   storage.local: the `push` key, sealed (chrome-bridge.js)
  * @param {(endpoint:string) => boolean} [deps.allowed]  for a test: where a subscription may point
+ * @param {{ready:boolean, send:Function}|null} [deps.apns]  Apple's push service, for his iPhone app (apns.js)
  */
-export function createPush({ storage, fetchImpl = globalThis.fetch, allowed = pushService, now = Date.now, log = () => undefined, onChange = () => undefined }) {
+export function createPush({ storage, fetchImpl = globalThis.fetch, allowed = pushService, apns = null, now = Date.now, log = () => undefined, onChange = () => undefined }) {
   let keys = null;
-  /** device id → { endpoint, keys, at } */
+  /** device id → { endpoint, keys, at } for a browser, { apns: {token, env, bundle, at}, at } for his iPhone app, or both */
   let subs = {};
   /** What was last sent to each device, and when: the same again so soon isn't sent. */
   const lately = new Map();
@@ -105,9 +111,42 @@ export function createPush({ storage, fetchImpl = globalThis.fetch, allowed = pu
 
   const save = () => storage.set({ push: { keys, subs } }).then(onChange, (err) => log('push: couldn’t be kept:', err.message));
 
+  /** A device's record as kept, or null: a browser's subscription, an app's token, or both. */
+  function recordIn(given) {
+    const subscription = subscriptionIn(given, { allowed });
+    const token = given?.apns ? tokenIn(given.apns) : null;
+    if (!subscription && !token) return null;
+    return { ...(subscription || {}), ...(token ? { apns: token } : {}), at: Number(given?.at) || 0 };
+  }
+
+  /** Room for one more device: the one longest unchanged goes. */
+  function makeRoom(device) {
+    if (!subs[device] && Object.keys(subs).length >= MOST) delete subs[Object.entries(subs).sort((a, b) => a[1].at - b[1].at)[0][0]];
+  }
+
+  /** To his iPhone app, through Apple: a token Apple says is no good is let go. */
+  async function postApple(device, payload, { priority }) {
+    const token = subs[device]?.apns;
+    if (!token) return 'none';
+    if (!apns) return 'unready';
+    const outcome = await apns.send(token, { title: payload.title, body: payload.body, tag: payload.tag, priority });
+    if (outcome === 'gone' && subs[device]?.apns === token) {
+      delete subs[device].apns;
+      if (!subs[device].endpoint) delete subs[device];
+      await save();
+    }
+    return outcome;
+  }
+
+  /** How it went for a device, all ways it takes them: sent by either is sent. */
+  async function postAll(device, payload, { priority }) {
+    const outcomes = (await Promise.all([subs[device]?.endpoint ? post(device, payload, { urgent: priority >= 4 }) : 'none', postApple(device, payload, { priority })])).filter((outcome) => outcome !== 'none');
+    return outcomes.find((outcome) => outcome === 'sent') || outcomes[0] || 'none';
+  }
+
   async function post(device, payload, { urgent = false } = {}) {
     const subscription = subs[device];
-    if (!subscription) return 'none';
+    if (!subscription?.endpoint) return 'none';
     let response;
     try {
       response = await fetchImpl(subscription.endpoint, {
@@ -122,7 +161,10 @@ export function createPush({ storage, fetchImpl = globalThis.fetch, allowed = pu
     }
     if (response.status === 404 || response.status === 410) {
       // The device took its subscription back (the app removed, or notifications turned off there).
-      delete subs[device];
+      if (subs[device]?.apns) {
+        const { apns: token, at } = subs[device];
+        subs[device] = { apns: token, at };
+      } else delete subs[device];
       await save();
       return 'gone';
     }
@@ -138,28 +180,58 @@ export function createPush({ storage, fetchImpl = globalThis.fetch, allowed = pu
         await save();
       }
       for (const [device, given] of Object.entries(kept?.subs && typeof kept.subs === 'object' ? kept.subs : {}).slice(0, MOST)) {
-        const subscription = subscriptionIn(given, { allowed });
-        if (subscription) subs[device] = { ...subscription, at: Number(given.at) || 0 };
+        const record = recordIn(given);
+        if (record) subs[device] = record;
       }
+      // Whether his iPhone app's can go too, said in the log once now rather than at the first one.
+      if (apns) void apns.ready;
     },
     /** What a browser subscribes with: this server's public key. */
     get publicKey() {
       return keys?.publicKey || '';
     },
-    /** Whether a device takes notifications, and whether any does. */
+    /** Whether a device takes notifications (a browser's subscription or his app's token), and whether any does. */
     has: (device) => !!subs[device],
+    /** Whether a device takes them through his iPhone app. */
+    hasApple: (device) => !!subs[device]?.apns,
+    /** Whether Apple's push service can be sent to: the server has its key (apns.js). */
+    get appleReady() {
+      return !!apns?.ready;
+    },
     get ready() {
       return Object.keys(subs).length > 0;
     },
     devices: () => Object.keys(subs),
     /** How the last one went, for Settings: { at, ok, problem }. */
-    state: () => ({ on: Object.keys(subs).length, last: last && { ...last } }),
+    state: () => ({ on: Object.keys(subs).length, apple: Object.values(subs).filter((record) => record.apns).length, last: last && { ...last } }),
     /** A device's subscription, kept: false if it isn't one a push service gave. */
     async subscribe(device, given) {
       const subscription = subscriptionIn(given, { allowed });
       if (!device || !subscription) return false;
-      if (!subs[device] && Object.keys(subs).length >= MOST) delete subs[Object.entries(subs).sort((a, b) => a[1].at - b[1].at)[0][0]];
-      subs[device] = { ...subscription, at: now() };
+      makeRoom(device);
+      subs[device] = { ...(subs[device]?.apns ? { apns: subs[device].apns } : {}), ...subscription, at: now() };
+      await save();
+      return true;
+    },
+    /**
+     * His iPhone app's token for a device (native/jester-phone, sent again each time it opens, as Apple may change
+     * it): false if it isn't one Apple gives.
+     * @param {{token:string, env:'development'|'production', bundle?:string}} given
+     */
+    async subscribeApple(device, given) {
+      const token = tokenIn(given);
+      if (!device || !token) return false;
+      const had = subs[device]?.apns;
+      if (had && had.token === token.token && had.env === token.env && had.bundle === token.bundle) return true;
+      makeRoom(device);
+      subs[device] = { ...(subs[device] || {}), apns: { ...token, at: now() }, at: now() };
+      await save();
+      return true;
+    },
+    async unsubscribeApple(device) {
+      if (!subs[device]?.apns) return false;
+      delete subs[device].apns;
+      if (!subs[device].endpoint) delete subs[device];
       await save();
       return true;
     },
@@ -187,14 +259,14 @@ export function createPush({ storage, fetchImpl = globalThis.fetch, allowed = pu
       if (!targets.length) return off;
       for (const device of targets) lately.set(`${device}|${text}`, at);
       const payload = { title: String(message.title || 'Jester').slice(0, 80), body: text, tag: String(message.tag || '').slice(0, 60) };
-      const outcomes = await Promise.all(targets.map((device) => post(device, payload, { urgent: (Number(message.priority) || 3) >= 4 })));
+      const outcomes = await Promise.all(targets.map((device) => postAll(device, payload, { priority: Number(message.priority) || 3 })));
       const sent = outcomes.filter((outcome) => outcome === 'sent').length;
-      const problem = sent ? '' : outcomes.includes('late') ? 'the push service didn’t answer' : outcomes.includes('unreached') ? 'the push service couldn’t be reached' : outcomes.includes('gone') ? 'that device stopped taking notifications' : `the push service ${outcomes[0]}`;
+      const problem = sent ? '' : outcomes.includes('late') ? 'the push service didn’t answer' : outcomes.includes('unreached') ? 'the push service couldn’t be reached' : outcomes.includes('gone') ? 'that device stopped taking notifications' : outcomes.includes('unready') ? 'Jester’s server has no Apple key for his iPhone app' : `the push service ${outcomes[0]}`;
       last = { at, ok: sent > 0, problem };
       // Why, never what: the log is plain text.
       log(sent ? `push: sent to ${sent} device${sent === 1 ? '' : 's'}${withheld ? ' (only that there’s something: it looked like a secret)' : ''}` : `push: didn’t go: ${problem}`);
       onChange();
-      return { went: sent > 0 && !withheld, again: !sent && outcomes.every((outcome) => outcome === 'unreached' || outcome.startsWith('refused')), withheld: sent > 0 && withheld };
+      return { went: sent > 0 && !withheld, again: !sent && outcomes.every((outcome) => outcome === 'unreached' || outcome === 'unready' || outcome.startsWith('refused')), withheld: sent > 0 && withheld };
     }
   };
 }

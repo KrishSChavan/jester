@@ -22,6 +22,10 @@ struct BrowserView: UIViewControllerRepresentable {
  *   his voice    plays with no tap first (a browser plays nothing until it's touched: web/shim.js `ready`)
  *   where        page.js, answered by Whereabouts
  *   elsewhere    another site's page opens in Safari (a Google sign-in won't open in an app's WebKit at all)
+ *   edge to edge his page is drawn under the status bar, the Dynamic Island and the home indicator, and keeps clear
+ *                of them itself (env(safe-area-inset-*), and `jesterPhone.insets` from page.js)
+ *   a tap felt   page.js `haptic`, here
+ *   notifications  page.js `push`, answered by Notifier
  */
 final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
     private let server: Server
@@ -45,12 +49,18 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        // A page he opens for the user (a search's source, a mail, a briefing's item) comes from his server as
+        // jester/open-url, after the tap's gone (web/shim.js window.open): let it through to createWebViewWith,
+        // which hands it to Safari. iOS's WebKit blocks a window.open that isn't a tap's own otherwise.
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
         // Safari's own words but "Safari", and the app's name, which the page knows it by (web/shim.js keepsMic).
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         config.applicationNameForUserAgent = "Mobile/15E148 JesterPhone/\(version)"
         let content = config.userContentController
         if let file = Bundle.main.url(forResource: "page", withExtension: "js"), let source = try? String(contentsOf: file, encoding: .utf8) {
-            content.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+            // What only the app knows, for page.js to read first: the phone's island and its room at the edges.
+            let told = Self.json(["version": version, "island": Self.island(Self.windowInsets.top), "insets": ["top": Self.windowInsets.top, "bottom": Self.windowInsets.bottom]])
+            content.addUserScript(WKUserScript(source: "globalThis.jesterPhoneNative = \(told);\n\(source)", injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
         }
         content.addScriptMessageHandler(Relay(to: self), contentWorld: .page, name: "jester")
 
@@ -63,6 +73,10 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         web.scrollView.backgroundColor = Look.inkUI
         web.underPageBackgroundColor = Look.inkUI
         web.allowsLinkPreview = false
+        // Edge to edge: his page goes under the status bar and the home indicator, and pads itself; nothing pulls past
+        // its edges (his page scrolls inside itself, where it scrolls at all).
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.scrollView.bounces = false
         // Safari on the Mac can look inside (Develop › this iPhone), as it can at his website in Safari.
         web.isInspectable = true
         self.web = web
@@ -71,7 +85,65 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        Notifier.shared.page = self
         web.load(URLRequest(url: jester?.firstPage ?? server.origin))
+    }
+
+    /** Whether his page is shown (loaded, not being replaced): what's told to it now reaches it. */
+    private(set) var shown = false
+    /** Whether the page shown shows a notification come while he's in front (page.js onPush said so): his screen does. */
+    private(set) var pushListened = false
+
+    /** His page told of something, as an event on its window: a notification come or tapped (Notifier), its room. */
+    func tell(_ event: String, _ told: Told) {
+        tell(event, detail: told.detail)
+    }
+
+    private func tell(_ event: String, detail: [String: Any]) {
+        guard shown else { return }
+        web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent(name, { detail }))", arguments: ["name": event, "detail": detail], in: nil, in: .page, completionHandler: nil)
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        tellInsets()
+    }
+
+    private func tellInsets() {
+        let insets = view.window?.safeAreaInsets ?? view.safeAreaInsets
+        tell("jester-phone-insets", detail: ["top": insets.top, "bottom": insets.bottom, "island": Self.island(insets.top)])
+    }
+
+    /** The window's room at its edges, before there's a page: what the page is first told. */
+    private static var windowInsets: UIEdgeInsets {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first?.safeAreaInsets ?? .zero
+    }
+
+    /** A portrait iPhone with a Dynamic Island has 59 to 62 points above its page; with a notch, 44 to 50. */
+    private static func island(_ top: CGFloat) -> Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && top >= 51
+    }
+
+    private static func json(_ value: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: value), let text = String(data: data, encoding: .utf8) else { return "{}" }
+        return text
+    }
+
+    // MARK: A tap felt (page.js haptic)
+
+    private func haptic(_ style: String) {
+        switch style {
+        case "success": UINotificationFeedbackGenerator().notificationOccurred(.success)
+        case "warning": UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        case "error": UINotificationFeedbackGenerator().notificationOccurred(.error)
+        case "selection": UISelectionFeedbackGenerator().selectionChanged()
+        case "light": UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        case "medium": UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case "heavy": UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+        case "soft": UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        case "rigid": UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+        default: break
+        }
     }
 
     /** His page again: the one that was showing, or his first. */
@@ -100,6 +172,16 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
             let high = asked["high"] as? Bool ?? false
             let maximumAge = (asked["maximumAge"] as? NSNumber)?.doubleValue ?? 0
             whereabouts.locate(high: high, maximumAgeMs: maximumAge) { replyHandler($0, nil) }
+        case "haptic":
+            haptic(asked["style"] as? String ?? "")
+            replyHandler(true, nil)
+        case "push-state":
+            Notifier.shared.state { replyHandler($0, nil) }
+        case "push-enable":
+            Notifier.shared.enable { replyHandler($0, nil) }
+        case "push-listening":
+            pushListened = true
+            replyHandler(true, nil)
         default:
             replyHandler(nil, "Nothing’s answered to that.")
         }
@@ -142,6 +224,12 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         answeredWith = nil
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        shown = true
+        tellInsets()
+        Notifier.shared.pageShown()
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
         // Tailscale answers for his server when it's down (502): its page is shown, and the card over it.
         if navigationResponse.isForMainFrame, let answered = navigationResponse.response as? HTTPURLResponse {
@@ -152,11 +240,19 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // The page before is gone now; the new one's told things once it's finished loading, and says itself
+        // whether it shows notifications (page.js onPush).
+        shown = false
+        pushListened = false
         jester?.trouble = answeredWith
     }
 
     /** WebKit's page process ended (iOS takes it back from an app in the background): his page again. */
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // No page is there to show a notification, or be told one, until it's loaded again (didFinish): one come
+        // meanwhile is shown as a banner (Notifier), and a load that never ends leaves it so.
+        shown = false
+        pushListened = false
         retry()
     }
 

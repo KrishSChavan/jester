@@ -23,6 +23,102 @@
     // Not settable here: the page takes it for a browser, and works as one.
   }
 
+  /*
+   * What the app tells his page about itself (the user's phone redesign, 2026-12-07), as `jesterPhone`:
+   *
+   *   version        the app's (CFBundleShortVersionString)
+   *   island         the phone has a Dynamic Island, so his notes come out of it (home/toasts.js)
+   *   insets         {top, bottom}: the status bar's and the home indicator's room, in CSS pixels, as the page
+   *                  draws under both
+   *   haptic(style)  a tap felt: light, medium, heavy, soft, rigid, success, warning, error or selection
+   *   push.state()   what iOS says of his notifications: {status, token?, env, bundle}
+   *   push.enable()  iOS asked (the first time only; after that its answer is kept) and the token got
+   *   onPush(fn)     a notification come while he's in front: {title, body, tag}. iOS shows nothing itself then;
+   *                  the page does, as one of his own notes (with no page listening, iOS shows it)
+   *   onOpen(fn)     a notification tapped, which brought him up: {title, body, tag} (a reply's tag is 'reply')
+   *
+   * Browser.swift puts what only it knows (the island, the insets) in `jesterPhoneNative` just before this runs.
+   */
+  const told = globalThis.jesterPhoneNative || {};
+  try {
+    delete globalThis.jesterPhoneNative;
+  } catch {
+    // Left: it's only what's below.
+  }
+  const STYLES = ['light', 'medium', 'heavy', 'soft', 'rigid', 'success', 'warning', 'error', 'selection'];
+  const STATUSES = ['notDetermined', 'denied', 'authorized', 'provisional'];
+  /** A portrait iPhone's top inset is at least this with a Dynamic Island (59 to 62), under it with a notch (44 to 50). */
+  const ISLAND_TOP = 51;
+  const inset = (value) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Math.round(Number(value)) : 0);
+  const insets = { top: inset(told.insets?.top), bottom: inset(told.insets?.bottom) };
+  const version = String(told.version || /\bJesterPhone\/([\w.]+)/.exec(navigator.userAgent || '')?.[1] || '');
+
+  /** The page's own classes for his app, put on as early as there's a page to put them on. */
+  function mark() {
+    const root = document.documentElement;
+    if (!root?.classList) return false;
+    root.classList.add('phone-app');
+    root.classList.toggle('has-island', phone.island);
+    return true;
+  }
+
+  /** What iOS said, in the shape the page reads, whatever the app answered. */
+  const pushState = (given) => {
+    const status = STATUSES.includes(given?.status) ? given.status : 'notDetermined';
+    const token = typeof given?.token === 'string' && /^[0-9a-f]{64,200}$/i.test(given.token) ? given.token.toLowerCase() : undefined;
+    return { status, ...(token ? { token } : {}), env: given?.env === 'production' ? 'production' : 'development', bundle: String(given?.bundle || '') };
+  };
+  const listen = (event, fn) => {
+    if (typeof fn !== 'function') return () => undefined;
+    const heard = (happened) => fn(happened.detail || {});
+    addEventListener(event, heard);
+    return () => removeEventListener(event, heard);
+  };
+
+  /** A notification tapped as the app opened may come before the page is listening: the last one is kept a while. */
+  const OPEN_KEPT_MS = 30_000;
+  let opened = null;
+  addEventListener('jester-push-open', (happened) => (opened = { detail: happened.detail || {}, at: Date.now() }));
+
+  const phone = {
+    version,
+    island: told.island === true || (told.island === undefined && insets.top >= ISLAND_TOP),
+    insets,
+    haptic(style) {
+      if (!STYLES.includes(style)) return;
+      Promise.resolve(ask({ t: 'haptic', style })).catch(() => undefined);
+    },
+    push: {
+      state: () => Promise.resolve(ask({ t: 'push-state' })).then(pushState),
+      enable: () => Promise.resolve(ask({ t: 'push-enable' })).then(pushState)
+    },
+    // Listened for: the app's told so, and from then on leaves a notification come while he's in front to this page
+    // (Notifier.swift willPresent). A page that never says so (the sign-in) has iOS show them.
+    onPush(fn) {
+      const stop = listen('jester-push', fn);
+      if (typeof fn === 'function') Promise.resolve(ask({ t: 'push-listening' })).catch(() => undefined);
+      return stop;
+    },
+    onOpen(fn) {
+      const stop = listen('jester-push-open', fn);
+      const kept = opened;
+      if (kept && typeof fn === 'function' && Date.now() - kept.at < OPEN_KEPT_MS) {
+        opened = null;
+        queueMicrotask(() => fn(kept.detail));
+      }
+      return stop;
+    }
+  };
+  Object.defineProperty(globalThis, 'jesterPhone', { value: phone, configurable: true });
+  if (!mark()) document.addEventListener?.('DOMContentLoaded', mark, { once: true });
+  // The phone turned, or the app's room changed: the app says so (Browser.swift viewSafeAreaInsetsDidChange).
+  addEventListener('jester-phone-insets', (happened) => {
+    insets.top = inset(happened.detail?.top);
+    insets.bottom = inset(happened.detail?.bottom);
+    if (typeof happened.detail?.island === 'boolean') phone.island = happened.detail.island;
+    mark();
+  });
+
   const CODES = { PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 };
   const failure = (code, message) => ({ code, message: String(message || ''), ...CODES });
   const position = (place) => ({

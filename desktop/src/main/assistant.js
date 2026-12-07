@@ -148,11 +148,16 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
     starting = turn.catch(() => undefined);
     return turn;
   }
+  /**
+   * A task over: how it went goes with it (`ok`, set by what ran it; `stopped`, called off by Stop or by the next
+   * task), so the card of it on his phone says "Done", "Didn't work" or "Stopped" as it was, not "Done" whatever
+   * happened (main.js assistantWork).
+   */
   const end = (task) => {
     task.finish();
     if (current !== task) return;
     current = null;
-    onBusy(false, { kind: task.kind });
+    onBusy(false, { kind: task.kind, ok: task.ok === true, stopped: task.controller.signal.aborted });
   };
 
   function show(voice) {
@@ -179,19 +184,21 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
     const choices = (Array.isArray(options) ? options : []).map((option) => String(option ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean).slice(0, MOST_OPTIONS);
     const which = open === true || choices.length > 0;
     return new Promise((resolve) => {
-      const settle = (answer) => {
+      // `given`: answered by the user (a click, a gesture, a word), not timed out or called off.
+      const settle = (answer, given = true) => {
         if (approval?.resolve !== resolve) return;
         clearTimeout(approval.timer);
         approval = null;
-        prompt.hide();
         const value = which ? (typeof answer === 'string' && answer.trim() ? chosen(answer, choices) : null) : answer === true;
+        // What they answered, for the question's card (main.js askingPrompt): nothing when no one did.
+        prompt.hide(given ? value : undefined);
         log('assistant approval:', label, which ? (value ? 'answered' : 'left unanswered') : value ? 'allowed' : 'refused');
         working(value && !which ? label : '');
         resolve(value);
       };
       const none = which ? null : false;
-      approval = { resolve, label, settle, choices, open: which, timer: setTimeout(() => settle(none), APPROVAL_MS) };
-      signal.addEventListener('abort', () => settle(none), { once: true });
+      approval = { resolve, label, settle, choices, open: which, timer: setTimeout(() => settle(none, false), APPROVAL_MS) };
+      signal.addEventListener('abort', () => settle(none, false), { once: true });
       // The question in its own window (clickable); the pill listens for a spoken answer.
       prompt.show(`${label}?`, { options: choices, open: which });
       working(which ? WAITING_ANSWER : WAITING);
@@ -210,6 +217,11 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
     async research(goal, { context = '' } = {}) {
       if (!web || !webReady() || !searchRequestIntent(goal)) return { handled: false };
       const task = await begin('Searching the internet', { kind: 'research' });
+      /** How it went, for its card: found, or handed on to be done by hand (that's the next task's to say), or not. */
+      const took = (result) => {
+        task.ok = !!result && result.ok !== false;
+        return result;
+      };
       let decision = null;
       const progress = (phase, label, active = true) => {
         if (current !== task || task.controller.signal.aborted) return;
@@ -240,16 +252,16 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
         if (decision.route === 'clarify') {
           const question = decision.question || 'What would you like me to search for?';
           progress('clarifying', question, false);
-          return { handled: true, ok: true, text: question, clarification: { goal, question } };
+          return took({ handled: true, ok: true, text: question, clarification: { goal, question } });
         }
-        if (decision.route !== 'scrape' || decision.scrapeConfidence < 70) return await interaction(decision.reason);
+        if (decision.route !== 'scrape' || decision.scrapeConfidence < 70) return took(await interaction(decision.reason));
         progress('searching', 'Finding relevant sources…');
         const result = await researchWeb({ goal: decision.goal || goal, signedIn: signedInAsked(goal), context, model, scrape: web, signal: task.controller.signal,
           onStep: ({ phase, label }) => progress(phase === 'reading' ? 'reading' : 'thinking', phase === 'thinking' ? 'Putting the answer together…' : label) });
         if (task.controller.signal.aborted) return null;
-        if (result.handled) return result;
+        if (result.handled) return took(result);
         decision = { ...decision, reason: result.why || 'Background reading could not finish this.' };
-        return await interaction(decision.reason, { tried: true });
+        return took(await interaction(decision.reason, { tried: true }));
       } catch (error) {
         if (task.controller.signal.aborted || error?.name === 'AbortError') return null;
         // A dependency or model error never silently starts computer control.
@@ -298,7 +310,8 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
      * 👍, Allow or a spoken yes; no answer is a no; "stop" and the × end it.
      */
     async confirm(label) {
-      const task = await begin(taskCaption(label));
+      // A question, not work: his window's card of what he's doing doesn't show it as a task (main.js assistantWork).
+      const task = await begin(taskCaption(label), { kind: 'question' });
       try {
         return await ask(label, task.controller.signal);
       } finally {
@@ -376,6 +389,7 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
         log('assistant:', JSON.stringify(goal), '→', result.cancelled ? 'cancelled' : result.ok ? 'done' : 'not done', JSON.stringify(result.say), `· ${result.actions} steps · ${result.calls} model calls${result.pictures ? ` · ${result.pictures} picture${result.pictures > 1 ? 's' : ''}` : ''}`);
         previous = [...previous, { said: goal.slice(0, 200), result: result.cancelled ? 'cancelled' : result.ok ? 'done' : `failed: ${result.say}`.slice(0, 200) }].slice(-REMEMBERED);
         if (result.cancelled) return null;
+        task.ok = !!result.ok;
         return { ok: result.ok, text: result.say || (result.ok ? 'Done.' : 'That didn’t work.'), ...(result.ok && result.trace?.length ? { trace: result.trace } : {}), ...(result.chose?.length ? { chose: result.chose } : {}) };
       } finally {
         end(task);
@@ -402,6 +416,7 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
         });
         log('assistant replay:', JSON.stringify(goal), result.ok ? 'done' : `stopped at step ${result.step + 1}: ${private_(result.detail)}`);
         if (!result.ok) return result;
+        task.ok = true;
         previous = [...previous, { said: goal.slice(0, 200), result: 'done' }].slice(-REMEMBERED);
         return { ok: true, text: REPLAYED };
       } finally {
@@ -418,7 +433,9 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
       const task = await begin(taskCaption(goal));
       working();
       try {
-        return await start(task.controller.signal);
+        const result = await start(task.controller.signal);
+        task.ok = result?.ok === true;
+        return result;
       } finally {
         end(task);
       }
