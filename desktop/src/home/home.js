@@ -237,7 +237,7 @@ function drawHint() {
                 : wanted && problem
                   ? problem
                   : phone.on
-                    ? 'Tap the orb to talk to him, or type.'
+                    ? 'Tap the orb to talk to him, or swipe up to type.'
                     : 'Not listening. Type to him, or start listening.');
 }
 
@@ -487,8 +487,7 @@ function drawBriefings(cards = []) {
   // Today's, waiting to be read: yesterday's offer left unanswered isn't news any more. One put off ("later", said
   // or clicked) leaves the shelf until he offers it again: it isn't asking anything meanwhile.
   const waiting = cards.filter((card) => ['offered', 'ready'].includes(card.status) && card.day === today()).slice(0, 3);
-  // A phone has them in its row of cards instead (phone.js), its shelves hidden.
-  phone.shelves({ briefings: waiting });
+  // A phone's shelves are hidden: there a briefing's card comes with his line when it's asked for or read (phone.js).
   const key = JSON.stringify(waiting);
   if (key === briefingShelfKey) return;
   briefingShelfKey = key;
@@ -503,7 +502,6 @@ let offerShelfKey = '';
 function drawOffers(list = []) {
   tookOffers(list);
   const waiting = list.filter((offer) => ['open', 'asked'].includes(offer.status)).slice(0, 3).map((offer) => offer.id);
-  phone.shelves({ offers: waiting });
   const key = waiting.join(',');
   if (key === offerShelfKey) return;
   offerShelfKey = key;

@@ -36,10 +36,12 @@ import { sourcesOf } from './research-sources.js';
 import { searchRequestIntent } from '../../../jester-extension/src/background/search-routing.js';
 import { timedWords } from './script-words.js';
 import { BARE_ANSWER, BARE_POLITE, offerAsked, offerReply, offersLine } from './offers.js';
-import { askingOptions, askingQuestion, calendarAsked, showsWork, toolCard, toolItem, weatherAsked, workLabel } from './work-cards.js';
+import { askingOptions, askingQuestion, calendarAsked, mediaAsked, showsWork, taskCards, tasksAsked, toolCard, toolItem, weatherAsked, workLabel } from './work-cards.js';
 
 /** How long he waits for more: after just his name, and after answering, with no need to say it again. */
 const OPEN_MS = 12000;
+/** A song asked for, how long after his task's done that what's playing is read for its card: Spotify takes a moment. */
+const MEDIA_AFTER_MS = 2000;
 /**
  * Words begun this long before he'd finished are still an answer to him: people start on the last word of a question.
  */
@@ -850,11 +852,14 @@ export async function warmOllama({ model, fetchImpl = globalThis.fetch }) {
  * @param {(text:string) => Promise<object[]>} [deps.eventCards]  the calendar's events for the day the user's words
  *   ask about, as cards (main.js, work-cards.js eventCards): shown with his answer, which is marked as holding other
  *   people's words (a calendar's titles)
+ * @param {(text:string) => Promise<object|null>} [deps.mediaCard]  what's playing on the Mac, as the phone's music card,
+ *   when the user's words are about their music (work-cards.js mediaAsked): read once his turn's work is over, a
+ *   moment after a task that played something, and put on his line (main.js mediaCardFor)
  * @param {(...parts:any[]) => void} [deps.log]
  * @param {() => number} [deps.now]
  * @returns {object}  its `acting`: a command he handed on is at work, or its result being said (conversation-log.js busy)
  */
-export function createConversation({ chat, speaker, memory, recollections, commands, assistant, show, archive = () => undefined, knowsYou = () => false, expecting = () => undefined, vaultMemory = null, situation = null, tasks = null, briefs = null, work = null, ring = null, scripts = null, abilities = () => ({}), warm = () => undefined, thinkAhead = () => false, brain = null, ways = null, onWork = () => undefined, onAsking = () => '', onAnswered = () => undefined, weatherCard = null, eventCards = null, log = () => undefined, now = Date.now }) {
+export function createConversation({ chat, speaker, memory, recollections, commands, assistant, show, archive = () => undefined, knowsYou = () => false, expecting = () => undefined, vaultMemory = null, situation = null, tasks = null, briefs = null, work = null, ring = null, scripts = null, abilities = () => ({}), warm = () => undefined, thinkAhead = () => false, brain = null, ways = null, onWork = () => undefined, onAsking = () => '', onAnswered = () => undefined, weatherCard = null, eventCards = null, mediaCard = null, log = () => undefined, now = Date.now }) {
   /** Each thing said to him is a turn; one that's been replaced says nothing more. */
   let turns = 0;
   let controller = null;
@@ -1102,6 +1107,21 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     held = held?.turn === turn ? { turn, cards: [...held.cards, card].slice(0, 6), untrusted: held.untrusted || untrusted } : { turn, cards: [card], untrusted };
   }
 
+  /**
+   * The phone's music card for a turn about their music, read once the turn's over: a moment after a task of his ran
+   * (a song asked for takes a second or two to start, and Spotify says the old one till then), at once for a question
+   * ("what's playing?"). On his line, if the turn's still the newest; nothing if nothing's playing or paused.
+   */
+  function mediaLater(text, { turn, since, worked }) {
+    const timer = setTimeout(() => {
+      if (turn !== turns) return;
+      Promise.resolve()
+        .then(() => mediaCard(text))
+        .then((card) => cardForTurn(card, { turn, since }), (err) => log('no music card:', err?.message || err));
+    }, worked ? MEDIA_AFTER_MS : 0);
+    timer.unref?.();
+  }
+
   /** Each tool's work, for the phone's live card: its id, unique to this conversation. */
   let works = 0;
   /** Their answer to his question, given: main hears it first (`onAnswered`), unless it's left unanswered (null). */
@@ -1151,18 +1171,20 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * pill's copy cut short). `ok`: false shows it there as something that went wrong.
    * @returns {Promise<void>} once said
    */
-  function say(text, { written = false, ok = true, clock = null, card = null, cards = null, sources = null, untrusted = false, full = false, keepLine = '' } = {}) {
+  function say(text, { written = false, ok = true, clock = null, card = null, cards = null, sources = null, untrusted = false, full = false, keepLine = '', unasked = false } = {}) {
     // `card`: what the line is about (a timer, a reminder, a note), for his window to show with it. `cards`: more
     // of them, for the phone's row (a tool card, the weather). `untrusted`: it
     // holds other people's words (a calendar's titles). `keepLine`: what the conversation keeps of it in place of the line
     // itself, when the line holds words that stay on this computer (a text's, read out: messages/index.js): his model
     // is told who wrote, never what, unless the user asks.
     const sourceCards = sourcesOf(sources);
-    const kept = takeHeld();
+    // Cards held for an answer aren't put on a line of his own accord: they wait for the answer's.
+    const kept = unasked ? Object.assign([], { untrusted: false }) : takeHeld();
     const extra = [...(Array.isArray(cards) ? cards.filter(Boolean) : []), ...kept];
     // A calendar's events held for this line: other people's words on it, as a calendar told is.
     if (kept.untrusted) untrusted = true;
-    const more = card || extra.length || sourceCards.length || untrusted ? [{ ...(card ? { card } : {}), ...(extra.length ? { cards: extra } : {}), ...(sourceCards.length ? { sources: sourceCards } : {}), ...(untrusted ? { untrusted: true } : {}) }] : [];
+    // `unasked`: a line of his own accord (announce), not an answer: the phone's row leaves its cards out.
+    const more = card || extra.length || sourceCards.length || untrusted || unasked ? [{ ...(card ? { card } : {}), ...(extra.length ? { cards: extra } : {}), ...(sourceCards.length ? { sources: sourceCards } : {}), ...(untrusted ? { untrusted: true } : {}), ...(unasked ? { unasked: true } : {}) }] : [];
     if (written) {
       const line = writtenLine(text);
       if (!line) return Promise.resolve();
@@ -2048,6 +2070,20 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           (err) => log('no event cards:', err?.message || err)
         );
     }
+    // Asked about their timers, reminders or list (their words: work-cards.js tasksAsked): the ones asked about, as
+    // cards with his answer, at most four. One set or cancelled brings its own card already (tasks.js touched).
+    const tasksWanted = tasks?.list ? tasksAsked(text) : null;
+    if (tasksWanted) {
+      const since = String(memory.current(1).at(-1)?.at || new Date(now()).toISOString());
+      try {
+        for (const card of taskCards(tasks.list(), tasksWanted)) cardForTurn(card, { turn: mine, since });
+      } catch (err) {
+        log('no task cards:', err?.message || err);
+      }
+    }
+    // About their music (work-cards.js mediaAsked): what's playing is read once this turn is over (finally, below).
+    const mediaSince = mediaCard && mediaAsked(text) ? String(memory.current(1).at(-1)?.at || new Date(now()).toISOString()) : '';
+    const worksBefore = works;
     // Reaching here at all, overheard, is what a voiceprint says it was them, unless it only maybe was.
     show({ phase: 'heard', text, matched: overheard && knowsYou() && !unsure });
     answering += 1;
@@ -2358,6 +2394,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       early?.drop();
       if (typedTurn === mine) typedTurn = 0;
       keep(ended);
+      if (mediaSince && !stale()) mediaLater(text, { turn: mine, since: mediaSince, worked: works > worksBefore });
       // What he offered still stands after a question about it, for as long as it did: "okay, do the first one". Not
       // when his answer asked something of its own: a yes is to that.
       const asksBack = asksYou(memory.current(1).at(-1)?.who === 'jester' ? String(memory.current(1).at(-1).text) : '');
@@ -2743,7 +2780,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       workOffer = offered;
       // Its card shows what he offered, to be answered with a click as well.
       const shown = offered ? (card ? { ...card, offerIds: asks.map((item) => item.id) } : { kind: 'offers', ids: asks.map((item) => item.id) }) : card;
-      const told = Promise.resolve(say(whole, { written, card: shown, untrusted, keepLine })).then(async () => {
+      const told = Promise.resolve(say(whole, { written, card: shown, untrusted, keepLine, unasked: true })).then(async () => {
         if (offer && briefingOffer === offer) offer.answerBy = now() + ASKED_MS;
         if (offered && workOffer === offered) offered.answerBy = now() + ASKED_MS;
         if (reset !== resets && !written) return false;
@@ -2764,7 +2801,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       if (!line) return;
       const ended = memory.idleFor() >= NEW_AFTER_MS ? memory.startNew() : [];
       if (ended.length) archive(ended);
-      memory.add('jester', line, ...(untrusted ? [{ untrusted: true }] : []));
+      memory.add('jester', line, { untrusted, unasked: true });
       keep(ended);
     },
     /**

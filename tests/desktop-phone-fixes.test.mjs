@@ -275,10 +275,10 @@ test('a newer Apple key put beside the old is used within a minute, with nothing
 
 // ——— The phone's row and its notes ———
 
-test('an offer his reply already shows isn’t shown again beside it', () => {
+test('offers show only on the line he offers them on, never waiting in the row on their own (round 2)', () => {
   const replies = [{ who: 'jester', at: 'x', text: 'Want me to?', cards: [{ kind: 'offers', ids: ['o1'] }] }];
   assert.deepEqual(rowOf({ replies, offers: ['o1'] }).map((item) => item.key), ['offers:x:0']);
-  assert.deepEqual(rowOf({ replies, offers: ['o1', 'o2'] }).map((item) => [item.key, item.card.ids]), [['offers:x:0', ['o1']], ['offers:offers', ['o2']]]);
+  assert.deepEqual(rowOf({ replies, offers: ['o1', 'o2'] }).map((item) => [item.key, item.card.ids]), [['offers:x:0', ['o1']]]);
 });
 
 test('an open question has no Yes to tap: its card says to answer in the box', () => {

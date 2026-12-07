@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { secretIn } from './vault-memory.js';
-import { sourceAddress, sourcesOf } from './research-sources.js';
+import { pictureAddress, sourceAddress, sourcesOf } from './research-sources.js';
 
 /** Kept until deleted, unless Settings › Memory says otherwise (keptMsOf). */
 export const CHATS_KEPT_MS = Infinity;
@@ -68,7 +68,7 @@ function keptLine(entry, fallbackAt, { follows = '' } = {}) {
   const sources = secret ? [] : sourcesOf(entry?.sources);
   const cards = secret ? [] : keptCards(entry?.cards);
   // Kept too: that it held someone else's words (a calendar's titles), so a chat picked up again is as careful.
-  return { who, text: secret ? `Left out: this held ${secret}.` : text, at, ...(secret ? { hidden: true } : {}), ...(!secret && keptCard(entry?.card) ? { card: keptCard(entry.card) } : {}), ...(cards.length ? { cards } : {}), ...(sources.length ? { sources } : {}), ...(entry?.untrusted ? { untrusted: true } : {}) };
+  return { who, text: secret ? `Left out: this held ${secret}.` : text, at, ...(secret ? { hidden: true } : {}), ...(!secret && keptCard(entry?.card) ? { card: keptCard(entry.card) } : {}), ...(cards.length ? { cards } : {}), ...(sources.length ? { sources } : {}), ...(entry?.untrusted ? { untrusted: true } : {}), ...(who === 'jester' && entry?.unasked ? { unasked: true } : {}) };
 }
 
 /**
@@ -142,6 +142,27 @@ function eventCardOf(card) {
     ...(where ? { where } : {}), ...(address && address.protocol === 'https:' ? { url: address.href } : {}) };
 }
 
+/**
+ * What's playing on the Mac (now-playing.js, the phone's music card): which app, the song, who it's by and its album,
+ * the album's picture (https only), whether it's playing, how far in and how long (seconds), the volume, when it was
+ * read (`at`), and which of the user's computers it's on (`mac`, a device id), for the card's buttons to go back to.
+ */
+function mediaCardOf(card) {
+  const app = card.app === 'spotify' || card.app === 'music' ? card.app : '';
+  const title = plainText(card.title, 200);
+  const state = ['playing', 'paused', 'stopped'].includes(card.state) ? card.state : '';
+  if (!app || !title || !state || secretIn(title)) return null;
+  const seconds = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value < 1e6 ? Math.round(value * 10) / 10 : undefined);
+  const duration = seconds(card.duration);
+  const position = seconds(card.position);
+  const volume = typeof card.volume === 'number' && Number.isFinite(card.volume) ? Math.max(0, Math.min(100, Math.round(card.volume))) : undefined;
+  const art = pictureAddress(card.art);
+  const mac = typeof card.mac === 'string' && ID.test(card.mac) ? card.mac : '';
+  const at = typeof card.at === 'number' && Number.isFinite(card.at) && card.at > 0 ? Math.round(card.at) : undefined;
+  return defined({ kind: 'media', app, title, artist: plainText(card.artist, 200), album: plainText(card.album, 200), ...(art ? { art } : {}), state,
+    position: position !== undefined && duration ? Math.min(position, duration) : position, duration: duration || undefined, volume, at, mac });
+}
+
 /** A line's other cards (`cards`), as they're kept: each as cardOf keeps it, at most MOST_CARDS. */
 export function cardsOf(cards) {
   return (Array.isArray(cards) ? cards : []).slice(0, MOST_CARDS * 2).map(cardOf).filter(Boolean).slice(0, MOST_CARDS);
@@ -154,6 +175,7 @@ export function cardOf(card) {
   if (card.kind === 'weather') return weatherCardOf(card);
   if (card.kind === 'ok') return okCardOf(card);
   if (card.kind === 'event') return eventCardOf(card);
+  if (card.kind === 'media') return mediaCardOf(card);
   if (!['task', 'note', 'remembered', 'brief', 'mail', 'messages', 'offers'].includes(card.kind)) return null;
   // Work he offered (offers.js): only which ones, by id. What they are, and how each went, is main's to say.
   const ids = (value) => (Array.isArray(value) ? value.filter((id) => typeof id === 'string' && id && id.length <= 80).slice(0, 3) : []);
@@ -243,7 +265,7 @@ export function checkedChat(chat) {
     if (secret) return { who, text: `Left out: this held ${secret}.`, at, hidden: true };
     const sources = sourcesOf(line?.sources);
     const cards = keptCards(line?.cards);
-    return { who, text, at, ...(keptCard(line?.card) ? { card: keptCard(line.card) } : {}), ...(cards.length ? { cards } : {}), ...(sources.length ? { sources } : {}), ...(line?.untrusted ? { untrusted: true } : {}) };
+    return { who, text, at, ...(keptCard(line?.card) ? { card: keptCard(line.card) } : {}), ...(cards.length ? { cards } : {}), ...(sources.length ? { sources } : {}), ...(line?.untrusted ? { untrusted: true } : {}), ...(who === 'jester' && line?.unasked === true ? { unasked: true } : {}) };
   });
   const title = typeof chat.title === 'string' ? chat.title.replace(/\s+/g, ' ').trim().slice(0, TITLE_CHARS) : '';
   const device = typeof chat.device === 'string' ? chat.device.slice(0, 80) : '';

@@ -34,6 +34,8 @@ const PRESENCE_MS = 10000;
 /** A piece of his voice made here and never played (a line cut short) is let go after this long, or past this many. */
 const KEEP_MS = 2 * 60 * 1000;
 const KEEP_MOST = 32;
+/** A task's steps go up at most this often (the phone's card of it shows the newest): the last one's never dropped. */
+const STEP_MS = 500;
 
 /** The link the user pasted ("https://jester.tailnet.ts.net/?key=…"), as the socket's address and its key; null if it isn't one. */
 export function parseCloudLink(link) {
@@ -118,6 +120,10 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
   const making = new Map();
   /** Made, and kept until the server says to play them: id → {bytes, type, at}. */
   const kept = new Map();
+  /** A step of the assistant's task waiting to go up (`step`), when one went less than STEP_MS ago. */
+  let stepWaiting = null;
+  let stepTimer = null;
+  let stepAt = -Infinity;
 
   function send(frame) {
     if (connected) socket.send(JSON.stringify(frame));
@@ -349,6 +355,29 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
       send({ t: 'note', text: String(text).slice(0, 400) });
       return true;
     },
+    /**
+     * A step of this Mac's assistant's task ("Click “Play Gunna”"): up to the server for the phone's card of the task
+     * (remote-hands.js hands-step), at most twice a second, the newest kept for when it may go.
+     */
+    step({ task = '', step = '' } = {}) {
+      if (!connected || !String(step || '').trim()) return false;
+      stepWaiting = { task: String(task || '').slice(0, 200), step: String(step).slice(0, 140) };
+      if (stepTimer) return true;
+      const go = () => {
+        stepTimer = null;
+        if (!stepWaiting || !connected) return;
+        send({ t: 'hands-step', ...stepWaiting });
+        stepWaiting = null;
+        stepAt = now();
+      };
+      const wait = STEP_MS - (now() - stepAt);
+      if (wait <= 0) go();
+      else {
+        stepTimer = setTimeout(go, wait);
+        stepTimer.unref?.();
+      }
+      return true;
+    },
     /** Typed to him in the Mac's own window: said to him on the server. */
     told(text) {
       if (!connected) return false;
@@ -372,6 +401,7 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
       closed = true;
       forgetMade();
       clearTimeout(retry);
+      clearTimeout(stepTimer);
       clearInterval(stateTimer);
       clearInterval(presenceTimer);
       socket?.close();

@@ -125,7 +125,8 @@ import { createTeller, SETTLE_MS } from './tell.js';
 import { createTray } from './tray.js';
 import { bridgePath, createWatch } from './watch.js';
 import { createWeather, placeName, unitsFor, weatherCard, weatherLines } from './weather.js';
-import { calendarDayOf, eventCards } from './work-cards.js';
+import { calendarDayOf, COMPUTER_TOOLS, eventCards } from './work-cards.js';
+import { createArtwork, createNowPlaying, MEDIA_ACTIONS } from './now-playing.js';
 import { createWhereabouts } from './whereabouts.js';
 import { createDeviceLocate } from './device-location.js';
 import { createDevices } from './devices.js';
@@ -272,6 +273,10 @@ let modelFetcher = null;
 let voiceRunner = null;
 /** The computer's own settings, done directly (system-settings.js). */
 let machine = null;
+/** What's playing in Spotify or Music on this Mac, and its buttons (now-playing.js): the phone's music card. */
+let nowPlaying = null;
+/** Music's album pictures, looked up once each where the phone's card is made (now-playing.js). */
+const artwork = createArtwork({ log });
 /** The user's own scripts, in Controls (scripts.js). */
 let scripts = null;
 let conversation = null;
@@ -635,7 +640,7 @@ function assistantWork(busy, { kind = 'task', ok = true, stopped = false } = {})
 
 /** A step of the assistant's task (its pill's words), on that card while it's at work: "Click “Play”". */
 function assistantStep(voice) {
-  if (!assistantAt || voice?.phase !== 'thinking' || voice.done) return;
+  if (!assistantAt || voice?.phase !== 'thinking' || voice.done || stopsAsked.has(assistantAt.work.id)) return;
   const step = String(voice.step || '').replace(/\s+/g, ' ').trim().slice(0, 140);
   if (!step || step === assistantAt.step) return;
   assistantAt.step = step;
@@ -1182,9 +1187,10 @@ function currentChat(key = sessions.frontKey) {
   const stands = (card) => (card.kind !== 'ok' || card.status !== 'open' || card.id === waiting ? card : { ...card, ...(askingEnded.get(card.id) || { status: 'gone' }) });
   return {
     id: going.chatId(),
-    lines: entries.map(({ who, text, at, earlier, hidden, card, cards, sources }) => {
+    lines: entries.map(({ who, text, at, earlier, hidden, card, cards, sources, unasked }) => {
       const more = hidden ? [] : cardsOf(cards).map(stands).map((one) => cardOf(one)).filter(Boolean);
-      return { who, text, at, ...(earlier ? { earlier: true } : {}), ...(hidden ? { hidden: true } : {}), ...(!hidden && cardOf(card) ? { card: cardOf(card) } : {}), ...(more.length ? { cards: more } : {}), ...(!hidden && sourcesOf(sources).length ? { sources: sourcesOf(sources) } : {}) };
+      // `unasked`: said of his own accord (a reminder told, a briefing, a text come in): the phone's row leaves its cards out.
+      return { who, text, at, ...(earlier ? { earlier: true } : {}), ...(hidden ? { hidden: true } : {}), ...(unasked && who === 'jester' ? { unasked: true } : {}), ...(!hidden && cardOf(card) ? { card: cardOf(card) } : {}), ...(more.length ? { cards: more } : {}), ...(!hidden && sourcesOf(sources).length ? { sources: sourcesOf(sources) } : {}) };
     })
   };
 }
@@ -1207,11 +1213,121 @@ const chatIdOf = (key) => (sessions?.has(key) ? sessions.get(key).log.chatId() :
  */
 function showWork(work, key = 'local') {
   if (!work || typeof work !== 'object') return;
-  const message = { type: 'jester/work', work: { id: String(work.id || '').slice(0, 80), chat: chatIdOf(key), tool: String(work.tool || '').slice(0, 40), label: String(work.label || '').slice(0, 120),
-    state: ['doing', 'done', 'failed'].includes(work.state) ? work.state : 'doing', ...(work.text ? { text: String(work.text).slice(0, 140) } : {}), at: Number(work.at) || Date.now() } };
+  const id = String(work.id || '').slice(0, 80);
+  const tool = String(work.tool || '').slice(0, 40);
+  let state = ['doing', 'done', 'failed'].includes(work.state) ? work.state : 'doing';
+  let text = work.text ? String(work.text).slice(0, 140) : '';
+  const was = workNow.get(key)?.id === id ? workNow.get(key) : null;
+  // A task on a computer (the user, 2026-12-07: "your Mac is doing X", with a Stop): which computer, as its steps
+  // said or as it was picked, and a Stop while it's at it. Stopped from the phone, it says "Stopping…", then "Stopped".
+  const computer = COMPUTER_TOOLS.has(tool);
+  const mac = computer ? macOf(work.mac) || was?.mac || workMac(key, work.label) : null;
+  const stopping = stopsAsked.has(id);
+  if (stopping && state === 'failed') text = 'Stopped';
+  if (stopping && state !== 'doing') stopsAsked.delete(id);
+  const message = { type: 'jester/work', work: { id, chat: chatIdOf(key), tool, label: String(work.label || '').slice(0, 120), state, ...(text ? { text } : {}), at: Number(work.at) || Date.now(),
+    ...(mac ? { mac } : {}), ...(computer && mac && state === 'doing' && !stopping ? { stoppable: true } : {}) } };
   if (message.work.state === 'doing') workNow.set(key, message.work);
   else if (workNow.get(key)?.id === message.work.id) workNow.delete(key);
   toChat(message, key);
+}
+/** The tasks Stop was pressed on, by id, until they're over: their cards say "Stopping…" till then, and "Stopped". */
+const stopsAsked = new Set();
+/** A computer as a work card names it: {id, name}, or null for anything else. */
+function macOf(value) {
+  if (!value || typeof value !== 'object') return null;
+  const id = typeof value.id === 'string' ? value.id.slice(0, 80) : '';
+  const name = typeof value.name === 'string' ? value.name.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+  return id ? { id, name: name || 'your Mac' } : null;
+}
+/**
+ * The computer a chat's task is going to: on his server, the one it'll be asked of (remote-hands.js which: the one the
+ * words name, else the one the chat's on, else the one in use); in the app, this one.
+ */
+function workMac(key, words = '') {
+  if (SERVER) return macOf(remoteHands?.which(String(words || ''), key));
+  return macOf({ id: thisDevice?.id || 'local', name: thisDevice?.name || (process.platform === 'darwin' ? 'your Mac' : 'your computer') });
+}
+
+/**
+ * A step of a task on a Mac linked to his server (remote-hands.js hands-step): on the card of the chat's task while
+ * it's at work, "Click “Play Gunna”", with which Mac it is now that it's said.
+ */
+function macStep(chat, { step = '' } = {}, computer = null) {
+  const key = chat && chat !== 'local' ? chat : sessions?.frontKey || 'local';
+  const work = workNow.get(key);
+  if (!work || !COMPUTER_TOOLS.has(work.tool) || stopsAsked.has(work.id)) return;
+  // Another computer's own task (each sends its steps): not this one's, whose card and Stop are for the one it went to.
+  if (work.mac?.id && computer?.id && computer.id !== work.mac.id) return;
+  const words = String(step || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+  if (!words || words === work.text) return;
+  showWork({ ...work, text: words, mac: macOf(computer) || work.mac, at: Date.now() }, key);
+}
+
+/**
+ * Stop, on the phone's card of a task on a computer (jester/stop with the task's `work` id, the user 2026-12-07): sent to the computer
+ * doing it, its assistant's task called off as the × beside its pill does. The card says "Stopping…" till it's over.
+ * @returns {Promise<{ok:boolean, error?:string}>}
+ */
+async function stopWork(id) {
+  const found = [...workNow].find(([, work]) => work.id === id);
+  if (!found) return { ok: false, error: 'It’s already over.' };
+  const [key, work] = found;
+  if (!COMPUTER_TOOLS.has(work.tool)) return { ok: false, error: 'That can’t be stopped from here.' };
+  if (stopsAsked.has(id)) return { ok: true };
+  stopsAsked.add(id);
+  showWork({ ...work, state: 'doing', text: 'Stopping…', at: Date.now() }, key);
+  let done;
+  try {
+    if (SERVER) done = remoteHands ? await remoteHands.stop(work.mac?.id || '') : { ok: false };
+    else if (!assistant?.running) done = { ok: false, why: 'Nothing’s running on this Mac.' };
+    else {
+      log('assistant stopped from the phone');
+      // The mic may be open for a spoken yes: anything said next isn't meant for it.
+      engineHost.voice('cancel');
+      await assistant.cancel();
+      done = { ok: true };
+    }
+  } catch (err) {
+    done = { ok: false, why: String(err?.message || err) };
+  }
+  if (done?.ok !== false) return { ok: true };
+  // Not stopped: its card goes back to how it was, its Stop with it.
+  stopsAsked.delete(id);
+  if (workNow.get(key)?.id === id) showWork({ ...work, at: Date.now() }, key);
+  return { ok: false, error: String(done?.why || 'It couldn’t be stopped.').slice(0, 200) };
+}
+
+/**
+ * The phone's music card (jester/media, the user 2026-12-07): what's playing in Spotify or Music, or one of its
+ * buttons pressed (play or pause, next, previous, the volume). On his server, asked of the Mac the card's music is on
+ * (`mac`), else the one the chat's on or in use; in the app, this Mac. The card comes back as cardOf keeps one, with
+ * Music's album picture looked up here.
+ * @returns {Promise<{ok:boolean, media:object|null, error?:string}>}
+ */
+async function mediaFor({ op = 'now', value, mac = '', app = '' } = {}, key = 'local') {
+  if (op !== 'now' && !MEDIA_ACTIONS.includes(op)) return { ok: false, media: null, error: 'That isn’t something the music card does.' };
+  let got;
+  if (SERVER) {
+    got = remoteHands ? await remoteHands.media(mac || key, { op, value, app, exact: !!mac }) : null;
+    if (!got) return { ok: false, media: null, error: mac ? 'That Mac isn’t connected.' : 'Your Mac isn’t connected, or its Jester is older.' };
+  } else {
+    if (!nowPlaying) return { ok: false, media: null, error: 'Jester is still starting.' };
+    got = op === 'now' ? { ok: true, media: await nowPlaying.now() } : await nowPlaying.do(op, { value, app });
+    got = { ...got, mac: workMac('local') };
+  }
+  const found = got.media ? await artwork.of(got.media).catch(() => got.media) : null;
+  const media = found ? cardOf({ ...found, kind: 'media', at: Date.now(), ...(got.mac?.id ? { mac: got.mac.id } : {}) }) : null;
+  return got.ok === false ? { ok: false, media, error: String(got.why || got.text || 'It didn’t work.').slice(0, 200) } : { ok: true, media };
+}
+
+/**
+ * The phone's music card for the user's words about their music (conversation.js mediaLater): what's on, playing or
+ * paused; none when nothing is, or the Mac can't say.
+ */
+async function mediaCardFor(text, key = 'local') {
+  const { media } = await mediaFor({ op: 'now' }, key);
+  return media && media.state !== 'stopped' ? media : null;
 }
 /** Each chat's tool at work, if one is: an assistant's task begun by it takes its card (assistantWork). */
 const workNow = new Map();
@@ -3500,8 +3616,16 @@ function listenToPages() {
         ring?.stop('a click');
         return { ok: true };
       case 'jester/stop':
-        stopButton.clicked(String(message.op));
+        // Stop on the phone's card of a task on a computer (`work`: its id): to the computer doing it (stopWork).
+        if (typeof message.work === 'string' && message.work) return stopWork(message.work.slice(0, 80));
+        stopButton?.clicked(String(message.op));
         return { ok: true };
+      // The phone's music card: what's playing, and its buttons (mediaFor).
+      case 'jester/media': {
+        const op = String(message.op ?? 'now');
+        const asked = { op, value: Number(message.value), mac: typeof message.mac === 'string' ? message.mac.slice(0, 80) : '', app: ['spotify', 'music'].includes(message.app) ? message.app : '' };
+        return mediaFor(asked, SERVER && sender?.remote ? viewingOf(sender.remote) : 'local').catch((err) => ({ ok: false, media: null, error: String(err?.message || err).slice(0, 200) }));
+      }
       case 'jester/pill': {
         // Up, and where: its right end at its middle, with its size. No end: it's gone.
         const at = message.end && overlays.toScreen(message.display, message.end);
@@ -3953,6 +4077,8 @@ function startWebGateway() {
     onNote: (text, computer) => sessions?.get(computer?.id || 'local').conversation.note?.(text, { untrusted: true }),
     // Its pill hidden with the ×: the conversation through it stops listening on (hidePill, on the Mac).
     onPillHidden: (computer) => sessions?.get(computer?.id || 'local').conversation.dismiss?.(),
+    // A step of a computer's task: on the phone's card of it (macStep).
+    onStep: (chat, step, computer) => macStep(chat, step, computer),
     // A task begun on a computer itself is the chat in front's.
     adopt: () => sessions?.frontKey || 'local',
     onChange: () => (syncTraining(), post(desktopState()), devicesChanged()),
@@ -4329,6 +4455,12 @@ async function handsAsked(frame) {
       log('settings:', String(asked.setting ?? '').slice(0, 40), done.ok ? 'done' : `not done (${done.text})`);
       return { ok: done.ok, text: done.text };
     }
+    // What's playing in Spotify or Music here, and the phone's music card's buttons, for his server (now-playing.js).
+    case 'media-now':
+      return nowPlaying ? nowPlaying.now() : null;
+    case 'media-do':
+      if (!nowPlaying) return { ok: false, text: 'Jester is still starting on your Mac.' };
+      return nowPlaying.do(String(frame.action ?? ''), { value: Number(frame.value), app: String(frame.app ?? '') });
     // Files and folders on this Mac by name, for his brain on the server (find-files.js): only names and places go back.
     case 'find': {
       const { ok, text } = await findFiles(String(frame.name || '').slice(0, 200));
@@ -4528,6 +4660,8 @@ async function start() {
     },
     onVoice: (voice, task) => {
       assistantStep(voice, task);
+      // Linked to his server, each step goes there too, for the phone's card of the task (remote-hands.js hands-step).
+      if (cloudLink?.connected && voice?.phase === 'thinking' && !voice.done && voice.step) cloudLink.step({ task: assistant.doing || '', step: String(voice.step) });
       return researchPresentation.voice(voice, task);
     },
     // On a server, the chat whose task it is (assistantWork has it from the moment the task began).
@@ -4587,6 +4721,7 @@ async function start() {
   // The computer's own settings (brightness, volume, dark mode, lock…), done directly, for his words, his brain and
   // his server's (handsAsked 'setting'): nothing on the screen is touched, so the screen saver's no matter.
   machine = createSystemSettings({ platform: process.platform, run: runTool, driver: input, log });
+  nowPlaying = createNowPlaying({ platform: process.platform, run: runTool, log });
   voiceRunner = createVoiceRunner({
     driver: input,
     dispatch,
@@ -4995,6 +5130,7 @@ async function start() {
     onAnswered: (answer) => askingAnswered(key, answer),
     weatherCard: (text) => weatherCardFor(text),
     eventCards: (text) => eventCardsFor(text),
+    mediaCard: (text) => mediaCardFor(text, key),
     log
   });
   return { conversation: own, log: memory };

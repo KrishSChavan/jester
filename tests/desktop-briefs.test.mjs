@@ -207,7 +207,8 @@ test('announce: a line that holds someone else’s words is kept as one', async 
     now: () => at(15, 45)
   });
   await conversation.announce('CMPSC 465 Lecture starts in 15 minutes, at Westgate E201.', { written: true, untrusted: true });
-  assert.deepEqual(lines, [{ who: 'jester', text: 'CMPSC 465 Lecture starts in 15 minutes, at Westgate E201.', untrusted: true }]);
+  // Of his own accord, too (the phone's row leaves its cards out: phone.js answerCards).
+  assert.deepEqual(lines, [{ who: 'jester', text: 'CMPSC 465 Lecture starts in 15 minutes, at Westgate E201.', untrusted: true, unasked: true }]);
 });
 
 // What a review of the above found (2026-11-15), each one a way it went wrong.

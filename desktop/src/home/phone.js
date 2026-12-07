@@ -1,9 +1,10 @@
 /**
  * His screen on a phone (the user, 2026-12-07, from their Figma "AI Helper"): his latest reply big at the top, what
  * they said small above it, and the earlier lines of the chat a pull up from there; under it a row of cards to swipe
- * through (what the reply was made of, what he's doing, what's ringing, what's waiting on them); the orb at the
- * bottom right, over the box to type in, and the orb is the mic: a tap and he listens for one request, no name
- * needed; held, listening for his name goes on or off. Chats is a swipe right away, Settings a swipe left.
+ * through (what the reply was made of, what he's doing for it, what it's waiting on them for: only the newest
+ * request's, each with its × to close it); the orb at the bottom right, over the box to type in, and the orb is the
+ * mic: a tap and he listens for one request, no name needed; held, listening for his name goes on or off. Chats is
+ * a swipe right away, Settings a swipe left.
  *
  * Only on a phone (`html.phone`: web/shim.js, or his iPhone app's page.js). The Mac's windows load this too and it
  * does nothing there: everything it draws is hidden till it's shown here, and phone.css is all `html.phone`.
@@ -13,7 +14,7 @@
  * it's drawn big in #reply instead, from the same lines.
  */
 
-import { cardElement, refreshCards, shelfOf, tookAsking, watchCards } from './cards.js';
+import { cardElement, mediaTick, refreshCards, refreshMedia, tookAsking, updateCard, watchCards } from './cards.js';
 import { lineCards } from './chats.js';
 import { dismiss, haptic, isUp, onPhone, toast } from './toasts.js';
 
@@ -33,6 +34,8 @@ const WORK_KEPT_MS = 20_000;
  * line to the server dropped, as the "done" went). A task at work says each step, far more often than this.
  */
 const WORK_STALE_MS = 10 * 60_000;
+/** Their line this soon after his question stopped waiting is their answer to it, not a new request (phone.js chat). */
+const ANSWERED_MS = 10_000;
 /** The server out of reach this long before it's said: a moment's drop as the phone wakes isn't news. */
 const OFFLINE_MS = 4000;
 
@@ -81,37 +84,86 @@ export function replyCards(line) {
 export const cardKey = (card, fallback) => `${card?.kind || 'card'}:${card?.id !== undefined && card?.id !== null && card?.id !== '' ? card.id : fallback}`;
 
 /**
- * The row of cards, in order: a question waiting on their OK, what he's doing, what's ringing, what this reply
- * brought, the timers and reminders running or soon, then briefings and offers waiting. Each once.
- * @returns {{key:string, card:object, go?:string}[]}
+ * Which request a card's of: the chat, and when they asked (their newest line's `at`, or where it is in the chat).
+ * What one request brought shows only while it's the newest; a card closed is closed for that request.
  */
-export function rowOf({ asking = null, work = [], tasks = {}, replies = [], briefings = [], offers = [], now = Date.now() } = {}) {
+export function requestScope(chat = {}) {
+  const lines = Array.isArray(chat?.lines) ? chat.lines : [];
+  const { start, you } = latestExchange(lines);
+  return `${String(chat?.id || '')}|${you ? String(you.at || `#${start}`) : '-'}`;
+}
+
+/** A task at work on one of their Macs (or that can be stopped): a card of its own, with its Stop, not a row of the rest. */
+export const isMacTask = (one) => one?.stoppable === true || !!(one?.mac && typeof one.mac === 'object') || ['use_computer', 'use_browser'].includes(one?.tool);
+
+const toolState = (state) => (state === 'done' ? 'ok' : state === 'failed' ? 'failed' : 'doing');
+
+/**
+ * A Mac's task as its card: at work, which Mac, the task, the step it's on and its Stop; over, a tool card of how
+ * it went (cards.js macTaskView, toolView).
+ * @param {{id:string, tool?:string, label?:string, text?:string, state?:string, mac?:{id?:string, name?:string}|null, stoppable?:boolean}} one
+ * @param {boolean} stopping  Stop's been tapped, and it isn't over yet
+ */
+export function macTaskCard(one, stopping = false) {
+  const mac = one.mac && typeof one.mac === 'object' ? { id: String(one.mac.id || ''), name: String(one.mac.name || '') } : { id: '', name: '' };
+  if (toolState(one.state) === 'doing')
+    return { kind: 'tool', id: `mac-${one.id}`, live: true, work: String(one.id), mac, task: String(one.label || ''), step: String(one.text || ''), stoppable: one.stoppable === true, ...(stopping ? { stop: 'stopping' } : {}) };
+  return { kind: 'tool', id: `mac-${one.id}`, mac, items: [{ tool: String(one.tool || ''), label: String(one.label || ''), state: toolState(one.state), text: String(one.text || '') }] };
+}
+
+/**
+ * The row of cards: only what the newest request brought (the user, 2026-12-07: cards "only show up when asked for a
+ * task that involves them or asked for directly"). In order: a question it raised waiting on their OK, the tasks at
+ * work on their Macs, what else he's doing for it, then what his reply carries (its card, cards[], the web's
+ * results). Each once; none they've closed. Nothing of its own: no timers running, no briefing or offers waiting
+ * (what's ringing is a pill at the top, not a card).
+ * @param {object} options
+ * @param {object|null} [options.asking]  the question waiting, if this request raised it
+ * @param {object[]} [options.work]  what he's doing or has done for this request (`jester/work`)
+ * @param {object[]} [options.replies]  his lines answering it
+ * @param {string} [options.scope]  the request (requestScope): a card closed is closed for it
+ * @param {Set<string>} [options.closed]  the cards closed, by closeKey
+ * @param {Set<string>} [options.stopping]  the Mac tasks whose Stop's been tapped, by work id
+ * @returns {{key:string, closeKey:string, card:object, go?:string}[]}
+ */
+export function rowOf({ asking = null, work = [], replies = [], scope = '', closed = new Set(), stopping = new Set() } = {}) {
   const row = [];
   const seen = new Set();
   const add = (card, fallback, go = '') => {
     const key = cardKey(card, fallback);
     if (seen.has(key)) return;
     seen.add(key);
-    row.push({ key, card, ...(go ? { go } : {}) });
+    const closeKey = `${key}@${scope}`;
+    if (closed.has(closeKey)) return;
+    row.push({ key, closeKey, card, ...(go ? { go } : {}) });
   };
   if (asking?.id) add({ kind: 'ok', id: String(asking.id), question: asking.question, options: asking.options, status: 'open' }, 'asking');
-  if (work.length) add({ kind: 'tool', id: 'work', items: work.map((one) => ({ tool: one.tool, label: one.label, text: one.text, state: one.state === 'done' ? 'ok' : one.state === 'failed' ? 'failed' : 'doing' })) }, 'work');
-  const shelf = shelfOf(tasks, now).cards;
-  const ringing = tasks?.ringing ? shelf.filter((card) => card.id === tasks.ringing.id) : [];
-  for (const card of ringing) add(card, 'ringing', 'tasks');
-  const offered = new Set();
+  for (const one of work.filter(isMacTask)) add(macTaskCard(one, stopping.has(String(one.id))), `mac-${one.id}`);
+  const rest = work.filter((one) => !isMacTask(one));
+  if (rest.length) add({ kind: 'tool', id: 'work', items: rest.map((one) => ({ tool: one.tool, label: one.label, text: one.text, state: toolState(one.state) })) }, 'work');
   replies.forEach((line, lineIndex) =>
-    replyCards(line).forEach((card, index) => {
-      for (const id of card.kind === 'offers' ? card.ids || [] : card.offerIds || []) offered.add(String(id));
-      add(card, `${line.at || lineIndex}:${index}`, card.kind === 'task' ? 'tasks' : '');
-    })
+    answerCards(line).forEach((card, index) =>
+      // The web's results by what they are, not where: a card come late (the weather) doesn't move them, and one closed stays so.
+      add(card, card.kind === 'search' ? `${line.at || lineIndex}:search` : `${line.at || lineIndex}:${index}`, card.kind === 'task' ? 'tasks' : '')
+    )
   );
-  for (const card of shelf) add(card, 'shelf', 'tasks');
-  for (const card of briefings) add(card, 'brief');
-  // Offers his reply has on its own card already aren't shown again beside it.
-  const waiting = offers.filter((id) => !offered.has(String(id)));
-  if (waiting.length) add({ kind: 'offers', ids: waiting }, 'offers');
   return row;
+}
+
+/**
+ * The cards of one of his lines that the row shows. A line of his own accord (`unasked`: a reminder told, a timer
+ * rung, a briefing given, a text come in) answers nothing they asked, so what it's about isn't put in front of them
+ * (the user, 2026-12-07: cards "only show up when asked for"); only what it offers to do, which waits on their answer
+ * as a question does: "Want me to…?", or the briefing offered.
+ */
+export function answerCards(line) {
+  const cards = replyCards(line);
+  if (!line?.unasked) return cards;
+  return cards.flatMap((card) => {
+    if (card?.kind === 'offers' || (card?.kind === 'brief' && card.offer === true)) return [card];
+    const ids = Array.isArray(card?.offerIds) ? card.offerIds.filter((id) => typeof id === 'string' && id) : [];
+    return ids.length ? [{ kind: 'offers', ids }] : [];
+  });
 }
 
 /** What the orb in its corner says of his listening: a word under it, and how its ring looks. */
@@ -134,19 +186,25 @@ export function dockStatus({ settings, desktop } = {}) {
  * @param {(listener:(state:object)=>void)=>void} options.onRender  settings.js: told each time it's drawn afresh
  */
 export function createPhone({ orb, go, current, state = () => ({}), onRender = () => undefined }) {
-  const nothing = { chat() {}, screen() {}, work() {}, asking() {}, live() {}, tasks() {}, research() {}, shelves() {}, note: () => false, on: false };
+  const nothing = { chat() {}, screen() {}, work() {}, asking() {}, live() {}, tasks() {}, research() {}, note: () => false, on: false };
   if (!onPhone() || !$('reply')) return nothing;
 
   const html = document.documentElement;
   let chat = { id: '', lines: [] };
   let exchangeKey = '';
   let askingNow = null;
-  /** What he's doing or has just done, by id (`jester/work`). */
+  /** The request the question waiting was raised in (requestScope): its card is in the row only while that's newest. */
+  let askingScope = '';
+  /** When the last question stopped waiting: their answer's line, coming just after, carries on the same request. */
+  let askingEndedAt = -Infinity;
+  /** What he's doing or has just done, by id (`jester/work`), each with the request it's for (`scope`). */
   const works = new Map();
   let tasksState = {};
-  let briefings = [];
-  let offers = [];
   const kept = new Map();
+  /** The cards they've closed, by closeKey (rowOf), for as long as this page is open: redrawn, they stay closed. */
+  const closed = new Set();
+  /** The Mac tasks whose Stop they've tapped, by work id, till each is over. */
+  const stopping = new Set();
   let rowFirst = '';
   let ringingId = '';
   const taskTypes = new Map();
@@ -234,22 +292,40 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
   // ——— The row of cards ———
 
   const row = $('card-row');
+  const calm = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   function drawRow() {
+    const scope = requestScope(chat);
     const { replies } = latestExchange(chat.lines);
-    const list = rowOf({ asking: askingNow, work: [...works.values()], tasks: tasksState, replies, briefings, offers, now: tasksState.now || Date.now() });
-    const elements = list.map(({ key, card, go: place }) => {
+    const list = rowOf({
+      asking: askingNow && askingScope === scope ? askingNow : null,
+      work: [...works.values()].filter((one) => one.scope === scope),
+      replies,
+      scope,
+      closed,
+      stopping
+    });
+    const elements = list.map(({ key, closeKey, card, go: place }) => {
       const sign = JSON.stringify(card);
       let entry = kept.get(key);
-      if (!entry || entry.sign !== sign) {
-        const el = cardElement(card, place ? { go: place } : {});
-        el.setAttribute('role', 'listitem');
-        entry = { el, sign };
+      if (!entry) {
+        entry = { sign, card, closeKey };
+        entry.el = cardElement(card, { go: place || '', close: () => closeCard(entry), stop: stopWork });
+        entry.el.setAttribute('role', 'listitem');
         kept.set(key, entry);
+      } else if (entry.sign !== sign) {
+        // Of something newer (a task's next step, a timer of the next request): drawn again where it is.
+        updateCard(entry.el, card, { go: place || '' });
+        entry.sign = sign;
       }
+      entry.card = card;
+      entry.closeKey = closeKey;
       return entry.el;
     });
     for (const key of [...kept.keys()]) if (!list.some((item) => item.key === key)) kept.delete(key);
     row.hidden = elements.length === 0;
+    // One card alone takes the whole width; a second coming, they both shrink to show there's more (the user,
+    // 2026-12-07: "If there is only one card ... make that card take 100% of the width until another card shows up").
+    row.classList.toggle('single', elements.length === 1);
     // Only what's changed: a card keeps itself current (its timer counting down), and isn't drawn again. Put in place
     // one by one: the cards that stay are never taken out and put back, which would play their coming-in again (a
     // task's every step, each card of the row fading in anew).
@@ -263,13 +339,108 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
     const first = list[0]?.key || '';
     if (first !== rowFirst) {
       rowFirst = first;
-      row.scrollTo?.({ left: 0, behavior: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      row.scrollTo?.({ left: 0, behavior: calm() ? 'auto' : 'smooth' });
+    }
+    mediaLive();
+  }
+
+  /** Each piece of work going on: its pill where its card isn't in front of them (another screen, the card closed). */
+  function workPills() {
+    for (const item of works.values()) {
+      if (item.state !== 'doing') continue;
+      if (cardShown(item)) dismiss(`work-${item.id}`);
+      else if (!isUp(`work-${item.id}`) && !(researching && item.tool === 'search_web'))
+        toast({ id: `work-${item.id}`, type: 'loading', title: item.label, ...(item.stoppable && !stopping.has(item.id) ? { button: { title: 'Stop', onClick: () => stopWork({ work: item.id, mac: item.mac }) } } : {}) });
     }
   }
 
+  /** Whether a piece of work's card is in the row on his screen now (so it needs no pill as well). */
+  function cardShown(item) {
+    return current() === 'main' && kept.has(isMacTask(item) ? `tool:mac-${item.id}` : 'tool:work');
+  }
+
+  /**
+   * Their × on a card: it folds away and stays closed for this request (the user, 2026-12-07: "make sure all cards
+   * are closeable"). Closing is all it does: a question isn't answered (it stays in the chat; its pill goes with it),
+   * a task isn't stopped, the music plays on.
+   */
+  function closeCard(entry) {
+    const { el, closeKey } = entry;
+    if (!closeKey || closed.has(closeKey) || el.dataset.closing) return;
+    haptic('light');
+    const hadFocus = el.contains?.(document.activeElement);
+    let over = false;
+    const gone = () => {
+      if (over) return;
+      over = true;
+      closed.add(closeKey);
+      if (entry.card?.kind === 'ok' && entry.card.id) dismiss(`ask-${entry.card.id}`);
+      const next = el.nextElementSibling || el.previousElementSibling;
+      drawRow();
+      // A task's card closed while it runs: its pill, with its Stop, is back (closing never stops it).
+      workPills();
+      // Their focus was on its ×: to the next card's, not lost to the top of the page.
+      if (hadFocus) (next?.querySelector?.('.card-close') || $('text'))?.focus?.({ preventScroll: true });
+    };
+    if (calm()) return gone();
+    el.dataset.closing = '1';
+    el.addEventListener('animationend', (event) => event.animationName === 'card-out' && gone());
+    setTimeout(gone, 400);
+    return undefined;
+  }
+
+  /** Their Stop on a Mac's task: asked of the server (the one stop path, jester/stop), "Stopping…" till it's over. */
+  async function stopWork(card) {
+    const id = String(card?.work || '');
+    if (!id || stopping.has(id)) return;
+    stopping.add(id);
+    drawRow();
+    const one = works.get(id);
+    // Its pill says so too, its Stop gone.
+    if (isUp(`work-${id}`)) toast({ id: `work-${id}`, type: 'loading', title: String(one?.label || 'Working on it'), text: 'Stopping…' });
+    const reply = await chrome.runtime
+      .sendMessage({ type: 'jester/stop', op: 'stop', work: id, ...(one?.chat ? { chat: one.chat } : {}), ...(card.mac?.id ? { mac: card.mac.id } : {}) })
+      .catch(() => null);
+    if (reply?.ok) return;
+    // Not asked after all: its Stop is back, and they're told.
+    stopping.delete(id);
+    drawRow();
+    if (works.get(id)?.state === 'doing' && isUp(`work-${id}`)) toast({ id: `work-${id}`, type: 'loading', title: String(one?.label || 'Working on it'), button: { title: 'Stop', onClick: () => stopWork(card) } });
+    toast({ id: `stop-${id}`, type: 'error', title: 'Couldn’t stop it', text: String(reply?.error || 'Try again in a moment.') });
+  }
+
+  // ——— What's playing, kept current while its card's on screen ———
+
+  /** Their Mac is asked what's playing this often, and only while a music card's in the row on a page in view. */
+  const MEDIA_POLL_MS = 5000;
+  const MEDIA_STEP_MS = 500;
+  let mediaTimer = null;
+  let mediaBeat = 0;
+  const mediaCards = () => [...row.children].filter((el) => el.card?.kind === 'media' && !el.dataset.closing);
+  function mediaLive() {
+    const on = !row.hidden && mediaCards().length > 0 && document.visibilityState !== 'hidden' && current() === 'main';
+    if (on && !mediaTimer) {
+      mediaBeat = 0;
+      mediaTimer = setInterval(mediaStep, MEDIA_STEP_MS);
+      // One read a while ago (the page opened on it, or come back to): asked at once, not in five seconds.
+      for (const el of mediaCards()) if (Date.now() - Number(el.card.at || 0) > MEDIA_POLL_MS) refreshMedia(el);
+    } else if (!on && mediaTimer) {
+      clearInterval(mediaTimer);
+      mediaTimer = null;
+    }
+  }
+  function mediaStep() {
+    const cards = mediaCards();
+    if (!cards.length || document.visibilityState === 'hidden') return mediaLive();
+    for (const el of cards) mediaTick(el);
+    mediaBeat += 1;
+    if (mediaBeat % (MEDIA_POLL_MS / MEDIA_STEP_MS) === 0) for (const el of cards) refreshMedia(el);
+    return undefined;
+  }
+  document.addEventListener('visibilitychange', mediaLive);
+
   watchCards((list) => {
     tasksState = list;
-    drawRow();
     drawRinging();
   });
 
@@ -330,7 +501,7 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
   dock.addEventListener('contextmenu', (event) => event.preventDefault());
   dock.addEventListener('click', (event) => {
     event.preventDefault();
-    if (held) {
+    if (held || Date.now() - swipedAt < 450) {
       held = false;
       return;
     }
@@ -340,12 +511,169 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
   function drawDock(now = state()) {
     const status = dockStatus(now);
     dock.dataset.listen = status.listen;
-    $('orb-caption').textContent = status.caption;
-    $('orb-caption').hidden = !status.caption;
-    dock.title = `Talk to Jester. Hold to turn listening for his name ${status.wanted ? 'off' : 'on'}.`;
+    // At rest, under the orb: how to talk, and how to type (the box is put away until it's asked for).
+    const caption = status.caption === 'Tap to talk' ? 'Tap to talk · swipe up to type' : status.caption;
+    $('orb-caption').textContent = caption;
+    $('orb-caption').hidden = !caption;
+    dock.title = `Talk to Jester. Swipe up to type. Hold to turn listening for his name ${status.wanted ? 'off' : 'on'}.`;
   }
   onRender(drawDock);
   drawDock();
+
+  // ——— The box, out of the orb ———
+  //
+  // The user, 2026-12-07 (picked in the Orb Dock mock-up): the orb in the middle, alone at rest with its ring; the box
+  // put away until it's asked for, by a swipe up on the orb or from the bottom of the screen; then one border that
+  // comes out of the orb's ring and settles round the box, the box's top edge dipping round the orb's lower half
+  // (the orb all the way out of it). Sent, swiped down, or a tap above it with nothing typed: back into the orb.
+
+  const bottom = $('main').querySelector('.bottom');
+  const form = $('type');
+  const SVG = 'http://www.w3.org/2000/svg';
+  const edge = document.createElementNS(SVG, 'svg');
+  edge.setAttribute('class', 'dock-edge');
+  edge.setAttribute('aria-hidden', 'true');
+  const shape = (tag, cls) => {
+    const el = document.createElementNS(SVG, tag);
+    if (cls) el.setAttribute('class', cls);
+    edge.append(el);
+    return el;
+  };
+  const fill = shape('path', 'dock-fill');
+  const halves = [shape('path', 'dock-line'), shape('path', 'dock-line')];
+  const ring = shape('circle', 'dock-ring');
+  bottom.prepend(edge);
+  let typing = false;
+  let swipedAt = 0;
+
+  /** The outline, from where the box and the orb are now (the box grows with what's typed). */
+  function drawEdge() {
+    const at = bottom.getBoundingClientRect();
+    const boxAt = form.getBoundingClientRect();
+    const orbAt = $('orb').getBoundingClientRect();
+    if (!boxAt.width || !orbAt.width) return;
+    const left = boxAt.left - at.left;
+    const W = boxAt.width;
+    const top = boxAt.top - at.top;
+    const H = boxAt.height;
+    const rad = Math.min(H / 2, 28);
+    const cx = orbAt.left + orbAt.width / 2 - at.left;
+    const cy = orbAt.top + orbAt.height / 2 - at.top;
+    const Rr = orbAt.width / 2 + 7;
+    const fr = 12;
+    const dx = Math.sqrt(Math.max(0, Rr * Rr - (top - cy) ** 2));
+    const right = left + W;
+    const bot = top + H;
+    const halfR = `M ${cx} ${cy + Rr} A ${Rr} ${Rr} 0 0 0 ${cx + dx} ${top + 1} Q ${cx + dx + 4} ${top} ${cx + dx + fr} ${top} L ${right - rad} ${top} A ${rad} ${rad} 0 0 1 ${right} ${top + rad} L ${right} ${bot - rad} A ${rad} ${rad} 0 0 1 ${right - rad} ${bot} L ${cx} ${bot}`;
+    const halfL = `M ${cx} ${cy + Rr} A ${Rr} ${Rr} 0 0 1 ${cx - dx} ${top + 1} Q ${cx - dx - 4} ${top} ${cx - dx - fr} ${top} L ${left + rad} ${top} A ${rad} ${rad} 0 0 0 ${left} ${top + rad} L ${left} ${bot - rad} A ${rad} ${rad} 0 0 0 ${left + rad} ${bot} L ${cx} ${bot}`;
+    halves[0].setAttribute('d', halfR);
+    halves[1].setAttribute('d', halfL);
+    fill.setAttribute('d', `${halfR} Z ${halfL} Z`);
+    ring.setAttribute('cx', cx);
+    ring.setAttribute('cy', cy);
+    ring.setAttribute('r', Rr);
+    for (const half of halves) {
+      const length = half.getTotalLength?.() || 0;
+      half.style.strokeDasharray = `${length}`;
+      half.style.strokeDashoffset = typing ? '0' : `${length}`;
+    }
+    fill.style.opacity = typing ? '1' : '0';
+    ring.style.opacity = typing ? '0' : '1';
+  }
+
+  /** The border pours out of the orb's ring and round the box (on), or back into it. */
+  function settle(on) {
+    drawEdge();
+    if (calm()) return;
+    const ms = 640;
+    const ease = 'cubic-bezier(0.32, 0.72, 0, 1)';
+    for (const half of halves) {
+      const length = half.getTotalLength?.() || 0;
+      half.animate?.([{ strokeDashoffset: on ? length : 0 }, { strokeDashoffset: on ? 0 : length }], { duration: ms, easing: ease });
+    }
+    fill.animate?.([{ opacity: on ? 0 : 1 }, { opacity: on ? 1 : 0 }], { duration: ms, easing: 'ease-out' });
+    ring.animate?.([{ opacity: on ? 1 : 0 }, { opacity: on ? 0 : 1 }], { duration: ms * 0.6, easing: 'ease-out' });
+  }
+
+  function openBox() {
+    if (typing) return;
+    typing = true;
+    bottom.classList.add('typing');
+    // In the touch itself: iOS raises the keyboard for a focus only while the finger's gesture lasts.
+    box?.focus({ preventScroll: true });
+    haptic('light');
+    settle(true);
+  }
+  function closeBox() {
+    if (!typing) return;
+    typing = false;
+    bottom.classList.remove('typing');
+    if (document.activeElement === box) box.blur();
+    settle(false);
+  }
+
+  // A flick up on the orb, or from the bottom of the screen: the box. (A tap on the orb is still talking.)
+  // Watched with touch events, as the sideways swipe is: WebKit cancels a pointer it takes for a pan, and touchend is
+  // a gesture iOS raises the keyboard in. A mouse (the Mac's harness, an iPad's trackpad) by its pointer events.
+  const BOTTOM_PX = 150;
+  let flick = null;
+  function flickStart(target, x, y) {
+    const onOrb = !!target.closest?.('#orb-dock');
+    const fromBottom = y > innerHeight - BOTTOM_PX && !target.closest?.('#card-row, a');
+    flick = { y, x, onOrb, fromBottom, onBox: !!target.closest?.('.dock-edge, #type') };
+    // Typing, a tap above the box with nothing in it puts it away.
+    if (typing && !flick.onBox && !onOrb && !target.closest?.('.bottom') && !box?.value.trim()) closeBox();
+  }
+  function flickMove(y) {
+    // Moving on the orb, it isn't a hold.
+    if (flick?.onOrb && Math.abs(y - flick.y) >= 10) stopHold();
+  }
+  function flickEnd(x, y) {
+    const from = flick;
+    flick = null;
+    if (!from) return;
+    const dy = y - from.y;
+    const dx = x - from.x;
+    const upward = dy < -28 && Math.abs(dy) > Math.abs(dx) * 1.2;
+    if (!typing && upward && (from.onOrb || from.fromBottom)) {
+      // A click may follow on the orb (a mouse let go over it): not a tap to talk. Only just after, never later.
+      if (from.onOrb) swipedAt = Date.now();
+      stopHold();
+      openBox();
+    } else if (typing && from.onBox && dy > 28 && Math.abs(dy) > Math.abs(dx) * 1.2) closeBox();
+  }
+  const main = $('main');
+  main.addEventListener('touchstart', (event) => {
+    if (event.touches.length !== 1) return void (flick = null);
+    flickStart(event.target, event.touches[0].clientX, event.touches[0].clientY);
+  }, { passive: true });
+  main.addEventListener('touchmove', (event) => flickMove(event.touches[0]?.clientY ?? 0), { passive: true });
+  main.addEventListener('touchend', (event) => {
+    const end = event.changedTouches[0];
+    if (end) flickEnd(end.clientX, end.clientY);
+  }, { passive: true });
+  main.addEventListener('touchcancel', () => (flick = null), { passive: true });
+  main.addEventListener('pointerdown', (event) => event.pointerType === 'mouse' && event.button === 0 && flickStart(event.target, event.clientX, event.clientY));
+  main.addEventListener('pointermove', (event) => event.pointerType === 'mouse' && flickMove(event.clientY));
+  main.addEventListener('pointerup', (event) => event.pointerType === 'mouse' && flickEnd(event.clientX, event.clientY));
+  // The box focused some other way (typing anywhere on a keyboard, "answer in your own words"): it's out, not typed
+  // into unseen.
+  box?.addEventListener('focus', () => {
+    if (typing) return;
+    typing = true;
+    bottom.classList.add('typing');
+    settle(true);
+  });
+  // Sent: back into the orb.
+  form?.addEventListener('submit', () => setTimeout(closeBox, 0));
+  // The keyboard put away with nothing typed (iOS's Done, a tap elsewhere): so is the box.
+  box?.addEventListener('blur', () => setTimeout(() => {
+    if (typing && !box.value.trim() && !form.contains(document.activeElement)) closeBox();
+  }, 120));
+  // Its outline follows the box as it grows, the keyboard coming up, the screen turning.
+  if (globalThis.ResizeObserver && form) new ResizeObserver(() => drawEdge()).observe(form);
+  addEventListener('resize', () => requestAnimationFrame(drawEdge));
+  requestAnimationFrame(drawEdge);
 
   // ——— Swiping across his screen: Chats to the right, Settings to the left ———
 
@@ -448,6 +776,7 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
     /** The chat going on, as home.js has just drawn it. */
     chat(next) {
       const before = chat;
+      const scopeBefore = requestScope(before);
       chat = { id: String(next?.id || ''), lines: Array.isArray(next?.lines) ? next.lines : [] };
       // Another chat (another device's, looked at; or the next one): what he was doing in the last, and its pills, are
       // no news here; nor is a question asked in it, whose buttons would now type into this one. What this chat has
@@ -455,6 +784,22 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
       if (chat.id !== before.id) {
         clearWorks();
         if (askingNow && askingNow.chat !== chat.id) dropAsking();
+      }
+      // A new request: the row's emptied of the last one's, and fills with what this one brings. What's over of the
+      // last is let go; what's still at work keeps its pill (with its Stop), not a card. Unless what they said is
+      // their answer to the question it raised ("Yes", tapped or typed, while a task waits on it): that's the same
+      // request carried on, and what's at work for it, with its Stop, stays in the row, closed or not as it was.
+      const scopeNow = requestScope(chat);
+      if (scopeNow !== scopeBefore) {
+        const answering = chat.id === before.id && askingScope === scopeBefore && (askingNow || Date.now() - askingEndedAt < ANSWERED_MS);
+        for (const [id, one] of works) {
+          if (one.state !== 'doing') works.delete(id);
+          else if (answering && one.scope === scopeBefore) {
+            one.scope = scopeNow;
+            if (closed.has(`tool:mac-${id}@${scopeBefore}`)) closed.add(`tool:mac-${id}@${scopeNow}`);
+          }
+        }
+        if (answering && askingNow) askingScope = scopeNow;
       }
       const fresh = chat.id === before.id && chat.lines.length > before.lines.length ? chat.lines.slice(before.lines.length) : [];
       const said = fresh.filter((line) => line.who === 'jester' && !line.hidden && String(line.text || '').trim()).at(-1);
@@ -470,13 +815,31 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
     },
     screen(name) {
       if (name === 'main') dismiss('reply');
+      // Work going on: its pill while they're elsewhere, its card (and no pill) back on his screen.
+      workPills();
+      // What's playing is kept current only while it's on screen.
+      mediaLive();
     },
     /** `jester/work`: a slow tool starting, done, or not. */
     work(one) {
       if (!one?.id) return;
       const id = String(one.id);
-      const item = { id, tool: String(one.tool || ''), label: String(one.label || 'Working on it'), state: ['doing', 'done', 'failed'].includes(one.state) ? one.state : 'doing', text: String(one.text || '') };
+      const was = works.get(id);
+      const item = {
+        id,
+        tool: String(one.tool || ''),
+        label: String(one.label || 'Working on it'),
+        state: ['doing', 'done', 'failed'].includes(one.state) ? one.state : 'doing',
+        text: String(one.text || ''),
+        chat: String(one.chat || ''),
+        // Which Mac it's on (a task there has its own card, with Stop: the user, 2026-12-07), and whether it can be.
+        mac: one.mac && typeof one.mac === 'object' ? { id: String(one.mac.id || ''), name: String(one.mac.name || '') } : was?.mac || null,
+        stoppable: one.stoppable === true || (one.stoppable === undefined && was?.stoppable === true),
+        // The request it's for: the one newest when it started (their line's in before his tools start on it).
+        scope: was?.scope || requestScope(chat)
+      };
       works.set(id, item);
+      if (item.state !== 'doing') stopping.delete(id);
       clearTimeout(staleTimers.get(id));
       staleTimers.delete(id);
       if (item.state === 'doing')
@@ -492,7 +855,16 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
         );
       // A search the server shows as it goes (jester/research-state) has that pill, with its Stop: not this one too.
       if (item.state === 'doing') {
-        if (!(researching && item.tool === 'search_web')) toast({ id: `work-${id}`, type: 'loading', title: item.label });
+        // A Mac's task has its Stop on its pill too: its card may be closed, or another request's cards showing. Its
+        // steps are on the card, not the pill, which would grow over his reply with each.
+        const stop = item.stoppable && !stopping.has(id) ? { button: { title: 'Stop', onClick: () => stopWork({ work: id, mac: item.mac }) } } : {};
+        // Once: its next steps don't put it up again (the island's pill would come in anew with each).
+        const fresh = was?.state !== 'doing' || was.label !== item.label || !isUp(`work-${id}`);
+        // Its card in the row in front of them says it already: the pill is for when it isn't (another screen, the
+        // card closed), not the same thing twice on one screen.
+        drawRow();
+        if (cardShown(item)) dismiss(`work-${id}`);
+        else if (fresh && !(researching && item.tool === 'search_web')) toast({ id: `work-${id}`, type: 'loading', title: item.label, ...stop });
       } else {
         dismiss(`work-${id}`);
         // Called off (the server's 'failed' with "Stopped"): stopped, not gone wrong.
@@ -511,6 +883,10 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
     asking(next) {
       const was = askingNow;
       askingNow = next && typeof next === 'object' && next.id ? next : null;
+      // Answered (or gone): their line that answered it may come just after, and is the same request carried on (chat).
+      if (was?.id && was.id !== askingNow?.id) askingEndedAt = Date.now();
+      // Raised while this request's answered: its card's in the row for it, and not for the next.
+      if (askingNow && askingNow.id !== was?.id) askingScope = requestScope(chat);
       if (was?.id && was.id !== askingNow?.id) dismiss(`ask-${was.id}`);
       // Asked while they're on another screen: the question, and its first two answers, where they are.
       if (askingNow && current() !== 'main') {
@@ -518,9 +894,10 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
         // buttons, then, that would send "Yes" as their answer: a tap takes them to the box to write it.
         const options = (Array.isArray(askingNow.options) ? askingNow.options : []).slice(0, 2).map(String);
         const answer = (text) => () => chrome.runtime.sendMessage({ type: 'jester/talk-type', text }).catch(() => undefined);
+        // In the tap: the box out and focused while it lasts, so iOS raises the keyboard.
         const write = () => {
           go('main');
-          setTimeout(() => $('text')?.focus(), 350);
+          openBox();
         };
         toast({
           id: `ask-${askingNow.id}`,
@@ -593,12 +970,6 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
         text: /^searching the internet[.…]*$/i.test(label) ? '' : label,
         button: { title: 'Stop', onClick: () => chrome.runtime.sendMessage({ type: 'jester/research', op: 'stop' }).catch(() => undefined) }
       });
-    },
-    /** Today's briefings and the offers waiting, which the phone shows in the row rather than on shelves. */
-    shelves(next = {}) {
-      if (Array.isArray(next.briefings)) briefings = next.briefings;
-      if (Array.isArray(next.offers)) offers = next.offers;
-      drawRow();
     },
     /** A word for a moment (that a chat's in Chats now, what a command said aloud did): a note at the top. */
     note(text) {

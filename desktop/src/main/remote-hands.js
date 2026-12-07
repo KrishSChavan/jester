@@ -23,10 +23,14 @@
  *
  * Frames, on the gateway's socket:
  *   server → Mac   { t: 'hands', id, op, ...args }            op: knows | risky | scriptsAsk | run | confirm | answer | reask | cancel | scripts | scripts-run | find | messages | where | set
+ *                                                             | media-now (what's playing: now-playing.js, or null)
+ *                                                             | media-do { action: toggle|next|previous|volume, value?, app? } → { ok, media?, text? }
  *   Mac → server   { t: 'hands-reply', id, result } | { t: 'hands-reply', id, error }
  *   Mac → server   { t: 'hands-state', running, asking, answered?, abilities, engine, switches, doing }   whenever any of it changes
  *   Mac → server   { t: 'hands-ask', label, open?, options?, again? }   its task has a question: asked in the conversation.
  *                                                             open: answered in the user's own words (one of options, if any)
+ *   Mac → server   { t: 'hands-step', task, step }            a step of its task ("Click “Play”"), at most twice a second:
+ *                                                             on the phone's card of the task (main.js macStep)
  *   Mac → server   { t: 'presence', idleSeconds }             how long since the user touched it
  *   Mac → server   { t: 'told', text }                        typed in the Mac's own window: said to him here
  *   Mac → server   { t: 'note', text }                        a line the Mac said itself (a text came in): kept in the
@@ -64,6 +68,14 @@ const FIND_MS = 20000;
 const SETTING_MS = 40000;
 /** Texts on the Mac: a read is quick, but a send waits on the user's yes (and which Trisha), as long as a question does. */
 const MESSAGES_MS = 3 * 60 * 1000;
+/**
+ * The phone's music card: what's playing is one osascript on the Mac. A Mac that doesn't say in this long (or one
+ * from before, 2026-12-07, which says it doesn't know the op) has no card. A button pressed is that and a read.
+ */
+const MEDIA_MS = 9000;
+const MEDIA_DO_MS = 6000;
+/** A Mac's task's steps, taken at most this often: it sends them at most twice a second itself. */
+const STEP_MS = 250;
 
 const EMPTY = Object.freeze({ running: false, asking: false, abilities: {}, engine: '', switches: {}, doing: '' });
 
@@ -97,10 +109,12 @@ export function namedIn(text, computers) {
  * @param {(text:string, computer:object) => void} [deps.onNote]   a line a computer said itself (a text came in), for the conversation to keep
  * @param {(state:object) => void} [deps.onChange]   a computer came, went, or its state changed
  * @param {(change:object) => void} [deps.onScriptsChanged]   a computer's scripts changed, or one came or went: Controls reads them again
+ * @param {(chat:string, step:{task:string, step:string}, computer:object) => void} [deps.onStep]   a step of a computer's task, for the
+ *   phone's card of the chat's task (main.js macStep)
  * @param {() => string} [deps.adopt]   the chat that takes a computer's task no chat here started (begun on the computer itself): the one in front
  * @param {() => number} [deps.now]
  */
-export function createRemoteHands({ onAsk = () => undefined, onSettled = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now } = {}) {
+export function createRemoteHands({ onAsk = () => undefined, onSettled = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, onStep = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now } = {}) {
   /** The computers connected, by the gateway's client: { client, id, name, state, idle, joinedAt, owner }. */
   const macs = new Map();
   let nextId = 0;
@@ -392,6 +406,13 @@ export function createRemoteHands({ onAsk = () => undefined, onSettled = () => u
       } else if (frame.t === 'settings') {
         // A setting changed on the Mac (its menu bar, a voice command there): his, everywhere (settings-sync.js).
         onSettings(frame.values, client);
+      } else if (frame.t === 'hands-step') {
+        // A step of its task, for the phone's card of it: plain words, one line, and not a flood.
+        const at = now();
+        const step = String(frame.step ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+        if (!step || at - (mac.stepAt || 0) < STEP_MS) return;
+        mac.stepAt = at;
+        onStep(mac.owner || adopt(), { task: String(frame.task ?? '').replace(/\s+/g, ' ').trim().slice(0, 200), step }, listed(mac));
       } else if (frame.t === 'presence' && Number.isFinite(frame.idleSeconds)) {
         mac.idle = { seconds: Math.max(0, frame.idleSeconds), at: now() };
       } else if (frame.t === 'scripts') {
@@ -439,6 +460,53 @@ export function createRemoteHands({ onAsk = () => undefined, onSettled = () => u
       for (const mac of macs.values()) {
         if (mac.state.switches?.training !== true) continue;
         void quick(mac, 'trained', { kept: Number(report.kept) || 0, clips: Number(report.clips) || 0 }, null);
+      }
+    },
+
+    /**
+     * The computer something would be asked of, as a work card names it ({id, name}), or null with none connected:
+     * the one the words name, else the one on `device`, else the one in use (pick).
+     */
+    which(text = '', device = '') {
+      const mac = pick({ text: String(text ?? ''), device: String(device ?? '') });
+      return mac ? { id: mac.id, name: mac.name } : null;
+    },
+
+    /**
+     * Stop, on the phone's card of a computer's task (main.js stopWork): that computer's assistant's task called off,
+     * as the website's switch for it does (`set` {stop}). Only the computer named: another's task is never stopped in
+     * its place. With none named, the one in use.
+     */
+    async stop(device = '') {
+      const mac = device ? byId(device) : nearest();
+      if (!mac) return { ok: false, why: device ? 'That Mac isn’t connected to me any more.' : NO_MAC };
+      try {
+        return (await request(mac, 'set', { change: { stop: true } }, QUICK_MS)) ?? { ok: false };
+      } catch (err) {
+        return { ok: false, why: err.code === 'no_mac' ? NO_MAC : `Your Mac didn’t answer: ${err.message}.` };
+      }
+    },
+
+    /**
+     * The phone's music card (main.js mediaFor): what's playing on a computer (`op` 'now'), or one of the card's
+     * buttons pressed there and what's playing after. `exact`: only the computer named (the card's own), never
+     * another in its place. Null with none to ask, or one that didn't say (from before 2026-12-07, or too slow).
+     * @returns {Promise<{ok:boolean, media:object|null, mac:{id:string, name:string}, why?:string}|null>}
+     */
+    async media(device = '', { op = 'now', value, app = '', exact = false } = {}) {
+      const mac = byId(device) || (exact ? null : nearest());
+      if (!mac) return null;
+      const doing = op !== 'now';
+      const args = doing ? { action: String(op).slice(0, 12), ...(Number.isFinite(Number(value)) && value !== null && value !== '' ? { value: Number(value) } : {}), ...(app === 'spotify' || app === 'music' ? { app } : {}) } : {};
+      try {
+        const got = await request(mac, doing ? 'media-do' : 'media-now', args, doing ? MEDIA_DO_MS : MEDIA_MS);
+        const where = { id: mac.id, name: mac.name };
+        if (!doing) return { ok: true, media: got && typeof got === 'object' ? got : null, mac: where };
+        const media = got?.media && typeof got.media === 'object' ? got.media : null;
+        return got?.ok === false ? { ok: false, media, mac: where, why: String(got.text || '').slice(0, 200) } : { ok: true, media, mac: where };
+      } catch (err) {
+        if (err.code !== 'no_mac' && !/Not something the Mac does/.test(String(err.message))) log('hands: music not answered:', err.message);
+        return null;
       }
     },
 

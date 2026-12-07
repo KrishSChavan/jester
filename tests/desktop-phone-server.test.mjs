@@ -241,7 +241,7 @@ function jester({ script = [], outcomes = [], weather = null, asked = [], knowsY
 test('a tool that takes a while is shown at work, then done; the line he says of it carries his tool card', async () => {
   const j = jester({ script: [says('On it.', ['use_computer', { task: 'open Notes' }]), says('Notes is open.')], outcomes: [{ ok: true, text: 'Opened Notes.' }] });
   await j.conversation.told('open notes');
-  assert.deepEqual(j.works.map(({ tool, label, state }) => [tool, label, state]), [['use_computer', 'Working on your Mac', 'doing'], ['use_computer', 'Working on your Mac', 'done']]);
+  assert.deepEqual(j.works.map(({ tool, label, state }) => [tool, label, state]), [['use_computer', 'Open Notes', 'doing'], ['use_computer', 'Open Notes', 'done']]);
   assert.equal(j.works[0].id, j.works[1].id);
   assert.equal(j.works[1].text, 'Opened Notes.');
   const last = j.entries.at(-1);
@@ -415,7 +415,7 @@ test('main.js sends the phone’s messages the way jester/chat goes, and opens t
   // jester/work and jester/asking: to the pages on that chat on a server, his window in the app, as showChat does.
   assert.match(body('toChat'), /if \(SERVER\) postRemote\(message, \(remote\) => viewingOf\(remote\) === key\);\s*else toHome\(message\);/);
   assert.match(body('showChat'), /if \(SERVER\) postRemote\(message, \(remote\) => viewingOf\(remote\) === key\);\s*else toHome\(message\);/);
-  assert.match(body('showWork'), /type: 'jester\/work', work: \{ id: [^]*chat: chatIdOf\(key\), tool: [^]*label: [^]*state: /);
+  assert.match(body('showWork'), /type: 'jester\/work', work: \{ id[,:][^]*chat: chatIdOf\(key\), tool[,:][^]*label: [^]*state[,:]/);
   assert.match(body('showAsking'), /type: 'jester\/asking', asking: null/);
   assert.match(body('showAsking'), /type: 'jester\/asking', asking: shown/);
   assert.match(main, /onWork: \(work\) => showWork\(work, key\),\s*onAsking: \(asking\) => showAsking\(key, asking\),\s*onAnswered: \(answer\) => askingAnswered\(key, answer\),\s*weatherCard: \(text\) => weatherCardFor\(text\),\s*eventCards: \(text\) => eventCardsFor\(text\),/);

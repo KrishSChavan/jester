@@ -53,8 +53,18 @@ export function createOthers({ onChat }) {
 
   async function see() {
     if (!shown) return;
+    // Back to this device's own: the chat just left is put away with it, the way closing its banner would, so the
+    // banner doesn't come straight back as "See current chat from" that same chat (the user, 2026-12-07: "Back to
+    // this device button does not go away when clicked"). It's offered again when that device starts another chat,
+    // or a task there begins. And it goes as it's tapped, not once the server has answered.
+    const leaving = shown.action ? state.viewing?.key || '' : '';
+    if (shown.action) $('others').hidden = true;
     const reply = await chrome.runtime.sendMessage({ type: 'jester/chats', op: 'view', key: shown.key }).catch(() => null);
-    if (!reply?.ok) return;
+    if (!reply?.ok) {
+      draw();
+      return;
+    }
+    if (leaving) for (const chat of Array.isArray(reply.others) ? reply.others : []) if (chat.key === leaving) dismissed.add(`${chat.chat}|${chat.running ? 'task' : ''}`);
     onChat(reply.chat, reply);
     draw(reply);
   }

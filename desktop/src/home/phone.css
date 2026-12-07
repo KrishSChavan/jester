@@ -22,6 +22,8 @@ html.phone {
   --kind-info: var(--ok);
   --kind-brief: #e7a6e9;
   --kind-note: var(--dim);
+  /* What's playing: the Figma's yellow. */
+  --kind-media: #f5d76e;
   -webkit-tap-highlight-color: transparent;
   -webkit-text-size-adjust: 100%;
   overscroll-behavior: none;
@@ -328,6 +330,9 @@ html.phone .card:is([data-kind='brief'], [data-kind='offers']) {
 html.phone .card:is([data-kind='note'], [data-kind='remembered']) {
   --card-edge: var(--kind-note);
 }
+html.phone .card[data-kind='media'] {
+  --card-edge: var(--kind-media);
+}
 
 html.phone .card-row > .card {
   flex: 0 0 min(78vw, 340px);
@@ -449,6 +454,291 @@ html.phone .card-row .briefing-items > li {
     opacity: 0;
     transform: translateY(10px) scale(0.98);
   }
+}
+
+/* ——— Every card in the row has its × (phone.js closes it: it folds away, and the next slides over) ——— */
+
+html.phone .card-row > .card {
+  position: relative;
+}
+
+html.phone .card-row > .card.closable > .words {
+  padding-right: 24px;
+}
+
+html.phone .card-row .card-close {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 0 20px 0 14px;
+  background: transparent;
+  color: var(--faint);
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.phone .card-row .card-close::before {
+  content: '';
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.07);
+  transition: background 0.15s;
+}
+
+html.phone .card-row .card-close .icon-svg {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.2;
+}
+
+html.phone .card-row .card-close:active::before {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+html.phone .card-row .card-close:focus-visible {
+  outline: none;
+}
+
+html.phone .card-row .card-close:focus-visible::before {
+  box-shadow: 0 0 0 2px var(--card-edge);
+}
+
+html.phone .card-row > .card[data-closing] {
+  min-width: 0;
+  overflow: hidden;
+  pointer-events: none;
+  animation: card-out 0.26s var(--ease) forwards;
+}
+
+@keyframes card-out {
+  to {
+    opacity: 0;
+    transform: scale(0.94);
+    flex-basis: 0;
+    padding-inline: 0;
+    border-width: 0;
+    margin-right: -12px;
+  }
+}
+
+/* ——— A task at work on their Mac: which Mac, the task, the step it's on with a spinner, and Stop ——— */
+
+html.phone .card .mac-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 6px;
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+html.phone .card .mac-step .step-dot {
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border: 2px solid var(--edge-hi);
+  border-top-color: var(--kind-tool);
+  animation: research-spin 0.9s linear infinite;
+}
+
+html.phone .card .mac-step-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+html.phone .card-row .card .act.mac-stop {
+  color: var(--bad);
+  border-color: color-mix(in srgb, var(--bad) 45%, var(--edge-hi));
+}
+
+html.phone .card-row .card .act.mac-stop .icon-svg {
+  width: 14px;
+  height: 14px;
+}
+
+html.phone .card-row .card .act.mac-stop.stopping {
+  color: var(--dim);
+  border-color: var(--edge-hi);
+  opacity: 1;
+}
+
+/* ——— What's playing (kind media): its art, the song, how far in, the player's buttons and the volume ——— */
+
+/* No row for buttons under it: its own are in its middle. */
+html.phone .card[data-kind='media'] {
+  grid-template-areas:
+    'glyph words'
+    'media media';
+}
+
+html.phone .card[data-kind='media'] > .glyph.media-art {
+  position: relative;
+  overflow: hidden;
+  width: 64px;
+  height: 64px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--kind-media) 14%, var(--raised));
+  color: var(--kind-media);
+}
+
+html.phone .card[data-kind='media'] > .glyph.media-art .icon-svg {
+  width: 26px;
+  height: 26px;
+}
+
+html.phone .card[data-kind='media'] > .glyph.media-art img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+html.phone .card[data-kind='media'] > .words {
+  align-self: center;
+}
+
+html.phone .card[data-kind='media'] .title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+html.phone .media-body {
+  grid-area: media;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+html.phone .media-bar {
+  height: 4px;
+  margin-top: 2px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+html.phone .media-bar > b {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--kind-media);
+}
+
+html.phone .media-times {
+  display: flex;
+  justify-content: space-between;
+  color: var(--faint);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+html.phone .media-controls {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 22px;
+}
+
+html.phone .media-button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text);
+}
+
+html.phone .media-button .icon-svg {
+  width: 22px;
+  height: 22px;
+}
+
+html.phone .media-button.main {
+  width: 52px;
+  height: 52px;
+  background: var(--kind-media);
+  color: #1d1704;
+}
+
+html.phone .media-button.main .icon-svg {
+  width: 24px;
+  height: 24px;
+}
+
+html.phone .media-button:active {
+  transform: scale(0.94);
+}
+
+html.phone .media-volume {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  color: var(--faint);
+}
+
+html.phone .media-volume .icon-svg {
+  width: 18px;
+  height: 18px;
+}
+
+html.phone .media-volume input[type='range'] {
+  --level: 50%;
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+html.phone .media-volume input[type='range']::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--kind-media) var(--level), rgba(255, 255, 255, 0.14) var(--level));
+}
+
+html.phone .media-volume input[type='range']::-webkit-slider-thumb {
+  width: 18px;
+  height: 18px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+html.phone .media-volume input[type='range']::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--kind-media) var(--level), rgba(255, 255, 255, 0.14) var(--level));
+}
+
+html.phone .media-volume input[type='range']::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
 }
 
 /* ——— Inside the new kinds (cards.js) ——— */
@@ -1048,6 +1338,8 @@ html.phone.island-toasts .dynaura-title {
   html.phone .card-row > .card,
   html.phone .reply-dots i,
   html.phone .tool-steps .doing .step-dot,
+  html.phone .card .mac-step .step-dot,
+  html.phone .card-row > .card[data-closing],
   html.phone .toast[data-type='live'] .toast-mark,
   html.phone .toast[data-type='loading'] .toast-mark {
     animation: none;
@@ -1060,4 +1352,109 @@ html.phone.island-toasts .dynaura-title {
   html.phone #to-settings {
     transition: none;
   }
+}
+
+/* ——— The orb in the middle, the box out of it (2026-12-07, the Orb Dock mock-up the user picked) ———
+   At rest: the orb alone, centred, with its ring (the outline phone.js draws, .dock-edge) and how to use it under it;
+   the box's room kept but empty. Swiped up (on the orb, or from the bottom): the ring opens out of the orb's top and
+   settles round the box, whose top edge dips round the orb's lower half. phone.js draws and animates the outline. */
+
+html.phone #main .bottom {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 0;
+}
+
+html.phone .orb-dock {
+  grid-column: 1;
+  justify-self: center;
+  z-index: 2;
+  /* The orb's centre 24px over the box's top edge. */
+  margin-bottom: calc(24px - var(--orb-px) / 2);
+}
+
+html.phone .orb-caption {
+  position: absolute;
+  top: calc(100% + 26px);
+  left: 50%;
+  translate: -50% 0;
+  transition: opacity 0.25s;
+}
+
+html.phone .bottom.typing .orb-caption {
+  opacity: 0;
+}
+
+html.phone .dock-edge {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 0;
+}
+
+html.phone .dock-line,
+html.phone .dock-ring {
+  fill: none;
+  stroke: var(--edge-hi);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+
+html.phone .dock-fill {
+  fill: color-mix(in srgb, var(--raised) 94%, transparent);
+  stroke: none;
+}
+
+html.phone #main .bottom .type {
+  position: relative;
+  z-index: 1;
+  height: 60px;
+  align-items: end;
+  padding-bottom: 8px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  transition: opacity 0.25s;
+}
+
+html.phone #main .bottom:not(.typing) .type {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* One card alone: the whole width, until a second comes. */
+html.phone .card-row > .card {
+  transition: flex-basis 0.45s var(--ease);
+}
+
+html.phone .card-row.single > .card {
+  flex-basis: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.phone .card-row > .card,
+  html.phone .orb-caption,
+  html.phone #main .bottom .type {
+    transition: none;
+  }
+}
+
+/* One ring round the orb, not two: the outline's (which becomes the box's border) carries how he's listening; the
+   dock's own ring keeps only its glow. */
+html.phone .orb-dock::before,
+html.phone .orb-dock[data-listen]::before {
+  border-color: transparent;
+}
+
+html.phone .bottom:has(.orb-dock[data-listen='on']) .dock-ring {
+  stroke: color-mix(in srgb, var(--orb) 55%, transparent);
+}
+
+html.phone .bottom:has(.orb-dock[data-listen='problem']) .dock-ring {
+  stroke: color-mix(in srgb, var(--warn) 60%, transparent);
 }

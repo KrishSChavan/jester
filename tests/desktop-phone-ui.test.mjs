@@ -273,18 +273,13 @@ test('a reply’s cards: card, then cards[], then the web’s results; none for 
   assert.deepEqual(replyCards(null), []);
 });
 
-test('the row: asking, what he’s doing, ringing, the reply’s cards, timers and reminders, briefings, offers; each once', () => {
-  const now = 1_000_000;
-  const tasks = {
-    ringing: { id: 'r1', label: 'Tea' },
-    timers: [{ id: 't1', text: 'Pasta', due: now + 60_000, timer: 600_000 }],
-    open: [{ id: 'm1', text: 'Call Mom', due: now + 3_600_000 }]
-  };
+test('the row: asking, what he’s doing, the reply’s cards; each once, and nothing ambient (round 2)', () => {
   const replies = [{ who: 'jester', at: 'x', card: { kind: 'task', id: 't1', type: 'timer', text: 'Pasta' }, cards: [{ kind: 'weather', place: 'Here' }], sources: [{ url: 'https://a.example/' }] }];
-  const row = rowOf({ asking: { id: 'a1', question: 'Go?', options: ['Yes', 'No'] }, work: [{ id: 'w1', tool: 'search_web', label: 'Searching the web', state: 'doing' }, { id: 'w2', label: 'Texting Mom', state: 'failed' }], tasks, replies, briefings: [{ kind: 'brief', id: 'b1', title: 'Morning' }], offers: ['o1', 'o2'], now });
-  assert.deepEqual(row.map((item) => item.key), ['ok:a1', 'tool:work', 'task:r1', 'task:t1', 'weather:x:1', 'search:x:2', 'task:m1', 'brief:b1', 'offers:offers']);
+  const row = rowOf({ asking: { id: 'a1', question: 'Go?', options: ['Yes', 'No'] }, work: [{ id: 'w1', tool: 'search_web', label: 'Searching the web', state: 'doing' }, { id: 'w2', label: 'Texting Mom', state: 'failed' }], replies });
+  // The web's results by what they are, not where (a card come late doesn't move them): `search:x:search`.
+  assert.deepEqual(row.map((item) => item.key), ['ok:a1', 'tool:work', 'task:t1', 'weather:x:1', 'search:x:search']);
   assert.deepEqual(row[1].card.items.map((item) => item.state), ['doing', 'failed']);
-  assert.equal(row.find((item) => item.key === 'task:r1').go, 'tasks', 'task cards lead to all the tasks');
+  assert.equal(row.find((item) => item.key === 'task:t1').go, 'tasks', 'task cards lead to all the tasks');
   assert.equal(row.find((item) => item.key === 'weather:x:1').go, undefined);
   assert.deepEqual(rowOf({}), []);
   assert.equal(cardKey({ kind: 'note' }, 'f'), 'note:f');

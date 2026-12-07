@@ -36,6 +36,15 @@ function settingLabel(input = {}) {
   return to ? `${name} ${to}` : name;
 }
 
+/** A computer or browser task's own words, as a label: one line, a capital first, cut short; '' with none. */
+const taskWords = (input = {}) => cut(capital(plain(input?.task, LABEL_CHARS * 2).replace(/^(?:hey |ok(?:ay)? )?jester[,.!]?\s+/i, '').replace(/[.!]+$/, '')), LABEL_CHARS);
+
+/**
+ * The tools that are a task on a computer of the user's (the assistant's, there or through his server): their work on
+ * the phone says which computer, follows its steps, and has a Stop (the user, 2026-12-07).
+ */
+export const COMPUTER_TOOLS = new Set(['use_computer', 'use_browser']);
+
 /**
  * Whether a tool is work to show on the phone while it runs: every one but a question, staying quiet, and a choice
  * kept or forgotten (the spec's four), and those he does in an instant (a note, a reminder, remembering).
@@ -52,8 +61,10 @@ export function workLabel(name, input = {}, { scriptLabel = '', computer = 'Mac'
   switch (name) {
     case 'search_web': return 'Searching the web';
     case 'read_page': return 'Reading a page';
-    case 'use_computer': return `Working on your ${computer || 'computer'}`;
-    case 'use_browser': return 'Working in your browser';
+    // The task itself, in its own plain words, when there is one (the user, 2026-12-07: "your Mac is doing X", with a
+    // Stop): "Play Gunna on Spotify", under "On Krish’s MacBook Pro" on the phone's card.
+    case 'use_computer': return taskWords(input) || `Working on your ${computer || 'computer'}`;
+    case 'use_browser': return taskWords(input) || 'Working in your browser';
     case 'send_message': return plain(input.to, 40) ? `Texting ${plain(input.to, 40)}` : 'Sending a text';
     case 'reply_message': return 'Replying to a text';
     case 'read_messages': return 'Reading your texts';
@@ -147,10 +158,11 @@ export const askingQuestion = (label) => {
  * answer, at most four. Not a meeting to make ("schedule a meeting with Sam", "remind me about the meeting"): that's
  * something to do, not a day to look at. Nor the news's "current events".
  */
+// "What's on" a day, not "what's on my list" (their to-do list is tasksAsked's, 2026-12-07): a day or a date after it.
 const CALENDAR_ASKED = new RegExp(
   [
     String.raw`\b(?:calendars?|schedule|agenda|meetings?|appointments?|events?)\b`,
-    String.raw`\bwhat(?:['’]s| is| do i have| have i got| am i doing)\s+(?:on\s+|going on\s+|happening\s+|planned\s+)?(?:for\s+)?(?:today|tonight|tomorrow|this \w+|next \w+|on \w+|(?:sun|mon|tues|wednes|thurs|fri|satur)day)\b`,
+    String.raw`\bwhat(?:['’]s| is| do i have| have i got| am i doing)\s+(?:on\s+|going on\s+|happening\s+|planned\s+)?(?:for\s+)?(?:today|tonight|tomorrow|this \w+|next \w+|on (?:the )?(?:\d{1,2}(?:st|nd|rd|th)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*)|(?:sun|mon|tues|wednes|thurs|fri|satur)day)\b`,
     String.raw`\bwhat i (?:have|['’]ve got|got)(?: going on| planned| on)?\s+(?:for\s+|on\s+)?(?:today|tonight|tomorrow|this \w+|next \w+|(?:sun|mon|tues|wednes|thurs|fri|satur)day)\b`,
     String.raw`\bdo i have (?:anything|something|plans|any plans|class(?:es)?|work|school)\b`,
     String.raw`\bam i (?:busy|free)\b`,
@@ -240,4 +252,103 @@ export function eventCards(events, { from, to, next = false, now }) {
       ...(url ? { url } : {})
     };
   });
+}
+
+/*
+ * Cards only when asked (the user, 2026-12-07: "make sure all cards are closeable and only show up when asked for a
+ * task that involves them or asked for directly"). The phone's row holds only what his newest line brings for the
+ * newest thing asked: nothing sits there on its own any more. So what a request involves is said here, from the
+ * user's own words, as the weather and the calendar are above: their music, and their timers, reminders and list.
+ */
+
+/** Their words begin with something to do, his name and a please aside: "Jester, please play…". */
+const LEAD = String.raw`^\s*(?:(?:hey |ok(?:ay)? )?jester[,.!]?\s+)?(?:please |can you |could you |would you |will you |can we |let['’]?s |go ahead and |just )*`;
+/** The Spotify or Music app, or music itself, named: "on Spotify", "the music", "this song", "my playlist". */
+const MUSIC_NAMED = /\b(?:spotify|apple music|itunes|music|songs?|tracks?|albums?|playlists?|tunes?|artists?|singers?|bands?|rappers?|lyrics)\b/i;
+/** Something else that plays, named: then what Spotify or Music has on isn't what was asked about. */
+const OTHER_PLAYER = /\b(?:hulu|netflix|youtube|yt|disney(?: ?plus|\+)?|prime video|amazon prime|hbo(?: max)?|peacock|paramount(?: ?plus|\+)?|apple tv|tv|television|roku|projector|plex|twitch|tiktok|instagram|chrome|safari|firefox|the browser|vlc|quicktime|movies?|films?|episodes?|videos?|trailers?|series|clips?|the (?:show|game|intro|ads?|credits)|this (?:show|game)|next (?:show|game)|a (?:show|video|movie))\b/i;
+/** "Play" that's a game or a pretend, not music: "play chess with me", "play twenty questions", "play dumb". */
+const NOT_MUSIC_PLAY = /\bplay(?:ing)?\s+(?:(?:a|some|another|the|me|us)\s+)?(?:game|games|round|chess|checkers|cards|poker|blackjack|solitaire|tic[ -]?tac[ -]?toe|hangman|trivia|riddles?|(?:twenty|20) questions|rock[ ,]*paper[ ,]*scissors|with\b|outside|dumb|nice|fair|pretend|catch|tag|it cool|along|around|a (?:sound|tone|beep|chime|ringtone|alarm|recording|voice ?memo|message)|(?:the|my) (?:alarm|timer|reminder|recording|voice ?memo|voicemail|message))/i;
+/** A thing they asked be played, paused or skipped that isn't music: their timer, a download, him talking. */
+const NOT_MUSIC_THING = /\b(?:timers?|alarms?|reminders?|downloads?|updates?|uploads?|backups?|the (?:task|work|recording)|talking|reading|my (?:work|task|computer|mac))\b/i;
+/** Music asked to play, or to be listened to: "play Purple Rain", "put on some Drake", "I want to hear Gunna". */
+const PLAY_ASKED = new RegExp(`${LEAD}(?:play|put on|queue(?: up)?|shuffle|listen to|start playing|blast)\\b|\\bi(?:['’]d| would)? (?:want|like|wanna) to (?:hear|listen to)\\b|\\bi wanna (?:hear|listen to)\\b`, 'i');
+/** Playing, paused or skipped as a word to the player: "pause", "resume", "skip this one", "next song", "go back a song". */
+const CONTROL_ASKED = new RegExp(
+  [
+    String.raw`${LEAD}(?:pause|unpause|resume|skip|restart|replay)\b`,
+    String.raw`\b(?:next|previous|last|prior|other) (?:song|track|tune|one please)\b`,
+    String.raw`\bgo back (?:a|one) (?:song|track)\b`,
+    String.raw`\b(?:stop|start|turn (?:up|down|off)|mute|unmute) (?:the|my|this|that) (?:music|song|track|tunes?|spotify|playlist)\b`,
+    String.raw`\b(?:the|my|this|that) (?:music|song|track|spotify|tunes?) (?:up|down|louder|quieter|softer|off)\b`,
+    String.raw`\bturn (?:the |my |this |that )?(?:music|song|track|spotify|tunes?) (?:up|down|off)\b`
+  ].join('|'),
+  'i'
+);
+/** Asked what's on: "what's playing", "what song is this", "who sings this", "what am I listening to". */
+const NOW_ASKED = /\bwhat(?:['’]s| is) (?:(?:currently |now |this |that )?playing|this (?:song|track|tune)|that (?:song|track|tune)|the (?:song|track|tune) (?:that['’]?s |that is )?(?:playing|on))\b|\bwhat (?:song|track|tune) (?:is (?:this|that|playing|on)|['’]s (?:this|that|playing|on))|\bwhat(?:['’]s| is| am i) (?:i |we )?listening to\b|\bwho (?:sings|sang|is singing|['’]s singing|made|is this by|['’]s this by) (?:this|that|it)\b|\b(?:name|title) of (?:this|that) (?:song|track|tune)\b/i;
+
+/**
+ * The user's own words asking about their music, or asking it be played, paused or skipped (the user, 2026-12-07):
+ * the phone shows what's playing as a card with his answer, read once his task has played it. Only when the words
+ * name music, Spotify or Music, a song or an artist, or are a word to the player with no other app in them: "play the
+ * next episode on Hulu" isn't Spotify's, whatever's on there, nor is "play chess with me" or "pause the timer".
+ */
+export function mediaAsked(text) {
+  const line = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!line) return false;
+  const app = /\b(?:spotify|apple music|itunes)\b/i.test(line) || /\bmusic app\b/i.test(line) || /\bon music\b/i.test(line);
+  // Another player named, and not Spotify or Music: theirs, not this card's.
+  if (!app && OTHER_PLAYER.test(line)) return false;
+  if (NOT_MUSIC_THING.test(line) && !MUSIC_NAMED.test(line)) return false;
+  if (NOW_ASKED.test(line) || CONTROL_ASKED.test(line)) return true;
+  if (PLAY_ASKED.test(line)) return !NOT_MUSIC_PLAY.test(line) || MUSIC_NAMED.test(line.replace(NOT_MUSIC_PLAY, ' '));
+  // Music named with something to do with it: "the music's too loud", "change the song", "louder on Spotify".
+  return app || (MUSIC_NAMED.test(line) && /\b(?:play(?:ing)?|pause|resume|skip|next|previous|louder|quieter|softer|volume|turn|change|switch|stop|shuffle|repeat|queue|like this|love this)\b/i.test(line));
+}
+
+/** Asked about which, of their timers, reminders and list: words that make, change or end one aren't asked about. */
+const TASK_MAKES = new RegExp(`${LEAD}(?:set|start|make|create|add|put|remind|cancel|stop|end|delete|remove|clear|snooze|move|change|reset|pause|mark|tick|check off|cross off)\\b`, 'i');
+/** A list that's a note of theirs, not the one he keeps (tasks.js OTHER_LIST): their shopping list, a reading list. */
+const NOTE_LIST = /\b(?:shopping|grocery|groceries|reading|wish|packing|bucket|guest|christmas|gift|movie|watch|play)\s*lists?\b/i;
+const ASKS = /\?\s*$|^\s*(?:(?:hey |ok(?:ay)? )?jester[,.!]?\s+)?(?:what|which|how|when|is|are|do|does|did|have|any|show|list|read|tell|check|give|remind me what|let me (?:see|know|hear))\b|\b(?:what|which|how (?:long|much|many))\b/i;
+
+/**
+ * The user's own words asking about their timers, reminders or list, directly (the user, 2026-12-07): "what timers do
+ * I have", "how long is left on my timer", "what are my reminders", "what's on my to-do list". Those he keeps are
+ * then shown as cards with his answer, at most four. Null when the words don't ask that: a timer set or cancelled
+ * already has its own card (tasks.js touched), and a shopping list is a note.
+ * @returns {{type:'timer'|'reminder'|'task'}|null}
+ */
+export function tasksAsked(text) {
+  const line = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!line || TASK_MAKES.test(line) || NOTE_LIST.test(line) || !ASKS.test(line)) return null;
+  if (/\btimers?\b/i.test(line) || /\b(?:how (?:long|much time|many minutes)\b.*\b(?:left|remaining|to go)\b|time (?:left|remaining))/i.test(line)) return { type: 'timer' };
+  if (/\breminders?\b/i.test(line) || /\bwhat (?:did|have) (?:i|you) (?:ask(?:ed)? you to remind|set to remind) me\b/i.test(line)) return { type: 'reminder' };
+  if (/\b(?:to-?dos?|to do list|tasks?|my list|the list|your list|on my plate)\b/i.test(line) || /\bwhat (?:do|have|should) i (?:have|got|need|gotta) to do\b/i.test(line) || /\bwhat(?:['’]s| is) left to do\b/i.test(line)) return { type: 'task' };
+  return null;
+}
+
+/** The most task cards an answer brings. */
+export const TASK_CARDS = 4;
+
+/**
+ * The phone's task cards for what was asked about (tasksAsked), from the list as tasks.js gives it: the timers
+ * running, soonest done first; the reminders with a time; or what's open on the list. As tasks.js's own cards are
+ * ({kind:'task', id, type, text}), so the phone draws them as it does the one that comes with a timer set.
+ * @param {{timers?:{id:string, text:string, due?:number}[], open?:{id:string, text:string, due?:number, allDay?:boolean}[]}} list
+ * @param {{type:'timer'|'reminder'|'task'}} asked
+ */
+export function taskCards(list, asked) {
+  const card = (task, type) => (task && typeof task.id === 'string' && task.id ? { kind: 'task', id: task.id.slice(0, 40), type, text: cut(task.text, 200) || 'A task' } : null);
+  const due = (task) => (Number.isFinite(task?.due) ? task.due : Infinity);
+  const timers = (Array.isArray(list?.timers) ? list.timers : []).slice().sort((a, b) => due(a) - due(b));
+  const open = Array.isArray(list?.open) ? list.open : [];
+  const timed = (task) => Number.isFinite(task?.due) && !task.allDay;
+  let shown;
+  if (asked?.type === 'timer') shown = timers.map((task) => card(task, 'timer'));
+  else if (asked?.type === 'reminder') shown = open.filter(timed).map((task) => card(task, 'reminder'));
+  else if (asked?.type === 'task') shown = open.map((task) => card(task, timed(task) ? 'reminder' : 'task'));
+  else shown = [];
+  return shown.filter(Boolean).slice(0, TASK_CARDS);
 }
