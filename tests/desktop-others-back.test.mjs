@@ -43,3 +43,10 @@ test('back to this device hides the banner and does not re-offer the chat just l
   assert.equal(els.others.hidden, false);
   assert.match(els['others-text'].textContent, /See current chat from: MacBook Pro \(a task is running\)/);
 });
+
+test('one chat across devices: the shared chat is every device’s own, so no page is told it shows another’s', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const main = await readFile(new URL('../desktop/src/main/main.js', import.meta.url), 'utf8');
+  assert.match(main, /const ONE_CHAT = true;/);
+  assert.match(main, /const home = ONE_CHAT \? 'local' : own;\n\s*return \{ others, viewing: showing === home \? null :/);
+});

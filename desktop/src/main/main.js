@@ -1530,7 +1530,12 @@ function otherChats(remote) {
       return { key: session.key, chat: session.log.chatId(), name: devices.get(session.key)?.name || (session.key === 'local' ? 'Jester, with no device open' : 'another device'), running: !!session.conversation.acting || computers.some((computer) => computer.running && computer.chat === session.key), at: Date.parse(lines.at(-1)?.at) || 0, lines: lines.length, own: session.key === own };
     })
     .sort((a, b) => Number(b.running) - Number(a.running) || b.at - a.at);
-  return { others, viewing: showing === own ? null : { key: showing, name: devices.get(showing)?.name || 'another device' } };
+  // One chat across devices (ONE_CHAT): that one ('local') is every device's own, not "the chat from another device".
+  // Until 2026-12-07 this asked whether it was the device's id, which it never is then: every page was told it was
+  // showing another device's chat, its banner's "Back to this device" went back to that same chat, and the banner
+  // stayed (the user: "Back to this device button does not go away when clicked", "still a problem").
+  const home = ONE_CHAT ? 'local' : own;
+  return { others, viewing: showing === home ? null : { key: showing, name: devices.get(showing)?.name || 'another device' } };
 }
 
 /**
