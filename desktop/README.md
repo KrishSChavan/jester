@@ -3335,6 +3335,10 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     turn the server off (or turn off Wi-Fi) for half a minute with his window open: it should change to the Mac's
     own window, saying "Jester's server can't be reached right now", with Chats there to read. Typing says it
     can't reach him. When the server's back, the window goes back to his website.
+65. **The phone's mic asked for once** (2026-12-06: it asked every time you left and came back). Quit Jester on the
+    iPhone (swipe it away) and open it from the Home Screen: it asks once, and that's iOS's rule for every Home Screen
+    app. Then open Settings and Chats inside him, go to another app for a few seconds, and come back: it shouldn't ask
+    again. Away for many minutes, or when another app (a call, a voice memo) took the mic, iOS may still ask.
 
 ## Things learned the hard way
 
