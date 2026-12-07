@@ -17,6 +17,7 @@
 import { cardElement, mediaTick, refreshCards, refreshMedia, tookAsking, updateCard, watchCards } from './cards.js';
 import { lineCards } from './chats.js';
 import { dismiss, haptic, isUp, onPhone, toast } from './toasts.js';
+import { suggestionsFor } from './suggest.js';
 
 /** The engine asleep (ENGINE.SLEEPING in the extension's constants, which only the app's pages can load). */
 const SLEEPING = 'sleeping';
@@ -264,7 +265,12 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
     $('reply-you').classList.toggle('now', !!now);
     $('reply-you').hidden = !youText || idle;
     const reply = $('reply-text');
-    reply.textContent = idle ? $('hint')?.textContent || '' : text;
+    // Nothing going on: what to try, flipping from one thing to the next (drawIdle); else his reply.
+    if (idle) drawIdle();
+    else {
+      stopFlipping();
+      reply.textContent = text;
+    }
     reply.classList.toggle('idle', idle);
     reply.classList.toggle('hidden-text', !idle && replies.some((line) => line.hidden));
     reply.classList.toggle('long', text.length > 220);
@@ -281,8 +287,111 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
 
   /** The reply's room is at least the area's: scrolled to, it sits at the top, however short it is. */
   function fitReply() {
-    $('reply').style.minHeight = `${live.clientHeight}px`;
+    // Only with earlier lines above it to pull down to: else nothing scrolls (the user, 2026-12-07: "the page is
+    // scrollable right off the start").
+    const earlier = lineItems().some((item) => !item.classList.contains('in-reply'));
+    $('reply').style.minHeight = earlier ? `${live.clientHeight}px` : '';
   }
+
+  // ——— Nothing going on: what to try ———
+  //
+  // Not just "say Jester" (the user, 2026-12-07): a thing to try, from what he can really do for them now
+  // (suggest.js), flipping to the next every few seconds; tapped, it's in the box to send or change.
+
+  const idleEl = document.createElement('span');
+  idleEl.className = 'suggest';
+  const lead = document.createElement('span');
+  lead.className = 'suggest-lead';
+  const tryIt = document.createElement('button');
+  tryIt.type = 'button';
+  tryIt.className = 'suggest-try';
+  // Inside the reply's live region, but its flips aren't read out every few seconds.
+  tryIt.setAttribute('aria-live', 'off');
+  idleEl.append(lead, tryIt);
+  let ideas = [];
+  let idea = -1;
+  let flipTimer = 0;
+  let ownScripts = [];
+  let scriptsAt = 0;
+  const FLIP_MS = 4200;
+
+  /** Their scripts and scenes, by what's said to them: asked for now and then, not each flip. */
+  function askScripts() {
+    if (Date.now() - scriptsAt < 5 * 60_000) return;
+    scriptsAt = Date.now();
+    chrome.runtime
+      .sendMessage({ type: 'jester/scripts', op: 'list' })
+      .then((reply) => {
+        if (!reply?.ok) return;
+        ownScripts = [...(reply.blocks || []), ...(reply.scenes || []).map((scene) => ({ name: scene.name, example: scene.name }))];
+        ideas = [];
+      })
+      .catch(() => undefined);
+  }
+  function freshIdeas() {
+    const desktop = state().desktop || {};
+    return suggestionsFor({
+      now: new Date(),
+      has: { calendar: (desktop.day?.calendars || []).length > 0, mail: !!desktop.mail?.signedIn, mac: !!desktop.server?.mac || !globalThis.jesterWeb },
+      scripts: ownScripts
+    });
+  }
+  function leadWords() {
+    const { listen } = dockStatus(state());
+    return { on: 'Say “Jester”, then try', idle: 'Tap the orb and try', asleep: 'He’s asleep. Swipe up and try', off: 'Jester’s off. Swipe up and try', problem: 'Swipe up and try' }[listen] || 'Tap the orb and try';
+  }
+  function showIdea(next, { flip = true } = {}) {
+    const text = ideas[next];
+    if (!text) return;
+    idea = next;
+    tryIt.setAttribute('aria-label', `Try: ${text}. Tap to type it.`);
+    tryIt.dataset.text = text;
+    const now = document.createElement('span');
+    now.className = 'suggest-now';
+    now.textContent = `“${text}”`;
+    const was = tryIt.querySelector('.suggest-now:not(.out)');
+    if (!flip || !was || calm()) {
+      tryIt.replaceChildren(now);
+      return;
+    }
+    was.classList.add('out');
+    now.classList.add('in');
+    tryIt.append(now);
+    setTimeout(() => was.remove(), 520);
+  }
+  function flip() {
+    if (document.hidden || current() !== 'main' || !$('reply-text').contains(idleEl)) return;
+    if (!ideas.length || idea >= ideas.length - 1) {
+      ideas = freshIdeas();
+      idea = -1;
+    }
+    showIdea(idea + 1);
+  }
+  function drawIdle() {
+    const reply = $('reply-text');
+    lead.textContent = leadWords();
+    if (reply.contains(idleEl)) return;
+    reply.replaceChildren(idleEl);
+    askScripts();
+    ideas = freshIdeas();
+    showIdea(0, { flip: false });
+    clearInterval(flipTimer);
+    flipTimer = setInterval(flip, FLIP_MS);
+  }
+  function stopFlipping() {
+    clearInterval(flipTimer);
+    flipTimer = 0;
+  }
+  // Tapped: in the box, out of the orb, to send as it is or change first.
+  tryIt.addEventListener('click', () => {
+    const text = tryIt.dataset.text || '';
+    if (!text || !box) return;
+    openBox();
+    box.value = text;
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    box.setSelectionRange?.(text.length, text.length);
+    haptic('selection');
+  });
 
   // Whatever home.js draws into the chat (lines, the dots, what's being said) or under the orb (how to start).
   const watch = new MutationObserver(() => drawReply());
@@ -755,7 +864,11 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
     layer.className = 'orb-intro';
     layer.setAttribute('aria-hidden', 'true');
     Object.assign(layer.style, { width: `${big}px`, height: `${big}px`, left: `${(innerWidth - big) / 2}px`, top: `${Math.round(innerHeight * 0.42 - big / 2)}px` });
-    document.body.append(layer);
+    // On a stage the screen's size that clips it: the orb, wider than the screen, never makes the page scroll.
+    const stage = document.createElement('div');
+    stage.className = 'orb-intro-stage';
+    stage.append(layer);
+    document.body.append(stage);
     layer.append(canvas);
     orb.resize(big);
     document.body.classList.add('opening');
@@ -766,13 +879,13 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
       landed = true;
       dock.prepend(canvas);
       orb.resize(PHONE_ORB_PX);
-      layer.remove();
+      stage.remove();
       document.body.classList.remove('opening');
       bottom.classList.remove('orb-away');
       drawEdge();
     };
     layer
-      .animate([{ opacity: 0, transform: 'scale(0.86)' }, { opacity: 1, transform: 'scale(1)' }], { duration: 800, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' })
+      .animate([{ opacity: 0 }, { opacity: 1 }], { duration: 500, easing: 'ease-out', fill: 'forwards' })
       .finished.then(() => new Promise((done) => setTimeout(done, 280)))
       .then(() => {
         const from = layer.getBoundingClientRect();

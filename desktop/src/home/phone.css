@@ -1612,3 +1612,100 @@ html.phone .orb-dock::before {
   scale: var(--orb-scale, 1);
   transform-origin: 50% calc(50% - 2px);
 }
+
+/* ——— 2026-12-07: what to try, flipping; the opening on a stage that clips it ——— */
+
+/* The opening's orb is wider than the screen: on a stage the screen's size that clips it, so nothing scrolls. */
+html.phone .orb-intro-stage {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 50;
+}
+
+html.phone .orb-intro-stage .orb-intro {
+  position: absolute;
+}
+
+/* Nothing going on: a small line of how, and the thing to try, big, flipping to the next. */
+html.phone .reply-text.idle {
+  color: var(--text);
+}
+
+html.phone .suggest {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+html.phone .suggest-lead {
+  color: var(--faint);
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+html.phone .suggest-try {
+  position: relative;
+  display: block;
+  width: 100%;
+  /* Two lines' room, so a longer one doesn't move what's under it. */
+  min-height: calc(2 * 1.3em);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 24px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  text-align: left;
+  cursor: pointer;
+  perspective: 700px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.phone .suggest-try:active .suggest-now {
+  opacity: 0.6;
+}
+
+html.phone .suggest-now {
+  display: block;
+  text-wrap: balance;
+  backface-visibility: hidden;
+  transform-origin: 50% 50%;
+}
+
+/* The one going rolls up and away, the next rolls in from under it: a flip, as a split-flap board's. */
+/* One after the other, never two to read at once: the old tips up and is gone, then the next rolls in. */
+html.phone .suggest-now.out {
+  position: absolute;
+  inset: 0 0 auto 0;
+  animation: suggest-out 0.26s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+html.phone .suggest-now.in {
+  animation: suggest-in 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) 0.22s both;
+}
+
+@keyframes suggest-out {
+  60% { opacity: 0; }
+  to { opacity: 0; transform: translateY(-0.5em) rotateX(80deg); }
+}
+
+@keyframes suggest-in {
+  from { opacity: 0; transform: translateY(0.5em) rotateX(-80deg); }
+  40% { opacity: 1; }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.phone .suggest-now.out,
+  html.phone .suggest-now.in {
+    animation: none;
+  }
+}
