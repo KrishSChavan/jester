@@ -186,7 +186,7 @@ export function dockStatus({ settings, desktop } = {}) {
  * @param {(listener:(state:object)=>void)=>void} options.onRender  settings.js: told each time it's drawn afresh
  */
 export function createPhone({ orb, go, current, state = () => ({}), onRender = () => undefined }) {
-  const nothing = { chat() {}, screen() {}, work() {}, asking() {}, live() {}, tasks() {}, research() {}, note: () => false, on: false };
+  const nothing = { chat() {}, screen() {}, work() {}, asking() {}, live() {}, tasks() {}, research() {}, note: () => false, intro: () => false, on: false };
   if (!onPhone() || !$('reply')) return nothing;
 
   const html = document.documentElement;
@@ -508,13 +508,33 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
     talkNow();
   });
 
+  // Under the orb: how he's listening, when there's something to say of it, and how to type, with its arrows going
+  // up (the user, 2026-12-07: "add the words under it like in the artifact ... and the little animation for the
+  // arrows"). Said always, while the box is put away: with listening for his name on, there was nothing there.
+  const captionWords = document.createElement('span');
+  captionWords.className = 'orb-caption-status';
+  const arrows = document.createElement('span');
+  arrows.className = 'swipe-arrows';
+  arrows.setAttribute('aria-hidden', 'true');
+  for (let i = 0; i < 2; i++) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 12');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M5 10l7-6 7 6');
+    svg.append(path);
+    arrows.append(svg);
+  }
+  const swipeWords = document.createElement('span');
+  swipeWords.className = 'orb-caption-swipe';
+  swipeWords.textContent = 'Swipe up to type';
+  $('orb-caption').replaceChildren(captionWords, arrows, swipeWords);
+
   function drawDock(now = state()) {
     const status = dockStatus(now);
     dock.dataset.listen = status.listen;
-    // At rest, under the orb: how to talk, and how to type (the box is put away until it's asked for).
-    const caption = status.caption === 'Tap to talk' ? 'Tap to talk · swipe up to type' : status.caption;
-    $('orb-caption').textContent = caption;
-    $('orb-caption').hidden = !caption;
+    captionWords.textContent = status.caption ? `${status.caption} ·` : '';
+    captionWords.hidden = !status.caption;
+    $('orb-caption').hidden = false;
     dock.title = `Talk to Jester. Swipe up to type. Hold to turn listening for his name ${status.wanted ? 'off' : 'on'}.`;
   }
   onRender(drawDock);
@@ -524,8 +544,14 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
   //
   // The user, 2026-12-07 (picked in the Orb Dock mock-up): the orb in the middle, alone at rest with its ring; the box
   // put away until it's asked for, by a swipe up on the orb or from the bottom of the screen; then one border that
-  // comes out of the orb's ring and settles round the box, the box's top edge dipping round the orb's lower half
-  // (the orb all the way out of it). Sent, swiped down, or a tap above it with nothing typed: back into the orb.
+  // comes out of the orb's ring and settles round the box, the box's top edge dipping round the orb (the orb all the
+  // way out of it). Sent, swiped down, or a tap above it with nothing typed: back into the orb.
+  //
+  // It follows the finger (the user: "make the flow of the swiping cleaner, right now it is blocky"): as it goes up
+  // the ring opens and the border draws round the box, a little more with each point moved; let go far enough (or
+  // flicked) it carries on out, else it springs back. And the box is an ordinary box's height, the orb a little
+  // smaller in it, so its dip is shallow and the words sit in the middle (the user: "the space on the sides where the
+  // orb is not there looks really weird").
 
   const bottom = $('main').querySelector('.bottom');
   const form = $('type');
@@ -543,137 +569,227 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
   const halves = [shape('path', 'dock-line'), shape('path', 'dock-line')];
   const ring = shape('circle', 'dock-ring');
   bottom.prepend(edge);
+  /** Its ring round the orb at rest; round it in the box's dip, the orb smaller there (OPEN_SCALE). */
+  const RING_REST = PHONE_ORB_PX / 2 + 7;
+  const OPEN_SCALE = 60 / PHONE_ORB_PX;
+  const RING_OPEN = (PHONE_ORB_PX * OPEN_SCALE) / 2 + 6;
+  /** How far a finger goes for the box to be all the way out. */
+  const DRAG_PX = 150;
   let typing = false;
   let swipedAt = 0;
+  /** How far out the box is: 0 put away, 1 out; in between while a finger has it, or it's on its way. */
+  let shown = 0;
+  let lengths = [0, 0];
+  let tween = 0;
+  const unit = (n) => Math.max(0, Math.min(1, n));
 
   /** The outline, from where the box and the orb are now (the box grows with what's typed). */
   function drawEdge() {
     const at = bottom.getBoundingClientRect();
     const boxAt = form.getBoundingClientRect();
-    const orbAt = $('orb').getBoundingClientRect();
-    if (!boxAt.width || !orbAt.width) return;
+    const dockAt = dock.getBoundingClientRect();
+    if (!boxAt.width || !dockAt.width) return;
     const left = boxAt.left - at.left;
     const W = boxAt.width;
     const top = boxAt.top - at.top;
     const H = boxAt.height;
-    const rad = Math.min(H / 2, 28);
-    const cx = orbAt.left + orbAt.width / 2 - at.left;
-    const cy = orbAt.top + orbAt.height / 2 - at.top;
-    const Rr = orbAt.width / 2 + 7;
-    const fr = 12;
+    const rad = Math.min(H / 2, 25);
+    // The orb's middle: the dock's (it keeps its size; the orb in it is scaled), the same open or not.
+    const cx = dockAt.left + dockAt.width / 2 - at.left;
+    const cy = dockAt.top + dockAt.height / 2 - at.top;
+    const Rr = RING_OPEN;
+    const fr = 10;
     const dx = Math.sqrt(Math.max(0, Rr * Rr - (top - cy) ** 2));
     const right = left + W;
     const bot = top + H;
-    const halfR = `M ${cx} ${cy + Rr} A ${Rr} ${Rr} 0 0 0 ${cx + dx} ${top + 1} Q ${cx + dx + 4} ${top} ${cx + dx + fr} ${top} L ${right - rad} ${top} A ${rad} ${rad} 0 0 1 ${right} ${top + rad} L ${right} ${bot - rad} A ${rad} ${rad} 0 0 1 ${right - rad} ${bot} L ${cx} ${bot}`;
-    const halfL = `M ${cx} ${cy + Rr} A ${Rr} ${Rr} 0 0 1 ${cx - dx} ${top + 1} Q ${cx - dx - 4} ${top} ${cx - dx - fr} ${top} L ${left + rad} ${top} A ${rad} ${rad} 0 0 0 ${left} ${top + rad} L ${left} ${bot - rad} A ${rad} ${rad} 0 0 0 ${left + rad} ${bot} L ${cx} ${bot}`;
+    const halfR = `M ${cx} ${cy + Rr} A ${Rr} ${Rr} 0 0 0 ${cx + dx} ${top + 1} Q ${cx + dx + 3} ${top} ${cx + dx + fr} ${top} L ${right - rad} ${top} A ${rad} ${rad} 0 0 1 ${right} ${top + rad} L ${right} ${bot - rad} A ${rad} ${rad} 0 0 1 ${right - rad} ${bot} L ${cx} ${bot}`;
+    const halfL = `M ${cx} ${cy + Rr} A ${Rr} ${Rr} 0 0 1 ${cx - dx} ${top + 1} Q ${cx - dx - 3} ${top} ${cx - dx - fr} ${top} L ${left + rad} ${top} A ${rad} ${rad} 0 0 0 ${left} ${top + rad} L ${left} ${bot - rad} A ${rad} ${rad} 0 0 0 ${left + rad} ${bot} L ${cx} ${bot}`;
     halves[0].setAttribute('d', halfR);
     halves[1].setAttribute('d', halfL);
     fill.setAttribute('d', `${halfR} Z ${halfL} Z`);
     ring.setAttribute('cx', cx);
     ring.setAttribute('cy', cy);
-    ring.setAttribute('r', Rr);
-    for (const half of halves) {
-      const length = half.getTotalLength?.() || 0;
-      half.style.strokeDasharray = `${length}`;
-      half.style.strokeDashoffset = typing ? '0' : `${length}`;
-    }
-    fill.style.opacity = typing ? '1' : '0';
-    ring.style.opacity = typing ? '0' : '1';
+    lengths = halves.map((half) => half.getTotalLength?.() || 0);
+    halves.forEach((half, i) => (half.style.strokeDasharray = `${lengths[i]}`));
+    paint(shown);
   }
 
-  /** The border pours out of the orb's ring and round the box (on), or back into it. */
-  function settle(on) {
-    drawEdge();
-    if (calm()) return;
-    const ms = 640;
-    const ease = 'cubic-bezier(0.32, 0.72, 0, 1)';
-    for (const half of halves) {
-      const length = half.getTotalLength?.() || 0;
-      half.animate?.([{ strokeDashoffset: on ? length : 0 }, { strokeDashoffset: on ? 0 : length }], { duration: ms, easing: ease });
-    }
-    fill.animate?.([{ opacity: on ? 0 : 1 }, { opacity: on ? 1 : 0 }], { duration: ms, easing: 'ease-out' });
-    ring.animate?.([{ opacity: on ? 1 : 0 }, { opacity: on ? 0 : 1 }], { duration: ms * 0.6, easing: 'ease-out' });
+  /** The box `p` of the way out: the border drawn that far from the orb's ring, the ring closing in, the orb smaller. */
+  function paint(p) {
+    shown = p;
+    halves.forEach((half, i) => (half.style.strokeDashoffset = `${lengths[i] * (1 - p)}`));
+    fill.style.opacity = String(p);
+    ring.setAttribute('r', String(RING_REST + (RING_OPEN - RING_REST) * p));
+    ring.style.opacity = String(1 - unit(p * 1.4));
+    bottom.style.setProperty('--open', String(p));
+    bottom.style.setProperty('--orb-scale', String(1 - (1 - OPEN_SCALE) * p));
+  }
+
+  /** On its own from where it is to out (1) or away (0): quick to start and settling, as iOS's own sheets go. */
+  function glide(to) {
+    cancelAnimationFrame(tween);
+    const from = shown;
+    if (calm() || Math.abs(to - from) < 0.001) return void paint(to);
+    const ms = 220 + 360 * Math.abs(to - from);
+    let start = 0;
+    const step = (now) => {
+      start ||= now;
+      const t = Math.min(1, (now - start) / ms);
+      paint(from + (to - from) * (1 - (1 - t) ** 4));
+      if (t < 1) tween = requestAnimationFrame(step);
+    };
+    tween = requestAnimationFrame(step);
   }
 
   function openBox() {
-    if (typing) return;
-    typing = true;
-    bottom.classList.add('typing');
-    // In the touch itself: iOS raises the keyboard for a focus only while the finger's gesture lasts.
-    box?.focus({ preventScroll: true });
-    haptic('light');
-    settle(true);
+    if (!typing) {
+      typing = true;
+      bottom.classList.add('typing');
+      // In the touch itself: iOS raises the keyboard for a focus only while the finger's gesture lasts.
+      box?.focus({ preventScroll: true });
+      haptic('light');
+    }
+    glide(1);
   }
   function closeBox() {
-    if (!typing) return;
-    typing = false;
-    bottom.classList.remove('typing');
-    if (document.activeElement === box) box.blur();
-    settle(false);
+    if (typing) {
+      typing = false;
+      bottom.classList.remove('typing');
+      if (document.activeElement === box) box.blur();
+    }
+    glide(0);
   }
 
-  // A flick up on the orb, or from the bottom of the screen: the box. (A tap on the orb is still talking.)
-  // Watched with touch events, as the sideways swipe is: WebKit cancels a pointer it takes for a pan, and touchend is
-  // a gesture iOS raises the keyboard in. A mouse (the Mac's harness, an iPad's trackpad) by its pointer events.
+  // A swipe up on the orb, or from the bottom of the screen: the box, following the finger. (A tap on the orb is
+  // still talking.) Watched with touch events, as the sideways swipe is: WebKit cancels a pointer it takes for a pan,
+  // and touchend is a gesture iOS raises the keyboard in. A mouse (the harness, an iPad's trackpad) by its pointer.
   const BOTTOM_PX = 150;
   let flick = null;
-  function flickStart(target, x, y) {
+  function flickStart(target, x, y, at) {
     const onOrb = !!target.closest?.('#orb-dock');
     const fromBottom = y > innerHeight - BOTTOM_PX && !target.closest?.('#card-row, a');
-    flick = { y, x, onOrb, fromBottom, onBox: !!target.closest?.('.dock-edge, #type') };
+    flick = { y, x, at, lastY: y, lastAt: at, speed: 0, onOrb, fromBottom, onBox: !!target.closest?.('.dock-edge, #type'), dragging: '' };
     // Typing, a tap above the box with nothing in it puts it away.
     if (typing && !flick.onBox && !onOrb && !target.closest?.('.bottom') && !box?.value.trim()) closeBox();
   }
-  function flickMove(y) {
+  function flickMove(x, y, at) {
+    if (!flick) return;
+    const dy = y - flick.y;
+    const dx = x - flick.x;
     // Moving on the orb, it isn't a hold.
-    if (flick?.onOrb && Math.abs(y - flick.y) >= 10) stopHold();
+    if (flick.onOrb && Math.abs(dy) >= 10) stopHold();
+    if (!flick.dragging) {
+      if (Math.abs(dy) < 8 || Math.abs(dy) < Math.abs(dx) * 1.2) return;
+      if (!typing && dy < 0 && (flick.onOrb || flick.fromBottom)) flick.dragging = 'up';
+      else if (typing && dy > 0 && flick.onBox) flick.dragging = 'down';
+      else return;
+      cancelAnimationFrame(tween);
+      // A click may follow on the orb (a mouse let go over it): not a tap to talk.
+      if (flick.onOrb) swipedAt = Date.now();
+    }
+    if (at > flick.lastAt) flick.speed = (y - flick.lastY) / (at - flick.lastAt);
+    flick.lastY = y;
+    flick.lastAt = at;
+    paint(flick.dragging === 'up' ? unit(-dy / DRAG_PX) : unit(1 - dy / DRAG_PX));
   }
-  function flickEnd(x, y) {
+  function flickEnd() {
     const from = flick;
     flick = null;
-    if (!from) return;
-    const dy = y - from.y;
-    const dx = x - from.x;
-    const upward = dy < -28 && Math.abs(dy) > Math.abs(dx) * 1.2;
-    if (!typing && upward && (from.onOrb || from.fromBottom)) {
-      // A click may follow on the orb (a mouse let go over it): not a tap to talk. Only just after, never later.
-      if (from.onOrb) swipedAt = Date.now();
-      stopHold();
-      openBox();
-    } else if (typing && from.onBox && dy > 28 && Math.abs(dy) > Math.abs(dx) * 1.2) closeBox();
+    if (!from?.dragging) return;
+    if (from.onOrb) swipedAt = Date.now();
+    // Far enough, or flicked that way (points a millisecond): it goes on; else back to where it was.
+    if (from.dragging === 'up') (shown > 0.3 || from.speed < -0.4) && from.speed < 0.3 ? openBox() : glide(0);
+    else (shown < 0.7 || from.speed > 0.4) && from.speed > -0.3 ? closeBox() : glide(1);
   }
   const main = $('main');
   main.addEventListener('touchstart', (event) => {
     if (event.touches.length !== 1) return void (flick = null);
-    flickStart(event.target, event.touches[0].clientX, event.touches[0].clientY);
+    flickStart(event.target, event.touches[0].clientX, event.touches[0].clientY, event.timeStamp);
   }, { passive: true });
-  main.addEventListener('touchmove', (event) => flickMove(event.touches[0]?.clientY ?? 0), { passive: true });
-  main.addEventListener('touchend', (event) => {
-    const end = event.changedTouches[0];
-    if (end) flickEnd(end.clientX, end.clientY);
+  main.addEventListener('touchmove', (event) => {
+    const one = event.touches[0];
+    if (one) flickMove(one.clientX, one.clientY, event.timeStamp);
   }, { passive: true });
-  main.addEventListener('touchcancel', () => (flick = null), { passive: true });
-  main.addEventListener('pointerdown', (event) => event.pointerType === 'mouse' && event.button === 0 && flickStart(event.target, event.clientX, event.clientY));
-  main.addEventListener('pointermove', (event) => event.pointerType === 'mouse' && flickMove(event.clientY));
-  main.addEventListener('pointerup', (event) => event.pointerType === 'mouse' && flickEnd(event.clientX, event.clientY));
+  main.addEventListener('touchend', flickEnd, { passive: true });
+  main.addEventListener('touchcancel', () => {
+    if (flick?.dragging) glide(typing ? 1 : 0);
+    flick = null;
+  }, { passive: true });
+  main.addEventListener('pointerdown', (event) => event.pointerType === 'mouse' && event.button === 0 && flickStart(event.target, event.clientX, event.clientY, event.timeStamp));
+  main.addEventListener('pointermove', (event) => event.pointerType === 'mouse' && flickMove(event.clientX, event.clientY, event.timeStamp));
+  main.addEventListener('pointerup', (event) => event.pointerType === 'mouse' && flickEnd());
   // The box focused some other way (typing anywhere on a keyboard, "answer in your own words"): it's out, not typed
   // into unseen.
   box?.addEventListener('focus', () => {
     if (typing) return;
     typing = true;
     bottom.classList.add('typing');
-    settle(true);
+    glide(1);
   });
   // Sent: back into the orb.
   form?.addEventListener('submit', () => setTimeout(closeBox, 0));
   // The keyboard put away with nothing typed (iOS's Done, a tap elsewhere): so is the box.
   box?.addEventListener('blur', () => setTimeout(() => {
-    if (typing && !box.value.trim() && !form.contains(document.activeElement)) closeBox();
+    if (typing && !box.value.trim() && !form.contains(document.activeElement) && !flick?.dragging) closeBox();
   }, 120));
   // Its outline follows the box as it grows, the keyboard coming up, the screen turning.
   if (globalThis.ResizeObserver && form) new ResizeObserver(() => drawEdge()).observe(form);
   addEventListener('resize', () => requestAnimationFrame(drawEdge));
   requestAnimationFrame(drawEdge);
+
+  // ——— Opening: the orb, big, coming down into its place ———
+  //
+  // The user, 2026-12-07: "when jester opens have the orb fade in (80% width of screen on the phone) and then shrink
+  // and flow down to where it sits while the rest of the ui fades in". Each fresh open (the page loaded): the orb is
+  // drawn big in the middle of the screen, fades in, then glides down and shrinks into the ring at the bottom while
+  // everything else comes in; there it's drawn at its own size again. With less motion asked for, it's just there.
+  let landed = true;
+  function intro() {
+    const canvas = $('orb');
+    if (calm() || !canvas || !dock.animate) return false;
+    landed = false;
+    // The ring he's drawn as is about 58% of his canvas (measured from renders): the canvas is sized for the ring to
+    // be 80% of the screen's width.
+    const big = Math.round((Math.min(innerWidth, innerHeight) * 0.8) / 0.58);
+    const layer = document.createElement('div');
+    layer.className = 'orb-intro';
+    layer.setAttribute('aria-hidden', 'true');
+    Object.assign(layer.style, { width: `${big}px`, height: `${big}px`, left: `${(innerWidth - big) / 2}px`, top: `${Math.round(innerHeight * 0.42 - big / 2)}px` });
+    document.body.append(layer);
+    layer.append(canvas);
+    orb.resize(big);
+    document.body.classList.add('opening');
+    bottom.classList.add('orb-away');
+    const ease = 'cubic-bezier(0.32, 0.72, 0, 1)';
+    const land = () => {
+      if (landed) return;
+      landed = true;
+      dock.prepend(canvas);
+      orb.resize(PHONE_ORB_PX);
+      layer.remove();
+      document.body.classList.remove('opening');
+      bottom.classList.remove('orb-away');
+      drawEdge();
+    };
+    layer
+      .animate([{ opacity: 0, transform: 'scale(0.86)' }, { opacity: 1, transform: 'scale(1)' }], { duration: 800, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' })
+      .finished.then(() => new Promise((done) => setTimeout(done, 280)))
+      .then(() => {
+        const from = layer.getBoundingClientRect();
+        const to = dock.getBoundingClientRect();
+        const dx = to.left + to.width / 2 - (from.left + from.width / 2);
+        const dy = to.top + to.height / 2 - (from.top + from.height / 2);
+        // The rest of his screen comes in as the orb comes down.
+        document.body.classList.add('revealing');
+        document.body.classList.remove('opening');
+        setTimeout(() => document.body.classList.remove('revealing'), 1100);
+        return layer.animate([{ transform: 'translate(0px, 0px) scale(1)' }, { transform: `translate(${dx}px, ${dy}px) scale(${to.width / from.width})` }], { duration: 1000, easing: ease, fill: 'forwards' }).finished;
+      })
+      .then(land, land);
+    // Whatever happens to its animations (the app sent away midway), it's home in a few seconds.
+    setTimeout(land, 4000);
+    return true;
+  }
 
   // ——— Swiping across his screen: Chats to the right, Settings to the left ———
 
@@ -703,8 +819,13 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
   );
 
   // ——— The keyboard: his screen fits what's left above it ———
+  //
+  // From visualViewport, which iOS tells once the keyboard's there; and in the iPhone app, from the app the moment it
+  // starts to move, with how high and how long (jester-keyboard, Browser.swift), so his screen shrinks with it, the
+  // box riding up on top, rather than jumping once it's up.
 
   const view = globalThis.visualViewport;
+  let moving = 0;
   function fitKeyboard() {
     if (!view) return;
     const typing = !!document.activeElement?.matches?.('textarea, input, [contenteditable]');
@@ -713,7 +834,7 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
     if (open) {
       html.style.setProperty('--vv-top', `${Math.round(view.offsetTop)}px`);
       html.style.setProperty('--vv-height', `${Math.round(view.height)}px`);
-    } else {
+    } else if (!html.classList.contains('keyboard-moving')) {
       html.style.removeProperty('--vv-top');
       html.style.removeProperty('--vv-height');
       // iOS can leave the page scrolled where it put the box: back, with the keyboard gone.
@@ -721,12 +842,33 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
     }
     fitReply();
   }
+  addEventListener('jester-keyboard', (event) => {
+    const height = Number(event.detail?.height) || 0;
+    const ms = Math.round((Number(event.detail?.duration) || 0.25) * 1000);
+    html.style.setProperty('--kb-ms', `${ms}ms`);
+    html.classList.add('keyboard-moving');
+    clearTimeout(moving);
+    moving = setTimeout(() => {
+      html.classList.remove('keyboard-moving');
+      fitKeyboard();
+    }, ms + 80);
+    if (height > 120 && document.activeElement?.matches?.('textarea, input, [contenteditable]')) {
+      html.classList.add('keyboard');
+      html.style.setProperty('--vv-top', '0px');
+      html.style.setProperty('--vv-height', `${Math.round(innerHeight - height)}px`);
+    } else {
+      // Going down: to the whole height, over the keyboard's own time, and only then nothing set.
+      html.style.setProperty('--vv-top', '0px');
+      html.style.setProperty('--vv-height', `${innerHeight}px`);
+    }
+    fitReply();
+  });
   view?.addEventListener('resize', fitKeyboard);
   view?.addEventListener('scroll', fitKeyboard);
   document.addEventListener('focusin', () => setTimeout(fitKeyboard, 60));
   document.addEventListener('focusout', () => setTimeout(fitKeyboard, 60));
   addEventListener('resize', () => {
-    orb.resize(PHONE_ORB_PX);
+    if (landed) orb.resize(PHONE_ORB_PX);
     fitReply();
   });
 
@@ -773,6 +915,8 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
 
   return {
     on: true,
+    /** The phone's opening (true), or nothing played (false: home.js plays its own). */
+    intro,
     /** The chat going on, as home.js has just drawn it. */
     chat(next) {
       const before = chat;

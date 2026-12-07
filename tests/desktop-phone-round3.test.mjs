@@ -26,3 +26,20 @@ test('the box: watched with touch events, a swipe only briefly keeps a tap from 
   assert.match(css, /html\.phone \.card-row\.single > \.card \{\s*flex-basis: 100%;/);
   assert.match(css, /html\.phone #main \.bottom:not\(\.typing\) \.type \{\s*opacity: 0;\s*pointer-events: none;/);
 });
+
+test('round 4: the box follows the finger, words and arrows under the orb, the opening, the keyboard told by the app', async () => {
+  const phone = await read('home/phone.js');
+  assert.match(phone, /paint\(flick\.dragging === 'up' \? unit\(-dy \/ DRAG_PX\)/, 'the box drawn out as the finger moves');
+  assert.match(phone, /swipeWords\.textContent = 'Swipe up to type'/);
+  assert.match(phone, /arrows\.className = 'swipe-arrows'/);
+  assert.match(phone, /function intro\(\)/);
+  assert.match(phone, /addEventListener\('jester-keyboard'/);
+  const home = await read('home/home.js');
+  assert.match(home, /if \(first === 'main'\) phone\.intro\(\) \|\| intro\(\);/);
+  const css = await read('home/phone.css');
+  assert.match(css, /@keyframes swipe-up/);
+  assert.match(css, /html\.phone #main \.bottom \.type \{\s*height: 50px;/);
+  const swift = await readFile(new URL('../desktop/native/jester-phone/Phone/Browser.swift', import.meta.url), 'utf8');
+  assert.match(swift, /keyboardWillChangeFrameNotification/);
+  assert.match(swift, /tell\("jester-keyboard"/);
+});

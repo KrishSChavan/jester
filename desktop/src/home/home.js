@@ -856,12 +856,14 @@ onRender(drawMain);
 onRender(({ desktop }) => {
   if (desktop && Object.hasOwn(desktop, 'research')) drawResearch(desktop.research);
 });
-addEventListener('resize', () => orb.resize(orbSize()));
+// Not while the phone's opening has it big in the middle (phone.js intro): it's sized when it lands.
+addEventListener('resize', () => document.querySelector('.orb-intro') || orb.resize(orbSize()));
 
 // Where it opens: the orb, with its intro, unless the menu bar asked for Settings. A chat needs picking from Chats.
 const asked = decodeURIComponent(location.hash.slice(1)) || 'main';
 const first = asked === 'chat' ? 'chats' : asked;
-if (first === 'main') intro();
+// On a phone, its own opening: the orb big in the middle, coming down into its place (phone.js).
+if (first === 'main') phone.intro() || intro();
 else {
   document.body.classList.remove('opening');
   screens.go(first, { instant: true });

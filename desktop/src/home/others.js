@@ -27,23 +27,30 @@ export function createOthers({ onChat }) {
   let shown = null;
   /** On a phone, the note last put up for another device's chat (which mark), so it isn't put up again each time. */
   let noted = '';
+  /** Going back to this device's own chat, the server not yet answered: its other chats aren't offered meanwhile. */
+  let returning = false;
 
   function draw(next = state) {
     state = { others: Array.isArray(next.others) ? next.others : [], viewing: next.viewing || null };
     shown = bannerFor(state, dismissed);
+    // On its way back to this device's own (see): nothing else is offered while that's being done, there or here.
+    if (returning && !shown?.action) {
+      $('others').hidden = true;
+      return;
+    }
     // On a phone, another device's chat is news, not a place: a note at the top (toasts.js) with "See it", rather
     // than a banner. Showing it here is a place, and keeps its banner, the way back to this device's own.
     if (onPhone() && shown && !shown.action) {
       $('others').hidden = true;
-      if (noted === shown.mark) return;
+      // On its way back to this device's own (see): nothing's offered while that's being done.
+      if (returning || noted === shown.mark) return;
       noted = shown.mark;
       toast({ id: 'others', type: 'info', title: shown.text, ms: 12000, button: { title: 'See it', onClick: see }, secondary: { title: 'Not now', onClick: close } });
       return;
     }
-    if (noted) {
-      noted = '';
-      dismiss('others');
-    }
+    // Its note put away (showing another's chat, or none to offer); what it was of stays noted, so coming back to
+    // this device's own doesn't put the same one up again.
+    if (noted) dismiss('others');
     $('others').hidden = !shown;
     if (!shown) return;
     $('others-text').textContent = shown.action ? `${shown.text} · ${shown.action}` : shown.text;
@@ -57,14 +64,26 @@ export function createOthers({ onChat }) {
     // banner doesn't come straight back as "See current chat from" that same chat (the user, 2026-12-07: "Back to
     // this device button does not go away when clicked"). It's offered again when that device starts another chat,
     // or a task there begins. And it goes as it's tapped, not once the server has answered.
-    const leaving = shown.action ? state.viewing?.key || '' : '';
-    if (shown.action) $('others').hidden = true;
+    const back = !!shown.action;
+    const leaving = back ? state.viewing?.key || '' : '';
+    if (back) {
+      $('others').hidden = true;
+      returning = true;
+    }
     const reply = await chrome.runtime.sendMessage({ type: 'jester/chats', op: 'view', key: shown.key }).catch(() => null);
+    returning = false;
     if (!reply?.ok) {
       draw();
       return;
     }
-    if (leaving) for (const chat of Array.isArray(reply.others) ? reply.others : []) if (chat.key === leaving) dismissed.add(`${chat.chat}|${chat.running ? 'task' : ''}`);
+    // Back to this device's own is done with the others for now (the user, 2026-12-07: after "Back to this device",
+    // "a pill pops up"): every chat going on elsewhere is put away as it stands, the one just left whether or not a
+    // task's running in it. A new chat on one of them, or a task begun there, is news again.
+    if (back)
+      for (const chat of Array.isArray(reply.others) ? reply.others : []) {
+        dismissed.add(`${chat.chat}|${chat.running ? 'task' : ''}`);
+        if (chat.key === leaving) dismissed.add(`${chat.chat}|task`).add(`${chat.chat}|`);
+      }
     onChat(reply.chat, reply);
     draw(reply);
   }

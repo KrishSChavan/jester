@@ -86,7 +86,24 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
     override func viewDidLoad() {
         super.viewDidLoad()
         Notifier.shared.page = self
+        // The keyboard coming or going, told the moment it starts (with how far and how long), so his box rides up
+        // with it rather than jumping once it's there (the user, 2026-12-07: the swipe up was "blocky"). The page's
+        // visualViewport is only told after.
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoves(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoves(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
         web.load(URLRequest(url: jester?.firstPage ?? server.origin))
+    }
+
+    /** How much of his page the keyboard will cover, and over how long: `jester-keyboard` on the page's window. */
+    @objc private func keyboardMoves(_ note: Notification) {
+        guard let info = note.userInfo, let window = view.window else { return }
+        let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+        var height: CGFloat = 0
+        if note.name != UIResponder.keyboardWillHideNotification, let end = (info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue {
+            let page = web.convert(web.bounds, to: window)
+            height = max(0, page.maxY - max(page.minY, end.minY))
+        }
+        tell("jester-keyboard", detail: ["height": Double(height), "duration": duration])
     }
 
     /** Whether his page is shown (loaded, not being replaced): what's told to it now reaches it. */
