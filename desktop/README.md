@@ -2526,10 +2526,13 @@ Mode on:
 
 It builds the app with the address of the server this Mac is linked to (or
 `JESTER_SERVER=…`), installs it, and opens it; sign in with your password once.
-It's signed with the Personal Team (the watch's), so the app stops opening after
-7 days: run it again to renew it. A paid team makes that a year. The first time,
-iOS won't open it until you trust your own developer account: Settings › General
-› VPN & Device Management › your Apple account under Developer App › Trust.
+It's signed with your paid team, WEREWARDS LLC, so it keeps opening for a year:
+the copy put on your iPhone on 2026-12-07 until 2027-10-06, when its signing
+certificate runs out. Run it again before then to renew it. (It was first signed
+with the free Personal Team, the watch's: that opened for 7 days, and had to be
+trusted under Settings › General › VPN & Device Management first. That team
+keeps the app's first id, so the paid team's is com.krishchavan.jester.iphone,
+a new app to iOS: it's signed in to, and allowed the mic, once more.)
 
 `npm run phone -- --simulator` does the same in an iPhone simulator; with
 `JESTER_SERVER=http://localhost:PORT` it opens a test page on this Mac instead of

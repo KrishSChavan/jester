@@ -6,8 +6,9 @@
  *
  * It's built with his server's address in it: JESTER_SERVER, or the server this Mac is linked to (`cloudMoved` in
  * its storage), so the app opens straight to him. The iPhone is the one paired with this Mac (plugged in, or on the
- * same Wi-Fi), or the one named with `--device`. Xcode signs it with the Apple account it has (the watch's team, in
- * the project): a free account's app opens for 7 days, and running this again renews it.
+ * same Wi-Fi), or the one named with `--device`. Xcode signs it with the user's paid team, WEREWARDS LLC (in the
+ * project; the user, 2026-12-07), so it opens for a year; running this again renews it. Under their free team it
+ * opened for 7 days, and that team keeps the app's first id (com.krishchavan.jesterphone), so this one has another.
  *
  *   npm run phone                            build, install and open it on the iPhone
  *   npm run phone -- --device "Krish’s iPhone (3)"
@@ -24,7 +25,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(here, '../native/jester-phone');
 const PROJECT = path.join(ROOT, 'JesterPhone.xcodeproj');
 const DERIVED = path.join(ROOT, 'build/derived');
-export const BUNDLE_ID = 'com.krishchavan.jesterphone';
+export const BUNDLE_ID = 'com.krishchavan.jester.iphone';
 const STORAGE = path.join(os.homedir(), 'Library/Application Support/Jester/storage-local.json');
 
 /** His server's address: JESTER_SERVER, else the server this Mac is linked to; '' if neither. */
