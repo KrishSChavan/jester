@@ -519,6 +519,16 @@ setInterval(refreshCards, 60_000);
 // His website: this page in a browser, or in the Mac's own window when that's linked to the cloud (web/shim.js).
 const website = !!globalThis.jesterWeb;
 const inMacWindow = !!globalThis.jesterWeb?.macWindow;
+/*
+ * His website on an iPhone or iPad leaves its address alone. There, an app on the Home Screen counts a change of the
+ * address's # (a hash, pushState, and replaceState: WebKit hands all three to Safari as one kind of navigation,
+ * WebPageProxy::didSameDocumentNavigationForFrame, read 2026-12-06) as leaving the page: it ends the mic and forgets it
+ * was allowed (WebKit bug 215884, still seen there in 2026-10). Each screen opened wrote its name there, so the mic kept
+ * for coming back to (web/shim.js keepsMic) was ended, and asked for again (the user, 2026-12-06: "keeps asking me
+ * everytime I leave and come back to it for microphone access"). Nothing there reads it back: the Mac's menu bar asks
+ * for a screen through the address only in the Mac's own window.
+ */
+const keepsAddress = website && !inMacWindow && (/\b(?:iPhone|iPad|iPod)\b/.test(navigator.userAgent) || (/\bMacintosh\b/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
 
 /** Back from what this window shows of the Mac's, when his website's Settings opened it (windows.js): the screen there. */
 const opened = new URLSearchParams(location.search);
@@ -580,7 +590,7 @@ const screens = createScreens({
     chats.shown(screen);
     tasksPanel.shown(screen);
     if (screen === 'controls') controls.opened();
-    history.replaceState(null, '', `#${screen}`);
+    if (!keepsAddress) history.replaceState(null, '', `#${screen}`);
   }
 });
 
