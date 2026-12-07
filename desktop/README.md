@@ -3322,8 +3322,8 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     Jester quit on the Mac, ask on your phone "what NFL games are on right now?": he should say "Let me look that
     up" and answer with games and scores, with sources under his answer. Without a SerpApi key that's Claude's
     search (Settings › Models › Web search says so); with one, Google's. Then try "what's the latest news about
-    …" and "is Target open now?". Asked once on the server by me with no key: it said there was nothing to search
-    with; never asked by voice.
+    …" and "is Target open now?". Checked by me on scratch servers only (no real search was run there); your
+    server has your Claude key, so Claude's search should answer even before SerpApi is set up. Never asked by voice.
 62. **Google through SerpApi.** Once the key is in Settings › Models › Web search, the row should say how many of
     250 searches are left this month, and "Try it" should come back "Google answered, with … sources". Turn "Claude's
     search when Google can't" off and on to see it switch.
