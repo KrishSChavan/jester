@@ -2527,8 +2527,9 @@ Mode on:
 It builds the app with the address of the server this Mac is linked to (or
 `JESTER_SERVER=…`), installs it, and opens it; sign in with your password once.
 It's signed with the Personal Team (the watch's), so the app stops opening after
-7 days: run it again to renew it. A paid team makes that a year. If iOS says the
-developer isn't trusted: Settings › General › VPN & Device Management.
+7 days: run it again to renew it. A paid team makes that a year. The first time,
+iOS won't open it until you trust your own developer account: Settings › General
+› VPN & Device Management › your Apple account under Developer App › Trust.
 
 `npm run phone -- --simulator` does the same in an iPhone simulator; with
 `JESTER_SERVER=http://localhost:PORT` it opens a test page on this Mac instead of
@@ -2540,7 +2541,8 @@ then on); sound and an audio context started with no tap; a new tab and a link
 elsewhere opened Safari and left his page where it was; WebKit's page process
 killed, the page came back by itself; the server down, or answering 502, showed
 the card. The mic can't be tried in the simulator without asking this Mac for
-its own, so it's tried first on the real phone (check 66).
+its own. On your iPhone (2026-12-07, check 66) iOS asked for it once, and every
+fresh open after that had it with nothing asked and no tap.
 
 ## The Apple Watch
 
@@ -3389,7 +3391,9 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
 65. **The phone's mic asked for once** (2026-12-06: it asked every time you left and came back). Quit Jester on the
     iPhone (swipe it away) and open it from the Home Screen: it asks once, and that's iOS's rule for every Home Screen
     app. Then open Settings and Chats inside him, go to another app for a few seconds, and come back: it shouldn't ask
-    again. Away for many minutes, or when another app (a call, a voice memo) took the mic, iOS may still ask.
+    again. Away for many minutes, or when another app (a call, a voice memo) took the mic, iOS may still ask. You
+    said on 2026-12-06 that leaving and coming back no longer asks; opening it fresh still does (iOS's rule), which
+    is what check 66's app is for.
 66. **His iPhone app asks for the mic once, ever** (2026-12-06: the website on the Home Screen asks each time
     it's opened fresh). After `npm run phone` (see "Jester on the iPhone"), sign in with your password, and allow
     the microphone when iOS asks (and location, when he first wants to know where you are: Allow While Using App,
@@ -3397,7 +3401,11 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     again, and talk: nothing should ask, and the server log should say `web mic: iPhone Microphone`. His voice
     should play without a tap, from the speaker at its usual loudness while he's listening (if it's quiet, or in
     the earpiece, that's iOS routing sound for a call while the mic's open: the app can set that itself). Settings ›
-    Devices should say notifications don't come to the app.
+    Devices should say notifications don't come to the app. Run on your iPhone 2026-12-07, and you said it worked
+    fine: opened fresh, nothing asked and the log said `web mic: iPhone Microphone` with no tap; he heard "what time
+    is it" as your voice and answered aloud, knowing where you were from the app (±11 m). Only the very first open
+    said `waiting for a tap`: iOS's mic question came up as the mic was starting, and a tap on his page, or the next
+    open, starts it. Settings › Devices wasn't looked at.
 
 ## Things learned the hard way
 
