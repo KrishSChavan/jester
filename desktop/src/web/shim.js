@@ -197,9 +197,12 @@
    * new sound for it. Anywhere else it's let go, as before: those browsers keep the site's answer.
    *
    * A fresh start of his app on a Home Screen still asks, once: WebKit keeps no answer for those between launches
-   * (WebKit bug 327237, 2026-10-12), and nothing a page does changes that.
+   * (WebKit bug 327237, 2026-10-12), and nothing a page does changes that. His iPhone app (native/jester-phone) asks
+   * nothing at all: the app lets his pages use the mic itself, so there it's let go like anywhere else, and the
+   * phone's mic light goes out while he isn't listening.
    */
-  const keepsMic = /\b(?:iPhone|iPad|iPod)\b/.test(navigator.userAgent) || (/\bMacintosh\b/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  const inPhoneApp = /\bJesterPhone\//.test(navigator.userAgent);
+  const keepsMic = !inPhoneApp && (/\b(?:iPhone|iPad|iPod)\b/.test(navigator.userAgent) || (/\bMacintosh\b/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
 
   function status(report) {
     if (open) socket.send(JSON.stringify({ t: 'voice-status', report }));

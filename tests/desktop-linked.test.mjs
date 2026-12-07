@@ -164,4 +164,7 @@ test('Settings says how each device stands, and why a browser can’t take notif
   assert.equal(pushProblem({ agent: IPHONE, standalone: true, has: true, permission: 'default' }), '');
   assert.match(pushProblem({ agent: IPHONE, standalone: true, has: true, permission: 'denied' }), /turned off for Jester/);
   assert.match(pushProblem({ agent: 'Mozilla/5.0 Electron/44.7.0', has: true }), /On this Mac/);
+  // His iPhone app is WebKit in an app: no website's notifications, whatever it says it has.
+  const app = 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 JesterPhone/0.1.0';
+  assert.match(pushProblem({ agent: app, standalone: true, has: true, permission: 'default' }), /iPhone app doesn’t take notifications yet/);
 });

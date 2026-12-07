@@ -13,6 +13,8 @@
  *   maskable-512.png       the square filled, the art inside Android's safe circle, for its launcher's own shape
  *   favicon-32.png, favicon.ico   a browser's tab (the .ico holds 16, 32 and 48 px; a browser asks for it by name)
  *
+ * and, with those, native/jester-phone's AppIcon (1024 px, the square filled, as apple-touch-icon is): his iPhone app's
+ *
  * and to the Chrome extension, in Windows' look:
  *
  *   jester-extension/icons/icon16.png … icon128.png   its toolbar button and its chrome://extensions card,
@@ -225,6 +227,8 @@ const WEB_ICONS = [
   // A browser's tab: the head alone, as every small size is.
   ['favicon-32.png', WINDOWS, 32]
 ];
+/** His iPhone app's (native/jester-phone): the Home Screen's look, at the one size Xcode asks for. */
+const PHONE_ICON = path.resolve(path.dirname(here), '../native/jester-phone/Phone/Assets.xcassets/AppIcon.appiconset/icon.png');
 /** And favicon.ico, which a browser asks for by that name whatever the page says: the tab's sizes in one file. */
 const FAVICON_SIZES = [16, 32, 48];
 /** The Chrome extension's (its manifest's sizes), and the Web Store's copy of the largest. */
@@ -259,7 +263,9 @@ async function draw() {
   const tab = [];
   for (const size of FAVICON_SIZES) tab.push({ size, png: await render(svg(WINDOWS, size), size) });
   fs.writeFileSync(path.join(WEB, 'favicon.ico'), icoFile(tab));
-  if (process.argv.includes('--web')) return console.log(`Wrote ${WEB_ICONS.map(([file]) => file).join(', ')} and favicon.ico to ${WEB}`);
+  fs.mkdirSync(path.dirname(PHONE_ICON), { recursive: true });
+  fs.writeFileSync(PHONE_ICON, await render(svg(WEB_ICONS[0][1], 1024), 1024));
+  if (process.argv.includes('--web')) return console.log(`Wrote ${WEB_ICONS.map(([file]) => file).join(', ')} and favicon.ico to ${WEB}, and ${PHONE_ICON}`);
 
   fs.mkdirSync(out, { recursive: true });
   fs.writeFileSync(path.join(out, 'jester.svg'), art(MAC));

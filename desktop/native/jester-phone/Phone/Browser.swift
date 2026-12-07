@@ -1,0 +1,184 @@
+import SwiftUI
+import UIKit
+import WebKit
+
+struct BrowserView: UIViewControllerRepresentable {
+    let jester: Jester
+    let server: Server
+
+    func makeUIViewController(context: Context) -> BrowserController {
+        let controller = BrowserController(jester: jester, server: server)
+        jester.browser = controller
+        return controller
+    }
+
+    func updateUIViewController(_ controller: BrowserController, context: Context) {}
+}
+
+/**
+ * His server's pages, in WebKit as Safari shows them, with what the app does for them:
+ *
+ *   the mic      his pages may use it with nothing asked (iOS asks about the app once, ever: the whole point of it)
+ *   his voice    plays with no tap first (a browser plays nothing until it's touched: web/shim.js `ready`)
+ *   where        page.js, answered by Whereabouts
+ *   elsewhere    another site's page opens in Safari (a Google sign-in won't open in an app's WebKit at all)
+ */
+final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
+    private let server: Server
+    private weak var jester: Jester?
+    private var web: WKWebView!
+    private let whereabouts = Whereabouts()
+
+    init(jester: Jester, server: Server) {
+        self.jester = jester
+        self.server = server
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("Made in code only.")
+    }
+
+    override func loadView() {
+        let config = WKWebViewConfiguration()
+        // Kept between launches: his sign-in (a year's cookie) and the page's own storage (this device's id).
+        config.websiteDataStore = .default()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        // Safari's own words but "Safari", and the app's name, which the page knows it by (web/shim.js keepsMic).
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        config.applicationNameForUserAgent = "Mobile/15E148 JesterPhone/\(version)"
+        let content = config.userContentController
+        if let file = Bundle.main.url(forResource: "page", withExtension: "js"), let source = try? String(contentsOf: file, encoding: .utf8) {
+            content.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+        }
+        content.addScriptMessageHandler(Relay(to: self), contentWorld: .page, name: "jester")
+
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        // No white before his page is drawn, or around it when it's pulled past its edge.
+        web.isOpaque = false
+        web.backgroundColor = Look.inkUI
+        web.scrollView.backgroundColor = Look.inkUI
+        web.underPageBackgroundColor = Look.inkUI
+        web.allowsLinkPreview = false
+        // Safari on the Mac can look inside (Develop › this iPhone), as it can at his website in Safari.
+        web.isInspectable = true
+        self.web = web
+        view = web
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        web.load(URLRequest(url: jester?.firstPage ?? server.origin))
+    }
+
+    /** His page again: the one that was showing, or his first. */
+    func retry() {
+        let showing = web.url.flatMap { server.owns($0) ? $0 : nil }
+        web.load(URLRequest(url: showing ?? server.origin))
+    }
+
+    // MARK: The mic
+
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
+        // His pages, and only the mic: anything else is WebKit's to ask about, as it would.
+        decisionHandler(type == .microphone && server.owns(origin) && server.owns(frame.securityOrigin) ? .grant : .prompt)
+    }
+
+    // MARK: Where the phone is (page.js)
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+        guard message.frameInfo.isMainFrame, server.owns(message.frameInfo.securityOrigin), let asked = message.body as? [String: Any] else {
+            return replyHandler(nil, "Only his pages ask this.")
+        }
+        switch asked["t"] as? String {
+        case "where-state":
+            replyHandler(whereabouts.state, nil)
+        case "where":
+            let high = asked["high"] as? Bool ?? false
+            let maximumAge = (asked["maximumAge"] as? NSNumber)?.doubleValue ?? 0
+            whereabouts.locate(high: high, maximumAgeMs: maximumAge) { replyHandler($0, nil) }
+        default:
+            replyHandler(nil, "Nothing’s answered to that.")
+        }
+    }
+
+    // MARK: His pages here, anyone else's in Safari
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url else { return decisionHandler(.cancel) }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if ["about", "blob", "data", "javascript"].contains(scheme) || server.owns(url) { return decisionHandler(.allow) }
+        // A frame inside his page (a map, a video) stays in it.
+        if let frame = navigationAction.targetFrame, !frame.isMainFrame, scheme == "http" || scheme == "https" { return decisionHandler(.allow) }
+        UIApplication.shared.open(url)
+        decisionHandler(.cancel)
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        // A new tab: there are none here. His own page opens in place; anyone else's in Safari.
+        if let url = navigationAction.request.url {
+            if server.owns(url) { webView.load(navigationAction.request) } else if url.scheme != nil { UIApplication.shared.open(url) }
+        }
+        return nil
+    }
+
+    // MARK: When his server can't be reached
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        failed(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        failed(error)
+    }
+
+    /** How the page being opened was answered, when that was an error: the card says it once the page is shown. */
+    private var answeredWith: String?
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        answeredWith = nil
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        // Tailscale answers for his server when it's down (502): its page is shown, and the card over it.
+        if navigationResponse.isForMainFrame, let answered = navigationResponse.response as? HTTPURLResponse {
+            let words = HTTPURLResponse.localizedString(forStatusCode: answered.statusCode)
+            answeredWith = answered.statusCode >= 500 ? "It answered \(answered.statusCode) (\(words))." : nil
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        jester?.trouble = answeredWith
+    }
+
+    /** WebKit's page process ended (iOS takes it back from an app in the background): his page again. */
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        retry()
+    }
+
+    private func failed(_ error: Error) {
+        let failure = error as NSError
+        // Left for another page, or for Safari (decidePolicyFor): nothing went wrong.
+        if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return }
+        if failure.domain == "WebKitErrorDomain" && failure.code == 102 { return }
+        jester?.trouble = failure.localizedDescription
+    }
+}
+
+/** The page's questions to the controller, without the page keeping it alive (WebKit holds its handlers). */
+private final class Relay: NSObject, WKScriptMessageHandlerWithReply {
+    private weak var to: WKScriptMessageHandlerWithReply?
+
+    init(to: WKScriptMessageHandlerWithReply) {
+        self.to = to
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+        guard let to else { return replyHandler(nil, "Jester’s app has closed this page.") }
+        to.userContentController(userContentController, didReceive: message, replyHandler: replyHandler)
+    }
+}

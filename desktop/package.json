@@ -11,6 +11,7 @@
     "dev:mac": "node scripts/dev-mac.mjs",
     "driver": "node scripts/build-driver.mjs",
     "watch": "node scripts/build-watch.mjs",
+    "phone": "node scripts/phone.mjs",
     "launcher": "node scripts/make-launcher.mjs",
     "app": "node scripts/jester-app.mjs",
     "dist": "node scripts/pack.mjs",

@@ -43,6 +43,8 @@ export function deviceLine(device, now = Date.now()) {
 export function pushProblem({ agent = navigator.userAgent, standalone = false, has = 'PushManager' in globalThis && 'serviceWorker' in navigator, permission = globalThis.Notification?.permission } = {}) {
   const ios = /\b(iPhone|iPad|iPod)\b/.test(agent) || (/\bMacintosh\b/.test(agent) && (navigator.maxTouchPoints || 0) > 1);
   if (/\bElectron\//.test(agent)) return 'On this Mac, Jester speaks and shows what he has to tell you himself.';
+  // His iPhone app (native/jester-phone) is WebKit in an app, which takes no website's notifications.
+  if (/\bJesterPhone\//.test(agent)) return 'Jester’s iPhone app doesn’t take notifications yet. Jester added to your Home Screen from Safari does: keep him there for them.';
   if (ios && !standalone) return 'On an iPhone or iPad, notifications come to Jester on your Home Screen: add him there (Share › Add to Home Screen), open him from it, and turn them on here.';
   if (!has) return 'This browser can’t take notifications from a website.';
   if (permission === 'denied') return 'Notifications are turned off for Jester in this device’s settings. Allow them there, then turn them on here.';

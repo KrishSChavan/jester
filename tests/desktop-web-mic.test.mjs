@@ -312,6 +312,25 @@ test('in a browser that keeps the site’s answer, a closed mic is let go, as be
   assert.equal(laptop.track().stopped, true);
 });
 
+test('in his iPhone app, which lets his pages use the mic itself, a closed mic is let go, and opened again with nothing to ask', async () => {
+  const PHONE_APP = 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 JesterPhone/0.1.0';
+  const phone = browser({ ua: PHONE_APP });
+  await settle();
+  phone.socket().tell({ t: 'voice', op: 'open' });
+  await settle();
+  const mic = phone.track();
+  phone.socket().tell({ t: 'voice', op: 'close' });
+  await settle();
+  assert.equal(mic.stopped, true, 'the phone’s mic light goes out while he isn’t listening');
+  assert.equal(phone.context().state, 'closed');
+  phone.socket().tell({ t: 'voice', op: 'open' });
+  await settle();
+  assert.equal(phone.asks, 2, 'a new mic, which the app gives without a question');
+  assert.notEqual(phone.track(), mic);
+  assert.equal(phone.context().state, 'running');
+  assert.equal(phone.micReports().at(-1), 'iPhone Microphone');
+});
+
 test('a mic the phone ended is asked for again: at once in front, and when the page comes back if it was behind', async () => {
   const phone = browser();
   await settle();

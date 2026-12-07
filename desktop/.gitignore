@@ -10,6 +10,8 @@ native/jester-messages/build/
 native/jester-driver/target/
 # The watch's Bluetooth helper (npm run watch), and Xcode's per-user files.
 native/jester-watch/build/
+# His iPhone app's build (npm run phone).
+native/jester-phone/build/
 xcuserdata/
 # What spikes/input-in-electron.mjs saw on this machine.
 spikes/*-report.json
