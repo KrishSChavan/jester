@@ -79,6 +79,7 @@ front window fills its display.
 | `src/main/window-shot.js` | A picture of the window the assistant is working in, for a model that reads pictures. |
 | `src/main/driver.js`, `native/jester-driver/` | Rust helper for OS input and the accessibility tree, JSON lines over stdio. Also Chrome's native-messaging relay. |
 | `src/main/watch.js`, `watch-status.js`, `native/jester-watch/` | The Apple Watch: its app, the Mac's Swift Bluetooth helper, and steering the cursor with them (Mac only). |
+| `native/jester-phone/`, `scripts/phone.mjs` | His iPhone app: his website in an app that lets his pages use the mic and knows where the phone is, so iOS asks once, ever (`npm run phone`). |
 | `src/main/link.js`, `link-host.js`, `chrome-link.js` | The link to the extension: the socket the relay reaches, putting the relay where Chrome can start it, and what's said over it. The extension's half is `../jester-extension/src/background/desktop-link.js`. |
 | `src/main/mood.js` | How the user seems, from what they plainly say: told to the model, and how fast he speaks. |
 | `src/main/clock.js` | His clock: things to do at a time, kept in `jobs.json`, and done on waking when they came due while the computer slept. |
@@ -2491,6 +2492,56 @@ accessibility tree, and clicks that. Eye aiming needs the extension's own
 calibration screen, opened from Settings or a gesture bound to "Calibrate the
 eye pointer"; head aiming doesn't.
 
+## Jester on the iPhone: his own app
+
+His website added to the Home Screen from Safari asks for the microphone again
+every time it's opened fresh (the user, 2026-12-06). That's iOS's rule for every
+Home Screen web app (WebKit bug 327237, still open), and nothing a page does
+changes it. Coming back to it without closing it only works since 255e510,
+which stopped the website writing each screen's name into its address: iOS
+counts that as leaving the page, and ends the mic.
+
+`native/jester-phone` is an iPhone app that shows his website, so iOS asks about
+the mic once, ever, for the app. The app itself lets his pages use the mic
+(`requestMediaCapturePermissionFor`, only for his server's address, only the
+mic), so nothing asks again, whether the app was put away or closed. It does the
+same for where the phone is (`Whereabouts.swift`, through `page.js`, which
+replaces the page's geolocation): WebKit in an app asks about a site's location
+again each time the app opens, so the app asks iOS once and answers itself. His
+voice plays with no tap first. Everything else is his website as it is in Safari:
+the app keeps its own sign-in (a year's cookie) and is its own device to his
+server ("iPhone"). Another site's page opens in Safari (a Google sign-in won't
+open inside an app at all). If his server can't be reached, a card says so, with
+Try again.
+
+**Notifications don't come to the app.** It's WebKit in an app, which takes no
+website's notifications; Jester added from Safari to the Home Screen still does,
+so keep that one too if you want them. Settings › Devices says so in the app.
+
+**Putting it on the phone:** sign in to Xcode once (Xcode › Settings › Accounts),
+then, with the iPhone plugged in or on the same Wi-Fi, unlocked, with Developer
+Mode on:
+
+    npm run phone
+
+It builds the app with the address of the server this Mac is linked to (or
+`JESTER_SERVER=…`), installs it, and opens it; sign in with your password once.
+It's signed with the Personal Team (the watch's), so the app stops opening after
+7 days: run it again to renew it. A paid team makes that a year. If iOS says the
+developer isn't trusted: Settings › General › VPN & Device Management.
+
+`npm run phone -- --simulator` does the same in an iPhone simulator; with
+`JESTER_SERVER=http://localhost:PORT` it opens a test page on this Mac instead of
+his server (never run the app against the live server for a test: any page
+connecting counts as you being there). Run that way on 2026-12-06 against a
+scratch page: the page took itself for his app on the Home Screen; location came
+from the app (iOS's own question, with no bar of his, the first time; 80 ms from
+then on); sound and an audio context started with no tap; a new tab and a link
+elsewhere opened Safari and left his page where it was; WebKit's page process
+killed, the page came back by itself; the server down, or answering 502, showed
+the card. The mic can't be tried in the simulator without asking this Mac for
+its own, so it's tried first on the real phone (check 66).
+
 ## The Apple Watch
 
 The cursor can follow your wrist: turn your hand to move it, tap thumb to finger
@@ -3339,6 +3390,14 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     iPhone (swipe it away) and open it from the Home Screen: it asks once, and that's iOS's rule for every Home Screen
     app. Then open Settings and Chats inside him, go to another app for a few seconds, and come back: it shouldn't ask
     again. Away for many minutes, or when another app (a call, a voice memo) took the mic, iOS may still ask.
+66. **His iPhone app asks for the mic once, ever** (2026-12-06: the website on the Home Screen asks each time
+    it's opened fresh). After `npm run phone` (see "Jester on the iPhone"), sign in with your password, and allow
+    the microphone when iOS asks (and location, when he first wants to know where you are: Allow While Using App,
+    not Allow Once, which iOS forgets when the app closes). Talk to him. Then swipe the app away completely, open it
+    again, and talk: nothing should ask, and the server log should say `web mic: iPhone Microphone`. His voice
+    should play without a tap, from the speaker at its usual loudness while he's listening (if it's quiet, or in
+    the earpiece, that's iOS routing sound for a call while the mic's open: the app can set that itself). Settings ›
+    Devices should say notifications don't come to the app.
 
 ## Things learned the hard way
 
