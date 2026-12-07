@@ -3318,6 +3318,23 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     and he says "Good night." If the projector is already off and unreachable, he says so. A task that needs the
     screen while it's locked should now say the screen is locked straight away; with only the screen saver up, he
     puts it away and goes on.
+61. **Searching with the Mac shut** (2026-12-06: "nfl games going on today" got "your Mac isn't connected"). With
+    Jester quit on the Mac, ask on your phone "what NFL games are on right now?": he should say "Let me look that
+    up" and answer with games and scores, with sources under his answer. Without a SerpApi key that's Claude's
+    search (Settings › Models › Web search says so); with one, Google's. Then try "what's the latest news about
+    …" and "is Target open now?". Asked once on the server by me with no key: it said there was nothing to search
+    with; never asked by voice.
+62. **Google through SerpApi.** Once the key is in Settings › Models › Web search, the row should say how many of
+    250 searches are left this month, and "Try it" should come back "Google answered, with … sources". Turn "Claude's
+    search when Google can't" off and on to see it switch.
+63. **One chat everywhere.** Say something to him on the phone, then open Jester on the Mac: the same conversation
+    should be on his screen there, and at the top of Chats under "Now". Once it's been quiet five minutes it moves
+    under today's date, saying which devices it was on ("iPhone, Krish's MacBook Pro"). Your separate per-device
+    chats from before were kept in Chats when the server started (a copy of them is in ~/jester-backups on it).
+64. **Chats on the Mac with the server away.** Restart Jester on the Mac first (menu bar), so its copy is made. Then
+    turn the server off (or turn off Wi-Fi) for half a minute with his window open: it should change to the Mac's
+    own window, saying "Jester's server can't be reached right now", with Chats there to read. Typing says it
+    can't reach him. When the server's back, the window goes back to his website.
 
 ## Things learned the hard way
 
