@@ -3499,6 +3499,27 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     never the words of the text, with Yes/No or his choices. Pressing one asks for Face ID first, then answers him.
     Swiped away, one doesn't come back when the app's opened.
 
+### His connections (2026-12-08)
+
+Each line of his map is a card with reasons (connections.js); built and measured with pretend hands (brain-check,
+live-check connections), never yet with a real Mac going away, a real correction, or a real MCP server.
+
+86. **The Mac away**: quit Jester on the Mac (or close the lid), then on the phone say "text Dad I'm on my way". He
+    asks "… isn't connected right now. Want me to text Dad: “I'm on my way” when it's back?" and doesn't say he's
+    texting. Say yes; Settings › Connections lists it under Waiting for your Mac.
+87. **Back again**: open Jester on the Mac. A few seconds after it links, he asks before sending (as ever), sends it,
+    and tells you "Your Mac's back, so I did what you asked at …" (aloud if you're there, on the phone if not).
+88. **Something search can do instead**: with the Mac away, "look up the Bears score on ESPN" goes to his own search
+    rather than asking about later.
+89. **He learns**: ask for something he puts in the wrong place, then put him right within three minutes ("no, I
+    meant the app"). Settings › Connections shows it under that card as Learned, and the next time you ask the same
+    way he goes straight to the right place. Forget it there and he's back to choosing afresh.
+90. **Your own reasons**: in Settings › Connections, open a card, add a reason of your own ("my Canvas quizzes" for
+    Chrome) and take a written one out; both show on the website and the Mac (one set of settings).
+91. **Another app's MCP server**: add one under Other apps (a web address with a token, or a program on his server),
+    press Try it: "Connected. It has N tools: …". Ask him for something it's for: he opens it, asks before anything
+    that changes something, and says what came back in his own words. Five minutes later its program has stopped.
+
 ## Things learned the hard way
 
 - "The app in front" is the active app (the driver reads accessibility's `AXFocusedApplication`), not the first
