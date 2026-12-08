@@ -892,13 +892,46 @@ const TALK_NOW_MS = 12000;
 let talkNowUntil = 0;
 let talkNowTimer = null;
 
+/** Ended by a tap while something was being said: a mic the tap opened stays open this long for its words. */
+const CUT_WORDS_MS = 3000;
+
 /**
- * The orb tapped on the phone (jester/talk-now): the mic opens, if listening for his name hasn't it open already,
+ * His orb tapped or clicked (the user, 2026-12-08: "if he is NOT listening clicking the orb should have him start
+ * and if he IS then make him stop"): on the phone, in his window, or on the pill. Listening, he stops, and what was
+ * being said is answered (stopTalking); otherwise he listens now, cutting himself off if he's talking (talkNow).
+ * Whether he's listening is the server's to say where the conversation's there: a tap from any device does the same.
+ * @param {object|null} sender  the page tapped on, if it was a page
+ * @param {{conversation:object}} [session]
+ * @returns {{ok:boolean, listening?:boolean, error?:string}}
+ */
+function orbTapped(sender, session = sessions ? sessionOf(sender) : null) {
+  if (!cloudTarget && session?.conversation?.listening) return stopTalking(session);
+  const started = talkNow(sender, session);
+  return started.ok ? { ...started, listening: true } : started;
+}
+
+/**
+ * The orb tapped while he listened: he stops. What was being said is ended where it is (speech.cut) and answered;
+ * a mic the tap opened waits a moment for those words, then closes once he's done with them (holdTalkNow).
+ */
+function stopTalking(session) {
+  const saying = session.conversation.stopListening();
+  if (saying) speech?.cut();
+  if (talkNowUntil) {
+    talkNowUntil = Date.now() + (saying ? CUT_WORDS_MS : 0);
+    holdTalkNow();
+  }
+  log(`orb: tapped while he listened: ${saying ? 'what was being said ends there, and is answered' : 'he stopped listening'}`);
+  return { ok: true, listening: false };
+}
+
+/**
+ * The orb tapped (orbTapped), not listening: the mic opens, if listening for his name hasn't it open already,
  * and he listens as if called by name for the next thing said in that chat. It stays open while he answers or works
  * on it, and closes after, unless the setting has it open anyway.
  * @returns {{ok:boolean, error?:string}}
  */
-function talkNow(sender) {
+function talkNow(sender, session = sessions ? sessionOf(sender) : null) {
   if (cloudTarget) return { ok: false, error: 'Jester’s server listens for this computer: tap the orb in his window there.' };
   if (!conversation || !sessions) return { ok: false, error: 'Jester is still starting.' };
   const problem = voiceProblem();
@@ -909,8 +942,8 @@ function talkNow(sender) {
     talkNowUntil = 0;
     return { ok: false, error: away.size ? 'He can’t listen while the computer’s locked or asleep.' : 'He can’t listen right now.' };
   }
-  if (SERVER && sender?.remote && webGateway?.voiceClient !== sender.remote) log('talk now: tapped on a page that hasn’t taken the mic (yet)');
-  sessionOf(sender).conversation.listenNow({ ms: TALK_NOW_MS });
+  if (SERVER && sender?.remote && webGateway?.voiceClient !== sender.remote) log('talk now: tapped on a page that isn’t the one he hears through (yet)');
+  (session || sessionOf(sender)).conversation.listenNow({ ms: TALK_NOW_MS });
   holdTalkNow();
   return { ok: true };
 }
@@ -1580,6 +1613,16 @@ function showOtherChats() {
 }
 
 /** The chat a page's message is for: on a server, the one it's showing, which is in front from now. */
+/**
+ * The chat a computer linked to his server is in: with one chat across devices (ONE_CHAT), the one going on, which
+ * the server keeps as 'local'; else the computer's own. (Until 2026-12-08 a pill hidden there was told to a session of
+ * the computer's own id, which nobody talks in under ONE_CHAT.)
+ */
+function macSession(computer) {
+  if (!sessions) return null;
+  return ONE_CHAT ? sessions.get('local') : sessions.get(computer?.id || 'local');
+}
+
 function sessionOf(sender) {
   return sessions.used(SERVER && sender?.remote ? viewingOf(sender.remote) : 'local');
 }
@@ -2851,6 +2894,19 @@ function hidePill() {
   else conversation?.dismiss();
 }
 
+/**
+ * The pill itself clicked (the user, 2026-12-08): his orb tapped (orbTapped). In the cloud the conversation, and
+ * the ears, are the server's: it's told, and decides there.
+ */
+function pillTapped() {
+  if (cloudTarget) {
+    log('pill: clicked, told to his server');
+    return void cloudLink?.send({ t: 'orb-tap' });
+  }
+  const done = orbTapped(null);
+  if (done && !done.ok) overlays.toast(String(done.error || 'He can’t listen right now.'), { tone: 'warn' });
+}
+
 /** Stop task, clicked beside the pill. */
 async function stopAutomation() {
   if (!assistant.running) return;
@@ -3515,10 +3571,12 @@ function listenToPages() {
       case 'jester/talk-listen':
         await saveSettings({ continuousAssistant: message.on === true });
         return { ok: true };
-      // The phone's orb tapped (the user, 2026-12-07): he listens on that device now, for one thing said with no name
-      // needed, the mic open for it even with listening for his name off. The page claims the mic itself (web/shim.js).
+      // His orb tapped, on the phone or clicked in his window (the user, 2026-12-07, and 2026-12-08: a toggle): he
+      // listens now for one thing said with no name needed, the mic open for it even with listening for his name off;
+      // or, listening already, he stops, and what was being said is answered. A page claims the mic itself
+      // (web/shim.js); his window on a Mac has the Mac's.
       case 'jester/talk-now':
-        return talkNow(sender);
+        return orbTapped(sender);
       // Settings › Models › Web search: Google through SerpApi (a key of the user's), and Claude's search behind it.
       case 'jester/web-search': {
         if (message.op === 'save') {
@@ -4081,7 +4139,12 @@ function startWebGateway() {
     // never what, so "reply to that" has something to follow here. Not said again, and not counted as the user's.
     onNote: (text, computer) => sessions?.get(computer?.id || 'local').conversation.note?.(text, { untrusted: true }),
     // Its pill hidden with the ×: the conversation through it stops listening on (hidePill, on the Mac).
-    onPillHidden: (computer) => sessions?.get(computer?.id || 'local').conversation.dismiss?.(),
+    onPillHidden: (computer) => macSession(computer)?.conversation.dismiss?.(),
+    // Its pill clicked: his orb tapped, for the chat it's in, and with the ears the server has (orbTapped).
+    onOrbTap: (computer) => {
+      const session = macSession(computer);
+      if (session) orbTapped(null, session);
+    },
     // A step of a computer's task: on the phone's card of it (macStep).
     onStep: (chat, step, computer) => macStep(chat, step, computer),
     // A task begun on a computer itself is the chat in front's.
@@ -4626,7 +4689,7 @@ async function start() {
   modelFetcher = createModelFetcher({ dir: MODELS_DIR, log, onChange: modelsChanged, ...(env.JESTER_MODELS_URL ? { models: modelsAt(env.JESTER_MODELS_URL) } : {}) });
   // A dry run describes `open`, `osascript` and `shortcuts` too, rather than running them.
   const runTool = env.JESTER_DRIVER_DRY ? async (file, args) => (log('dry run: would run', file, JSON.stringify(args)), '') : runFile;
-  stopButton = createStopButton({ onStop: stopAutomation, onHide: hidePill });
+  stopButton = createStopButton({ onStop: stopAutomation, onHide: hidePill, onOrb: pillTapped });
   spend = createSpend({ storage: storage.local, log });
   assistant = createAssistant({
     driver: input,

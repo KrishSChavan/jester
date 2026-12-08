@@ -422,7 +422,7 @@ test('main.js sends the phone’s messages the way jester/chat goes, and opens t
   assert.match(main, /onSettled: \(chat, answered\) => \{\s*if \(!sessions\) return;[^]*?if \(answered !== undefined\) askingAnswered\(key, answered\);\s*showAsking\(key, null\);/);
   assert.match(main, /prompt: askingPrompt\(createApprovalPrompt\(\)\),/);
   // The orb tapped.
-  assert.match(main, /case 'jester\/talk-now':\s*return talkNow\(sender\);/);
+  assert.match(main, /case 'jester\/talk-now':\s*return orbTapped\(sender\);/);
   assert.match(body('updateListening'), /Date\.now\(\) < talkNowUntil/);
   // The pill and overlays get what they always did: showConversation is untouched by any of this.
   assert.doesNotMatch(body('showConversation'), /jester\/work|jester\/asking/);

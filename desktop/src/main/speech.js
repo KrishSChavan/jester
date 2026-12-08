@@ -289,6 +289,13 @@ export function startSpeech({ log = () => undefined } = {}) {
     /** Whatever's being heard right now doesn't count: he's just stopped talking, and it's him. */
     listenAfresh: () => resume(),
     /**
+     * What's being said to the always-on mic ends here and is heard, as if they'd paused (the orb tapped while he
+     * listened, 2026-12-08). Nothing being said, nothing happens.
+     */
+    cut() {
+      if (listener && !current) service?.postMessage({ type: 'cut' });
+    },
+    /**
      * He's waiting on an answer to something he asked, for this long (0: no longer): a word or two said then is read
      * though it's too short to tell whose voice it is (service.js ANSWER_FLOOR).
      */

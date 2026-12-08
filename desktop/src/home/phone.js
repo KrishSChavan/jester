@@ -3,8 +3,9 @@
  * they said small above it, and the earlier lines of the chat a pull up from there; under it a row of cards to swipe
  * through (what the reply was made of, what he's doing for it, what it's waiting on them for: only the newest
  * request's, each with its × to close it); the orb at the bottom right, over the box to type in, and the orb is the
- * mic: a tap and he listens for one request, no name needed; held, listening for his name goes on or off. Chats is
- * a swipe right away, Settings a swipe left.
+ * mic: a tap and he listens for one request, no name needed, and a tap while he listens stops him (2026-12-08), what
+ * was being said answered; held, listening for his name goes on or off. Chats is a swipe right away, Settings a
+ * swipe left.
  *
  * Only on a phone (`html.phone`: web/shim.js, or his iPhone app's page.js). The Mac's windows load this too and it
  * does nothing there: everything it draws is hidden till it's shown here, and phone.css is all `html.phone`.
@@ -167,12 +168,16 @@ export function answerCards(line) {
   });
 }
 
-/** What the orb in its corner says of his listening: a word under it, and how its ring looks. */
-export function dockStatus({ settings, desktop } = {}) {
+/**
+ * What the orb in its corner says of his listening: a word under it, and how its ring looks. `hearing`: the orb shows
+ * him listening to something said right now, so a tap stops him.
+ */
+export function dockStatus({ settings, desktop } = {}, { hearing = false } = {}) {
   if (!settings) return { listen: 'idle', caption: '' };
   const { listening, problem, wanted } = desktop?.continuous || {};
   if (!settings.enabled) return { listen: 'off', caption: 'Off', wanted: !!wanted };
   if (desktop?.engine?.state === SLEEPING) return { listen: 'asleep', caption: 'Asleep', wanted: !!wanted };
+  if (hearing) return { listen: listening ? 'on' : 'idle', caption: 'Tap to stop', wanted: !!(listening || wanted), hearing: true };
   if (listening) return { listen: 'on', caption: '', wanted: true };
   if (wanted && problem) return { listen: 'problem', caption: 'Can’t listen', wanted: true };
   return { listen: 'idle', caption: 'Tap to talk', wanted: !!wanted };
@@ -585,8 +590,10 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
   const dock = $('orb-dock');
   let holdTimer = null;
   let held = false;
+  /** Tapped: he listens now, or, listening, he stops (main.js orbTapped decides, and says which it was). */
   async function talkNow() {
-    haptic('light');
+    const stopping = document.body.dataset.state === 'listening';
+    haptic(stopping ? 'medium' : 'light');
     globalThis.jesterWeb?.claim?.();
     dock.classList.add('pressed');
     setTimeout(() => dock.classList.remove('pressed'), 220);
@@ -645,15 +652,18 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
   $('orb-caption').replaceChildren(captionWords, arrows, swipeWords);
 
   function drawDock(now = state()) {
-    const status = dockStatus(now);
+    const status = dockStatus(now, { hearing: document.body.dataset.state === 'listening' });
     dock.dataset.listen = status.listen;
     captionWords.textContent = status.caption ? `${status.caption} ·` : '';
     captionWords.hidden = !status.caption;
     $('orb-caption').hidden = false;
-    dock.title = `Talk to Jester. Swipe up to type. Hold to turn listening for his name ${status.wanted ? 'off' : 'on'}.`;
+    dock.title = `${status.hearing ? 'Tap to stop him listening' : 'Talk to Jester'}. Swipe up to type. Hold to turn listening for his name ${status.wanted ? 'off' : 'on'}.`;
+    dock.setAttribute('aria-label', status.hearing ? 'Stop Jester listening' : 'Talk to Jester');
   }
-  onRender(drawDock);
+  onRender((now) => drawDock(now));
   drawDock();
+  // The orb going to listening and back (home.js mood): "Tap to stop" while it listens.
+  new MutationObserver(() => drawDock()).observe(document.body, { attributes: true, attributeFilter: ['data-state'] });
 
   // ——— The box, out of the orb ———
   //

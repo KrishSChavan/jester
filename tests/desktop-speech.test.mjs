@@ -411,3 +411,37 @@ test('the speech host tells the service how long an answer is awaited, and when 
   s.host.expect(-5);
   assert.deepEqual(s.sent.filter((m) => m.type === 'awaiting').map((m) => m.ms), [60000, 0, 0]);
 });
+
+test('the orb tapped mid-sentence (cut): what’s being said is heard at once, as if they’d paused, and listening goes on', async () => {
+  const s = service({ decode: async () => ({ text: 'what time is it in Tokyo' }) });
+  await s.post({ type: 'start', model: 'fake' });
+  await s.post({ type: 'listen' });
+  await s.feed(1.6);
+  const start = s.messages.find((m) => m.type === 'speech').startedAt;
+  assert.equal(s.messages.filter((m) => m.type === 'heard').length, 0, 'still being said');
+  await s.post({ type: 'cut' });
+  await flush();
+  await flush();
+  const heard = s.messages.filter((m) => m.type === 'heard');
+  assert.equal(heard.length, 1);
+  assert.equal(heard[0].startedAt, start);
+  assert.equal(heard[0].text, 'what time is it in Tokyo');
+  // The pause that would have ended it then comes, and nothing more is heard of it.
+  await s.feed(1, 0);
+  assert.equal(s.messages.filter((m) => m.type === 'heard').length, 1);
+  // Still listening: the next thing said is heard as ever.
+  await s.feed(1.2);
+  await s.feed(1, 0);
+  assert.equal(s.messages.filter((m) => m.type === 'heard').length, 2);
+});
+
+test('the orb tapped with nothing being said (cut): nothing is heard', async () => {
+  const s = service();
+  await s.post({ type: 'start', model: 'fake' });
+  await s.post({ type: 'listen' });
+  await s.feed(0.5, 0);
+  await s.post({ type: 'cut' });
+  await flush();
+  assert.equal(s.messages.filter((m) => m.type === 'heard').length, 0);
+  assert.equal(s.messages.some((m) => m.type === 'error'), false);
+});

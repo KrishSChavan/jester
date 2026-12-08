@@ -314,7 +314,7 @@ async function hear(samples, ahead, startedAt, during, endedAt = null) {
 }
 
 /** One utterance over, and straight on to the next. */
-function endOverheard() {
+function endOverheard({ cut = false } = {}) {
   const samples = utterance();
   // What was read at the pause is what was said, when nothing was said after it.
   const ahead = state.ahead;
@@ -323,7 +323,8 @@ function endOverheard() {
   // from when speech began, what's been heard since, less the pause that ended it, unless it was cut off at its length.
   const heardSince = (state.windows.length - Math.max(0, state.speechAt)) * WINDOW;
   const cutOff = heardSince >= MAX_HEARD_S * SAMPLE_RATE;
-  const spoken = Math.max(MIN_SPEECH_S * SAMPLE_RATE, heardSince + MIN_SPEECH_S * SAMPLE_RATE - (cutOff ? 0 : END_SILENCE_S * SAMPLE_RATE));
+  // Ended by a tap (`cut`), it ended on its last word, with no pause after it.
+  const spoken = Math.max(MIN_SPEECH_S * SAMPLE_RATE, heardSince + MIN_SPEECH_S * SAMPLE_RATE - (cutOff || cut ? 0 : END_SILENCE_S * SAMPLE_RATE));
   const endedAt = Number.isFinite(startedAt) ? Math.round(startedAt + (spoken / SAMPLE_RATE) * 1000) : null;
   state = freshState(true);
   if (samples.length) overheard(samples, ahead, startedAt, endedAt).catch((err) => send({ type: 'error', startedAt, detail: String(err?.message || err) }));
@@ -569,6 +570,15 @@ port.on('message', async ({ data }) => {
         waiting = null;
         sinceRestart = 0;
         state = freshState(true);
+        break;
+      // The orb tapped while they were saying something (main.js orbTapped): what's being said ends here, as if
+      // they'd paused, and is heard. Nothing being said, nothing happens. Listening goes on.
+      case 'cut':
+        if (vad && state.listening && !state.done && state.speechAt >= 0) {
+          vad.reset();
+          soon?.reset();
+          endOverheard({ cut: true });
+        }
         break;
       // A capture called off: forget it, say nothing.
       case 'abort':

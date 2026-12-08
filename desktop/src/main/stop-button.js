@@ -11,6 +11,10 @@
  * It stays where it is while the assistant reads the screen, when the overlay blinks out:
  * a click must never fall through to the app below. So it sits at a lower window
  * level than the overlay, away from what stopped those reads (README).
+ *
+ * The pill itself is clicked through a window of its own over it, made and shown with the × (the user, 2026-12-08:
+ * clicking the orb toggles listening, the pill's too): it draws nothing but a faint ring on hover, and a click on it
+ * goes to `onOrb`. Only with an `onOrb` to go to.
  */
 
 import { BrowserWindow, screen } from 'electron';
@@ -22,6 +26,7 @@ import { besidePill, nearPill } from './pill-math.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PRELOAD = path.join(here, '../preload/chrome-shim.cjs');
 const PAGE = 'jester://app/overlay/stop.html';
+const BEAD_PAGE = 'jester://app/overlay/bead.html';
 /** The × alone, and its two choices: what stop.css draws, with room around the ×. */
 const BUTTON = { width: 30, height: 30 };
 const CHOICE = { width: 172, height: 34 };
@@ -35,10 +40,13 @@ const CHOICE_AWAY_MS = 3000;
  * @param {object} deps
  * @param {() => void} deps.onStop  Stop task, clicked
  * @param {() => void} deps.onHide  the pill is to be hidden until he's next called
+ * @param {(() => void)|null} [deps.onOrb]  the pill itself, clicked: listening goes on or off (main.js orbTapped)
  * @param {() => {x:number, y:number}} [deps.pointer]  where the pointer is on the screen
  */
-export function createStopButton({ onStop, onHide, pointer = () => screen.getCursorScreenPoint(), now = Date.now }) {
+export function createStopButton({ onStop, onHide, onOrb = null, pointer = () => screen.getCursorScreenPoint(), now = Date.now }) {
   let win = null;
+  /** The window over the pill, for clicking the pill itself: made with the ×, when there's an `onOrb`. */
+  let bead = null;
   /** The window is on the screen, not only made. */
   let shown = false;
   let asking = false;
@@ -55,31 +63,15 @@ export function createStopButton({ onStop, onHide, pointer = () => screen.getCur
   }
 
   const up = () => !!win && !win.isDestroyed();
+  const beadUp = () => !!bead && !bead.isDestroyed();
 
-  function ask(on) {
-    asking = on;
-    if (!up()) return;
-    win.setBounds(place());
-    postTo(win.webContents, { type: 'jester/stop-asking', asking });
-  }
+  /** The pill's own box on the screen: from its right end back by its width, level with its middle. */
+  const overPill = () => ({ x: Math.round(pill.x - pill.width), y: Math.round(pill.y - pill.height / 2), width: Math.max(1, Math.round(pill.width)), height: Math.max(1, Math.round(pill.height)) });
 
-  function drop() {
-    if (up()) win.destroy();
-    win = null;
-    shown = false;
-    asking = false;
-    awaySince = 0;
-  }
-
-  function reveal() {
-    if (shown) return;
-    shown = true;
-    if (up()) {
-      win.setBounds(place());
-      return win.showInactive();
-    }
-    win = new BrowserWindow({
-      ...place(),
+  /** A panel that takes clicks without making Jester the active app, at `bounds`, loading `page`. */
+  function panel(bounds, page) {
+    const made = new BrowserWindow({
+      ...bounds,
       transparent: true,
       frame: false,
       hasShadow: false,
@@ -96,14 +88,53 @@ export function createStopButton({ onStop, onHide, pointer = () => screen.getCur
       type: process.platform === 'darwin' ? 'panel' : 'toolbar',
       webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true }
     });
-    win.setAlwaysOnTop(true, 'pop-up-menu');
-    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-    const made = win;
+    made.setAlwaysOnTop(true, 'pop-up-menu');
+    made.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+    made.loadURL(page);
+    return made;
+  }
+
+  function ask(on) {
+    asking = on;
+    if (!up()) return;
+    win.setBounds(place());
+    postTo(win.webContents, { type: 'jester/stop-asking', asking });
+  }
+
+  function drop() {
+    if (up()) win.destroy();
+    if (beadUp()) bead.destroy();
+    win = null;
+    bead = null;
+    shown = false;
+    asking = false;
+    awaySince = 0;
+  }
+
+  function reveal() {
+    if (shown) return;
+    shown = true;
+    if (onOrb) {
+      if (beadUp()) {
+        bead.setBounds(overPill());
+        bead.showInactive();
+      } else {
+        // Made before the ×, so the × is the newest window (as it always was).
+        const made = (bead = panel(overPill(), BEAD_PAGE));
+        made.webContents.once('did-finish-load', () => {
+          if (!made.isDestroyed() && made === bead && shown) made.showInactive();
+        });
+      }
+    }
+    if (up()) {
+      win.setBounds(place());
+      return win.showInactive();
+    }
+    const made = (win = panel(place(), PAGE));
     made.webContents.once('did-finish-load', () => {
       // The pointer may have left, or the pill gone, while it loaded.
       if (!made.isDestroyed() && made === win && shown) made.showInactive();
     });
-    made.loadURL(PAGE);
   }
 
   function conceal() {
@@ -112,6 +143,7 @@ export function createStopButton({ onStop, onHide, pointer = () => screen.getCur
     awaySince = 0;
     if (asking) ask(false);
     if (up()) win.hide();
+    if (beadUp()) bead.hide();
   }
 
   /** The pointer, looked for: the × comes while it's on the pill, and goes a moment after it's left. */
@@ -150,6 +182,7 @@ export function createStopButton({ onStop, onHide, pointer = () => screen.getCur
         return drop();
       }
       if (up()) win.setBounds(place());
+      if (beadUp()) bead.setBounds(overPill());
       if (!watch) {
         watch = setInterval(look, WATCH_MS);
         // Never what keeps the app (or a test) alive.
@@ -160,8 +193,15 @@ export function createStopButton({ onStop, onHide, pointer = () => screen.getCur
     /** One look for the pointer now, without waiting on the clock: tests, and the self-test. */
     look,
 
-    /** A click on the page: 'x' (the ×), 'hide' or 'stop'. One that arrives after the window went is too late. */
+    /**
+     * A click on the page: 'x' (the ×), 'hide' or 'stop'; or 'orb', the pill itself, which leaves it all where it is.
+     * One that arrives after the window went is too late.
+     */
     clicked(op) {
+      if (op === 'orb') {
+        if (onOrb && beadUp() && shown) onOrb();
+        return;
+      }
       if (!up() || !shown) return;
       if (op === 'x' && working) return ask(true);
       if (op === 'x' || op === 'hide') {

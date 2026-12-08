@@ -136,3 +136,47 @@ test('a task that ends while its choices are up leaves the × as it is with none
   assert.deepEqual(j.did, ['hide']);
   j.button.anchor(null);
 });
+
+test('with an onOrb, the pill itself is clicked through a window over it, made and shown with the ×', () => {
+  windows.length = 0;
+  const did = [];
+  let at = OFF;
+  const button = createStopButton({ onStop: () => did.push('stop'), onHide: () => did.push('hide'), onOrb: () => did.push('orb'), pointer: () => at, now: () => 1000 });
+  button.anchor(PILL);
+  button.look();
+  assert.equal(windows.length, 0, 'not until the pointer’s on it');
+  at = ON;
+  button.look();
+  assert.equal(windows.length, 2, 'one over the pill, and the ×');
+  const [bead, x] = windows;
+  assert.equal(bead.url, 'jester://app/overlay/bead.html');
+  assert.equal(x.url, 'jester://app/overlay/stop.html');
+  for (const win of windows) win.webContents.emit('did-finish-load');
+  // Exactly over the pill: back from its right end by its width, level with its middle.
+  assert.deepEqual(bead.bounds, { x: 739, y: 876, width: 34, height: 34 });
+  assert.equal(bead.visible, true);
+  button.clicked('orb');
+  assert.deepEqual(did, ['orb']);
+  assert.equal(bead.gone, false, 'the pill and its windows stay where they are');
+  // The pill moves or grows: so does the window over it.
+  button.anchor({ ...PILL, x: 800, width: 120 });
+  assert.deepEqual(bead.bounds, { x: 680, y: 876, width: 120, height: 34 });
+  // The pointer leaves: both go a moment later; a click after that is too late.
+  at = OFF;
+  button.look();
+  button.anchor(null);
+  assert.equal(bead.gone, true);
+  button.clicked('orb');
+  assert.deepEqual(did, ['orb']);
+});
+
+test('without an onOrb, only the × is made, as before', () => {
+  const j = rig();
+  j.button.anchor(PILL);
+  j.point(ON);
+  j.button.look();
+  assert.equal(windows.length, 1);
+  j.button.clicked('orb');
+  assert.deepEqual(j.did, []);
+  j.button.anchor(null);
+});

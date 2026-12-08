@@ -842,6 +842,37 @@ for (const form of document.querySelectorAll('.type')) {
   });
 }
 $('listen').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'jester/talk-listen', on: !state().desktop?.continuous?.wanted }));
+// His orb, clicked in his window on a computer (the user, 2026-12-08: clicking the orb toggles listening): he listens
+// now, no name needed; listening, he stops, and what was being said is answered (main.js orbTapped). On a phone the
+// orb's in its dock, which does the same (phone.js). This page as a Mac's window in the cloud hears through the Mac,
+// which claims him itself (web/shim.js): only a browser's claims him here.
+$('orb').addEventListener('click', async () => {
+  if (phone.on) return;
+  if (!globalThis.jesterWeb?.macWindow) globalThis.jesterWeb?.claim?.();
+  const reply = await chrome.runtime.sendMessage({ type: 'jester/talk-now' }).catch(() => null);
+  if (reply && reply.ok === false) say(String(reply.error || 'He can’t listen right now.'));
+});
+/** Its title says what a click does now: "Click to stop" while it's listening. */
+function titleOrb() {
+  if (phone.on) return;
+  const listening = document.body.dataset.state === 'listening';
+  $('orb').title = listening ? 'Click to stop him listening' : 'Click to talk to him';
+  $('orb').setAttribute('aria-label', listening ? 'Stop Jester listening' : 'Talk to Jester');
+}
+new MutationObserver(titleOrb).observe(document.body, { attributes: true, attributeFilter: ['data-state'] });
+titleOrb();
+// A button, to the keyboard and to VoiceOver as well, on a computer. (On a phone its dock is the button.)
+if (!phone.on) {
+  const orbButton = $('orb');
+  orbButton.removeAttribute('aria-hidden');
+  orbButton.setAttribute('role', 'button');
+  orbButton.tabIndex = 0;
+  orbButton.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    orbButton.click();
+  });
+}
 $('gestures').addEventListener('click', () => {
   const remote = globalThis.jesterWeb ? devicesPage.computer() : null;
   if (remote) return devicesPage.throwSwitch(remote.id, { gestures: remote.computer.switches?.gestures === false });

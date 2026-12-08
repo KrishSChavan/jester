@@ -90,6 +90,11 @@ const WOKEN_MS = 12000;
  * WOKEN_MS, and nothing took the pill down when the sound turned out to be nobody's: typing held "Listening…" up.
  */
 const HEARING_MS = 4000;
+/**
+ * The orb tapped while they were saying something: it's ended there (main.js speech.cut), and the orb stays
+ * listening this long at most for its words, which come in well under a second; then it rests.
+ */
+const CUT_MS = 4000;
 /** His own voice can still be on its way through the recognizer this long after he stops. */
 const QUIET_MS = 1200;
 /** How much of the conversation the model is given. */
@@ -885,6 +890,21 @@ export async function warmOllama({ model, fetchImpl = globalThis.fetch }) {
  * @returns {object}  its `acting`: a command he handed on is at work, or its result being said (conversation-log.js busy)
  */
 export function createConversation({ chat, speaker, memory, recollections, commands, assistant, show, archive = () => undefined, knowsYou = () => false, expecting = () => undefined, vaultMemory = null, situation = null, tasks = null, briefs = null, work = null, ring = null, scripts = null, abilities = () => ({}), warm = () => undefined, thinkAhead = () => false, brain = null, ways = null, onWork = () => undefined, onAsking = () => '', onAnswered = () => undefined, weatherCard = null, eventCards = null, mediaCard = null, log = () => undefined, now = Date.now }) {
+  /**
+   * Until when his orb and pill show him listening (0: they don't): what a tap on the orb goes by (main.js
+   * orbTapped). Every frame shown passes here: listening holds up to its `hold`; hearing, thinking, speaking, an
+   * answer or rest end it.
+   */
+  let listeningUntil = 0;
+  const showFrame = show;
+  show = (frame) => {
+    if (frame && typeof frame === 'object') {
+      if (frame.active === true && frame.start === true) listeningUntil = now() + Math.max(0, Number(frame.hold) || 0);
+      else if (frame.active === false || frame.phase) listeningUntil = 0;
+    }
+    return showFrame(frame);
+  };
+
   /** Each thing said to him is a turn; one that's been replaced says nothing more. */
   let turns = 0;
   let controller = null;
@@ -2604,6 +2624,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     heard(text, { unsure = false, lag = NaN, startedAt } = {}) {
       const early = wokenEarly;
       wokenEarly = false;
+      // The sound the pill was listening on for has its words: it's no longer being said (stopListening).
+      if (Number.isFinite(startedAt) && startedAt === heldFor) heldFor = undefined;
       const turned = overheard(text, { unsure, lag, startedAt });
       // He looked up at his name, and it wasn't him they wanted after all.
       if (!turned && early && !assistant.running && !interruption) show({ active: false });
@@ -2678,6 +2700,35 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       }
       show({ active: true, start: true, hold: tappedUntil - tappedFrom, called: true });
       return true;
+    },
+    /** Whether his orb and pill show him listening right now: a tap on the orb stops him then (main.js orbTapped). */
+    get listening() {
+      return now() < listeningUntil;
+    },
+    /**
+     * The orb tapped while he's listening (the user, 2026-12-08: "if he IS [listening] then make him stop"): he stops.
+     * What they're in the middle of saying is still his, and answered: the speech service ends it where it is
+     * (main.js speech.cut), and since it began before now it's inside the window it began in. Nothing begun after
+     * this is, and nobody's waited on. With nothing being said, he just goes back to rest.
+     * @returns {boolean}  something was being said, whose words are on their way
+     */
+    stopListening() {
+      const at = now();
+      const saying = heldFor !== undefined && !talking && !assistant.asking && !assistant.running;
+      if (openUntil > at) openUntil = at;
+      if (tappedUntil > at) tappedUntil = at;
+      question = null;
+      expect(0);
+      if (saying) {
+        show({ active: true, start: true, hold: CUT_MS });
+        return true;
+      }
+      heldFor = undefined;
+      wokenEarly = false;
+      // A task's pill stays up: only the listening goes.
+      if (assistant.running) listeningUntil = 0;
+      else show({ active: false });
+      return false;
     },
     /**
      * Whether he's in the middle of something: answering, talking, at work, thinking ahead, a question of the

@@ -3469,6 +3469,21 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     phone made it (`web voice: this phone makes his voice in … ms on 2 threads, … on 4 threads`), then
     `web: page #N makes his voice itself now`. A phone measured slower than 30 ms a character leaves it to the
     server. Lines with `took too long to make his voice` mean a piece came back late and the server made it.
+78. **The orb starts and stops him** (2026-12-08: "if he is NOT listening clicking the orb should have him start
+    and if he IS then make him stop"). On the phone: tap the orb, start a question, and tap again before you've
+    finished: he answers what you'd said up to the tap. Tap it, say nothing, tap again: he just stops, and the
+    caption under the orb goes from "Tap to stop" back to "Tap to talk". While he's talking, a tap still cuts him
+    off and listens. His server's log says `orb: tapped while he listened: …` for each stop.
+79. **The orb in his window on the Mac** is clicked the same way (it used to do nothing): click to talk, click
+    again to stop. Its tooltip says which a click does.
+80. **The pill on the Mac**: with the pointer on it, a faint lilac ring shows round it; a click stops him while he
+    listens, or listens while he talks or thinks. The × beside it still hides the pill. Needs Jester on the Mac
+    restarted. Using him in the cloud, the Mac's log says `pill: clicked, told to his server`.
+81. **He talks about Jester as himself** (2026-12-08: "are you working on improvements for me? instead of: … for
+    Jester?"). Talk to him about working on Jester, or ask how to connect your Mac: he says "me" and "my", and the
+    name only in a label on the screen ("“Use Jester in the cloud”"). Your About me note still says "Building
+    Jester…": he's told that's him, and the note itself is unchanged. `npm run brain-check -- --match himself`
+    measures it (15/15 with Claude Haiku 5.5 on 2026-12-08, 4/15 before).
 
 ## Things learned the hard way
 

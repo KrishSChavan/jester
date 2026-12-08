@@ -1,0 +1,36 @@
+/* Over the voice pill: the pill shows through untouched, with a faint ring of his lilac while the pointer's on it. */
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+}
+
+#bead {
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  /* Not quite nothing: a window's fully clear pixels may let a click through to the app below. */
+  background: rgba(14, 11, 20, 0.01);
+  cursor: pointer;
+  transition: box-shadow 140ms ease;
+}
+
+#bead:hover {
+  box-shadow: inset 0 0 0 1.5px rgba(182, 156, 245, 0.55);
+}
+
+#bead:active {
+  box-shadow: inset 0 0 0 2px rgba(182, 156, 245, 0.85);
+}
+
+#bead:focus {
+  outline: none;
+}
