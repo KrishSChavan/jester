@@ -709,6 +709,8 @@ export function createRemoteVoicePage(gateway, { log = () => undefined } = {}) {
       if (report?.mic) log('web mic:', report.mic);
       // Held for a tap, or played after one (web/shim.js): a phone plays no sound before it's touched.
       if (report?.voice) log('web voice:', report.voice);
+      // What the listening orb on his website found to follow (home.js micTone).
+      if (report?.orb) log('web orb:', report.orb);
       if (report?.gone) finish();
       else if (report?.ended !== undefined && playing.has(report.ended)) finish(report.ended);
     }

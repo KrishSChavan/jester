@@ -3440,8 +3440,12 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     If the page finds its mic open but silent, it opens it again and the server log says why:
     `web mic: only silence from it: opened again`, `no sound coming from it`, `muted by the phone`, or
     `… left till a tap` after three tries in a minute (then a tap on the orb opens it). Send those lines if it fails.
-73. **The listening orb moves with your voice on the phone.** Say "Jester" and keep talking: the ring of ticks
-    round the orb should jump with your voice the whole time he listens, not only after a question of his.
+73. **The listening orb moves with your voice on the phone.** Swipe the app away and open it fresh first (coming
+    back to it doesn't load a new page). Say "Jester" and keep talking: the ring of ticks round the orb should jump
+    with your voice the whole time he listens, not only after a question of his. Each listen, the server log says
+    what the orb followed: `web orb: following the mic (analyser), loudest -24 dB, 3.1 s` (`samples` where the
+    phone's analyser gave nothing, which is fine too), or `nothing to follow …` with why. No `web orb:` line at all
+    means the page is the old one, or it never showed him listening.
 74. **What to try flips smoothly.** With nothing going on, the big suggestion under "Say “Jester”, then try" rolls
     up and out as the next rolls up in, every few seconds, with no stutter, blur or jump in what's under it.
 

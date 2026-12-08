@@ -22,7 +22,7 @@ import { startInstall } from './install.js';
 import { createOthers } from './others.js';
 import { createDevicesPage } from './devices-page.js';
 import { createPhone, PHONE_ORB_PX } from './phone.js';
-import { createToneTracker } from '../voice/tone.js';
+import { createToneTracker, spectrumOf } from '../voice/tone.js';
 
 const $ = (id) => document.getElementById(id);
 document.documentElement.dataset.platform = /^Win/i.test(navigator.platform) ? 'win' : 'mac';
@@ -103,20 +103,65 @@ const TONE_MS = 33;
 let toneTimer = 0;
 let toneTracker = null;
 let toneBuffers = null;
+/** The frame made from the mic's last piece, and which piece it was (the analyser's stand-in). */
+let pieceFrame = null;
+let pieceAt = 0;
+/** What this listen found, said once to his server's log: where the tone came from, and the loudest it was. */
+let toneFound = null;
+const TONE_SAY_MS = 2500;
 function micTone() {
-  const analyser = globalThis.jesterWeb?.micAnalyser?.();
-  if (!analyser) return;
-  if (toneBuffers?.time.length !== analyser.fftSize) toneBuffers = { time: new Float32Array(analyser.fftSize), freq: new Float32Array(analyser.frequencyBinCount) };
-  analyser.getFloatTimeDomainData(toneBuffers.time);
-  analyser.getFloatFrequencyData(toneBuffers.freq);
+  const web = globalThis.jesterWeb;
   toneTracker ||= createToneTracker();
-  orb.hear({ from: 'mic', ...toneTracker.frame(toneBuffers.time, toneBuffers.freq, analyser.context.sampleRate, analyser.fftSize) });
+  let frame = null;
+  let from = '';
+  const analyser = web?.micAnalyser?.();
+  if (analyser) {
+    if (toneBuffers?.time.length !== analyser.fftSize) toneBuffers = { time: new Float32Array(analyser.fftSize), freq: new Float32Array(analyser.frequencyBinCount) };
+    analyser.getFloatTimeDomainData(toneBuffers.time);
+    // An analyser handing back exact nothing (an iPhone's, maybe) while the mic's sound comes: that sound instead.
+    if (toneBuffers.time.some((v) => v !== 0)) {
+      analyser.getFloatFrequencyData(toneBuffers.freq);
+      frame = toneTracker.frame(toneBuffers.time, toneBuffers.freq, analyser.context.sampleRate, analyser.fftSize);
+      from = 'analyser';
+    }
+  }
+  if (!frame) {
+    const piece = web?.micSamples?.();
+    if (piece && piece.at !== pieceAt) {
+      pieceAt = piece.at;
+      const time = piece.samples.subarray(Math.max(0, piece.samples.length - 1024));
+      pieceFrame = time.length === 1024 ? toneTracker.frame(time, spectrumOf(time), piece.rate, 1024) : null;
+    }
+    if (piece) {
+      frame = pieceFrame;
+      from = 'samples';
+    }
+  }
+  if (toneFound && !toneFound.said) {
+    if (frame) {
+      toneFound.from.add(from);
+      toneFound.loudest = Math.max(toneFound.loudest, frame.db);
+    }
+    if (analyser) toneFound.analysed = true;
+    if (performance.now() - toneFound.at > TONE_SAY_MS) sayTone();
+  }
+  if (frame) orb.hear({ from: 'mic', ...frame });
+}
+/** Said once a listen: where its tone came from and how loud, or why there was none. */
+function sayTone() {
+  if (!toneFound || toneFound.said) return;
+  toneFound.said = true;
+  const seconds = ((performance.now() - toneFound.at) / 1000).toFixed(1);
+  globalThis.jesterWeb?.orbSays?.(toneFound.from.size ? `following the mic (${[...toneFound.from].join(', ')}), loudest ${Math.round(toneFound.loudest)} dB, ${seconds} s` : `nothing to follow for ${seconds} s: ${toneFound.analysed ? 'the analyser and the mic’s samples are silent' : 'no mic sound here'}`);
 }
 function followMic(on) {
-  if (on && !toneTimer && globalThis.jesterWeb?.micAnalyser) toneTimer = setInterval(micTone, TONE_MS);
-  else if (!on && toneTimer) {
+  if (on && !toneTimer && globalThis.jesterWeb?.micAnalyser) {
+    toneFound = { at: performance.now(), from: new Set(), loudest: -Infinity, said: false };
+    toneTimer = setInterval(micTone, TONE_MS);
+  } else if (!on && toneTimer) {
     clearInterval(toneTimer);
     toneTimer = 0;
+    sayTone();
   }
 }
 

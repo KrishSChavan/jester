@@ -214,7 +214,12 @@
   const inMacWindow = /\bElectron\//.test(navigator.userAgent);
   // `micAnalyser()`: this device's mic, for his orb while he listens (home.js): his server's website has no voice
   // page to send the orb its tone, so before 2026-12-07 the listening orb on a phone never moved with the voice.
-  globalThis.jesterWeb = { claim: () => claim(), installPrompt: null, macWindow: inMacWindow, micAnalyser: () => (micWanted && context?.state === 'running' ? analyser : null) };
+  globalThis.jesterWeb = { claim: () => claim(), installPrompt: null, macWindow: inMacWindow, micAnalyser: () => (micWanted && context?.state === 'running' ? analyser : null),
+    // The mic's latest samples as they go to his server, for an orb whose analyser hands back nothing.
+    micSamples: () => (micWanted && lastPiece && Date.now() - pieceAt < 400 ? { samples: lastPiece, at: pieceAt, rate: context?.sampleRate || 16000 } : null),
+    // What the orb found, once each time it listens, for his server's log (`web orb:`).
+    orbSays: (words) => status({ orb: String(words).slice(0, 200) })
+  };
 
   /*
    * A phone: his iPhone app (its page.js marks the page `phone-app` before this runs; its agent says JesterPhone too),
@@ -272,6 +277,8 @@
   let soundFrom = 0;
   let pieceAt = 0;
   let heardAt = 0;
+  /** The last piece of the mic's sound (2048 samples): the orb's, when the analyser gives nothing. */
+  let lastPiece = null;
 
   /*
    * An iPhone forgets that the mic was allowed soon after it's let go, and asks again: WebKit's rule (its
@@ -324,6 +331,7 @@
     Promise.resolve(context?.close()).catch(() => undefined);
     context = null;
     analyser = null;
+    lastPiece = null;
   }
 
   function releaseMic() {
@@ -383,6 +391,7 @@
         tap.port.onmessage = ({ data }) => {
           if (context !== made) return;
           pieceAt = Date.now();
+          lastPiece = data;
           // A real mic is never exactly nothing; one the phone has muted is (checkMic).
           for (let i = 0; i < data.length; i += 8) {
             if (data[i] !== 0) {

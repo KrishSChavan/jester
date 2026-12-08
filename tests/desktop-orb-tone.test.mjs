@@ -7,7 +7,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BAND_EDGES, bandsOf, createToneTracker, dbOf, pitchOf, semitonesOf } from '../desktop/src/voice/tone.js';
+import { BAND_EDGES, bandsOf, createToneTracker, dbOf, pitchOf, semitonesOf, spectrumOf } from '../desktop/src/voice/tone.js';
 import { LINE_MOODS, moodOfLine } from '../desktop/src/home/orb-mood.js';
 import { createSoundFollower } from '../desktop/src/home/orb-sound.js';
 import { ORB_STATES } from '../desktop/src/home/orb.js';
@@ -168,4 +168,22 @@ test('listening for a spoken command with the always-on mic off moves to the eng
 
 test('the orb has a look for each of his moods', () => {
   assert.deepEqual(Object.keys(ORB_STATES).sort(), ['listening', 'resting', 'speaking', 'thinking']);
+});
+
+// The user, 2026-12-07: on the phone the listening orb still didn't move with their voice. Where a page's analyser
+// gives nothing, the orb is fed from the mic's own samples, through spectrumOf in place of getFloatFrequencyData.
+test('spectrumOf finds a voice’s loudest band where an analyser would, and a silent stretch is quiet in every band', () => {
+  const rate = 16000;
+  const samples = voiced(200, rate, 1024);
+  const freq = spectrumOf(samples);
+  assert.equal(freq.length, 512);
+  const peakBin = freq.indexOf(Math.max(...freq));
+  near(peakBin * (rate / 1024), 200, 32, 'loudest bin');
+  const bands = bandsOf(freq, rate, 1024);
+  const loudest = bands.indexOf(Math.max(...bands));
+  assert.ok(BAND_EDGES[loudest] <= 220 && BAND_EDGES[loudest + 1] >= 180, `band ${loudest} holds 200 Hz`);
+  assert.ok(bands.every((v) => v === 0) === false);
+  assert.ok(bandsOf(spectrumOf(new Float32Array(1024)), rate, 1024).every((v) => v === 0), 'silence fills no band');
+  const frame = createToneTracker().frame(samples, freq, rate, 1024);
+  near(frame.hz, 200, 6, 'pitch from the same samples');
 });
