@@ -3462,6 +3462,13 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     line after the server restarts is still said the old way: it's how he learns how fast the server's voice is.
     A pause left after a very short opening ("Good morning." then a long sentence) can't be helped. If one's still
     long elsewhere, say which reply.
+77. **His voice made on the iPhone itself** (2026-12-08: "can't we just send the output to a device and the device
+    creates and speaks the voice?"). After `npm run phone`, open the app on Wi-Fi: a slim note under the island says
+    "Getting Jester's voice for this phone" (350 MB, once), then "Setting up". Then talk to him from the phone: he
+    should speak straight through, with no pause after a comma or a full stop. His server's log says how fast the
+    phone made it (`web voice: this phone makes his voice in … ms on 2 threads, … on 4 threads`), then
+    `web: page #N makes his voice itself now`. A phone measured slower than 24 ms a character leaves it to the
+    server. Lines with `took too long to make his voice` mean a piece came back late and the server made it.
 
 ## Things learned the hard way
 

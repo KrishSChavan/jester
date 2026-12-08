@@ -20,6 +20,8 @@ struct JesterPhoneApp: App {
     var body: some Scene {
         WindowGroup {
             JesterView(jester: jester)
+                // His voice: loaded if it's here, fetched (on Wi-Fi) if it isn't (VoiceMaker.swift).
+                .task { VoiceMaker.shared.start() }
         }
     }
 }
@@ -87,6 +89,7 @@ struct JesterView: View {
                     // keeps clear of them, and of the keyboard, itself (env(safe-area-inset-*), visualViewport).
                     .ignoresSafeArea()
                     .id(server)
+                VoiceFetching(voice: VoiceMaker.shared)
                 if let trouble = jester.trouble {
                     TroubleCard(trouble: trouble, retry: jester.retry, change: jester.forget)
                 }
@@ -158,5 +161,31 @@ struct AddressForm: View {
 
     private func go() {
         problem = jester.use(typed) ?? ""
+    }
+}
+
+/** His voice coming to this phone, once (VoiceMaker.swift): a slim note under the island while it's fetched. */
+struct VoiceFetching: View {
+    @ObservedObject var voice: VoiceMaker
+
+    var body: some View {
+        VStack {
+            if voice.stage == .fetching || voice.stage == .unpacking {
+                HStack(spacing: 8) {
+                    ProgressView(value: voice.stage == .unpacking ? 1 : voice.progress).progressViewStyle(.circular).tint(Look.lilac).scaleEffect(0.7)
+                    Text(voice.stage == .unpacking ? "Setting up Jester’s voice on this phone" : "Getting Jester’s voice for this phone · \(Int(voice.progress * 100))%")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color(white: 0.11).opacity(0.92)))
+                .padding(.top, 4)
+                .transition(.opacity)
+            }
+            Spacer()
+        }
+        .allowsHitTesting(false)
+        .animation(.easeInOut(duration: 0.3), value: voice.stage)
     }
 }

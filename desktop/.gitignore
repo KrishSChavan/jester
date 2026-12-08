@@ -18,3 +18,5 @@ spikes/*-report.json
 # The packaged app and its installers (npm run dist), and the helpers collected for it.
 dist/
 build/bin/
+# His voice for the iPhone app: sherpa-onnx and onnxruntime for iOS (scripts/phone.mjs fetches them).
+native/jester-phone/Frameworks/

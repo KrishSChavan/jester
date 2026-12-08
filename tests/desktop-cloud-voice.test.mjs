@@ -83,7 +83,7 @@ const macVoice = async (text, { signal } = {}) => {
 
 test('the Mac being talked to makes his voice itself: the server makes none, and no sound is sent down', async (t) => {
   const { gateway, speaker, voice, played, asked, madeHere } = await rig(t, { mac: macVoice });
-  assert.equal(voice.where, 'there');
+  assert.match(voice.where, /^there:mac:/);
   const frames = [];
   const original = gateway.play;
   gateway.play = (...args) => (frames.push(args), original(...args));
@@ -183,4 +183,61 @@ test('a Mac whose voice was let go loads it again, and the server says the first
   await rigged.speaker.say('Good evening. Your wrap-up is ready. Want me to read it?');
   assert.deepEqual(rigged.played, ['server:Good evening.', 'mac:Your wrap-up is ready.', 'mac:Want me to read it?']);
   assert.deepEqual([...rigged.warmed], ['emma']);
+});
+
+// 2026-12-08: his iPhone app makes his voice itself (native/jester-phone VoiceMaker.swift, web/shim.js makeHere), as a
+// Mac does: the server, about half as fast as he talks, left pauses after commas and full stops.
+test('his iPhone app makes his voice itself once it says so, and the next piece is asked for before this one plays', async (t) => {
+  const { WebSocket } = await import('../desktop/node_modules/ws/wrapper.mjs');
+  let page;
+  const gateway = createWebGateway({ key: KEY, port: 0, onMessage: async () => null, onStorage: async () => null, onVoiceStatus: (report) => page.status(report) });
+  page = createRemoteVoicePage(gateway);
+  const port = await gateway.ready;
+  const madeHere = [];
+  const local = { async sound(text) { madeHere.push(text); return { bytes: wav('server', text), type: 'audio/wav', seconds: 0.01, tookMs: 5 }; } };
+  const voice = createRemoteVoice(gateway, local, { voice: () => 'george' });
+  const speaker = createSpeaker({ voice, play: (bytes, type, options) => page.play(bytes, type, options), stopPlaying: () => page.stop(), system: { say: async () => undefined, stop: () => undefined } });
+  const phone = new WebSocket(`ws://127.0.0.1:${port}/socket`, { headers: { Authorization: `Bearer ${KEY}` } });
+  t.after(() => {
+    phone.close();
+    gateway.close();
+  });
+  const frames = [];
+  const asked = new Map();
+  const send = (frame) => phone.send(JSON.stringify(frame));
+  phone.on('message', (data) => {
+    const frame = JSON.parse(String(data));
+    frames.push(frame);
+    if (frame.t === 'make') {
+      asked.set(frame.id, frame.text);
+      setTimeout(() => send({ t: 'made', id: frame.id, ok: true, seconds: 0.01 }), 5);
+    } else if (frame.t === 'play' && frame.id !== undefined) setTimeout(() => send({ t: 'voice-status', report: { ended: frame.id } }), 10);
+  });
+  await new Promise((resolve) => phone.on('open', resolve));
+  // A phone without his voice yet: the server makes it.
+  send({ t: 'hello', role: 'page', device: { id: 'phone-1', app: true } });
+  send({ t: 'voice-claim' });
+  await until(() => gateway.voiceClient);
+  assert.equal(voice.where, 'here');
+  await speaker.say('Good evening.');
+  assert.deepEqual(madeHere, ['Good evening.']);
+  // Fetched and measured: it says so, and makes every piece from then on; only which to play is sent.
+  send({ t: 'makes-voice', on: true });
+  await until(() => gateway.voiceMadeThere);
+  assert.equal(voice.where, 'there:page:phone-1');
+  frames.length = 0;
+  await speaker.say('Good evening. Your wrap-up is ready. Want me to read it?');
+  assert.deepEqual(madeHere, ['Good evening.']);
+  assert.deepEqual([...asked.values()], ['Good evening.', 'Your wrap-up is ready.', 'Want me to read it?']);
+  const plays = frames.filter((frame) => frame.t === 'play' && frame.made !== undefined);
+  assert.equal(plays.length, 3);
+  assert.ok(plays.every((frame) => frame.bytes === undefined));
+  // The second piece is asked for before the first is played: a page held up as its first sound starts is making it.
+  const at = (test) => frames.findIndex(test);
+  assert.ok(at((frame) => frame.t === 'make' && frame.text === 'Your wrap-up is ready.') < at((frame) => frame.t === 'play' && frame.made !== undefined));
+  // Its voice let go: the server makes it again.
+  send({ t: 'makes-voice', on: false });
+  await until(() => !gateway.voiceMadeThere);
+  await speaker.say('Good night.');
+  assert.deepEqual(madeHere, ['Good evening.', 'Good night.']);
 });

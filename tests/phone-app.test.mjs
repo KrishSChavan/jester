@@ -21,8 +21,10 @@ const settle = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
  * of the question giving a promise}). `permissions`: whether WebKit has the Permissions API. `app`: whether the page is
  * in the app at all (outside it, there's no handler). `shim`: his website's own script run after, as his pages do.
  */
-function page({ answers = {}, permissions = true, app = true, shim = false } = {}) {
+function page({ answers = {}, permissions = true, app = true, shim = false, native = null } = {}) {
   const asked = [];
+  const listeners = new Map();
+  const played = [];
   let webkitLocated = 0;
   const navigator = {
     userAgent: APP,
@@ -82,10 +84,22 @@ function page({ answers = {}, permissions = true, app = true, shim = false } = {
     WebSocket: FakeSocket,
     Audio: class {
       addEventListener() {}
+      load() {}
+      pause() {}
+      removeAttribute() {}
+      play() {
+        played.push(this.src);
+        return Promise.resolve();
+      }
     },
+    atob,
+    Blob,
+    URL: { createObjectURL: (blob) => `blob:${played.length}:${blob.size}`, revokeObjectURL() {} },
+    performance,
     Event: class {},
     dispatchEvent() {},
-    addEventListener() {},
+    addEventListener: (event, fn) => listeners.set(event, [...(listeners.get(event) || []), fn]),
+    removeEventListener: (event, fn) => listeners.set(event, (listeners.get(event) || []).filter((had) => had !== fn)),
     // WebKit in an app isn't "standalone" to CSS: only navigator.standalone says it's his app.
     matchMedia: () => ({ matches: false }),
     localStorage: { getItem: (key) => (store.has(key) ? store.get(key) : null), setItem: (key, value) => store.set(key, String(value)), removeItem: (key) => store.delete(key) },
@@ -101,11 +115,17 @@ function page({ answers = {}, permissions = true, app = true, shim = false } = {
     ...(app ? { webkit: { messageHandlers: { jester: handler } } } : {})
   };
   context.globalThis = context;
+  if (native) context.jesterPhoneNative = native;
   vm.runInNewContext(PAGE, context);
   if (shim) vm.runInNewContext(SHIM, context);
   return {
     navigator,
     asked,
+    played,
+    /** The app tells the page something (Browser.swift tell). */
+    dispatch: (event, detail) => (listeners.get(event) || []).forEach((fn) => fn({ type: event, detail })),
+    /** A frame from his server. */
+    frame: (frame) => sockets.at(-1).onmessage({ data: JSON.stringify(frame) }),
     get webkitLocated() {
       return webkitLocated;
     },
@@ -222,6 +242,49 @@ test('his app claims his voice as it opens, as his app on a Home Screen does', a
   assert.ok(phone.socket().sent.some((frame) => frame.t === 'voice-claim'));
   const hello = phone.socket().sent.find((frame) => frame.t === 'hello');
   assert.equal(hello.device.app, true, 'known to his server as the phone itself');
+});
+
+// 2026-12-08: his voice made on the phone (VoiceMaker.swift), the server sending only the words of each piece.
+test('his voice made on the phone: offered once the app has it, each piece made there and kept, and played when told', async () => {
+  const WAV = Buffer.from('RIFF-made-here').toString('base64');
+  let release;
+  const phone = page({
+    shim: true,
+    native: { voice: { ready: false, fetched: false } },
+    answers: { 'voice-make': (asked) => (asked.text === 'Slow one.' ? new Promise((resolve) => (release = resolve)) : Promise.resolve({ bytes: WAV, seconds: 1.5, tookMs: 300 })) }
+  });
+  await settle();
+  const sent = () => phone.socket().sent;
+  assert.equal(sent().find((frame) => frame.t === 'hello').makesVoice, undefined, 'not before it has his voice');
+  // Asked before it has it: not missing for good (it's being fetched), so the server asks again later.
+  phone.frame({ t: 'make', id: 1, text: 'Hello.' });
+  await settle();
+  assert.deepEqual(sent().at(-1), { t: 'made', id: 1, ok: false, missing: true });
+  // Fetched and measured: the server's told at once.
+  phone.dispatch('jester-voice', { ready: true, fetched: true, said: 'this phone makes his voice in 14.0 ms' });
+  assert.deepEqual(sent().slice(-2), [{ t: 'voice-status', report: { voice: 'this phone makes his voice in 14.0 ms' } }, { t: 'makes-voice', on: true }]);
+  // A piece: made by the app in the server's choice of voice, kept, and only how long it lasts sent back.
+  phone.frame({ t: 'make', id: 2, text: 'Good evening.', voice: 'george', tight: true });
+  await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(phone.asked.at(-1))), { t: 'voice-make', text: 'Good evening.', voice: 'george', tight: true, speed: 1 });
+  assert.deepEqual(sent().at(-1), { t: 'made', id: 2, ok: true, seconds: 1.5 });
+  phone.frame({ t: 'play', id: 7, made: 2 });
+  await settle();
+  assert.equal(phone.played.length, 1, 'played from what was kept');
+  // Called off while it was being made: nothing's sent back, and nothing's kept.
+  phone.frame({ t: 'make', id: 3, text: 'Slow one.' });
+  await settle();
+  phone.frame({ t: 'unmake', id: 3 });
+  release({ bytes: WAV, seconds: 1 });
+  await settle();
+  assert.ok(!sent().some((frame) => frame.t === 'made' && frame.id === 3));
+  // Asked to play one that isn't kept: over at once, so the server isn't left waiting.
+  phone.frame({ t: 'play', id: 8, made: 99 });
+  await settle();
+  assert.ok(sent().some((frame) => frame.t === 'voice-status' && frame.report?.ended === 8));
+  // Its voice let go for good: the server's told.
+  phone.dispatch('jester-voice', { ready: false, fetched: true });
+  assert.deepEqual(sent().at(-1), { t: 'makes-voice', on: false });
 });
 
 // `npm run phone` (desktop/scripts/phone.mjs): built with his server's address, and put on the right iPhone.

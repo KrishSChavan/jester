@@ -491,8 +491,9 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
             if (typeof frame.visible === 'boolean') client.visible = frame.visible;
             // His website in the Mac's own window (web/shim.js says so): the Mac answers where it is, not the page.
             client.macWindow = client.role === 'page' && frame.macWindow === true;
-            // A Mac with his voice on it makes it there, when it's the one being talked to (createRemoteVoice).
-            client.makesVoice = client.role === 'mac' && frame.makesVoice === true;
+            // A Mac with his voice on it makes it there, when it's the one being talked to (createRemoteVoice), and so
+            // does his iPhone app once it has his voice and makes it faster than here (native/jester-phone VoiceMaker).
+            client.makesVoice = frame.makesVoice === true;
             client.zone = String(frame.zone ?? '').slice(0, 64);
             keepTime(client, { opened: true });
             onConnect(client);
@@ -512,6 +513,14 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
           case 'voice-status':
             if (client === voiceClient) onVoiceStatus(frame.report || {});
             return;
+          // His iPhone app has his voice now (fetched, and quick enough), or has let it go.
+          case 'makes-voice': {
+            const now = frame.on === true;
+            if (client.makesVoice === now) return;
+            client.makesVoice = now;
+            if (client === voiceClient) log(`web: ${client.role} #${client.id} ${now ? 'makes his voice itself now' : 'has no voice of its own now; made here'}`);
+            return;
+          }
           // A piece of his voice it was asked to make (make): made and kept, or not.
           case 'made': {
             const asked = making.get(frame.id);
@@ -590,9 +599,13 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
       send(voiceClient, { t: 'play', id, type, bytes: Buffer.from(bytes).toString('base64'), ...(queued ? { queued: true } : {}) });
       return true;
     },
-    /** Whether the client being talked to makes his voice itself: a Mac with Kokoro on it. */
+    /** Whether the client being talked to makes his voice itself: a Mac with Kokoro on it, or his iPhone app. */
     get voiceMadeThere() {
       return !!voiceClient?.makesVoice;
+    },
+    /** Which client that is, for how quickly it makes it (a Mac's and a phone's differ): '' when none does. */
+    get voiceMaker() {
+      return voiceClient?.makesVoice ? `${voiceClient.role}:${voiceClient.device?.id || voiceClient.id}` : '';
     },
     /**
      * A piece of his voice made by the client being talked to, a Mac with his voice on it, and kept there to play:
@@ -612,7 +625,7 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
       };
       return new Promise((resolve) => {
         const limit = setTimeout(() => {
-          if (making.has(id)) log('web: the Mac took too long to make his voice; made here instead');
+          if (making.has(id)) log(`web: ${client.role} #${client.id} took too long to make his voice; made here instead`);
           drop();
         }, limitMs);
         making.set(id, {
@@ -690,13 +703,22 @@ export function createRemoteVoicePage(gateway, { log = () => undefined } = {}) {
       if (!queued) finish();
       plays += 1;
       const id = plays;
-      const ended = new Promise((resolve) => {
+      if (!gateway.voiceClient) return Promise.reject(new Error('Nobody’s browser is open to play his voice'));
+      let refused = () => undefined;
+      const ended = new Promise((resolve, reject) => {
+        refused = reject;
         playing.set(id, { resolve, limit: setTimeout(() => finish(id), PLAY_LIMIT_MS) });
       });
-      if (!gateway.play(id, bytes, type, queued, made)) {
-        finish(id);
-        return Promise.reject(new Error('Nobody’s browser is open to play his voice'));
-      }
+      // Sent a moment later, after what's being asked meanwhile: the next piece's `make` goes before this one's
+      // `play`. A phone's page is held up as its first sound starts (2.5 s in a simulator, 2026-12-08), and a
+      // `make` behind that waited too: the server gave up on it and made the piece itself.
+      setImmediate(() => {
+        if (!playing.has(id)) return;
+        if (gateway.play(id, bytes, type, queued, made)) return;
+        clearTimeout(playing.get(id).limit);
+        playing.delete(id);
+        refused(new Error('Nobody’s browser is open to play his voice'));
+      });
       return ended;
     },
     stop() {
@@ -729,9 +751,9 @@ export function createRemoteVoicePage(gateway, { log = () => undefined } = {}) {
  */
 export function createRemoteVoice(gateway, local, { voice = () => undefined, now = Date.now } = {}) {
   return {
-    /** Where it's made: how quickly differs (speaker.js keeps each one's timing). */
+    /** Where it's made: how quickly differs (speaker.js keeps each one's timing), a phone's from a Mac's too. */
     get where() {
-      return gateway.voiceMadeThere ? 'there' : 'here';
+      return gateway.voiceMadeThere ? `there:${gateway.voiceMaker}` : 'here';
     },
     async sound(text, options = {}) {
       const started = now();

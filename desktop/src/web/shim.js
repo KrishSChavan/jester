@@ -58,7 +58,7 @@
       open = true;
       tries = 0;
       // The Mac's own window (his website in Electron) says so: the Mac says where it is for it (device-location.js).
-      socket.send(JSON.stringify({ t: 'hello', role: 'page', device: { id: deviceId(), app: standalone() }, zone: zoneName(), visible: document.visibilityState !== 'hidden', ...(/\bElectron\//.test(navigator.userAgent) ? { macWindow: true } : {}) }));
+      socket.send(JSON.stringify({ t: 'hello', role: 'page', device: { id: deviceId(), app: standalone() }, zone: zoneName(), visible: document.visibilityState !== 'hidden', ...(/\bElectron\//.test(navigator.userAgent) ? { macWindow: true } : {}), ...(makesVoiceHere() ? { makesVoice: true } : {}) }));
       if (claimed) socket.send(JSON.stringify({ t: 'voice-claim' }));
       for (const frame of queue) socket.send(frame);
       queue = [];
@@ -95,10 +95,14 @@
       } else if (frame.t === 'voice') {
         if (frame.op === 'open') openMic();
         else closeMic();
-      } else if (frame.t === 'play') play(frame);
+      } else if (frame.t === 'play') play(frame.made !== undefined ? madeFor(frame) : frame);
+      else if (frame.t === 'make') makeHere(frame);
+      else if (frame.t === 'unmake') unmakeHere(frame.id);
+      else if (frame.t === 'warm') phoneVoice()?.warm(typeof frame.voice === 'string' ? frame.voice : undefined);
     };
     socket.onclose = () => {
       open = false;
+      forgetMadeHere();
       closeMic();
       stopPlaying();
       document.documentElement.dataset.server = 'off';
@@ -505,6 +509,65 @@
   }
 
   /*
+   * His voice made on this phone, by his iPhone app (native/jester-phone VoiceMaker.swift, `jesterPhone.voice` from
+   * page.js), once it has his voice and makes it faster than his server: the server sends the words of each piece
+   * (make), the app makes it, and it's kept here until the server says to play it (play {made}), as a Mac does
+   * (cloud-link.js). The server made it otherwise, about half as fast as it's said, and a long sentence after a short
+   * one wasn't ready in time: a pause after a comma or a full stop (the user, 2026-12-08).
+   */
+  const phoneVoice = () => (inPhoneApp ? globalThis.jesterPhone?.voice : null);
+  const makesVoiceHere = () => phoneVoice()?.ready === true;
+  /** Pieces made and waiting to be played: id → {bytes, type, at}. And the ids being made, and whether still wanted. */
+  const madeHere = new Map();
+  const makingHere = new Map();
+  const KEEP_MOST = 24;
+  const KEEP_MS = 2 * 60 * 1000;
+
+  function makeHere(frame) {
+    const id = frame.id;
+    if (!Number.isFinite(id) || makingHere.has(id)) return;
+    const voice = phoneVoice();
+    if (!voice?.ready) return send({ t: 'made', id, ok: false, ...(voice?.ready === false && !voice.fetched ? { missing: true } : {}) });
+    makingHere.set(id, true);
+    Promise.resolve()
+      .then(() => voice.make({ text: String(frame.text || ''), voice: typeof frame.voice === 'string' ? frame.voice : undefined, tight: frame.tight === true, speed: Number.isFinite(frame.speed) ? frame.speed : 1 }))
+      .catch(() => null)
+      .then((sound) => {
+        const wanted = makingHere.get(id);
+        makingHere.delete(id);
+        if (!wanted) return;
+        if (!sound?.bytes) return send({ t: 'made', id, ok: false });
+        for (const [each, piece] of madeHere) if (madeHere.size >= KEEP_MOST || Date.now() - piece.at > KEEP_MS) madeHere.delete(each);
+        madeHere.set(id, { bytes: sound.bytes, type: sound.type || 'audio/wav', at: Date.now() });
+        send({ t: 'made', id, ok: true, seconds: Number(sound.seconds) || 0 });
+      });
+  }
+
+  function unmakeHere(id) {
+    if (makingHere.has(id)) makingHere.set(id, false);
+    madeHere.delete(id);
+  }
+
+  function forgetMadeHere() {
+    for (const id of makingHere.keys()) makingHere.set(id, false);
+    madeHere.clear();
+  }
+
+  /** A piece made here, to play: as if its sound had come with the frame. Gone (too old): an empty piece, over at once. */
+  function madeFor(frame) {
+    const piece = madeHere.get(frame.made);
+    madeHere.delete(frame.made);
+    if (!piece) status({ voice: 'asked to play a piece of his voice made here that isn’t here' });
+    return { id: frame.id, bytes: piece?.bytes || '', type: piece?.type || 'audio/wav', queued: frame.queued === true, ...(piece ? {} : { gone: true }) };
+  }
+
+  // The app has his voice now, or has let it go (fetched, measured, or unloaded for good): the server's told.
+  addEventListener('jester-voice', (happened) => {
+    if (happened.detail?.said) status({ voice: String(happened.detail.said).slice(0, 300) });
+    if (open) socket.send(JSON.stringify({ t: 'makes-voice', on: makesVoiceHere() }));
+  });
+
+  /*
    * His voice. A browser plays nothing until the page has been touched, and an iPhone plays only from a player that
    * was readied in a touch: measured in iOS 27's Safari (2026-11-19), a new <audio> made 12 s after a tap is refused,
    * while one that had load() called in the tap plays then. His voice came as a new <audio> per sentence, seconds
@@ -648,9 +711,10 @@
     dropHeld();
   }
 
-  function play({ id, bytes, type, stop, queued }) {
+  function play({ id, bytes, type, stop, queued, gone }) {
     if (!queued || stop) stopPlaying();
     if (stop) return;
+    if (gone) return status({ ended: id });
     const raw = atob(bytes);
     const data = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i += 1) data[i] = raw.charCodeAt(i);

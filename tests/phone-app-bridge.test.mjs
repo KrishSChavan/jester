@@ -165,3 +165,19 @@ test('a notification tapped as the app opened is kept for the page that listens 
   assert.equal(opened.length, 2);
   assert.equal(late.length, 1);
 });
+
+test('his voice: what the app said of it as the page opened, then what it tells; make and warm ask the app', async () => {
+  const WAV = Buffer.from('RIFF').toString('base64');
+  const app = page({ native: { voice: { ready: false, fetched: true } }, answers: { 'voice-make': { bytes: WAV, seconds: 0.8, tookMs: 120 }, 'voice-warm': true } });
+  assert.equal(app.phone.voice.ready, false);
+  assert.equal(app.phone.voice.fetched, true);
+  app.dispatch('jester-voice', { ready: true, fetched: true });
+  assert.equal(app.phone.voice.ready, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(await app.phone.voice.make({ text: 'Hi.', voice: 'george' }))), { bytes: WAV, type: 'audio/wav', seconds: 0.8 });
+  assert.deepEqual(JSON.parse(JSON.stringify(app.asked.at(-1))), { t: 'voice-make', text: 'Hi.', voice: 'george', tight: false, speed: 1 });
+  // Nothing made (not loaded yet): null, and the page says so to his server.
+  const empty = page({ answers: { 'voice-make': null } });
+  assert.equal(await empty.phone.voice.make({ text: 'Hi.' }), null);
+  await app.phone.voice.warm('emma');
+  assert.deepEqual(JSON.parse(JSON.stringify(app.asked.at(-1))), { t: 'voice-warm', voice: 'emma' });
+});

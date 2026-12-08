@@ -36,6 +36,9 @@
    *   onPush(fn)     a notification come while he's in front: {title, body, tag}. iOS shows nothing itself then;
    *                  the page does, as one of his own notes (with no page listening, iOS shows it)
    *   onOpen(fn)     a notification tapped, which brought him up: {title, body, tag} (a reply's tag is 'reply')
+ *   voice          his voice, made on this phone (VoiceMaker.swift): `ready` once it's fetched and made faster
+ *                  than his server makes it; `fetched`; make({text, voice, tight, speed}) gives {bytes (a WAV, in
+ *                  base64), type, seconds} or null; warm(voice) loads it. The app tells changes as `jester-voice`
    *
    * Browser.swift puts what only it knows (the island, the insets) in `jesterPhoneNative` just before this runs.
    */
@@ -80,8 +83,29 @@
   let opened = null;
   addEventListener('jester-push-open', (happened) => (opened = { detail: happened.detail || {}, at: Date.now() }));
 
+  /** His voice here: what the app said of it last. */
+  const voiceNow = { ready: told.voice?.ready === true, fetched: told.voice?.fetched === true };
+  addEventListener('jester-voice', (happened) => {
+    voiceNow.ready = happened.detail?.ready === true;
+    voiceNow.fetched = happened.detail?.fetched === true;
+  });
+  const voice = {
+    get ready() {
+      return voiceNow.ready;
+    },
+    get fetched() {
+      return voiceNow.fetched;
+    },
+    make: ({ text, voice: named, tight = false, speed = 1 } = {}) =>
+      Promise.resolve(ask({ t: 'voice-make', text: String(text || ''), voice: typeof named === 'string' ? named : '', tight: tight === true, speed: Number(speed) || 1 })).then((sound) =>
+        typeof sound?.bytes === 'string' && sound.bytes ? { bytes: sound.bytes, type: 'audio/wav', seconds: Number(sound.seconds) || 0 } : null
+      ),
+    warm: (named) => Promise.resolve(ask({ t: 'voice-warm', voice: typeof named === 'string' ? named : '' })).catch(() => undefined)
+  };
+
   const phone = {
     version,
+    voice,
     island: told.island === true || (told.island === undefined && insets.top >= ISLAND_TOP),
     insets,
     haptic(style) {

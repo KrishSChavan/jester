@@ -135,6 +135,30 @@
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
+				SWIFT_OBJC_BRIDGING_HEADER = Bridging.h;
+				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks/sherpa-onnx.xcframework/ios-arm64/Headers";
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(PROJECT_DIR)/Frameworks/sherpa-onnx.xcframework/ios-arm64";
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(PROJECT_DIR)/Frameworks/sherpa-onnx.xcframework/ios-arm64_x86_64-simulator";
+				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
+					"-lsherpa-onnx",
+					"$(PROJECT_DIR)/Frameworks/onnxruntime.xcframework/ios-arm64/onnxruntime.framework/onnxruntime",
+					"-lc++",
+					"-lbz2",
+					"-framework",
+					CoreML,
+					"-framework",
+					Accelerate,
+				);
+				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = (
+					"-lsherpa-onnx",
+					"$(PROJECT_DIR)/Frameworks/onnxruntime.xcframework/ios-arm64_x86_64-simulator/onnxruntime.framework/onnxruntime",
+					"-lc++",
+					"-lbz2",
+					"-framework",
+					CoreML,
+					"-framework",
+					Accelerate,
+				);
 			};
 			name = Debug;
 		};
@@ -171,6 +195,30 @@
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
+				SWIFT_OBJC_BRIDGING_HEADER = Bridging.h;
+				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks/sherpa-onnx.xcframework/ios-arm64/Headers";
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(PROJECT_DIR)/Frameworks/sherpa-onnx.xcframework/ios-arm64";
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(PROJECT_DIR)/Frameworks/sherpa-onnx.xcframework/ios-arm64_x86_64-simulator";
+				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
+					"-lsherpa-onnx",
+					"$(PROJECT_DIR)/Frameworks/onnxruntime.xcframework/ios-arm64/onnxruntime.framework/onnxruntime",
+					"-lc++",
+					"-lbz2",
+					"-framework",
+					CoreML,
+					"-framework",
+					Accelerate,
+				);
+				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = (
+					"-lsherpa-onnx",
+					"$(PROJECT_DIR)/Frameworks/onnxruntime.xcframework/ios-arm64_x86_64-simulator/onnxruntime.framework/onnxruntime",
+					"-lc++",
+					"-lbz2",
+					"-framework",
+					CoreML,
+					"-framework",
+					Accelerate,
+				);
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;

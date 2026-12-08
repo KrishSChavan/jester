@@ -18,6 +18,7 @@
  *                                            JESTER_SERVER=http://localhost:PORT)
  */
 import { execFileSync, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -91,6 +92,41 @@ function simulatorPhone() {
   return phones.find((device) => device.state === 'Booted') || phones[0] || null;
 }
 
+/**
+ * sherpa-onnx and onnxruntime for iOS, which his voice is made with on the phone (Phone/VoiceMaker.swift): fetched
+ * into Frameworks/ the first time (45 MB, 200 MB unpacked: too big for git), from sherpa-onnx's own release, and
+ * checked. 1.13.4 is the newest with an iOS build; his Mac's and server's sherpa-onnx is 1.13.8, the same Kokoro.
+ */
+export const IOS_ENGINE = Object.freeze({
+  url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.4/sherpa-onnx-v1.13.4-ios.tar.bz2',
+  sha256: '596f33bff80046a52144745745fe54d55e8b23659d92209f5ab7d94c1259fe6d'
+});
+const FRAMEWORKS = path.join(ROOT, 'Frameworks');
+
+export async function ensureEngine() {
+  const want = ['sherpa-onnx.xcframework', 'onnxruntime.xcframework'];
+  if (want.every((name) => fs.existsSync(path.join(FRAMEWORKS, name, 'Info.plist')))) return;
+  console.log('Fetching sherpa-onnx for iOS (45 MB), once…');
+  const answer = await fetch(IOS_ENGINE.url);
+  if (!answer.ok) fail(`Couldn’t fetch sherpa-onnx for iOS: ${answer.status}.`);
+  const bytes = Buffer.from(await answer.arrayBuffer());
+  if (crypto.createHash('sha256').update(bytes).digest('hex') !== IOS_ENGINE.sha256) fail('sherpa-onnx for iOS wasn’t the file it should be (its SHA-256 differs): not used.');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'jester-ios-engine-'));
+  try {
+    const archive = path.join(work, 'ios.tar.bz2');
+    fs.writeFileSync(archive, bytes);
+    run('tar', ['-xjf', archive, '-C', work]);
+    fs.mkdirSync(FRAMEWORKS, { recursive: true });
+    const from = { 'sherpa-onnx.xcframework': 'build-ios/sherpa-onnx.xcframework', 'onnxruntime.xcframework': 'build-ios/ios-onnxruntime/1.27.0/onnxruntime.xcframework' };
+    for (const name of want) {
+      fs.rmSync(path.join(FRAMEWORKS, name), { recursive: true, force: true });
+      fs.cpSync(path.join(work, from[name]), path.join(FRAMEWORKS, name), { recursive: true });
+    }
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
 function build({ destination, configuration, server, signing }) {
   run('xcodebuild', [
     '-project', PROJECT,
@@ -105,7 +141,8 @@ function build({ destination, configuration, server, signing }) {
   ]);
 }
 
-function main(args) {
+async function main(args) {
+  await ensureEngine();
   const simulator = args.includes('--simulator');
   const at = args.indexOf('--device');
   const named = at >= 0 ? args[at + 1] || '' : '';

@@ -26,6 +26,7 @@ struct BrowserView: UIViewControllerRepresentable {
  *                of them itself (env(safe-area-inset-*), and `jesterPhone.insets` from page.js)
  *   a tap felt   page.js `haptic`, here
  *   notifications  page.js `push`, answered by Notifier
+ *   his voice    page.js `voice`, made by VoiceMaker
  */
 final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
     private let server: Server
@@ -59,7 +60,7 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         let content = config.userContentController
         if let file = Bundle.main.url(forResource: "page", withExtension: "js"), let source = try? String(contentsOf: file, encoding: .utf8) {
             // What only the app knows, for page.js to read first: the phone's island and its room at the edges.
-            let told = Self.json(["version": version, "island": Self.island(Self.windowInsets.top), "insets": ["top": Self.windowInsets.top, "bottom": Self.windowInsets.bottom]])
+            let told = Self.json(["version": version, "island": Self.island(Self.windowInsets.top), "insets": ["top": Self.windowInsets.top, "bottom": Self.windowInsets.bottom], "voice": VoiceMaker.shared.pageState])
             content.addUserScript(WKUserScript(source: "globalThis.jesterPhoneNative = \(told);\n\(source)", injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
         }
         content.addScriptMessageHandler(Relay(to: self), contentWorld: .page, name: "jester")
@@ -86,6 +87,8 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
     override func viewDidLoad() {
         super.viewDidLoad()
         Notifier.shared.page = self
+        // His voice here, fetched, measured or let go: his page tells his server (web/shim.js makes-voice).
+        VoiceMaker.shared.onChange = { [weak self] state in self?.tell("jester-voice", detail: state) }
         // The keyboard coming or going, told the moment it starts (with how far and how long), so his box rides up
         // with it rather than jumping once it's there (the user, 2026-12-07: the swipe up was "blocky"). The page's
         // visualViewport is only told after.
@@ -221,6 +224,12 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         case "push-listening":
             pushListened = true
             replyHandler(true, nil)
+        case "voice-make":
+            let speed = (asked["speed"] as? NSNumber)?.doubleValue ?? 1
+            VoiceMaker.shared.make(text: asked["text"] as? String ?? "", voice: asked["voice"] as? String ?? "", tight: asked["tight"] as? Bool ?? false, speed: speed) { replyHandler($0, nil) }
+        case "voice-warm":
+            VoiceMaker.shared.warm(voice: asked["voice"] as? String ?? "")
+            replyHandler(true, nil)
         default:
             replyHandler(nil, "Nothing’s answered to that.")
         }
@@ -266,6 +275,8 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         shown = true
         tellInsets()
+        // What it was told as it opened may be old by now (measured meanwhile).
+        tell("jester-voice", detail: VoiceMaker.shared.pageState)
         Notifier.shared.pageShown()
     }
 
