@@ -3456,6 +3456,12 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     (dev.log: `Put Visual Studio Code “jester…”`), and the laptop should switch from Chrome to its desktop to show
     it. Chrome should then leave full screen and fill the monitor. If only one of Chrome's windows moves, that's
     the one in front; say so and the other is next.
+76. **No pauses mid-line on the phone** (2026-12-08: "it will pause after a period or a comma for some time and
+    then continue"). On the iPhone app, ask him something with a long answer: the weather, or "what's on my
+    calendar". He should talk straight through, with no more than a breath after a comma or a full stop. The first
+    line after the server restarts is still said the old way: it's how he learns how fast the server's voice is.
+    A pause left after a very short opening ("Good morning." then a long sentence) can't be helped. If one's still
+    long elsewhere, say which reply.
 
 ## Things learned the hard way
 
