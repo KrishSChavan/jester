@@ -3467,7 +3467,7 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     "Getting Jester's voice for this phone" (350 MB, once), then "Setting up". Then talk to him from the phone: he
     should speak straight through, with no pause after a comma or a full stop. His server's log says how fast the
     phone made it (`web voice: this phone makes his voice in … ms on 2 threads, … on 4 threads`), then
-    `web: page #N makes his voice itself now`. A phone measured slower than 24 ms a character leaves it to the
+    `web: page #N makes his voice itself now`. A phone measured slower than 30 ms a character leaves it to the
     server. Lines with `took too long to make his voice` mean a piece came back late and the server made it.
 
 ## Things learned the hard way

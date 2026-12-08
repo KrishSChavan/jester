@@ -15,7 +15,7 @@ import UIKit
  *
  * Measured once it's here: a piece's making time over its characters and eleven more (speaker.js START_CHARS), on two
  * threads and on four, the faster kept. Only quicker than READY_MS is it offered to his server (`ready`): his server
- * makes about 36 ms a character's worth, and a phone slower than that is better left to it.
+ * makes about 36 ms a character's worth, and a phone near that is better left to it.
  *
  * Its sound goes back to his page, which plays it as it plays his server's (web/shim.js): one way of playing, and the
  * page's mic hears around it as it always has.
@@ -38,8 +38,12 @@ final class VoiceMaker: NSObject, ObservableObject {
     nonisolated static let archiveSize: Int64 = 349_886_476
     nonisolated static let archiveSHA = "60703707bc05ccd48d60e1eb723f38b07d6e474795a0b6a588d7220400e0f7a4"
     nonisolated static let folder = "kokoro-multi-lang-v1_0"
-    /** Quicker than this a character's worth (and START_CHARS more a piece), and it's offered to his server. */
-    nonisolated static let READY_MS = 24.0
+    /**
+     * Quicker than this a character's worth (and START_CHARS more a piece), and it's offered to his server, which
+     * makes about 36. His iPhone 14 Pro measured 24.0 on four threads and 27.0 on two (2026-12-08): a third quicker
+     * than his server, and no sound to send down besides, so worth it; the speaker cuts its pieces by its own timing.
+     */
+    nonisolated static let READY_MS = 30.0
     nonisolated static let START_CHARS = 11.0
 
     /** Where it's kept: in the app's own Application Support, never backed up (it's fetched again just as well). */
