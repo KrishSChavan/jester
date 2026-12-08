@@ -125,7 +125,7 @@ import { createSystemSettings } from './system-settings.js';
 import { createTeller, SETTLE_MS } from './tell.js';
 import { createLater } from './later.js';
 import { createLessons } from './lessons.js';
-import { connectionById, inSentence, standing } from './connections.js';
+import { CONNECTIONS, connectionById, inSentence, standing } from './connections.js';
 import { createTray } from './tray.js';
 import { bridgePath, createWatch } from './watch.js';
 import { createWeather, placeName, unitsFor, weatherCard, weatherLines } from './weather.js';
@@ -3523,6 +3523,14 @@ function listenToPages() {
         await refresh();
         return { ok: true };
       // Settings › Tools: how the user likes things done, as he's kept it (ways.js), and one of them forgotten.
+      // Settings › Connections (connections.js): each of his connections, how it stands, why he'd use it (written,
+      // theirs and learned), and what's waiting for the Mac to be back; a lesson taken back, or a wait dropped.
+      // Their own lines are the page's to save, with the rest of the settings (connectionLines).
+      case 'jester/connections': {
+        if (message.op === 'forget') lessonsKept().forget(String(message.id ?? '').slice(0, 80));
+        else if (message.op === 'drop') later?.drop(String(message.id ?? '').slice(0, 80));
+        return { ok: true, ...(await connectionsView()) };
+      }
       case 'jester/ways': {
         await ways?.ready();
         if (message.op === 'forget') await ways?.forget(String(message.id ?? '').slice(0, 80));
@@ -4261,6 +4269,37 @@ const lessonsKept = () => (lessons ||= createLessons({ file: path.join(app.getPa
 let laterTimer = null;
 /** Long enough after a Mac links for it to have said what it can do (its first state), before what was kept is done. */
 const LATER_SETTLE_MS = 5000;
+
+/**
+ * His connections as Settings › Connections shows them: each card, how it stands, its reasons marked by whose they
+ * are (written here, the user's, or learned), and what's waiting for the Mac.
+ */
+async function connectionsView() {
+  const stands = standing({ ...(await abilitiesNow()), notes: !!vaultMemory && vaultMemory.ready?.() !== false, tasks: !!tasks });
+  const theirs = settings?.connectionLines || {};
+  const learned = lessonsKept().list();
+  // His own words for a card are written to him ("Their Mac’s apps", "isn’t turned on for you"); on the user's page,
+  // to them. The reasons stay as he reads them: they're what he picks by.
+  const forPage = (text) => String(text || '')
+    .replace(/^Their\b/, 'Your').replace(/\btheir Mac(’s)?\b/g, 'your Mac$1').replace(/\bfor you\b/g, 'for him').replace(/\b(allowed|given|connected to) you\b/g, '$1 him')
+    .replace(/\bopening you on it\b/g, 'opening him on it').replace(/\byour Chrome extension\b/g, 'the Chrome extension');
+  const name = (id) => forPage(inSentence(connectionById(id)?.name || id));
+  const lines = (written, mine, hidden) => [...written.map((text) => ({ text, from: 'written', hidden: hidden.has(text) })), ...(Array.isArray(mine) ? mine : []).map((text) => ({ text: String(text), from: 'yours' }))];
+  return {
+    cards: CONNECTIONS.map((card) => {
+      const mine = theirs[card.id] || {};
+      const hidden = new Set(Array.isArray(mine.hidden) ? mine.hidden : []);
+      const stood = stands.get(card.id) || { status: 'off', why: '' };
+      return {
+        id: card.id, name: forPage(card.name), tools: card.tools, status: stood.status, why: forPage(stood.why),
+        useFor: lines(card.useFor, mine.useFor, hidden),
+        notFor: lines(card.notFor, mine.notFor, hidden),
+        learned: learned.filter((one) => one.right === card.id || one.wrong === card.id).map((one) => ({ id: one.id, said: one.said, here: one.right === card.id, other: name(one.right === card.id ? one.wrong : one.right), why: one.why, times: one.times, at: one.at }))
+      };
+    }),
+    later: (later?.list() || []).map((item) => ({ id: item.id, gist: item.gist, at: item.at, card: forPage(connectionById(item.card)?.name || item.card) }))
+  };
+}
 
 /** Soon after a Mac's linked or changed: what was kept for when it was back, if anything is. */
 function laterSoon() {

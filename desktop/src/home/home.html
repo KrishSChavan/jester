@@ -243,6 +243,7 @@
             <button class="row go" type="button" data-go="settings/messages" id="go-messages" hidden><span class="glyph"><svg class="icon-svg"><use href="#i-chats" /></svg></span><span class="label">Messages</span><span class="aside" id="sum-messages"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/models"><span class="glyph"><svg class="icon-svg"><use href="#i-chip" /></svg></span><span class="label">Models</span><span class="aside" id="sum-models"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/tools"><span class="glyph"><svg class="icon-svg"><use href="#i-hand" /></svg></span><span class="label">Tools and choices</span><span class="aside" id="sum-tools"></span><svg class="chev"><use href="#i-forward" /></svg></button>
+            <button class="row go" type="button" data-go="settings/connections"><span class="glyph"><svg class="icon-svg"><use href="#i-link" /></svg></span><span class="label">Connections</span><span class="aside" id="sum-connections"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/cloud"><span class="glyph"><svg class="icon-svg"><use href="#i-link" /></svg></span><span class="label">Jester in the cloud</span><span class="aside" id="sum-cloud"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go web-only" type="button" data-go="settings/devices"><span class="glyph"><svg class="icon-svg"><use href="#i-link" /></svg></span><span class="label">Devices</span><span class="aside" id="sum-devices"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/chrome"><span class="glyph"><svg class="icon-svg"><use href="#i-link" /></svg></span><span class="label">Chrome</span><span class="aside" id="sum-chrome"></span><svg class="chev"><use href="#i-forward" /></svg></button>
@@ -798,6 +799,22 @@
                 <button id="tools-copy" type="button">Copy</button>
               </div>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-connections" class="screen page" data-screen="settings/connections" aria-labelledby="connections-heading" inert>
+        <header class="top">
+          <button class="icon" type="button" data-go="settings" aria-label="Back to Settings" title="Back to Settings"><svg class="icon-svg"><use href="#i-back" /></svg></button>
+          <h1 id="connections-heading">Connections</h1>
+        </header>
+        <div class="scroll">
+          <p class="intro">Each way he has of getting things done, and what it’s for. He picks the one a task belongs to by these lines. <em>Learned</em> lines are from when you put him right; take back any that are wrong.</p>
+          <div id="conn-list"></div>
+          <div id="conn-later-group" hidden>
+            <h2 class="group" id="conn-later-heading">Waiting for your Mac</h2>
+            <div class="cards" id="conn-later" aria-labelledby="conn-later-heading"></div>
+            <p class="note">You said yes to these while your Mac was away. He does each once it’s back, and tells you how it went. A week on, one that’s still waiting is let go.</p>
           </div>
         </div>
       </section>

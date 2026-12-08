@@ -2261,3 +2261,41 @@ body.linked-mac .page:has(.computer-only) .scroll > :not(.cards:has(.computer-on
 body.linked-mac .page:has(.computer-only) .cards > :not(.computer-only) {
   display: none !important;
 }
+
+/* Settings › Connections: a card per connection, its reasons under it (connections.js). */
+#conn-list .cards.conn {
+  margin-bottom: 12px;
+}
+
+.conn-line > span:first-child {
+  gap: 1px;
+}
+
+.conn-kind {
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.conn-add input[type='text'] {
+  flex: 1;
+  min-width: 0;
+}
+
+.cards.conn > details > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.cards.conn > details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.cards.conn > details > * + * {
+  border-top: 1px solid var(--edge);
+}
+
+.cards.conn > details > summary:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: -2px;
+}

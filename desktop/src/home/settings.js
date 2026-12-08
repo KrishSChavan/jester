@@ -1082,6 +1082,9 @@ function renderIndex() {
   // Chosen but not open (macOS keeping Jester out, or the folder gone) is a problem, not "no vault".
   aside('sum-memory', memory.root ? memory.name || 'Vault' : memory.chosen ? 'Can’t open the vault' : 'No vault', troubled ? 'warn' : '');
   aside('sum-tools', [waysKept.length ? `${waysKept.length} kept` : '', desktop?.tools?.open ? 'open to other apps' : ''].filter(Boolean).join(', '));
+  const cards = connectionsSeen?.cards || [];
+  const away = cards.some((card) => card.status === 'away');
+  aside('sum-connections', away ? 'Mac away' : cards.length ? `${cards.filter((card) => card.status === 'ready').length} of ${cards.length} ready` : '', away ? 'warn' : '');
   const day = desktop?.day || {};
   const location = day.location || {};
   const source = location.source || settings.locationSource || 'off';
@@ -1209,6 +1212,8 @@ export function showing(screen) {
   if (screen === 'settings/memory') vaultOp('known').catch(() => undefined);
   // What he's kept of how they like things done, read when its page is opened.
   if (screen === 'settings' || screen === 'settings/tools') readWays();
+  // His connections (main.js connectionsView): how each stands and why he'd use it, read when its page is opened.
+  if (screen === 'settings' || screen === 'settings/connections') readConnections();
 }
 
 /** How the user likes things done, as he's kept it (main.js ways): [{id, about, choice, at}], the newest first. */
@@ -1253,6 +1258,125 @@ function drawWays() {
       forget.addEventListener('click', () => readWays(way.id));
       row.append(text, forget);
       return row;
+    })
+  );
+}
+
+/**
+ * Settings › Connections (main.js connectionsView, connections.js): each of his connections, how it stands, and why
+ * he'd use it: the lines written for it, the user's own, and what he's learned. The user, 2026-12-08, chose the
+ * reasons to be "Written, learns, you edit": a written line is taken out (and can be put back), theirs added or
+ * removed, and a lesson forgotten. Their lines are kept with the settings, so his server and every Mac have them.
+ */
+let connectionsSeen = null;
+/** Cards opened on the page, by id: still open after a change redraws it. */
+const connectionsOpen = new Set();
+
+async function readConnections(op = '', id = '') {
+  const got = await chrome.runtime.sendMessage({ type: 'jester/connections', ...(op ? { op, id } : {}) }).catch(() => null);
+  if (!Array.isArray(got?.cards)) return;
+  connectionsSeen = got;
+  drawConnections();
+  renderIndex();
+}
+
+const CONNECTION_TONE = { ready: 'ok', limited: 'warn', away: 'warn', broken: 'bad' };
+const CONNECTION_WORD = { ready: 'Ready', limited: 'Limited', away: 'Away', off: 'Off', asleep: 'Asleep', broken: 'Can’t reach it' };
+
+/** An element with its properties and children: the rows below are built of nothing else. */
+function make(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  Object.assign(node, props);
+  node.append(...children.filter((child) => child !== null && child !== undefined && child !== false));
+  return node;
+}
+
+/** Their own lines for a card, and the written ones they've taken out, changed and kept. */
+async function changeConnectionLines(cardId, change) {
+  const all = structuredClone(settings.connectionLines || {});
+  const mine = { useFor: [], notFor: [], hidden: [], ...(all[cardId] || {}) };
+  change(mine);
+  all[cardId] = mine;
+  await save({ connectionLines: all });
+  await readConnections();
+}
+
+/** A reason of a card's: written (taken out, or put back) or theirs (removed). */
+function connectionLine(card, kind, label, line) {
+  const row = make('div', { className: `row conn-line${line.hidden ? ' disabled' : ''}` });
+  const text = make('span', {}, make('small', { className: 'conn-kind', textContent: line.from === 'yours' ? `${label} · yours` : line.hidden ? `${label} · taken out` : label }), make('span', { textContent: line.text }));
+  const button = make('button', { type: 'button', textContent: line.from === 'yours' ? 'Remove' : line.hidden ? 'Put back' : 'Take out' });
+  button.setAttribute('aria-label', `${button.textContent}: ${line.text}`);
+  button.addEventListener('click', () =>
+    changeConnectionLines(card.id, (mine) => {
+      if (line.from === 'yours') mine[kind] = (mine[kind] || []).filter((one) => one !== line.text);
+      else if (line.hidden) mine.hidden = (mine.hidden || []).filter((one) => one !== line.text);
+      else mine.hidden = [...new Set([...(mine.hidden || []), line.text])];
+    })
+  );
+  row.append(text, button);
+  return row;
+}
+
+/** What he's learned about a card (lessons.js), with a button that forgets it. */
+function connectionLesson(lesson) {
+  const said = `“${lesson.said}”`;
+  const what = lesson.here ? `${said} belongs here, not with ${lesson.other}` : `${said} isn’t for this: it belongs with ${lesson.other}`;
+  const when = new Date(lesson.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const how = `${lesson.why === 'corrected' ? 'You put him right' : 'The other way failed'}, ${when}${lesson.times > 1 ? ` · ${lesson.times} times` : ''}`;
+  const row = make('div', { className: 'row conn-line' });
+  const forget = make('button', { type: 'button', textContent: 'Forget' });
+  forget.setAttribute('aria-label', `Forget that ${what}`);
+  forget.addEventListener('click', () => readConnections('forget', lesson.id));
+  row.append(make('span', {}, make('small', { className: 'conn-kind', textContent: 'Learned' }), make('span', { textContent: what }), make('small', { textContent: how })), forget);
+  return row;
+}
+
+/** A reason of their own, added to a card. */
+function connectionAdd(card) {
+  const form = make('form', { className: 'row conn-add' });
+  const input = make('input', { type: 'text', id: `conn-add-${card.id}`, placeholder: 'Add a reason of your own…', maxLength: 160 });
+  input.setAttribute('aria-label', `A reason for ${card.name}`);
+  const kind = make('select', { id: `conn-kind-${card.id}` }, make('option', { value: 'useFor', textContent: 'For' }), make('option', { value: 'notFor', textContent: 'Not for' }));
+  kind.setAttribute('aria-label', 'For, or not for');
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const text = input.value.replace(/\s+/g, ' ').trim();
+    if (!text) return;
+    changeConnectionLines(card.id, (mine) => {
+      mine[kind.value] = [...new Set([...(mine[kind.value] || []), text])].slice(0, 8);
+    });
+  });
+  form.append(input, kind, make('button', { type: 'submit', textContent: 'Add' }));
+  return form;
+}
+
+function drawConnections() {
+  const { cards = [], later = [] } = connectionsSeen || {};
+  $('conn-list').replaceChildren(
+    ...cards.map((card) => {
+      const status = make('span', { className: 'status' }, make('span', { className: 'dot' }), make('span', { textContent: `${CONNECTION_WORD[card.status] || card.status}${card.why ? `: ${card.why}` : ''}` }));
+      status.dataset.tone = CONNECTION_TONE[card.status] || '';
+      // Folded, so all of them and how each stands are seen at once; opened, its reasons. Kept open across a redraw.
+      const count = (card.useFor || []).filter((line) => !line.hidden).length + (card.notFor || []).filter((line) => !line.hidden).length;
+      const learned = (card.learned || []).length;
+      const summary = make('summary', { className: 'row' }, make('span', {}, make('strong', { textContent: card.name }), status), make('span', { className: 'value', textContent: `${count} reason${count === 1 ? '' : 's'}${learned ? `, ${learned} learned` : ''}` }));
+      const details = make('details', { open: connectionsOpen.has(card.id) }, summary);
+      details.addEventListener('toggle', () => (details.open ? connectionsOpen.add(card.id) : connectionsOpen.delete(card.id)));
+      for (const [kind, label] of [['useFor', 'For'], ['notFor', 'Not for']]) for (const line of card[kind] || []) details.append(connectionLine(card, kind, label, line));
+      for (const lesson of card.learned || []) details.append(connectionLesson(lesson));
+      details.append(connectionAdd(card));
+      return make('div', { className: 'cards conn' }, details);
+    })
+  );
+  $('conn-later-group').hidden = !later.length;
+  $('conn-later').replaceChildren(
+    ...later.map((item) => {
+      const drop = make('button', { type: 'button', textContent: 'Don’t' });
+      drop.setAttribute('aria-label', `Don’t ${item.gist}`);
+      drop.addEventListener('click', () => readConnections('drop', item.id));
+      const when = new Date(item.at).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+      return make('div', { className: 'row' }, make('span', {}, make('strong', { textContent: item.gist.charAt(0).toUpperCase() + item.gist.slice(1) }), make('small', { textContent: `${item.card} · asked ${when}` })), drop);
     })
   );
 }

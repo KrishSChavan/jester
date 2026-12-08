@@ -1509,6 +1509,33 @@ if (process.argv[2] === 'serve') {
     },
 
     /** Training mode: the face scanned, and what's said with it talking on camera learned from, until it's a voiceprint. */
+    /**
+     * His connections (2026-12-08): Settings › Connections lists each with how it stands and why he'd use it; a
+     * reason of theirs is added and kept with the settings, a written one taken out and put back.
+     */
+    async connections() {
+      await inPage(`window.jesterHome.go('settings/connections', { instant: true });`);
+      await until('the page drawn', () => inPage(`return document.querySelectorAll('#conn-list .cards.conn').length || null;`));
+      await shot('settings-connections-folded');
+      const cards = await until('his connections in Settings', () => inPage(`const cards = [...document.querySelectorAll('#conn-list .cards.conn')]; return cards.length ? cards.map((card) => card.querySelector('strong')?.textContent) : null;`));
+      check('Settings › Connections lists each of his connections', cards.join('|') === 'Your own memory, notes and list|Web search|Your Mac’s settings|Your Mac’s apps|Messages, on your Mac|Chrome|Your scripts', cards.join('|'));
+      // Folded at first: opened, Chrome's card shows its reasons.
+      const chrome = await inPage(`const card = [...document.querySelectorAll('#conn-list .cards.conn')].find((one) => one.querySelector('strong')?.textContent === 'Chrome'); const folded = !card.querySelector('details').open; card.querySelector('summary').click(); return { folded, status: card.querySelector('.status')?.textContent, tone: card.querySelector('.status')?.dataset.tone, lines: card.querySelectorAll('.conn-line').length, open: card.querySelector('details').open };`);
+      check('each says how it stands, folded; opened, its reasons', chrome.folded && chrome.open && /^(?:Ready|Limited)/.test(chrome.status) && chrome.lines >= 5, JSON.stringify(chrome));
+      // A reason of their own, added to Chrome's card: kept with the settings, and shown as theirs.
+      await inPage(`document.getElementById('conn-add-chrome').value = 'my Canvas quizzes'; document.getElementById('conn-kind-chrome').value = 'useFor'; document.getElementById('conn-add-chrome').form.requestSubmit();`);
+      const theirs = await until('their reason, kept', () => inPage(`const { settings } = await chrome.storage.local.get('settings'); return settings?.connectionLines?.chrome?.useFor?.includes('my Canvas quizzes') ? settings.connectionLines.chrome : null;`));
+      const shown = await until('their reason, shown', () => inPage(`return [...document.querySelectorAll('#conn-list .conn-line')].map((row) => row.textContent).find((text) => /my Canvas quizzes/.test(text)) || null;`));
+      check('a reason of their own is kept with the settings, and shown as theirs', /For · yours/.test(shown) && theirs.useFor.length === 1, shown);
+      // A written one taken out, then put back.
+      await inPage(`[...document.querySelectorAll('#conn-list .conn-line button')].find((button) => /^Take out: just looking something up/.test(button.getAttribute('aria-label')))?.click();`);
+      const hidden = await until('a written reason taken out', () => inPage(`const { settings } = await chrome.storage.local.get('settings'); return settings?.connectionLines?.chrome?.hidden?.length ? settings.connectionLines.chrome.hidden : null;`));
+      check('a written reason is taken out, and can be put back', /^just looking something up/.test(hidden[0]), JSON.stringify(hidden));
+      await shot('settings-connections');
+      await inPage(`[...document.querySelectorAll('#conn-list .conn-line button')].find((button) => /^Put back: just looking something up/.test(button.getAttribute('aria-label')))?.click();`);
+      await until('put back', () => inPage(`const { settings } = await chrome.storage.local.get('settings'); return settings?.connectionLines?.chrome?.hidden?.length === 0 ? true : null;`));
+      check('put back, it’s his again', true);
+    },
     async messages() {
       if (process.platform !== 'darwin') return void console.log('  (Messages is a Mac’s: skipped)');
       const state = () => inPage(`return (await chrome.runtime.sendMessage({ type: 'jester/desktop-state' })).messages;`);
