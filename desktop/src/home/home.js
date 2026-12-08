@@ -22,6 +22,7 @@ import { startInstall } from './install.js';
 import { createOthers } from './others.js';
 import { createDevicesPage } from './devices-page.js';
 import { createPhone, PHONE_ORB_PX } from './phone.js';
+import { createToneTracker } from '../voice/tone.js';
 
 const $ = (id) => document.getElementById(id);
 document.documentElement.dataset.platform = /^Win/i.test(navigator.platform) ? 'win' : 'mac';
@@ -92,10 +93,38 @@ const orb = createOrb($('orb'), {
  */
 const phone = createPhone({ orb, go: (screen) => screens.go(screen), current: () => screens.current, state, onRender });
 
+/**
+ * His website: the listening orb moves with this device's own mic (web/shim.js micAnalyser), about 30 times a
+ * second, as the voice page's tone moves it in his app on a Mac (voice/tone.js). His server has no voice page to
+ * send it, so on a phone the orb never moved with the user's voice while he listened (the user, 2026-12-07).
+ * Nothing's read at rest, or where the shim's mic isn't the one he hears through (the Mac's own window).
+ */
+const TONE_MS = 33;
+let toneTimer = 0;
+let toneTracker = null;
+let toneBuffers = null;
+function micTone() {
+  const analyser = globalThis.jesterWeb?.micAnalyser?.();
+  if (!analyser) return;
+  if (toneBuffers?.time.length !== analyser.fftSize) toneBuffers = { time: new Float32Array(analyser.fftSize), freq: new Float32Array(analyser.frequencyBinCount) };
+  analyser.getFloatTimeDomainData(toneBuffers.time);
+  analyser.getFloatFrequencyData(toneBuffers.freq);
+  toneTracker ||= createToneTracker();
+  orb.hear({ from: 'mic', ...toneTracker.frame(toneBuffers.time, toneBuffers.freq, analyser.context.sampleRate, analyser.fftSize) });
+}
+function followMic(on) {
+  if (on && !toneTimer && globalThis.jesterWeb?.micAnalyser) toneTimer = setInterval(micTone, TONE_MS);
+  else if (!on && toneTimer) {
+    clearInterval(toneTimer);
+    toneTimer = 0;
+  }
+}
+
 function mood(next, ms = 0) {
   clearTimeout(moodTimer);
   document.body.dataset.state = next;
   orb.show(ORB_STATES[next]);
+  followMic(next === 'listening');
   if (ms) moodTimer = setTimeout(() => mood('resting'), ms);
   drawPending();
 }

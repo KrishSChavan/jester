@@ -3433,6 +3433,17 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     Send the test: with the app open it comes out of the island; with the app closed or the phone locked it's a
     notification. Then set a timer for 2 minutes, close the app and wait: it should arrive as a notification. The
     server log says `push:` for each one sent or refused.
+72. **Heard after coming back to the app** (2026-12-07: back from another app, without closing it, he heard
+    nothing, even with the orb tapped; the log said `web mic: iPhone Microphone` and then no speech at all). After
+    `npm run phone` (the app now unmutes the mic as it comes back): open the app, go to another app for a minute,
+    come back, and say "Jester, what time is it?". Then once more, and tap the orb and talk. He should answer both.
+    If the page finds its mic open but silent, it opens it again and the server log says why:
+    `web mic: only silence from it: opened again`, `no sound coming from it`, `muted by the phone`, or
+    `… left till a tap` after three tries in a minute (then a tap on the orb opens it). Send those lines if it fails.
+73. **The listening orb moves with your voice on the phone.** Say "Jester" and keep talking: the ring of ticks
+    round the orb should jump with your voice the whole time he listens, not only after a question of his.
+74. **What to try flips smoothly.** With nothing going on, the big suggestion under "Say “Jester”, then try" rolls
+    up and out as the next rolls up in, every few seconds, with no stutter, blur or jump in what's under it.
 
 ## Things learned the hard way
 

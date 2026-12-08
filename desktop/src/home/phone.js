@@ -349,15 +349,21 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
     const now = document.createElement('span');
     now.className = 'suggest-now';
     now.textContent = `“${text}”`;
-    const was = tryIt.querySelector('.suggest-now:not(.out)');
+    // One going at a time: a flip still finishing is done with now.
+    for (const going of tryIt.querySelectorAll('.suggest-now.out')) going.remove();
+    const was = tryIt.querySelector('.suggest-now');
     if (!flip || !was || calm()) {
       tryIt.replaceChildren(now);
       return;
     }
+    was.classList.remove('in');
     was.classList.add('out');
+    was.addEventListener('animationend', () => was.remove(), { once: true });
+    // A page behind runs no animations: gone anyway.
+    setTimeout(() => was.remove(), 700);
     now.classList.add('in');
+    now.addEventListener('animationend', () => now.classList.remove('in'), { once: true });
     tryIt.append(now);
-    setTimeout(() => was.remove(), 520);
   }
   function flip() {
     if (document.hidden || current() !== 'main' || !$('reply-text').contains(idleEl)) return;

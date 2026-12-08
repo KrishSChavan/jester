@@ -1649,12 +1649,14 @@ html.phone .suggest-lead {
 
 html.phone .suggest-try {
   position: relative;
-  display: block;
+  /* The line going and the one coming share one cell: neither moves the other, or what's under them. */
+  display: grid;
   width: 100%;
-  /* Two lines' room, so a longer one doesn't move what's under it. */
-  min-height: calc(2 * 1.3em);
+  /* Two lines' room, kept whatever's shown. */
+  height: calc(2 * 1.3em);
   margin: 0;
   padding: 0;
+  overflow: hidden;
   border: 0;
   background: none;
   color: var(--text);
@@ -1665,7 +1667,6 @@ html.phone .suggest-try {
   letter-spacing: -0.015em;
   text-align: left;
   cursor: pointer;
-  perspective: 700px;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -1674,33 +1675,41 @@ html.phone .suggest-try:active .suggest-now {
 }
 
 html.phone .suggest-now {
-  display: block;
+  grid-area: 1 / 1;
+  align-self: start;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   text-wrap: balance;
-  backface-visibility: hidden;
-  transform-origin: 50% 50%;
 }
 
-/* The one going rolls up and away, the next rolls in from under it: a flip, as a split-flap board's. */
-/* One after the other, never two to read at once: the old tips up and is gone, then the next rolls in. */
+/*
+ * The one going rolls up and away as the next rolls up into its place: flat moves and fades only, which the phone
+ * does off the page's thread. The 3D turn before (rotateX) made WebKit redraw the words each frame, blurred mid-turn,
+ * and stuttered while the orb drew (the user, 2026-12-07: "laggy and glitchy").
+ */
+html.phone .suggest-now.out,
+html.phone .suggest-now.in {
+  will-change: transform, opacity;
+}
+
 html.phone .suggest-now.out {
-  position: absolute;
-  inset: 0 0 auto 0;
-  animation: suggest-out 0.26s cubic-bezier(0.4, 0, 1, 1) forwards;
+  animation: suggest-out 0.32s cubic-bezier(0.55, 0, 0.75, 0.2) forwards;
 }
 
 html.phone .suggest-now.in {
-  animation: suggest-in 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) 0.22s both;
+  animation: suggest-in 0.46s cubic-bezier(0.2, 0.75, 0.25, 1) 0.14s both;
 }
 
 @keyframes suggest-out {
-  60% { opacity: 0; }
-  to { opacity: 0; transform: translateY(-0.5em) rotateX(80deg); }
+  from { opacity: 1; transform: translate3d(0, 0, 0); }
+  to { opacity: 0; transform: translate3d(0, -0.7em, 0); }
 }
 
 @keyframes suggest-in {
-  from { opacity: 0; transform: translateY(0.5em) rotateX(-80deg); }
-  40% { opacity: 1; }
-  to { opacity: 1; transform: none; }
+  from { opacity: 0; transform: translate3d(0, 0.7em, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 @media (prefers-reduced-motion: reduce) {

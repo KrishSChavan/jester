@@ -97,7 +97,7 @@ test('linked, Settings is one: the menu bar’s is his website’s, and only wha
   assert.match(read('web/web.css'), /\.computer-only,\n\.not-here \{\n\s+display: none !important;/);
   assert.doesNotMatch(read('web/web.css'), /\[data-go='settings\//, 'the website’s list of the Mac’s pages is places.js alone');
   // Which window it is, said once, by the website's shim; how the Mac's pages stand, sent in by the Mac.
-  assert.match(read('web/shim.js'), /globalThis\.jesterWeb = \{ claim: \(\) => claim\(\), installPrompt: null, macWindow: inMacWindow \};/);
+  assert.match(read('web/shim.js'), /globalThis\.jesterWeb = \{ claim: \(\) => claim\(\), installPrompt: null, macWindow: inMacWindow[,} ]/);
   assert.match(read('main/main.js'), /if \(cloudTarget && settings\) tellCloudWindow\(macSummaries\(\{ settings, desktop: state, platform: process\.platform \}\)\);/);
 });
 

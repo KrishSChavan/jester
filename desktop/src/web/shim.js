@@ -212,7 +212,9 @@
   // For pages that do something else in a browser: Settings' card for putting him on a Home Screen (home/install.js).
   // And whether this is the Mac's own window, where Settings opens the pages that are the Mac's (home.js MAC_PAGES).
   const inMacWindow = /\bElectron\//.test(navigator.userAgent);
-  globalThis.jesterWeb = { claim: () => claim(), installPrompt: null, macWindow: inMacWindow };
+  // `micAnalyser()`: this device's mic, for his orb while he listens (home.js): his server's website has no voice
+  // page to send the orb its tone, so before 2026-12-07 the listening orb on a phone never moved with the voice.
+  globalThis.jesterWeb = { claim: () => claim(), installPrompt: null, macWindow: inMacWindow, micAnalyser: () => (micWanted && context?.state === 'running' ? analyser : null) };
 
   /*
    * A phone: his iPhone app (its page.js marks the page `phone-app` before this runs; its agent says JesterPhone too),
@@ -264,6 +266,12 @@
   let micWanted = false;
   /** The mic being opened: asked for, or its sound being joined up. */
   let micOpening = null;
+  /** The mic's sound, read for the orb (jesterWeb.micAnalyser): pulled by the graph, heard by no one. */
+  let analyser = null;
+  /** When the mic's sound was joined up, and when a piece of it last came, and last had anything in it. */
+  let soundFrom = 0;
+  let pieceAt = 0;
+  let heardAt = 0;
 
   /*
    * An iPhone forgets that the mic was allowed soon after it's let go, and asks again: WebKit's rule (its
@@ -315,6 +323,7 @@
   function closeSound() {
     Promise.resolve(context?.close()).catch(() => undefined);
     context = null;
+    analyser = null;
   }
 
   function releaseMic() {
@@ -329,6 +338,10 @@
   let micAgain = false;
   function openMic() {
     micWanted = true;
+    if (!checking) {
+      checking = true;
+      setInterval(checkMic, 1000);
+    }
     if (micOpening) {
       micAgain = true;
       return micOpening;
@@ -348,7 +361,7 @@
     let made = null;
     try {
       // Open and sending already (back in front, say): nothing to do, or to say.
-      if (kept() && context?.state === 'running' && stream.getAudioTracks().every((track) => track.enabled)) return undefined;
+      if (kept() && context?.state === 'running' && stream.getAudioTracks().every((track) => track.enabled) && !deadWhy()) return undefined;
       if (!kept()) {
         releaseMic();
         got = await navigator.mediaDevices.getUserMedia({ audio: MIC, video: false });
@@ -367,13 +380,37 @@
         // Closed or let go of meanwhile: so is this.
         if (context !== made || stream !== mic) return made.close().catch(() => undefined);
         const tap = new AudioWorkletNode(made, 'jester-speech-capture');
-        tap.port.onmessage = ({ data }) => micWanted && open && socket.send(data.buffer);
-        made.createMediaStreamSource(mic).connect(tap);
+        tap.port.onmessage = ({ data }) => {
+          if (context !== made) return;
+          pieceAt = Date.now();
+          // A real mic is never exactly nothing; one the phone has muted is (checkMic).
+          for (let i = 0; i < data.length; i += 8) {
+            if (data[i] !== 0) {
+              heardAt = pieceAt;
+              break;
+            }
+          }
+          if (micWanted && open) socket.send(data.buffer);
+        };
+        const source = made.createMediaStreamSource(mic);
+        source.connect(tap);
         tap.connect(made.destination);
+        const look = made.createAnalyser();
+        look.fftSize = 1024;
+        look.smoothingTimeConstant = 0;
+        const silent = made.createGain();
+        silent.gain.value = 0;
+        source.connect(look);
+        look.connect(silent);
+        silent.connect(made.destination);
+        analyser = look;
+        soundFrom = Date.now();
       }
       // A phone may not start it without a touch: ready() starts it at the next one.
       const started = context.state === 'running' || (await Promise.race([context.resume().then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 1500))]));
       if (!micWanted) return undefined;
+      // Its sound is looked for from now (checkMic): a start that waited isn't counted against it.
+      soundFrom = Date.now();
       const label = stream?.getAudioTracks()[0]?.label || 'open';
       status({ mic: started || context?.state === 'running' ? `${label}${got ? '' : ', the one kept: not asked for again'}` : 'waiting for a tap: this browser starts no mic before one' });
     } catch (error) {
@@ -385,6 +422,67 @@
     }
     return undefined;
   }
+
+  /*
+   * A mic that says it's open and sends nothing (the user, 2026-12-07: back in his iPhone app after another app, "he
+   * didn't pick anything up", not even with the orb tapped; the server's log had `web mic: iPhone Microphone` each
+   * time and then no speech at all). A phone that put the app away can leave the mic muted, which sends exact
+   * silence, or its sound stopped, which sends nothing. Looked at each second while it's wanted and in front: found
+   * so, it's opened again from scratch, and the server's told why, so its log says what happened next time. A few
+   * times a minute at most; after that a tap does it (ready), which a phone allows more than a page on its own.
+   */
+  const NOTHING_MS = 2500;
+  const SILENCE_MS = 4000;
+  const MUTED_MS = 2000;
+  const AGAIN_LIMIT = 3;
+  let mutedAt = 0;
+  let agains = [];
+  let gaveUp = false;
+
+  /** Why the mic open here isn't really: '' when it's sending sound, or it's too soon to say. */
+  function deadWhy() {
+    if (!micWanted || !stream || !context || micOpening) return '';
+    const now = Date.now();
+    // Echo cancellation may give nothing back while his own voice plays here: no silence counted meanwhile.
+    if (playing) heardAt = now;
+    const track = stream.getAudioTracks()[0];
+    if (track?.muted) mutedAt ||= now;
+    else mutedAt = 0;
+    if (mutedAt && now - mutedAt > MUTED_MS) return 'muted by the phone';
+    // Not started yet (waiting for a tap) is said already; a context the phone interrupted is tried again.
+    if (context.state !== 'running') return context.state === 'interrupted' && now - soundFrom > NOTHING_MS ? 'its sound interrupted by the phone' : '';
+    if (now - Math.max(soundFrom, pieceAt) > NOTHING_MS) return 'no sound coming from it';
+    if (now - Math.max(soundFrom, heardAt) > SILENCE_MS) return `only silence from it${track?.muted ? ', muted' : ''}`;
+    return '';
+  }
+
+  /** Opened again from the start: a new mic where the old one's lost, else (one kept on an iPhone) new sound for it. */
+  function reopenMic(why, { tapped = false } = {}) {
+    const now = Date.now();
+    agains = agains.filter((at) => now - at < 60000);
+    if (!tapped && agains.length >= AGAIN_LIMIT) {
+      if (!gaveUp) status({ mic: `${why}: left till a tap` });
+      gaveUp = true;
+      return;
+    }
+    agains.push(now);
+    gaveUp = false;
+    mutedAt = 0;
+    status({ mic: `${why}: opened again${tapped ? ' at a tap' : ''}` });
+    // A mic kept so as not to be asked again (keepsMic) is let go only if it's the mic itself that's quiet.
+    const track = stream?.getAudioTracks()[0];
+    if (keepsMic && track && !track.muted && kept()) closeSound();
+    else releaseMic();
+    openMic();
+  }
+
+  function checkMic() {
+    if (!micWanted || !open || document.visibilityState === 'hidden') return;
+    const why = deadWhy();
+    if (why) reopenMic(why);
+  }
+  /** Looked at from the first time the mic's opened here, never before: most pages never open it. */
+  let checking = false;
 
   /**
    * Ended by the browser or the phone, not here (another app took the mic, it was unplugged): gone. Asked for again
@@ -434,6 +532,8 @@
     if (navigator.userActivation && !navigator.userActivation.isActive) return;
     // Suspended, or interrupted by an iPhone while his app was put away.
     if (micWanted && context && context.state !== 'running' && context.state !== 'closed') context.resume().then(() => status({ mic: 'open, after a tap' }), () => undefined);
+    // Open, but nothing coming from it, or given up on: opened again in the tap (the orb tapped to talk, say).
+    else if (micWanted && !micOpening && (gaveUp || deadWhy())) reopenMic(deadWhy() || 'given up on before', { tapped: true });
     if (readied) return;
     readied = true;
     for (const el of players) if (!el.piece) el.load();
@@ -816,7 +916,12 @@
     }
     // Back in front with the mic still wanted (the connection lasted while it was away): the kept one, going again, or
     // a new one for one that was lost meanwhile.
-    document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && micWanted && openMic());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible' || !micWanted) return;
+      // Nothing came while it was away: not counted against it (checkMic) until it's had a moment back in front.
+      soundFrom = Date.now();
+      openMic();
+    });
   }
   connect();
 })();

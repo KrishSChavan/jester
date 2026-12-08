@@ -57,7 +57,8 @@ const TYPES = {
  * main process's code. Checked on the file a path resolves to, so `..` can't step out of them.
  */
 const SERVED_DIRS = [path.join(ROOTS.app, 'home'), path.join(ROOTS.app, 'controls'), path.join(ROOTS.app, 'vendor'), path.join(ROOTS.app, 'worklets'), path.join(ROOTS.ext, 'src', 'common'), path.join(ROOTS.ext, 'icons'), WEB_ROOT];
-const SERVED_FILES = [path.join(ROOTS.app, 'main', 'os-actions.js'), path.join(ROOTS.app, 'main', 'watch-status.js')];
+// The voice's tone, for the orb on his website (home.js micTone): measures only, nothing of the voice page's.
+const SERVED_FILES = [path.join(ROOTS.app, 'main', 'os-actions.js'), path.join(ROOTS.app, 'main', 'watch-status.js'), path.join(ROOTS.app, 'voice', 'tone.js')];
 
 /**
  * What anyone who reaches the server may have, signed in or not, for his website as an app on a Home Screen (the

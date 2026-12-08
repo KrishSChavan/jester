@@ -91,7 +91,29 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         // visualViewport is only told after.
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoves(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoves(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(cameBack), name: UIApplication.didBecomeActiveNotification, object: nil)
+        micWatch = web.observe(\.microphoneCaptureState, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.unmuteMic() }
+        }
         web.load(URLRequest(url: jester?.firstPage ?? server.origin))
+    }
+
+    // MARK: The mic, back in front
+
+    private var micWatch: NSKeyValueObservation?
+
+    /**
+     * WebKit mutes an app's page's mic as the app's put away, and coming back the page's mic could stay muted: open,
+     * sending only silence (the user, 2026-12-07: back from another app he heard nothing, even with the orb tapped).
+     * Muted while the app's in front is never what he wants: the page lets go of the mic itself when he isn't listening.
+     */
+    @objc private func cameBack() {
+        unmuteMic()
+    }
+
+    private func unmuteMic() {
+        guard UIApplication.shared.applicationState == .active, web.microphoneCaptureState == .muted else { return }
+        web.setMicrophoneCaptureState(.active, completionHandler: nil)
     }
 
     /** How much of his page the keyboard will cover, and over how long: `jester-keyboard` on the page's window. */
