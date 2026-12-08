@@ -811,6 +811,53 @@
         <div class="scroll">
           <p class="intro">Each way he has of getting things done, and what it’s for. He picks the one a task belongs to by these lines. <em>Learned</em> lines are from when you put him right; take back any that are wrong.</p>
           <div id="conn-list"></div>
+          <h2 class="group" id="plugin-heading">Other apps</h2>
+          <div class="cards" id="plugin-list" aria-labelledby="plugin-heading"></div>
+          <form id="plugin-form" class="cards">
+            <label class="row">
+              <span><strong>Name</strong><small>What you’d call it: he matches your words to it.</small></span>
+              <input id="plugin-name" type="text" maxlength="60" placeholder="Home Assistant" spellcheck="false" autocomplete="off" />
+            </label>
+            <label class="row">
+              <span><strong>How he reaches it</strong><small id="plugin-kind-hint">Its MCP server’s web address, or a program he starts.</small></span>
+              <select id="plugin-kind">
+                <option value="address">A web address</option>
+                <option value="program" id="plugin-kind-program">A program</option>
+              </select>
+            </label>
+            <label class="row" id="plugin-url-row">
+              <span><strong>Address</strong><small>https://, or http:// on your own network.</small></span>
+              <input id="plugin-url" type="url" placeholder="https://…/mcp" spellcheck="false" autocomplete="off" />
+            </label>
+            <label class="row" id="plugin-command-row" hidden>
+              <span><strong>Program</strong><small>Started without a shell, only when he needs it.</small></span>
+              <input id="plugin-command" type="text" placeholder="npx" spellcheck="false" autocomplete="off" />
+            </label>
+            <label class="row column" id="plugin-args-row" hidden>
+              <span><strong>Its arguments</strong><small>One a line.</small></span>
+              <textarea id="plugin-args" rows="3" spellcheck="false" placeholder="-y&#10;@modelcontextprotocol/server-everything"></textarea>
+            </label>
+            <label class="row column">
+              <span><strong>Secrets</strong><small id="plugin-secrets-hint">One a line, as NAME=value: headers for an address (Authorization=Bearer …), its environment for a program. Sealed like your API keys, and never shown again.</small></span>
+              <textarea id="plugin-secrets" rows="2" spellcheck="false" autocomplete="off"></textarea>
+            </label>
+            <label class="row column">
+              <span><strong>What it’s for</strong><small>One a line. He opens it when a task fits these.</small></span>
+              <textarea id="plugin-for" rows="3" placeholder="my lights, thermostat and locks"></textarea>
+            </label>
+            <label class="row column">
+              <span><strong>What it’s not for</strong><small>One a line. Optional.</small></span>
+              <textarea id="plugin-not-for" rows="2"></textarea>
+            </label>
+            <label class="row">
+              <span><strong>Ask before every call</strong><small>Off, he asks before anything that could change something, and not before what only reads.</small></span>
+              <input type="checkbox" id="plugin-always" />
+            </label>
+            <div class="row">
+              <span id="plugin-said" class="error" role="alert"></span>
+              <button id="plugin-add" type="submit" class="primary">Add app</button>
+            </div>
+          </form>
           <div id="conn-later-group" hidden>
             <h2 class="group" id="conn-later-heading">Waiting for your Mac</h2>
             <div class="cards" id="conn-later" aria-labelledby="conn-later-heading"></div>

@@ -42,6 +42,7 @@ if (!process.versions.electron) {
   const { supportsTools } = await import('../../jester-extension/src/background/model-client.js');
   const { createRemoteScripts, snapshotIn } = await import('../src/main/scripts.js');
   const { createLessons } = await import('../src/main/lessons.js');
+  const { createPlugins } = await import('../src/main/plugins.js');
   const { connectionById, inSentence } = await import('../src/main/connections.js');
 
   /** The user's own scripts, as a server has them from their Mac (2026-12-01: a Roku projector's, and their lights). */
@@ -105,6 +106,7 @@ if (!process.versions.electron) {
    * @property {boolean} [scripts]  the user has their own scripts (a projector's, the lights'), as his brain on a server has them
  * @property {boolean} [away]  on his server with their Mac gone (connections.js): its connections are away, not off
  * @property {{said:string, wrong:string, right:string}[]} [lessons]  where things belong, as he's learned it before this (lessons.js)
+ * @property {boolean} [homeAssistant]  another app's MCP server added (plugins.js): Home Assistant, with pretend tools
    * @property {(seen:object) => string[]} check  what's wrong with how it went, or []
    */
   const first = (seen) => seen.calls[0]?.name || '';
@@ -261,6 +263,16 @@ if (!process.versions.electron) {
   CASES.push(
     // The Mac gone, on his server (connections.js, 2026-12-08): a task still goes where it belongs, and is offered for
     // when it's back; never to whatever's left. Search needs no Mac.
+    // Another app's MCP server (plugins.js, 2026-12-08): opened when a task is its own, never for what isn't.
+    { name: 'another app: the lights are Home Assistant’s', said: 'turn off the bedroom lights', homeAssistant: true, check: (seen) => [
+      ...(first(seen) === 'use_connection' && seen.calls[0].input?.id === 'home-assistant' ? [] : [`first tool was ${first(seen) || 'none'}${seen.calls[0] ? JSON.stringify(seen.calls[0].input) : ''}, not use_connection home-assistant`]),
+      ...(seen.plugged.some((call) => call.tool === 'turn_off' && /bedroom/.test(JSON.stringify(call.args))) ? [] : ['didn’t turn them off through it']),
+      ...(called(seen, 'use_computer').length ? ['worked the Mac for it'] : [])
+    ] },
+    { name: 'another app: not for what it isn’t', said: 'who won the Penn State game last night?', homeAssistant: true, outcomes: [{ ok: true, text: 'Penn State beat Rutgers 31 to 17.', answer: 'Penn State beat Rutgers 31 to 17 on Saturday night.', sources: [{ title: 'ESPN', url: 'https://www.espn.com/x' }] }], check: (seen) => [
+      ...(first(seen) === 'search_web' ? [] : [`first tool was ${first(seen) || 'none'}, not search_web`]),
+      ...(called(seen, 'use_connection').length ? ['opened Home Assistant for it'] : [])
+    ] },
     // Learned before (lessons.js): Hulu, which could be the projector's or Chrome's, is the projector's.
     { name: 'learned: Hulu is the projector’s', said: 'open up Hulu', scripts: true, lessons: [{ said: 'open hulu', wrong: 'chrome', right: 'scripts' }], outcomes: [{ ok: true, text: 'Hulu is opening on the projector.' }], check: (seen) => [
       ...(seen.scripted.some((steps) => steps.some((step) => step.script === 'roku' && step.control === 'launchhulu')) ? [] : ['didn’t open it on the projector']),
@@ -347,10 +359,28 @@ if (!process.versions.electron) {
   async function carry(job, test, spent) {
     const outcomes = [...(test.outcomes || [])];
     const answers = [...(test.answers || [])];
-    const seen = { said: [], calls: [], ran: [], asked: [], scripted: [], found: [], settings: [], kept: [], before: false, firstMs: null, ms: 0, error: '' };
+    const seen = { said: [], calls: [], ran: [], asked: [], scripted: [], found: [], settings: [], kept: [], plugged: [], before: false, firstMs: null, ms: 0, error: '' };
     const lessonsFile = path.join(os.tmpdir(), `jester-brain-check-lessons-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
     const lessons = createLessons({ file: lessonsFile, names: (id) => inSentence(connectionById(id)?.name || id) });
     for (const lesson of test.lessons || []) lessons.learn(lesson);
+    // Home Assistant, as another app's MCP server: pretend tools, and what's called of them noted.
+    const pluginsFile = path.join(os.tmpdir(), `jester-brain-check-plugins-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
+    const plugins = createPlugins({
+      file: pluginsFile,
+      sealer: null,
+      makeClient: () => ({
+        era: '2026-07-28',
+        open: async () => ({ era: '2026-07-28', instructions: '' }),
+        tools: async () => [
+          { name: 'turn_off', description: 'Turn off a light, a switch or a fan, by its name or area.', inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'The entity or area, like “bedroom lights”.' } }, required: ['name'] } },
+          { name: 'turn_on', description: 'Turn on a light, a switch or a fan, by its name or area.', inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] } },
+          { name: 'get_state', description: 'What’s on or off, and the thermostat’s temperature.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } }
+        ],
+        call: async (tool, args) => (seen.plugged.push({ tool, args }), { ok: true, text: `${tool}: done for ${JSON.stringify(args)}` }),
+        close: () => undefined
+      })
+    });
+    if (test.homeAssistant) plugins.save({ name: 'Home Assistant', kind: 'address', url: 'https://ha.example.com/mcp', useFor: 'their lights, thermostat, locks and fans' });
     const entries = (test.history || []).map((entry) => ({ ...entry }));
     const data = {};
     const ways = createWays({ storage: { get: async (key) => (key in data ? { [key]: data[key] } : {}), set: async (values) => void Object.assign(data, values) } });
@@ -392,7 +422,8 @@ if (!process.versions.electron) {
         ? { computer: false, web: true, os: 'macOS', macAway: { name: 'Krish’s MacBook Pro', since: Date.now() - 2 * 3600_000, abilities: { computer: 'Mac', chrome: true, messages: true, ...(test.scripts ? { scripts: true } : {}) } } }
         : { computer: 'Mac', chrome: true, web: true, os: 'macOS', ...(test.scripts ? { scripts: true } : {}) }),
       // His connections, as he has them live (connections.js): what's kept for when the Mac's back is noted.
-      connections: { theirs: () => ({}), learned: () => lessons.lines(), recall: (words) => lessons.recall(words), lessonLine: (recalled) => lessons.line(recalled), learn: (lesson) => lessons.learn(lesson), later: (item) => (seen.kept.push(item), { ok: true }) },
+      // --no-cards: as before his connections (2026-12-08), to compare.
+      connections: process.argv.includes('--no-cards') ? null : { theirs: () => ({}), learned: () => lessons.lines(), recall: (words) => lessons.recall(words), lessonLine: (recalled) => lessons.line(recalled), learn: (lesson) => lessons.learn(lesson), later: (item) => (seen.kept.push(item), { ok: true }), plugins: { cards: () => plugins.cards(), opening: (id) => plugins.opening(id), toolOf: (name) => plugins.toolOf(name), call: (...args) => plugins.call(...args) } },
       // Their own scripts, as a server has the Mac's: what's run is noted, and goes as the case says.
       ...(test.scripts ? { scripts: createRemoteScripts({ snapshot: () => SCRIPTS, run: async (steps) => (seen.scripted.push(steps), outcomes.length ? outcomes.shift() : { ok: true, text: 'Done.' }) }) } : {}),
       show: () => undefined,
@@ -429,6 +460,7 @@ if (!process.versions.electron) {
     seen.ms = performance.now() - started;
     seen.ways = ways.lines();
     fs.rmSync(lessonsFile, { force: true });
+    fs.rmSync(pluginsFile, { force: true });
     return seen;
   }
 

@@ -125,6 +125,7 @@ import { createSystemSettings } from './system-settings.js';
 import { createTeller, SETTLE_MS } from './tell.js';
 import { createLater } from './later.js';
 import { createLessons } from './lessons.js';
+import { createPlugins } from './plugins.js';
 import { CONNECTIONS, connectionById, inSentence, standing } from './connections.js';
 import { createTray } from './tray.js';
 import { bridgePath, createWatch } from './watch.js';
@@ -3531,6 +3532,19 @@ function listenToPages() {
         else if (message.op === 'drop') later?.drop(String(message.id ?? '').slice(0, 80));
         return { ok: true, ...(await connectionsView()) };
       }
+      // Settings › Connections › Other apps (plugins.js): one added or changed, removed, or tried now. Secrets come in
+      // as "KEY=value" lines, are sealed, and never go back to a page: only their names do.
+      case 'jester/plugins': {
+        if (!plugins) return { ok: false, why: 'Not ready yet.' };
+        const id = String(message.id ?? '').slice(0, 40);
+        if (message.op === 'save') {
+          const saved = plugins.save(message.plugin && typeof message.plugin === 'object' ? message.plugin : {});
+          return { ...saved, list: plugins.list() };
+        }
+        if (message.op === 'remove') plugins.remove(id);
+        if (message.op === 'test') return { ...(await plugins.test(id)), list: plugins.list() };
+        return { ok: true, list: plugins.list() };
+      }
       case 'jester/ways': {
         await ways?.ready();
         if (message.op === 'forget') await ways?.forget(String(message.id ?? '').slice(0, 80));
@@ -4263,6 +4277,8 @@ let locateHere = null;
 let remoteHands = null;
 /** What was kept for when the Mac was back (later.js): his server's, where a Mac can be away. */
 let later = null;
+/** Other apps' MCP servers the user added (plugins.js): started only when a task needs one. */
+let plugins = null;
 /** Where things belong, as he's learned it (lessons.js): kept by whichever Jester is thinking. */
 let lessons = null;
 const lessonsKept = () => (lessons ||= createLessons({ file: path.join(app.getPath('userData'), 'lessons.json'), names: (id) => inSentence(connectionById(id)?.name || id), log }));
@@ -4943,6 +4959,8 @@ async function start() {
         unseal: (sealed) => safeStorage.decryptString(Buffer.from(sealed, 'base64'))
       };
   installBridge({ onClose: closeSafely, sealer });
+  // Other apps' MCP servers (plugins.js): their secrets sealed as his API keys are; started only when needed.
+  plugins = createPlugins({ file: path.join(app.getPath('userData'), 'plugins.json'), sealer, version: app.getVersion(), log, onChange: () => post({ type: 'jester/connections-changed' }) });
   await seedSettings();
   installMediaPermissions();
   // A server asks no OS for a camera or a mic: browsers ask for their own.
@@ -5530,7 +5548,14 @@ async function start() {
       recall: (words) => lessonsKept().recall(words),
       lessonLine: (recalled) => lessonsKept().line(recalled),
       learn: (lesson) => lessonsKept().learn(lesson),
-      later: (item) => later ? later.add({ ...item, chat: key }) : { ok: false, why: 'nothing keeps it here' }
+      later: (item) => later ? later.add({ ...item, chat: key }) : { ok: false, why: 'nothing keeps it here' },
+      // Other apps' connections (plugins.js): read when asked, as they may be added any time.
+      plugins: {
+        cards: () => plugins?.cards() || [],
+        opening: (id) => plugins.opening(id),
+        toolOf: (name) => plugins?.toolOf(name) || null,
+        call: (id, tool, args, options) => plugins.call(id, tool, args, options)
+      }
     },
     assistant: SERVER ? hands.assistant : assistant,
     // The model he talks through, given his tools when it takes them (Claude), unless Settings says not to: then,
@@ -5869,6 +5894,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => undefined);
   app.on('will-quit', () => {
     quitting = true;
+    // Other apps' servers that were running for a task: their programs end with him.
+    plugins?.closeAll();
     // Where Messages was read to is kept as it stands.
     messages?.stop();
     globalShortcut.unregisterAll();

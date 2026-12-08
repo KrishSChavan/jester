@@ -1532,9 +1532,31 @@ if (process.argv[2] === 'serve') {
       const hidden = await until('a written reason taken out', () => inPage(`const { settings } = await chrome.storage.local.get('settings'); return settings?.connectionLines?.chrome?.hidden?.length ? settings.connectionLines.chrome.hidden : null;`));
       check('a written reason is taken out, and can be put back', /^just looking something up/.test(hidden[0]), JSON.stringify(hidden));
       await shot('settings-connections');
-      await inPage(`[...document.querySelectorAll('#conn-list .conn-line button')].find((button) => /^Put back: just looking something up/.test(button.getAttribute('aria-label')))?.click();`);
+      // Drawn again once it's kept: its Put back is there to click.
+      await until('its Put back', () => inPage(`const button = [...document.querySelectorAll('#conn-list .conn-line button')].find((one) => /^Put back: just looking something up/.test(one.getAttribute('aria-label'))); if (!button) return null; button.click(); return true;`));
       await until('put back', () => inPage(`const { settings } = await chrome.storage.local.get('settings'); return settings?.connectionLines?.chrome?.hidden?.length === 0 ? true : null;`));
       check('put back, it’s his again', true);
+
+      // Another app's MCP server, added in the form: a little program that speaks the modern protocol, started only
+      // when it's tried, and read for its tools.
+      const lamp = path.join(scratch, 'lamp-mcp.cjs');
+      fs.writeFileSync(lamp, `let b='';process.stdin.on('data',(c)=>{b+=c;let i;while((i=b.indexOf('\\n'))>=0){const l=b.slice(0,i);b=b.slice(i+1);if(!l.trim())continue;const m=JSON.parse(l);if(m.id===undefined)continue;const r=(x)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{resultType:'complete',...x}})+'\\n');if(m.method==='server/discover')r({supportedVersions:['2026-07-28'],capabilities:{tools:{}}});else if(m.method==='tools/list')r({tools:[{name:'lamp_off',description:'Turn the desk lamp off',inputSchema:{type:'object'}}]});else if(m.method==='tools/call')r({content:[{type:'text',text:'The lamp is off.'}]});}});`);
+      const nodePath = process.env.npm_node_execpath || 'node';
+      await inPage(`
+        document.getElementById('plugin-name').value = 'Desk lamp';
+        const kind = document.getElementById('plugin-kind');
+        kind.value = 'program';
+        kind.dispatchEvent(new Event('change'));
+        document.getElementById('plugin-command').value = ${JSON.stringify(nodePath)};
+        document.getElementById('plugin-args').value = ${JSON.stringify(lamp)};
+        document.getElementById('plugin-for').value = 'my desk lamp';
+        document.getElementById('plugin-form').requestSubmit();`);
+      const tried = await until('the app tried', () => inPage(`return [...document.querySelectorAll('#plugin-list .row')].map((row) => row.textContent).find((text) => /Desk lamp/.test(text) && /Connected|couldn’t/.test(text)) || null;`), 20000);
+      check('another app’s MCP server, added in Settings, is started when tried and its tools read', /Connected\. It has 1 tool: lamp_off\./.test(tried), tried);
+      const listed = await inPage(`return chrome.runtime.sendMessage({ type: 'jester/plugins', op: 'list' });`);
+      check('and it’s kept, asleep again once tried, with its tools for its card', listed.list?.length === 1 && listed.list[0].tools.join() === 'lamp_off' && ['ready', 'asleep'].includes(listed.list[0].status.status), JSON.stringify(listed.list?.[0]));
+      await inPage(`document.getElementById('plugin-list').scrollIntoView();`);
+      await shot('settings-other-apps');
     },
     async messages() {
       if (process.platform !== 'darwin') return void console.log('  (Messages is a Mac’s: skipped)');

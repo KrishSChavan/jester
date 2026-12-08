@@ -10,7 +10,7 @@
  */
 
 /** Tools that aren't work to show: a question (it has its own card), staying quiet, and a choice kept or forgotten. */
-export const QUIET_TOOLS = new Set(['ask_user', 'stay_quiet', 'remember_choice', 'forget_choice']);
+export const QUIET_TOOLS = new Set(['ask_user', 'stay_quiet', 'remember_choice', 'forget_choice', 'use_connection']);
 
 /** Tools whose rows don't go on a tool card: the list has its own card, a search its sources, a code nothing at all. */
 const NOT_ON_CARD = new Set([...QUIET_TOOLS, 'set_task', 'search_web', 'read_page', 'search_notes', 'say_code']);
@@ -101,7 +101,8 @@ export function toolItem(name, input = {}, done = {}, { scriptLabel = '', comput
     case 'write_note': label = plain(input.title, 60) ? `Note: ${plain(input.title, 60)}` : 'A note'; break;
     case 'remember': label = 'Remembered'; break;
     case 'forget': label = 'Forgotten'; break;
-    default: label = capital(name.replace(/_/g, ' '));
+    // Another app's tool (plugins.js): its app, then the tool, "Home assistant: turn off".
+    default: label = capital(name.replace(/__/g, ': ').replace(/_/g, ' '));
   }
   // His own words of it when he has them ("Brightness 10%."), else a task's own report ("Sent to Trisha."): never what
   // a tool told his model, nor anyone else's words.

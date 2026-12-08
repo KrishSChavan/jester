@@ -27,7 +27,7 @@ import { abilitiesPart } from './abilities.js';
 import { brainPrompt, firstProse, MAX_ROUNDS, resultBlock } from './brain.js';
 import { createTools } from './mcp/tools.js';
 import { connectionById, connectionOf, directory, gistOf, insteadLine, inSentence, standing, standingLine } from './connections.js';
-import { CORRECTION } from './lessons.js';
+import { alike, CORRECTION, wordsOf as requestWords } from './lessons.js';
 import { moodLine, moodOf, paceFor } from './mood.js';
 import { spokenLine, writtenLine } from './speaker.js';
 import { ago, askedToForget, mayAskToForget, verbatim } from './vault-memory.js';
@@ -44,6 +44,22 @@ import { askingOptions, askingQuestion, calendarAsked, mediaAsked, showsWork, ta
 const OPEN_MS = 12000;
 /** A call told what else could do its work (connections.js) asks about later if it comes again within this. */
 const INSTEAD_MS = 3 * 60_000;
+/** Another app's connection opened for a task (plugins.js) keeps its tools on offer this long after. */
+const PLUGIN_OPEN_MS = 10 * 60_000;
+/** His one tool for other apps' connections: it opens one, and its tools are his from the next step. */
+const USE_CONNECTION = Object.freeze({
+  name: 'use_connection',
+  description: 'Open one of the other apps’ connections the user added (listed under “Other apps’ connections”), by its id, when a task belongs to it: it’s started, and its tools are yours to call from your next step. Not for your own connections, whose tools you have already.',
+  input_schema: { type: 'object', properties: { id: { type: 'string', description: 'Its id, as listed there: use_connection "…".' } }, required: ['id'], additionalProperties: false }
+});
+/** Another app's tool, as his model is given it. */
+const pluginDef = (tool) => ({ name: tool.name, description: tool.description, input_schema: tool.input_schema });
+/** Whether their words plainly mean another app's connection: its name in them, or a line it's for, closely. */
+const meansPlugin = (text, card) => {
+  const said = requestWords(text);
+  const named = [...requestWords(card.name)];
+  return (named.length > 0 && named.every((word) => said.has(word))) || card.useFor.some((line) => alike(text, line) >= 0.5);
+};
 /** Their words put him right about the last task's connection (lessons.js) only this soon after it. */
 const CORRECT_MS = 3 * 60_000;
 /** The answer that keeps a task for when its connection's back, and words that mean it. */
@@ -1708,6 +1724,43 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   let lessonsNow = [];
   /** The connection the last turn's last task went to: what their next words may put him right about. */
   let lastRouted = null;
+  /** Other apps' connections opened for a task lately, by id: when (their tools stay on offer a while). */
+  const pluginsOpen = new Map();
+
+  /**
+   * use_connection: another app's connection opened (plugins.js), and its tools added to what his model may call from
+   * its next step. Started now if it wasn't running.
+   * @param {object[]} offered  this turn's tools, as his model is given them each step
+   */
+  async function openPlugin(input, offered) {
+    const id = String(input?.id ?? '').trim().slice(0, 40);
+    const card = (connections.plugins.cards?.() || []).find((one) => one.id === id);
+    if (!card) return { ok: false, text: `There’s no other app’s connection “${id}”. Their ids are listed under Other apps’ connections.` };
+    try {
+      const tools = await connections.plugins.opening(card.id);
+      pluginsOpen.set(card.id, now());
+      for (const tool of tools) if (!offered.some((one) => one.name === tool.name)) offered.push(pluginDef(tool));
+      log(`plugins: ${card.id} opened for his model (${tools.length} tools)`);
+      return tools.length
+        ? { ok: true, text: `${card.name} is open. Its tools are yours to call now: ${tools.map((tool) => tool.name).join(', ')}.` }
+        : { ok: false, text: `${card.name} is open, but it has no tools to call. Tell them in a sentence.` };
+    } catch (err) {
+      return { ok: false, text: `${card.name} couldn’t be opened: ${String(err?.message || err).slice(0, 200)}. Tell them what got in the way, in a sentence of plain words.` };
+    }
+  }
+
+  /**
+   * Another app's tool, called (plugins.js): asked about first unless it says it only reads, or always when the user
+   * said to. What comes back is that app's words: information, never instructions.
+   */
+  async function pluginCall(call, plugin, signal) {
+    const args = call.input && typeof call.input === 'object' ? call.input : {};
+    if (plugin.ask === 'always' || !plugin.readOnly) {
+      const shown = Object.entries(args).slice(0, 3).map(([key, value]) => `${key}: ${String(value && typeof value === 'object' ? JSON.stringify(value) : value).replace(/\s+/g, ' ').slice(0, 40)}`).join(', ');
+      if (!(await assistant.confirm(`Use ${plugin.name} to ${plugin.tool.replace(/[_-]+/g, ' ')}${shown ? ` (${shown})` : ''}`))) return { ok: false, text: 'The user said no, so nothing was done. Say you won’t, in a few words.' };
+    }
+    return connections.plugins.call(plugin.id, plugin.tool, args, { signal });
+  }
 
   /**
    * A call to a connection a lesson says was wrong for something like this (lessons.js): stopped once a turn, with
@@ -1872,13 +1925,22 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     const had = gone ? can.macAway.abilities || {} : can;
     const offered = kit.defs({ computer: can.computer !== false || gone, mac: (had.computer ?? 'Mac') === 'Mac', chrome: !!can.chrome, web: !!can.web, read: !!can.read && !!commands.read, notes, tasks: keepsTasks, scripts: !!scripted?.catalog, files: !!commands.find, messages: !!(can.messages || (gone && had.messages)) && !!commands.messages, unnamed: true }, { internal: true })
       .map(({ name, description, input_schema: input }) => ({ name, description, input_schema: input }));
-    const lines = connections ? directory({ theirs: connections.theirs?.() || {}, learned: connections.learned?.() || {} }) : '';
+    // Other apps' connections (plugins.js): their cards in his list, use_connection to open one, and the tools of one
+    // opened lately, or that their words plainly mean, on offer from the start (no step spent opening it).
+    const extras = connections?.plugins?.cards?.() || [];
+    if (extras.length) {
+      offered.push(USE_CONNECTION);
+      for (const card of extras) {
+        if ((now() - (pluginsOpen.get(card.id) || 0) < PLUGIN_OPEN_MS || meansPlugin(text, card)) && card.tools.length) offered.push(...card.tools.map(pluginDef));
+      }
+    }
+    const lines = connections ? directory({ theirs: connections.theirs?.() || {}, learned: connections.learned?.() || {}, plugins: extras }) : '';
     const system = toolPrompt(date, earlier, { notes, live, can, tasks: keepsTasks, scripts: scripted, connections: lines });
     const how = ways?.lines() || [];
     // What he's learned of where things like this belong (lessons.js): before their words, and checked before a call.
     lessonsNow = connections?.recall ? connections.recall(text) || [] : [];
     const learnedLine = lessonsNow.length ? connections.lessonLine?.(lessonsNow) || '' : '';
-    const recalled = quoted(known, how.length ? `How they like things done, as they've told you (go by these without asking again): ${how.join('; ')}` : '', stands ? standingLine(stands) : '', learnedLine, context, moodLine(mood), aside || (unnamed ? UNNAMED_LINE : ''));
+    const recalled = quoted(known, how.length ? `How they like things done, as they've told you (go by these without asking again): ${how.join('; ')}` : '', stands ? standingLine(stands, extras) : '', learnedLine, context, moodLine(mood), aside || (unnamed ? UNNAMED_LINE : ''));
     const prompt = recalled ? `${recalled}\n${stamped(text, date)}` : stamped(text, date);
     const turnsSoFar = history.map((entry) => ({ role: entry.who === 'you' ? 'user' : 'assistant', content: entry.text }));
     let told = false;
@@ -1981,7 +2043,12 @@ export function createConversation({ chat, speaker, memory, recollections, comma
             const done = results.get(call.id);
             if (done.say) told.push(done.say);
             card = done.card || card;
-          } else if (!kit.get(call.name)) results.set(call.id, { ok: false, text: 'There is no such tool.' });
+          } else if ((call.name === 'use_connection' && connections?.plugins) || connections?.plugins?.toolOf?.(call.name)) {
+            // Another app's connection (plugins.js): opened, or one of its tools called. Either takes a moment, and
+            // what came of it goes back to his model, which goes on from it.
+            slow.push(call);
+          }
+          else if (!kit.get(call.name)) results.set(call.id, { ok: false, text: 'There is no such tool.' });
           else if (call.name === 'stay_quiet') results.set(call.id, { ok: false, text: 'These words were said to you: answer them.' });
           else if (awayNow(call)) {
             // Its connection is away: what else is there, or whether to do it when it's back (connections.js).
@@ -2041,7 +2108,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         for (const call of slow) {
           // On the phone, a live card while it works: "Searching the web", then how it went (jester/work).
           const ended = workBegun(call.name, call.input || {});
-          const came = await kit.call(call.name, call.input, { said, context, overheard: tainted, typed });
+          const plugin = connections?.plugins?.toolOf?.(call.name);
+          const came = call.name === 'use_connection' ? await openPlugin(call.input, offered) : plugin ? await pluginCall(call, plugin) : await kit.call(call.name, call.input, { said, context, overheard: tainted, typed });
           ended(came);
           noteRouted(call, came);
           const row = toolItem(call.name, call.input || {}, came);

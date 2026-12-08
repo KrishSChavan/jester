@@ -1149,6 +1149,13 @@ chrome.runtime.onMessage.addListener((message) => {
     case 'jester/ways-changed':
       readWays();
       break;
+    // Another app's connection added, changed, or its tools read again (plugins.js): its page, if it's what's open.
+    case 'jester/connections-changed':
+      if (document.querySelector('[data-screen="settings/connections"]:not([inert])')) {
+        readConnections();
+        pluginOp('list');
+      }
+      break;
     // A download's progress (main.js modelsChanged): the lines that say it, and nothing else redrawn.
     case 'jester/desktop-models':
       if (!desktop) break;
@@ -1214,6 +1221,7 @@ export function showing(screen) {
   if (screen === 'settings' || screen === 'settings/tools') readWays();
   // His connections (main.js connectionsView): how each stands and why he'd use it, read when its page is opened.
   if (screen === 'settings' || screen === 'settings/connections') readConnections();
+  if (screen === 'settings/connections') pluginOp('list');
 }
 
 /** How the user likes things done, as he's kept it (main.js ways): [{id, about, choice, at}], the newest first. */
@@ -1379,6 +1387,92 @@ function drawConnections() {
       return make('div', { className: 'row' }, make('span', {}, make('strong', { textContent: item.gist.charAt(0).toUpperCase() + item.gist.slice(1) }), make('small', { textContent: `${item.card} · asked ${when}` })), drop);
     })
   );
+}
+
+/**
+ * Settings › Connections › Other apps (plugins.js): MCP servers of other apps the user added, each with how it stands
+ * and what it has, tried, turned off or removed; and a form to add one. Secrets go in once and never come back: only
+ * their names are listed.
+ */
+let pluginsSeen = [];
+/** What trying one said, by id, kept on its row a minute: its tools being read redraws the list meanwhile. */
+const pluginsSaid = new Map();
+const SAID_MS = 60_000;
+
+async function pluginOp(op, more = {}) {
+  const got = await chrome.runtime.sendMessage({ type: 'jester/plugins', op, ...more }).catch(() => null);
+  if (Array.isArray(got?.list)) {
+    pluginsSeen = got.list;
+    drawPlugins();
+  }
+  return got;
+}
+
+const PLUGIN_TONE = { ready: 'ok', asleep: '', broken: 'bad', off: '' };
+
+function drawPlugins() {
+  const said = Object.fromEntries([...pluginsSaid].filter(([, one]) => Date.now() - one.at < SAID_MS).map(([id, one]) => [id, one.text]));
+  const list = $('plugin-list');
+  if (!pluginsSeen.length) {
+    list.replaceChildren(make('div', { className: 'row' }, make('span', {}, make('small', { textContent: 'None yet. Add an app with an MCP server below, and he’ll use it when a task belongs to it.' }))));
+    return;
+  }
+  list.replaceChildren(
+    ...pluginsSeen.map((one) => {
+      const status = make('span', { className: 'status' }, make('span', { className: 'dot' }), make('span', { textContent: said[one.id] || `${CONNECTION_WORD[one.status.status] || one.status.status}${one.status.why ? `: ${one.status.why}` : ''}` }));
+      status.dataset.tone = said[one.id] ? (/^Connected/.test(said[one.id]) ? 'ok' : 'bad') : PLUGIN_TONE[one.status.status] || '';
+      const reach = one.kind === 'address' ? one.url : [one.command, ...one.args].join(' ');
+      const facts = [reach, one.tools.length ? `${one.tools.length} tool${one.tools.length === 1 ? '' : 's'}` : '', one.secrets.length ? `secrets: ${one.secrets.join(', ')}` : ''].filter(Boolean).join(' · ');
+      const test = make('button', { type: 'button', textContent: 'Try it' });
+      test.addEventListener('click', async () => {
+        test.disabled = true;
+        const got = await pluginOp('test', { id: one.id });
+        pluginsSaid.set(one.id, { text: got?.text || 'It didn’t say.', at: Date.now() });
+        drawPlugins();
+      });
+      const toggle = make('button', { type: 'button', textContent: one.on ? 'Turn off' : 'Turn on' });
+      toggle.addEventListener('click', () => pluginOp('save', { plugin: { ...one, on: !one.on, headers: undefined, env: undefined } }));
+      const remove = make('button', { type: 'button', textContent: 'Remove' });
+      remove.setAttribute('aria-label', `Remove ${one.name}`);
+      remove.addEventListener('click', () => pluginOp('remove', { id: one.id }));
+      return make('div', { className: `row${one.on ? '' : ' disabled'}` }, make('span', {}, make('strong', { textContent: one.name }), status, make('small', { textContent: facts })), make('span', { className: 'controls' }, test, toggle, remove));
+    })
+  );
+}
+
+/** The form: an address or a program, its secrets, and its reasons. Where a program runs is said for where he is. */
+function pluginForm() {
+  const kind = $('plugin-kind');
+  const where = globalThis.jesterWeb ? 'on his server' : 'on this computer';
+  $('plugin-kind-hint').textContent = `Its MCP server’s web address, or a program he starts ${where}.`;
+  const shown = () => {
+    const program = kind.value === 'program';
+    $('plugin-url-row').hidden = program;
+    $('plugin-command-row').hidden = !program;
+    $('plugin-args-row').hidden = !program;
+  };
+  kind.addEventListener('change', shown);
+  shown();
+  $('plugin-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const program = kind.value === 'program';
+    const secrets = $('plugin-secrets').value;
+    const plugin = {
+      name: $('plugin-name').value, kind: kind.value,
+      ...(program ? { command: $('plugin-command').value, args: $('plugin-args').value, env: secrets } : { url: $('plugin-url').value, headers: secrets }),
+      useFor: $('plugin-for').value, notFor: $('plugin-not-for').value, ask: $('plugin-always').checked ? 'always' : 'changes'
+    };
+    $('plugin-add').disabled = true;
+    const got = await pluginOp('save', { plugin });
+    $('plugin-add').disabled = false;
+    if (!got?.ok) return void ($('plugin-said').textContent = got?.why || 'It wasn’t added.');
+    $('plugin-said').textContent = '';
+    for (const id of ['plugin-name', 'plugin-url', 'plugin-command', 'plugin-args', 'plugin-secrets', 'plugin-for', 'plugin-not-for']) $(id).value = '';
+    // Tried at once, so they know it works before he needs it.
+    const tried = await pluginOp('test', { id: got.plugin.id });
+    pluginsSaid.set(got.plugin.id, { text: tried?.text || 'It didn’t say.', at: Date.now() });
+    drawPlugins();
+  });
 }
 
 /** Settings › Tools: his own tools on or off, and whether other apps may use them, with the lines to give one. */
@@ -1660,6 +1754,7 @@ export async function startSettings() {
   buildBindings();
   buildShortcuts();
   buildConnectionForm();
+  pluginForm();
   render();
   connections('list');
   renderChatModels();
