@@ -158,7 +158,7 @@ export function refusal(id, { platform = process.platform, asking = false, liste
       const thing = PERMISSIONS[id]?.thing || 'it';
       return { where, say: `I can’t ${cant} until macOS allows it, and it’s asking you now: choose Allow.`, note: `macOS is asking whether ${name} may use ${thing}: choose Allow.` };
     }
-    return { where, say: `I can’t ${cant}: macOS hasn’t allowed it. Switch ${name} on in ${where}, then ask me again.`, note: `Jester can’t ${cant}: switch ${name} on in ${where}.` };
+    return { where, say: `I can’t ${cant}: macOS hasn’t allowed it. Switch “${name}” on in ${where}, then ask me again.`, note: `Jester can’t ${cant}: switch ${name} on in ${where}.` };
   }
   if (platform === 'win32' && where) {
     return { where, say: `I can’t ${cant}: Windows hasn’t allowed it. In ${where}, let desktop apps use it, then ask me again.`, note: `Jester can’t ${cant}: in ${where}, let desktop apps use it.` };

@@ -29,7 +29,7 @@
  * @property {boolean} [notes]  an Obsidian vault is open (vault.js)
  * @property {boolean} [where]  where the user is is known, and so the weather (whereabouts.js)
  * @property {boolean} [calendars]  at least one calendar is connected (calendars.js)
- * @property {boolean} [chrome]  Jester's Chrome extension is linked (chrome-link.js)
+ * @property {boolean} [chrome]  his Chrome extension is linked (chrome-link.js)
  * @property {boolean} [web]  something to search or read the web with (main.js webReady)
  * @property {boolean} [google]  his own search goes to Google, through the user's SerpApi key (web-search.js)
  * @property {boolean} [read]  pages can be read in the background (main.js readReady): read_page is offered
@@ -53,6 +53,8 @@
  */
 
 const os = (state) => state.os || 'The computer';
+/** Where macOS lists apps by name in a setting, he's there as “Jester”: said so he knows that one is him. */
+const listed = (state) => (state.os === 'Windows' ? '' : ' (you’re “Jester” in its list)');
 
 /**
  * `off`: said while a connector isn't on, with where in Settings it's turned on. `blocked`: said instead while it's a
@@ -69,10 +71,10 @@ export const ABILITIES = Object.freeze([
     id: 'laptop',
     // Off only on his server with no Mac connected (main.js JESTER_SERVER, remote-hands.js): there's no computer to work.
     on: (state) => state.computer !== false,
-    off: 'Working their computer: their Mac isn’t connected to you right now (Jester on it, with “Use Jester in the cloud” on, connects it). Until it is, you can’t open, play, type or click anything, so asked to, say so plainly and do nothing with "do".',
+    off: 'Working their computer: their Mac isn’t connected to you right now (opening you on it, with “Use Jester in the cloud” on, connects it). Until it is, you can’t open, play, type or click anything, so asked to, say so plainly and do nothing with "do".',
     blocked: (state) =>
       state.computer !== false && state.blocked?.accessibility
-        ? `Typing, clicking, pressing keys, using menus and reading what’s on the screen: ${os(state)} hasn’t allowed Jester Accessibility, which is switched on in ${state.blocked.accessibility}. Asked for any of these, still pass it on with "do": the laptop puts ${os(state)}’s question up and opens that page of settings for them, and its answer says the same.`
+        ? `Typing, clicking, pressing keys, using menus and reading what’s on the screen: ${os(state)} hasn’t allowed you Accessibility${listed(state)}, which is switched on in ${state.blocked.accessibility}. Asked for any of these, still pass it on with "do": the laptop puts ${os(state)}’s question up and opens that page of settings for them, and its answer says the same.`
         : '',
     can: ({ computer = 'Mac', blocked }) =>
       blocked?.accessibility
@@ -83,7 +85,7 @@ export const ABILITIES = Object.freeze([
     id: 'hearing',
     on: (state) => !state.blocked?.microphone,
     can: () => '',
-    blocked: (state) => (state.blocked?.microphone ? `Hearing them: ${os(state)} hasn’t allowed Jester the microphone, which is switched on in ${state.blocked.microphone}. Until it is they can only type to you.` : '')
+    blocked: (state) => (state.blocked?.microphone ? `Hearing them: ${os(state)} hasn’t allowed you the microphone${listed(state)}, which is switched on in ${state.blocked.microphone}. Until it is they can only type to you.` : '')
   },
   { id: 'learn', on: (state) => state.computer !== false, can: () => 'Learn the user’s own commands ("when I say focus mode, open Notes and put it on the left"; "forget focus mode"), and do a task that worked again, faster, the next time it’s asked for.' },
   {
@@ -103,7 +105,7 @@ export const ABILITIES = Object.freeze([
     on: (state) => !!state.notes,
     can: () => 'Keep the user’s notes in their Obsidian vault: make a note, add to one or open one, and remember what they ask you to. You also learn lasting things about them as you talk, kept in its About me note, which is theirs to read or change, and you forget what they ask you to. What’s recalled from it comes in the brackets.',
     off: 'Obsidian notes, and remembering what they ask you to: no vault is chosen (Settings › Memory). Until then a note is the laptop’s, in its own apps.',
-    blocked: (state) => (state.blocked?.files ? `Obsidian notes, and remembering what they ask you to: a vault is chosen, but ${os(state)} hasn’t let Jester into the folder it’s in, which is switched on in ${state.blocked.files}. Until then a note is the laptop’s, in its own apps.` : '')
+    blocked: (state) => (state.blocked?.files ? `Obsidian notes, and remembering what they ask you to: a vault is chosen, but ${os(state)} hasn’t let you into the folder it’s in${listed(state)}, which is switched on in ${state.blocked.files}. Until then a note is the laptop’s, in its own apps.` : '')
   },
   {
     id: 'tasks',
@@ -115,7 +117,7 @@ export const ABILITIES = Object.freeze([
     on: (state) => !!state.scripts,
     // scripts.js: run from their words at once, by "run", or later with a task (tasks.js); scenes; Controls' blocks.
     can: () => 'Run the user’s own scripts, listed above with what each does, and their scenes, which run several at once: when they ask, or later at a time they give. They added them in the Controls window, where each has its buttons and sliders.',
-    off: 'Their own scripts, like smart lights or anything else they’ve scripted: none added yet (the Controls window, from Jester’s menu-bar menu or by saying “open controls”: +).'
+    off: 'Their own scripts, like smart lights or anything else they’ve scripted: none added yet (the Controls window, from your menu-bar menu or by saying “open controls”: +).'
   },
   {
     id: 'mail',
@@ -130,7 +132,7 @@ export const ABILITIES = Object.freeze([
     // replied to with the user's yes, codes read out by the Mac's own voice and typed into a sign-in he's doing.
     can: () => 'Texts, through Messages on their Mac: tell them when a saved contact texts (marketing, spam and unknown numbers are left out unless they change that), read and search their texts and conversations when asked, say who texted while they were away, and send or reply to texts, with their yes to who and what first. Verification codes that come by text are read aloud by the Mac’s own voice when they ask, and typed into a sign-in you’re doing for them: you never see the figures.',
     off: 'Reading their texts (Settings › Messages): until it’s on, you can still send a text with send_message, which works the Messages app by hand, but you can’t read or announce texts.',
-    blocked: (state) => (state.messagesOff === 'no-access' ? `Reading their texts: Messages is turned on, but ${os(state)} hasn’t given Jester Full Disk Access, which is switched on in System Settings › Privacy & Security › Full Disk Access. Sending a text still works.` : '')
+    blocked: (state) => (state.messagesOff === 'no-access' ? `Reading their texts: Messages is turned on, but ${os(state)} hasn’t given you Full Disk Access${listed(state)}, which is switched on in System Settings › Privacy & Security › Full Disk Access. Sending a text still works.` : '')
   },
   {
     id: 'phone',
@@ -153,8 +155,8 @@ export const ABILITIES = Object.freeze([
   {
     id: 'chrome',
     on: (state) => !!state.chrome,
-    can: () => 'Chrome is linked: Jester’s extension in it does what’s the browser’s, its bookmarks, tabs and pages.',
-    off: 'Jester’s Chrome extension (Settings › Chrome).'
+    can: () => 'Chrome is linked: your extension in it does what’s the browser’s, its bookmarks, tabs and pages.',
+    off: 'Your Chrome extension (Settings › Chrome).'
   },
   {
     id: 'voice',
@@ -165,14 +167,14 @@ export const ABILITIES = Object.freeze([
   {
     id: 'gestures',
     on: (state) => !!state.gestures && !state.blocked?.camera,
-    blocked: (state) => (state.gestures && state.blocked?.camera ? `Hand gestures: switched on, but ${os(state)} hasn’t allowed Jester the camera, which is switched on in ${state.blocked.camera}.` : ''),
-    can: () => 'Jester also lets them work the computer with hand gestures through the camera (Settings › Gestures and shortcuts).',
+    blocked: (state) => (state.gestures && state.blocked?.camera ? `Hand gestures: switched on, but ${os(state)} hasn’t allowed you the camera${listed(state)}, which is switched on in ${state.blocked.camera}.` : ''),
+    can: () => 'You also let them work the computer with hand gestures through the camera (Settings › Gestures and shortcuts).',
     off: 'Hand gestures through the camera: turned off (Gestures, in the menu bar).'
   },
   {
     id: 'watch',
     on: (state) => !!state.watch && !state.blocked?.bluetooth,
-    blocked: (state) => (state.blocked?.bluetooth ? `Steering the cursor with their Apple Watch: ${os(state)} hasn’t allowed Jester Bluetooth, which is switched on in ${state.blocked.bluetooth}.` : ''),
+    blocked: (state) => (state.blocked?.bluetooth ? `Steering the cursor with their Apple Watch: ${os(state)} hasn’t allowed you Bluetooth${listed(state)}, which is switched on in ${state.blocked.bluetooth}.` : ''),
     can: () => 'They can steer the cursor with their paired Apple Watch.',
     off: 'Steering the cursor with an Apple Watch, once paired (Settings › Apple Watch).'
   }

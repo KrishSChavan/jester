@@ -117,7 +117,7 @@ test('nothing is pressed without Accessibility; other sentences say what happene
   assert.equal((await blocked.said('Open Spotify.')).ok, true);
 
   const { said, jester } = harness();
-  assert.deepEqual(await said('Turn on do not disturb.'), { ok: false, text: '“Turn on do not disturb.” isn’t a command Jester knows yet.' });
+  assert.deepEqual(await said('Turn on do not disturb.'), { ok: false, text: '“Turn on do not disturb.” isn’t a command I know yet.' });
   assert.equal(await said('Never mind.'), null);
   assert.deepEqual(await said('Calibrate my eyes.'), { ok: true, text: 'Calibrating' });
   assert.deepEqual(jester, ['calibrate']);
@@ -191,10 +191,10 @@ test('a new note, written in: Notes opens, comes forward, gets ⌘N, then the wo
 
 test('nothing is typed into an app that never came forward', async () => {
   const { said, input } = harness({ comesForward: false });
-  assert.deepEqual(await said('Open a new note and write my password'), { ok: false, text: 'Notes didn’t come to the front, so Jester stopped.' });
+  assert.deepEqual(await said('Open a new note and write my password'), { ok: false, text: 'Notes didn’t come to the front, so I stopped.' });
   assert.deepEqual(input(), []);
   const opened = harness({ comesForward: false });
-  assert.deepEqual(await opened.said('Open Notes and type hello'), { ok: false, text: 'Opening Notes · Notes didn’t come to the front, so Jester stopped' });
+  assert.deepEqual(await opened.said('Open Notes and type hello'), { ok: false, text: 'Opening Notes · Notes didn’t come to the front, so I stopped' });
   assert.deepEqual(opened.input(), []);
 });
 
@@ -212,7 +212,7 @@ test('play: Spotify\'s search for it, honest that the pick is still yours', asyn
 
 test('half a sentence understood does nothing, and says which half', async () => {
   const { said, runs, input } = harness();
-  assert.deepEqual(await said('Open Spotify and do a little dance'), { ok: false, text: 'Jester doesn’t know how to “do a little dance” yet, so it did nothing.' });
+  assert.deepEqual(await said('Open Spotify and do a little dance'), { ok: false, text: 'I don’t know how to “do a little dance” yet, so I did nothing.' });
   assert.deepEqual(runs, []);
   assert.deepEqual(input(), []);
 });
@@ -233,11 +233,11 @@ test('with the assistant but no model saved, the pill says where to add one', as
   // (Dark mode, which was this example, is done directly since 2026-12-05: system-settings.js.)
   assert.deepEqual((await runner.run('Open system settings and turn on Bluetooth.')).outcome, {
     ok: false,
-    text: '“turn on Bluetooth” needs a model for actions: choose one in Jester’s Settings › Models. Nothing was done.'
+    text: '“turn on Bluetooth” needs a model for actions: choose one in my Settings › Models. Nothing was done.'
   });
   assert.deepEqual((await runner.run('Open Spotify and play Gunna')).outcome, {
     ok: true,
-    text: 'Switched to Spotify · Searching Spotify for “gunna”: pick one to play. To have Jester press Play, choose a model for actions in Settings › Models.'
+    text: 'Switched to Spotify · Searching Spotify for “gunna”: pick one to play. To have me press Play, choose a model for actions in my Settings › Models.'
   });
 
   let asked = null;
@@ -463,7 +463,7 @@ test('"when I say focus mode, …" does it, keeps it, and "focus mode" does it a
   assert.deepEqual(await said('Focus mode.'), { ok: true, text: 'Visual Studio Code: left half' });
   assert.equal(placed(calls).length, 2);
   // What didn't work isn't kept.
-  assert.deepEqual(await said('When I say bedtime, put Photoshop on the left.'), { ok: false, text: '“put Photoshop on the left” isn’t a command Jester knows yet. So “bedtime” wasn’t saved.' });
+  assert.deepEqual(await said('When I say bedtime, put Photoshop on the left.'), { ok: false, text: '“put Photoshop on the left” isn’t a command I know yet. So “bedtime” wasn’t saved.' });
   assert.equal(await learned.phrase('bedtime'), null);
   assert.deepEqual(await said('Forget the shortcut focus mode.'), { ok: true, text: 'Forgot “focus mode”' });
   assert.equal(await learned.phrase('focus mode'), null);
@@ -542,7 +542,7 @@ test('a new command ends a task still running, and typing never goes into a pass
   assert.equal(cancelled, 1);
 
   const secure = rig({ answers: { focused: { element: { secure: true }, app: { pid: 41 } } } });
-  assert.deepEqual(await secure.said('Type hunter2.'), { ok: false, text: 'Jester never types into password fields.' });
+  assert.deepEqual(await secure.said('Type hunter2.'), { ok: false, text: 'I never type into password fields.' });
   assert.equal(secure.calls.some(([cmd]) => cmd === 'text'), false);
 });
 
@@ -591,10 +591,10 @@ test('review fixes: a learned way that stops part way keeps the steps it did', a
 test('review fixes: dictation types nothing when the focus can\'t be read, or may be a password field', async () => {
   const timeout = Object.assign(new Error('jester-driver: "focused" timed out'), { code: 'timeout' });
   const blind = rig({ answers: { focused: timeout } });
-  assert.deepEqual(await blind.said('Type hello.'), { ok: false, text: 'Jester couldn’t tell what has the keyboard focus, so nothing was typed.' });
+  assert.deepEqual(await blind.said('Type hello.'), { ok: false, text: 'I couldn’t tell what has the keyboard focus, so nothing was typed.' });
   assert.equal(blind.calls.some(([cmd]) => cmd === 'text'), false);
   const asleep = rig({ answers: { focused: { element: { role: 'AXWebArea', secure: false }, secureInput: true } } });
-  assert.deepEqual(await asleep.said('Type hunter2.'), { ok: false, text: 'Jester never types into password fields.' });
+  assert.deepEqual(await asleep.said('Type hunter2.'), { ok: false, text: 'I never type into password fields.' });
   const field = rig({ answers: { focused: { element: { role: 'AXTextField', secure: false }, secureInput: true } } });
   assert.equal((await field.said('Type hello.')).ok, true, 'a plain text field, though some app has secure input on');
   const nowhere = rig({ answers: { focused: new Error('nothing has the keyboard focus') } });

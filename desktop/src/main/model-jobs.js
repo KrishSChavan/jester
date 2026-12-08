@@ -51,11 +51,11 @@ function noModel(job, localWanted) {
   if (job === 'talk') {
     return localWanted
       ? 'I can’t reach Ollama. Open it, or choose a model for talking in Settings › Models, and I’ll be able to talk.'
-      : 'None of your models is set to talk. Choose one in Jester’s Settings › Models.';
+      : 'None of your models is set to talk. Choose one in my Settings › Models.';
   }
   return localWanted
-    ? 'Ollama isn’t running, and none of your other models does actions. Open Ollama, or add a model in Jester’s Settings › Models.'
-    : 'None of your models is set for actions. Choose one in Jester’s Settings › Models.';
+    ? 'Ollama isn’t running, and none of your other models does actions. Open Ollama, or add a model in my Settings › Models.'
+    : 'None of your models is set for actions. Choose one in my Settings › Models.';
 }
 
 /**

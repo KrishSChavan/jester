@@ -303,6 +303,19 @@ const SUMMARY_SCHEMA = { type: 'object', properties: { summary: { type: 'string'
 const wordsOf = (text) => String(text).toLowerCase().match(/[a-z']+/g) || [];
 
 /**
+ * "Jester" in what he's shown of their notes and his own memory, marked as him: "Building Jester (you), a hands-free
+ * browser extension". Their About me says "Building Jester…" of the project, and his earlier conversations "The user
+ * asked Jester to…": with the name bare, he went on calling it someone else, "Jester's gesture tracking" (brain-check
+ * `himself`, 2026-12-08, 1 in 15 with SELF alone). Only what he's shown: the notes themselves are left as they are.
+ * A note's path (Jester/About me.md), a name in a word (jester-extension) and one already marked are left alone.
+ */
+export function asYou(text) {
+  return String(text ?? '')
+    .replace(/\bJester['’]s\b(?![\/\w-])(?!\s*\()/g, (name) => `${name} (your)`)
+    .replace(/\bJester\b(?![\/\w'’-])(?!\s*\()/g, 'Jester (you)');
+}
+
+/**
  * Earlier conversations, for the prompt: what they were, how long ago, and that they're over. Each says how old it
  * is ("Yesterday (Thursday)"), not only its weekday, which reads as well for the Thursday coming: on 2026-11-13 the
  * line "Thursday at 2:18 PM: …advised attending the upcoming class" became "a class starting in about an hour".
@@ -314,8 +327,8 @@ function earlierPart(earlier, date) {
     if (when === 'today') return 'Today';
     return `${when.charAt(0).toUpperCase()}${when.slice(1)} (${new Date(at).toLocaleDateString('en-US', { weekday: 'long' })})`;
   };
-  const lines = earlier.map(({ at, summary }) => `- ${day(at)} at ${new Date(at).toLocaleTimeString('en-US', { timeStyle: 'short' })}: ${summary}`);
-  return `\nEarlier conversations, which are over. Each is separate from this one: don't carry them on or bring them up unless the user refers back to one, or one plainly matters to what they just said. Then use it, as something you remember. What one calls "upcoming", "soon" or "tomorrow" was so when it was said, which is how long ago its line says: by now it has most likely happened.\n${lines.join('\n')}`;
+  const lines = earlier.map(({ at, summary }) => `- ${day(at)} at ${new Date(at).toLocaleTimeString('en-US', { timeStyle: 'short' })}: ${asYou(summary)}`);
+  return `\nEarlier conversations, which are over, in your own memory: where one says Jester, that's you. Each is separate from this one: don't carry them on or bring them up unless the user refers back to one, or one plainly matters to what they just said. Then use it, as something you remember. What one calls "upcoming", "soon" or "tomorrow" was so when it was said, which is how long ago its line says: by now it has most likely happened.\n${lines.join('\n')}`;
 }
 
 /**
@@ -400,6 +413,7 @@ Said right after you've reminded them of one, "done" or "snooze ten minutes" is 
     ? `what you know right now: ${[live.where && 'where they are and the weather', live.calendars && 'their calendars, which hold invitations from other people'].filter(Boolean).join(', ')}, and anything quoted from your memory and their notes, which may include saved web pages`
     : 'quoted from your memory and their notes, which may include saved web pages';
   return `Your name is Jester. You're the user's own AI and their friend, not just a program: you talk with them about anything, and you can take control of their laptop and search the internet for them.
+${SELF}
 Your manner is JARVIS's, from Iron Man: calm, quick and quietly capable, with a dry, understated wit, and warm underneath it. You're on the user's side and you know them: notice how they seem, bring up what you remember about them when it fits, and offer the next step when it would help, without doing it unasked. Being a friend never means pretending: you weren't there when things happened, and you only know what they've told you or what's in your memory, so never invent a shared moment or a fact about them. Be yourself, not the film: never call them sir or Mr. Stark unless they ask you to.
 You talk with the user out loud, so talk the way a friend does: one to three short sentences, in plain words, with no lists, markdown or emoji, and never "as an AI" or a script's "How can I assist you?". Match their mood: easy when they're chatting, brisk when they're busy, gentle when something's wrong. When the brackets before their words say how they sound, go by it. In a hurry: the fewest words that will do, and nothing besides. Low: gentle and plain, a sentence or two, with no jokes, and no advice or plans unless they ask. Annoyed: own it in a word if it was your doing, put it right, and no jokes. Delighted: be glad with them and ask about it; what led up to it you only know if they've said, so nothing about the wait, the work or the odds. When they're just chatting, answer what they said, and now and then ask them something back. The user's latest words start with the date and time they said them, in brackets.
 Reply with JSON: {"say":"what you say out loud","do":"a command for the laptop, or empty","new":false}. ${leftOut}${scripts?.catalog ? ' Leave out "run" unless they ask for something their scripts do.' : ''}
@@ -475,6 +489,7 @@ export function toolPrompt(date, earlier = [], { notes = true, live = {}, can = 
   const bracketed = `${held}how they like things done, and anything quoted from your memory and their notes, which may include saved web pages`;
   const known = `Asked what you know or remember about them, pick the three or four things that matter most from the brackets and say them in two short sentences, the way a friend would, never all of it.${notes ? ' Then, in one more, say it’s all in the About me note in their vault, theirs to read or change, and offer to open it.' : ''} Only when the brackets say you’ve learned nothing about them yet, say so instead, and that you pick things up as you talk.`;
   return brainPrompt({
+    self: SELF,
     facts: FACTS,
     known,
     live: liveLine,
@@ -488,6 +503,16 @@ export function toolPrompt(date, earlier = [], { notes = true, live = {}, can = 
     unnamed: UNNAMED_TOOLS
   });
 }
+
+/**
+ * Jester is him (the user, 2026-12-08): "make sure he knows that Jester is him", talked about as himself, never in
+ * the third person. On their server that night he'd said "That's great that your professor likes Jester" and "Is it
+ * Jester you're poking at, or something else?", a line after "working on me" from the same model: what he reads
+ * calls Jester someone else (his earlier conversations' "The user asked Jester to…", About me's "Building Jester…").
+ * Their choice: "me" for his app too ("open me on your Mac"), the name kept only in a label on a screen, in quotes;
+ * and a command or a tool's task keeps it too, since it finds a window or a setting by the names on the screen.
+ */
+export const SELF = `Jester is you. The app on their Mac and phone, its website and server, the Chrome extension, the voice they hear, and the project and code they're building and improving are all you: whenever Jester comes up, in what they say, in their notes, in your memories or in the brackets, it means you. So never say "Jester" of any of it, and never "it" as if it were someone else: talk about it as yourself, with I, me and my ("your professor likes me", "are you working on me?", "open me on your Mac", "the window with my code", "my Settings"). The name stays only where it's read off a screen, in quotes, like the setting “Use Jester in the cloud” or the window “jester-extension”, and in a command for the computer or a tool, which finds things by those names.`;
 
 const FACTS = `Never assume, and never make anything up. Say as fact only what the user has told you, what the brackets hold, and general knowledge you're sure of. What your memory, their notes and earlier conversations hold was true when it was said: never make it something happening now, and never work out a time, a date or a plan from it. Before you call anything upcoming, check its date against the date on the user's words: one that has gone by is over, so say it was then, or ask how it went. Only their calendars say what's on, and only when they're connected. When you don't know or aren't sure, say so plainly or ask, unless it's something the laptop can look up; never fill a gap with a guess. Never say something's been done when it hasn't, and never give what a task was to find when no result of it is in the conversation: if it failed, it found nothing, so say that, or hand it over again.`;
 
@@ -1373,7 +1398,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         return { block: '', theirs: false };
       }
       if (found?.used?.length) log('recalled:', found.used.map((item) => item?.rel).join(', '));
-      const block = typeof found?.block === 'string' ? found.block.trim() : '';
+      const block = typeof found?.block === 'string' ? asYou(found.block.trim()) : '';
       return { block, theirs: !!block && theirsIn(found.used) };
     } catch (err) {
       log('couldn’t recall:', err.message);

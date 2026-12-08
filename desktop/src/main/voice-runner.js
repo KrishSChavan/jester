@@ -48,7 +48,7 @@ const CAME_TO_NOTHING = /^No open tab matches\b/i;
 const PLAY_POLL_MS = 300;
 const PLAY_LOOKS = 20;
 const INPUT = new Set(['type', 'press', 'click', 'place']);
-const NO_PASSWORDS = 'Jester never types into password fields.';
+const NO_PASSWORDS = 'I never type into password fields.';
 /** Accessibility roles that are text fields themselves, whatever secure input says. */
 const AX_TEXT_ROLES = new Set(['AXTextField', 'AXTextArea', 'AXComboBox', 'AXSearchField']);
 /** Windows programs whose file names don't say the app's (squashed spoken name → squashed program name). */
@@ -233,7 +233,7 @@ export function createVoiceRunner({
   const mac = platform === 'darwin';
   const primary = mac ? 'cmd' : 'ctrl';
   /** What he says when asked to click, type or read the screen without Accessibility: what's missing, and where it's allowed. */
-  const noInput = () => whyNoInput?.() || 'Allow Accessibility in Jester’s Settings first.';
+  const noInput = () => whyNoInput?.() || 'Allow Accessibility in my Settings first.';
   /** Words holding a password or card number (vault-memory.js secretIn) aren't kept anywhere, dev.log included. */
   const log = (...parts) => write(...parts.map((part) => (typeof part === 'string' && secretIn(part) ? `(words holding ${secretIn(part)}, left out)` : part)));
   /** `front`: the names of an app this step brought forward, for the next step to wait on. */
@@ -304,7 +304,7 @@ export function createVoiceRunner({
         if (err?.code !== 'timeout') break;
       }
     }
-    return bad('Jester couldn’t tell what has the keyboard focus, so nothing was typed.');
+    return bad('I couldn’t tell what has the keyboard focus, so nothing was typed.');
   }
 
   /**
@@ -421,7 +421,7 @@ export function createVoiceRunner({
         return outcome.ok ? ok(outcome.label) : bad(`${outcome.label}: ${outcome.detail}`);
       }
       case 'setting':
-        if (!machine) return bad('Jester can’t change that setting here.');
+        if (!machine) return bad('I can’t change that setting here.');
         return machine.change({ setting: command.setting, to: command.to, ...(command.by ? { by: command.by } : {}), ...(command.screen ? { screen: command.screen } : {}) });
       case 'volume':
         if (mac) await run('osascript', ['-e', `set volume output volume ${command.level} without output muted`]);
@@ -461,9 +461,9 @@ export function createVoiceRunner({
           return ok(`${label} (${describePlan({ kind: 'key', key: 'n', modifiers: [primary] }, platform)})`);
         }
         const home = NEW_IN[platform]?.[command.item];
-        if (!home) return bad(`Jester can’t make a ${command.item} here yet.`);
+        if (!home) return bad(`I can’t make a ${command.item} here yet.`);
         const opened = await perform({ kind: 'open', app: home, heard: home.toLowerCase() }, apps);
-        if (!(await cameToFront(opened.front))) return bad(`${home} didn’t come to the front, so Jester stopped.`);
+        if (!(await cameToFront(opened.front))) return bad(`${home} didn’t come to the front, so I stopped.`);
         await wait(SETTLE_MS);
         await key('n', primary);
         await wait(SETTLE_MS);
@@ -517,7 +517,7 @@ export function createVoiceRunner({
         return placeWindow(command, apps);
       case 'forget': {
         const gone = learned ? await learned.forget(command.phrase) : null;
-        return gone ? ok(`Forgot “${command.phrase}”`) : bad(`Jester hadn’t learned “${command.phrase}”.`);
+        return gone ? ok(`Forgot “${command.phrase}”`) : bad(`I hadn’t learned “${command.phrase}”.`);
       }
       case 'search':
         await openUrl(SEARCHES[command.site].url(command.query));
@@ -534,7 +534,7 @@ export function createVoiceRunner({
         onJester(command.op);
         return ok(JESTER_SAID[command.op]);
       default:
-        return bad(`“${command.text}” isn’t a command Jester knows yet.`);
+        return bad(`“${command.text}” isn’t a command I know yet.`);
     }
   }
 
@@ -559,7 +559,7 @@ export function createVoiceRunner({
       done.push(outcome.text);
       pick ||= !!outcome.pick;
       if (outcome.front && i < steps.length - 1) {
-        if (!(await cameToFront(outcome.front))) return bad([...done, `${outcome.front[0]} didn’t come to the front, so Jester stopped`].join(' · '));
+        if (!(await cameToFront(outcome.front))) return bad([...done, `${outcome.front[0]} didn’t come to the front, so I stopped`].join(' · '));
         await wait(SETTLE_MS);
       }
     }
@@ -658,7 +658,7 @@ export function createVoiceRunner({
     if (steps.some((step) => step.kind === 'cancel')) return { steps, outcome: null };
     if (steps[0]?.kind === 'teach') {
       const [{ phrase, then }] = steps;
-      if (!learned || depth > 0) return { steps, outcome: bad('Jester can’t learn a command here.') };
+      if (!learned || depth > 0) return { steps, outcome: bad('I can’t learn a command here.') };
       const done = await runSentence(then, depth + 1, { runGeneration });
       if (superseded()) return cancelled();
       if (!done.outcome?.ok) return { steps, outcome: done.outcome && bad(`${done.outcome.text.replace(/[.!?]+$/, '')}. So “${phrase}” wasn’t saved.`) };
@@ -769,8 +769,8 @@ export function createVoiceRunner({
       }
       // The assistant could, given a model: say where to add one.
       const partly = done.length ? `The saved way did ${done.length} step${done.length > 1 ? 's' : ''}, then stopped` : 'Nothing was done';
-      if (assistant) return { steps, outcome: bad(`“${unknown.text.replace(/[.!?]+$/, '')}” needs a model for actions: choose one in Jester’s Settings › Models. ${partly}.`) };
-      const unknownLine = steps.length > 1 ? `Jester doesn’t know how to “${unknown.text}” yet, so it did nothing.` : `“${unknown.text}” isn’t a command Jester knows yet.`;
+      if (assistant) return { steps, outcome: bad(`“${unknown.text.replace(/[.!?]+$/, '')}” needs a model for actions: choose one in my Settings › Models. ${partly}.`) };
+      const unknownLine = steps.length > 1 ? `I don’t know how to “${unknown.text}” yet, so I did nothing.` : `“${unknown.text}” isn’t a command I know yet.`;
       return { steps, outcome: bad(unknownLine) };
     }
     if (superseded()) return cancelled();
@@ -791,7 +791,7 @@ export function createVoiceRunner({
         await wait(SEARCH_LOAD_MS);
         return { steps, outcome: await assisted(text, '', [], { pick: true, said, ways: how }) };
       }
-      if (assistant) return { steps, outcome: ok(`${outcome.text}. To have Jester press Play, choose a model for actions in Settings › Models.`) };
+      if (assistant) return { steps, outcome: ok(`${outcome.text}. To have me press Play, choose a model for actions in my Settings › Models.`) };
     }
     return { steps, outcome };
   }

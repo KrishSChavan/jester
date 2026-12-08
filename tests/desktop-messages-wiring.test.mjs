@@ -86,7 +86,7 @@ test('what he can do says Messages when it’s on, where it’s turned on when o
   assert.match(abilitiesPart({ messages: true }), /Texts, through Messages on their Mac/);
   assert.match(abilitiesPart({}), /Reading their texts \(Settings › Messages\)/);
   const blocked = abilitiesPart({ messages: false, messagesOff: 'no-access', os: 'macOS' });
-  assert.match(blocked, /hasn’t given Jester Full Disk Access/);
+  assert.match(blocked, /hasn’t given you Full Disk Access \(you’re “Jester” in its list\)/);
   assert.doesNotMatch(blocked, /Not connected yet:[^]*Reading their texts/, 'blocked, not “not connected”');
 });
 
@@ -327,7 +327,7 @@ test('Full Disk Access, Contacts and Automation are listed once Messages is on, 
   assert.equal(by.fullDisk.where, 'System Settings › Privacy & Security › Full Disk Access');
   assert.equal(by.contacts.action, 'request');
   assert.equal(by.automation.action, 'request');
-  assert.match(refusal('fullDisk', { platform: 'darwin' }).say, /I can’t read your texts: macOS hasn’t allowed it\. Switch Jester on in System Settings › Privacy & Security › Full Disk Access/);
+  assert.match(refusal('fullDisk', { platform: 'darwin' }).say, /I can’t read your texts: macOS hasn’t allowed it\. Switch “Jester” on in System Settings › Privacy & Security › Full Disk Access/);
 });
 
 // ---------------------------------------------------------------------------------------------------------------

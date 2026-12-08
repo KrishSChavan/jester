@@ -58,7 +58,7 @@ const HEAD = 'From your memory and the user’s Obsidian notes, in case it helps
 /** What he says when he won't keep something, or can't. */
 const WHY = Object.freeze({
   secret: 'I don’t keep passwords or card numbers in your notes: they’re plain text files.',
-  noVault: 'I can’t get to your Obsidian vault. Choose it, or let Jester into it, in Jester’s Settings › Memory.',
+  noVault: 'I can’t get to your Obsidian vault. Choose it, or let me into it, in my Settings › Memory.',
   notFound: 'I couldn’t find those exact words to keep.',
   // Asked with nothing to keep, the words are coming: conversation.js keeps the user's next line.
   what: 'Sure. What should I remember?',

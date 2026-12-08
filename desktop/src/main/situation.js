@@ -162,14 +162,14 @@ export function nowhereLine(problem, { computer = 'computer', server = false, pl
   const lead = 'Where the user is isn’t known';
   const tell = 'If what they asked needs it, tell them';
   if (server) {
-    if (problem === 'asking') return `${lead} yet, so neither is the weather there: the device they’re using has to allow it first, and it’s asking them now. ${tell} to press Allow location at the bottom of Jester’s page and choose Allow (on their Mac, to answer macOS’s question), then ask again.`;
-    if (problem === 'denied') return `${lead}, so neither is the weather there: the device they’re using hasn’t let Jester know where it is. ${tell} where it’s allowed: in their browser’s settings for this site, under Location (on an iPhone, Settings › Apps › Safari › Location); on their Mac, Jester in System Settings › Privacy & Security › Location Services.`;
+    if (problem === 'asking') return `${lead} yet, so neither is the weather there: the device they’re using has to allow it first, and it’s asking them now. ${tell} to press Allow location at the bottom of your page and choose Allow (on their Mac, to answer macOS’s question), then ask again.`;
+    if (problem === 'denied') return `${lead}, so neither is the weather there: the device they’re using hasn’t let you know where it is. ${tell} where it’s allowed: in their browser’s settings for this site, under Location (on an iPhone, Settings › Apps › Safari › Location); on their Mac, “Jester” (you) in System Settings › Privacy & Security › Location Services.`;
     return `${lead} just now, so neither is the weather there: the device they’re using couldn’t find its location.`;
   }
   const os = platform === 'darwin' ? 'macOS' : platform === 'win32' ? 'Windows' : 'The system';
-  const where = platform === 'darwin' ? 'System Settings › Privacy & Security › Location Services, where Jester is in the list' : platform === 'win32' ? 'Windows Settings › Privacy & security › Location, where desktop apps are let use it' : 'the system’s privacy settings';
-  if (problem === 'asking') return `${lead} yet, so neither is the weather there: ${os} is asking them, now, whether Jester may use this ${computer}’s location. ${tell} to choose Allow on that question, then ask again.`;
-  if (problem === 'denied') return `${lead}, so neither is the weather there: ${os} hasn’t allowed Jester this ${computer}’s location. ${tell} it’s switched on in ${where}.`;
+  const where = platform === 'darwin' ? 'System Settings › Privacy & Security › Location Services, where you’re “Jester” in the list' : platform === 'win32' ? 'Windows Settings › Privacy & security › Location, where desktop apps are let use it' : 'the system’s privacy settings';
+  if (problem === 'asking') return `${lead} yet, so neither is the weather there: ${os} is asking them, now, whether you may use this ${computer}’s location. ${tell} to choose Allow on that question, then ask again.`;
+  if (problem === 'denied') return `${lead}, so neither is the weather there: ${os} hasn’t allowed you this ${computer}’s location. ${tell} it’s switched on in ${where}.`;
   return `${lead} just now, so neither is the weather there: this ${computer} couldn’t find its location.`;
 }
 

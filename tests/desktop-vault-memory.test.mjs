@@ -9,7 +9,7 @@ import { createVaultMemory, ENDED_SCHEMA, MOST_FACTS, RECALL_CHARS, secretIn, ve
 /** Tuesday, November 10, 2026, 1:30 PM here. */
 const NOW = new Date(2026, 10, 10, 13, 30).getTime();
 const SECRET = 'I don’t keep passwords or card numbers in your notes: they’re plain text files.';
-const NO_VAULT = 'I can’t get to your Obsidian vault. Choose it, or let Jester into it, in Jester’s Settings › Memory.';
+const NO_VAULT = 'I can’t get to your Obsidian vault. Choose it, or let me into it, in my Settings › Memory.';
 
 /** vault.js's shape (Module A), in memory: `notes` by path, `facts` as [section, fact]. */
 function fakeVault({ facts = [], notes = {}, fail = {} } = {}) {

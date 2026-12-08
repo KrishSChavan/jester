@@ -38,13 +38,13 @@ test('where each permission is allowed is a path someone can follow, on each sys
 
 test('refused, he says what he can’t do, that the system hasn’t allowed it, and where it’s switched on', () => {
   const mac = (id, options) => refusal(id, { platform: 'darwin', ...options });
-  assert.equal(mac('accessibility').say, 'I can’t click, type or read what’s on the screen: macOS hasn’t allowed it. Switch Jester on in System Settings › Privacy & Security › Accessibility, then ask me again.');
-  assert.equal(mac('microphone').say, 'I can’t hear you: macOS hasn’t allowed it. Switch Jester on in System Settings › Privacy & Security › Microphone, then ask me again.');
+  assert.equal(mac('accessibility').say, 'I can’t click, type or read what’s on the screen: macOS hasn’t allowed it. Switch “Jester” on in System Settings › Privacy & Security › Accessibility, then ask me again.');
+  assert.equal(mac('microphone').say, 'I can’t hear you: macOS hasn’t allowed it. Switch “Jester” on in System Settings › Privacy & Security › Microphone, then ask me again.');
   assert.equal(mac('microphone').note, 'Jester can’t hear you: switch Jester on in System Settings › Privacy & Security › Microphone.');
   assert.equal(mac('camera').where, 'System Settings › Privacy & Security › Camera');
-  assert.match(mac('location').say, /^I can’t tell where you are: macOS hasn’t allowed it\. Switch Jester on in System Settings › Privacy & Security › Location Services/);
+  assert.match(mac('location').say, /^I can’t tell where you are: macOS hasn’t allowed it\. Switch “Jester” on in System Settings › Privacy & Security › Location Services/);
   // Run on npm's own Electron.app, it's "Electron" that's in the list.
-  assert.match(mac('camera', { listedAs: 'Electron' }).say, /Switch Electron on in /);
+  assert.match(mac('camera', { listedAs: 'Electron' }).say, /Switch “Electron” on in /);
   const windows = refusal('microphone', { platform: 'win32' });
   assert.equal(windows.say, 'I can’t hear you: Windows hasn’t allowed it. In Windows Settings › Privacy & security › Microphone, let desktop apps use it, then ask me again.');
   // Every permission listed has words for it, and none of them is left as "do that".
@@ -66,7 +66,7 @@ test('never answered, macOS is asking: he says so, for the ones it asks with All
 test('what he says aloud reads a path through Settings as a person would say it', () => {
   assert.equal(
     forEar(refusal('accessibility', { platform: 'darwin' }).say),
-    'I can’t click, type or read what’s on the screen: macOS hasn’t allowed it. Switch Jester on in System Settings, then Privacy and Security, then Accessibility, then ask me again.'
+    'I can’t click, type or read what’s on the screen: macOS hasn’t allowed it. Switch “Jester” on in System Settings, then Privacy and Security, then Accessibility, then ask me again.'
   );
   assert.equal(forEar('Choose one in Jester’s Settings › Models.'), 'Choose one in Jester’s Settings, then Models.');
 });
@@ -100,23 +100,23 @@ test('his model is told what the system hasn’t allowed, with where it’s swit
   // passed on, since it's the laptop that puts macOS's question up.
   assert.match(blocked, /- Through "do", the laptop can open and quit apps, open sites and bookmarks, change the volume and play, pause or skip\. That is all it can do for now/);
   assert.doesNotMatch(blocked, /works any app or site the way a person would/);
-  assert.match(blocked, /- Typing, clicking, pressing keys, using menus and reading what’s on the screen: macOS hasn’t allowed Jester Accessibility, which is switched on in System Settings › Privacy & Security › Accessibility\. Asked for any of these, still pass it on with "do"/);
-  assert.match(blocked, /- Hearing them: macOS hasn’t allowed Jester the microphone, which is switched on in System Settings › Privacy & Security › Microphone\. Until it is they can only type to you\./);
+  assert.match(blocked, /- Typing, clicking, pressing keys, using menus and reading what’s on the screen: macOS hasn’t allowed you Accessibility \(you’re “Jester” in its list\), which is switched on in System Settings › Privacy & Security › Accessibility\. Asked for any of these, still pass it on with "do"/);
+  assert.match(blocked, /- Hearing them: macOS hasn’t allowed you the microphone \(you’re “Jester” in its list\), which is switched on in System Settings › Privacy & Security › Microphone\. Until it is they can only type to you\./);
   assert.match(blocked, /- Looking at a picture of a window: macOS hasn’t allowed it, which is switched on in System Settings › Privacy & Security › Screen & System Audio Recording\./);
   // A vault that's chosen and can't be opened isn't "no vault is chosen".
-  assert.match(blocked, /- Obsidian notes, and remembering what they ask you to: a vault is chosen, but macOS hasn’t let Jester into the folder it’s in, which is switched on in System Settings › Privacy & Security › Files and Folders\./);
+  assert.match(blocked, /- Obsidian notes, and remembering what they ask you to: a vault is chosen, but macOS hasn’t let you into the folder it’s in \(you’re “Jester” in its list\), which is switched on in System Settings › Privacy & Security › Files and Folders\./);
   assert.doesNotMatch(blocked, /no vault is chosen/);
   // Gestures switched on with no camera aren't claimed, nor called turned off; the watch likewise.
-  assert.match(blocked, /- Hand gestures: switched on, but macOS hasn’t allowed Jester the camera/);
-  assert.doesNotMatch(blocked, /Jester also lets them work the computer with hand gestures/);
+  assert.match(blocked, /- Hand gestures: switched on, but macOS hasn’t allowed you the camera/);
+  assert.doesNotMatch(blocked, /You also let them work the computer with hand gestures/);
   assert.doesNotMatch(blocked, /turned off \(Gestures, in the menu bar\)/);
-  assert.match(blocked, /- Steering the cursor with their Apple Watch: macOS hasn’t allowed Jester Bluetooth/);
+  assert.match(blocked, /- Steering the cursor with their Apple Watch: macOS hasn’t allowed you Bluetooth/);
   assert.doesNotMatch(blocked, /They can steer the cursor with their paired Apple Watch/);
   // Each thing is said once: not allowed, and not also "not connected".
   assert.equal(blocked.match(/Obsidian notes/g).length, 1);
 
   // On Windows it's Windows that's named.
-  assert.match(abilitiesPart({ ...base, os: 'Windows', blocked: { microphone: allowedIn('microphone', 'win32') } }), /Not allowed by Windows yet\.[^\n]*\n- Hearing them: Windows hasn’t allowed Jester the microphone, which is switched on in Windows Settings › Privacy & security › Microphone\./);
+  assert.match(abilitiesPart({ ...base, os: 'Windows', blocked: { microphone: allowedIn('microphone', 'win32') } }), /Not allowed by Windows yet\.[^\n]*\n- Hearing them: Windows hasn’t allowed you the microphone, which is switched on in Windows Settings › Privacy & security › Microphone\./);
   // A picture he could never have read (no model that reads them) isn't something that's missing.
   assert.doesNotMatch(abilitiesPart({ ...base, os: 'macOS', blocked: {} }), /picture of a window/);
 });

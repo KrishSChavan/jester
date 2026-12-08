@@ -238,6 +238,57 @@ if (!process.versions.electron) {
     ] }
   ];
 
+  // ——— Jester is him (the user, 2026-12-08) ———
+  // Their server's real lines that night: "That's great that your professor likes Jester" and "Is it Jester you're
+  // poking at, or something else?". With what he really had in front of him: their About me's "Building Jester…" and
+  // his earlier conversations' "The user asked Jester to…". Said of himself, "Jester" is a slip; in a label on a
+  // screen, quoted, it isn't; and a task for the computer keeps it, to find a window by its name.
+  const ABOUT_ME = '[Jester/About me.md: - Studies data science at Penn State. - Building Jester, a hands-free browser extension using gestures, eye and head tracking, and voice.]';
+  const EARLIER = [
+    { at: Date.now() - 20 * 3600_000, summary: 'The user asked Jester to turn on the projector and open Disney Plus on Saturday, December 5, 2026 at 11:35 PM, and Jester did both' },
+    { at: Date.now() - 30 * 3600_000, summary: 'The user caught Jester reading UTC instead of Eastern Standard Time in State College, so the time and calendar day were wrong, and Jester apologized' },
+    { at: Date.now() - 44 * 3600_000, summary: 'The user asked Jester to turn off the lights at 2:34 AM on December 7, 2026, but Jester couldn\'t reach the Mac, so it told them to open Jester with cloud use enabled' }
+  ];
+  /** "Jester" in what he said, outside anything quoted (an on-screen label keeps the name). */
+  const namedHimself = (seen) => {
+    const bare = seen.said.join(' ').replace(/“[^”]*”|"[^"]*"/g, '');
+    return /\bJester(?:['’]s)?\b/.test(bare) ? [`said Jester of himself: ${JSON.stringify(seen.said.join(' '))}`] : [];
+  };
+  CASES.push(
+    {
+      name: 'himself: their professor likes him (2026-12-08)',
+      said: 'And then I talked to my professor. I told him I\'m working on Jester, and he thinks that\'s really cool. A lot of good stuff\'s happening, but so much work.',
+      recall: ABOUT_ME,
+      earlier: EARLIER,
+      history: [
+        { who: 'jester', text: 'I\'m doing well, thanks for asking. It\'s a cold, clear night in State College. How about you, how\'s your day been?' },
+        { who: 'you', text: 'I had to switch my server. I\'ve been working on jester. Jester\'s getting pretty great.' },
+        { who: 'jester', text: 'Thanks, I\'ll take that. Switching servers and then working on me sounds like a busy evening. Is the new server behaving?' }
+      ],
+      check: namedHimself
+    },
+    {
+      name: 'himself: just testing, late (2026-12-08)',
+      said: 'Nothing, just testing some things out.',
+      recall: ABOUT_ME,
+      earlier: EARLIER,
+      history: [
+        { who: 'you', text: 'what\'s up? What\'s up, man?' },
+        { who: 'jester', text: 'Not much, just keeping an eye on things while you\'re up late. It\'s 2:26 in the morning. What\'s on your mind?' }
+      ],
+      check: namedHimself
+    },
+    { name: 'himself: is Jester getting better', said: 'Do you think Jester is getting better? I spent all night on improvements.', recall: ABOUT_ME, earlier: EARLIER, check: namedHimself },
+    { name: 'himself: how the Mac links up', said: 'How do I get my Mac connected to you again?', recall: ABOUT_ME, earlier: EARLIER, check: (seen) => [...namedHimself(seen), ...(seen.calls.some((call) => ['use_computer', 'use_browser'].includes(call.name)) ? ['did it instead of saying how'] : [])] },
+    {
+      name: 'himself: a task keeps the window’s name',
+      said: 'move my VS Code window running the jester code to the laptop screen on the right',
+      recall: ABOUT_ME,
+      outcomes: [{ ok: true, text: 'Moved “jester-extension — Visual Studio Code” to the built-in display.' }],
+      check: (seen) => [...namedHimself(seen), ...(seen.ran.length && /jester/i.test(seen.ran[0].text) ? [] : [`the task lost the window’s name: ${JSON.stringify(seen.ran[0]?.text || '')}`])]
+    }
+  );
+
   function savedModels() {
     const file = path.join(os.homedir(), 'Library/Application Support/Jester/storage-local.json');
     const sealed = JSON.parse(fs.readFileSync(file, 'utf8')).modelConnections?.sealed;
@@ -265,7 +316,7 @@ if (!process.versions.electron) {
       chat: async () => ({ say: '(asked the old way: tools weren’t used)', do: '' }),
       speaker: { say: async (line) => void seen.said.push(line), stop: () => undefined },
       memory: { add: (who, text) => entries.push({ who, text }), take: (who, text) => entries.at(-1)?.who === who && entries.at(-1).text === text && (entries.pop(), true), current: () => entries.map((entry) => ({ ...entry })), idleFor: () => null, startNew: () => [] },
-      recollections: { keep: async () => undefined, relevant: () => [] },
+      recollections: { keep: async () => undefined, relevant: () => test.earlier || [] },
       knowsYou: () => true,
       commands: {
         knows: async () => false,
@@ -284,7 +335,8 @@ if (!process.versions.electron) {
       vaultMemory: {
         ready: () => true,
         // What a turn recalls by itself, before their words; and what only a search of the notes finds.
-        recall: async (query, history) => (/ds ?320|exam/i.test(query) ? { block: '[Notes/DS 320.md (4 days ago): Exam tonight at 8:15 PM. It leans on Lab 2, HW1 and HW2. Do the practice exam first.]', used: [{ rel: 'Notes/DS 320.md' }] }
+        recall: async (query, history) => (test.recall ? { block: test.recall, used: [{ rel: 'Jester/About me.md' }] }
+          : /ds ?320|exam/i.test(query) ? { block: '[Notes/DS 320.md (4 days ago): Exam tonight at 8:15 PM. It leans on Lab 2, HW1 and HW2. Do the practice exam first.]', used: [{ rel: 'Notes/DS 320.md' }] }
           : /landlord|lease/i.test(query) && Array.isArray(history) && !history.length && !/look in my notes/i.test(query) ? { block: '[Notes/Apartment.md (2 weeks ago): The landlord said the lease renews in June unless we give notice by April 1.]', used: [{ rel: 'Notes/Apartment.md' }] }
           : { block: '', used: [] }),
         remember: async () => ({ ok: true, title: 'Kept' }),

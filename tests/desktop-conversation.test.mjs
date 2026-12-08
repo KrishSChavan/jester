@@ -1088,7 +1088,7 @@ test('without his memory, he talks as before: a reply asking for words kept or a
 
 test('with no vault open, a note asked for goes to the laptop as it did before; asked to remember, he says why he can’t', async () => {
   // main.js: none chosen, or macOS keeping him out of the one that was.
-  const why = 'I can’t get to your Obsidian vault. Choose it, or let Jester into it, in Jester’s Settings › Memory.';
+  const why = 'I can’t get to your Obsidian vault. Choose it, or let me into it, in my Settings › Memory.';
   const vault = { ...vaultMemoryFake({ remember: { ok: false, why }, note: { ok: false, text: why } }), ready: () => false };
   const seen = [];
   const laptop = jester({ vaultMemory: vault, chat: async (request) => (seen.push(request), { say: 'On it.', do: 'open Notes and write down eggs on my grocery list', new: false }) });

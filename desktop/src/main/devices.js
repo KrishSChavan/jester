@@ -191,7 +191,7 @@ export function createDevices({ storage, computers = () => [], voiceClient = () 
     lines(from = '', { oneChat = false } = {}) {
       const devices = all();
       if (!devices.length) return '';
-      const out = [`Where you are open on the user’s devices right now (you are one Jester on all of them; ${oneChat ? 'one conversation follows them from one to another' : 'each has its own chat with you'}):`];
+      const out = [`Where you are open on the user’s devices right now (you’re the same one on all of them; ${oneChat ? 'one conversation follows them from one to another' : 'each has its own chat with you'}):`];
       for (const device of devices.slice(0, 8)) {
         const parts = [];
         if (device.id === from) parts.push('these words came from here');
@@ -207,7 +207,7 @@ export function createDevices({ storage, computers = () => [], voiceClient = () 
             if (Number.isFinite(device.computer.idleSeconds)) parts.push(device.computer.idleSeconds < 90 ? 'being used now' : `last touched ${ago(device.computer.idleSeconds * 1000)}`);
           } else if (device.usedAt) parts.push(`last used ${ago(now() - device.usedAt)}`);
         } else parts.push(`not open; last open ${ago(now() - device.lastAt)}`);
-        out.push(`- ${device.name}${device.kind === 'computer' ? ' (a computer running Jester)' : device.app ? ' (your app on its Home Screen)' : ''}: ${parts.join('; ')}.`);
+        out.push(`- ${device.name}${device.kind === 'computer' ? ' (a computer running you)' : device.app ? ' (your app on its Home Screen)' : ''}: ${parts.join('; ')}.`);
       }
       return out.join('\n');
     }

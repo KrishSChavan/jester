@@ -50,9 +50,9 @@ const RUN_MS = 10 * 60 * 1000;
 /** A question asked with no Mac, unanswered this long, is a no. */
 const ASK_MS = 60 * 1000;
 
-export const NO_MAC = 'Your Mac isn’t connected to me right now, so I can’t do that from here. Open Jester on it with “Use Jester in the cloud” on, and ask again.';
+export const NO_MAC = 'Your Mac isn’t connected to me right now, so I can’t do that from here. Open me on it, with “Use Jester in the cloud” on, and ask again.';
 /** Controls, with no Mac: its scripts are there. */
-export const NO_MAC_SCRIPTS = 'They run on your Mac, and it isn’t connected to me right now. Open Jester on it with “Use Jester in the cloud” on, and they’ll be here.';
+export const NO_MAC_SCRIPTS = 'They run on your Mac, and it isn’t connected to me right now. Open me on it, with “Use Jester in the cloud” on, and they’ll be here.';
 
 /**
  * How long Controls waits on the Mac for each thing it asks: a folder picked, or a yes, waits on the user there; a
@@ -261,7 +261,7 @@ export function createRemoteHands({ onAsk = () => undefined, onSettled = () => u
             const done = await request(target(wanted.setting || ''), 'setting', { request: wanted }, SETTING_MS);
             return done && typeof done === 'object' ? { ok: done.ok !== false, text: String(done.text || '').slice(0, 500) } : { ok: false, text: 'Your Mac didn’t say whether it changed.' };
           } catch (err) {
-            if (/Not something the Mac does/.test(String(err.message))) return { ok: false, off: true, text: 'This Mac’s Jester is older: it changes settings by working System Settings by hand.' };
+            if (/Not something the Mac does/.test(String(err.message))) return { ok: false, off: true, text: 'My app on this Mac is older: it changes settings by working System Settings by hand.' };
             return { ok: false, text: err.code === 'no_mac' ? NO_MAC : `Your Mac couldn’t change it: ${err.message}.` };
           }
         },
@@ -275,7 +275,7 @@ export function createRemoteHands({ onAsk = () => undefined, onSettled = () => u
             return done && typeof done === 'object' ? { ok: done.ok !== false, text: String(done.text || '').slice(0, 8000), ...(done.untrusted ? { untrusted: true } : {}), ...(done.off ? { off: true } : {}) } : { ok: false, text: 'Your Mac didn’t answer.' };
           } catch (err) {
             // A Mac from before Messages was its own (2026-12-04) has no such op: a text is sent the old way, by hand.
-            if (/Not something the Mac does/.test(String(err.message))) return { ok: false, off: true, text: 'This Mac’s Jester is older: it texts by working Messages by hand.' };
+            if (/Not something the Mac does/.test(String(err.message))) return { ok: false, off: true, text: 'My app on this Mac is older: it texts by working Messages by hand.' };
             return { ok: false, text: err.code === 'no_mac' ? NO_MAC : `Your Mac couldn’t get to Messages: ${err.message}.` };
           }
         },

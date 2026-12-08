@@ -49,7 +49,7 @@ test('he knows where he’s open, on what, and where he isn’t', async () => {
   r.devices.seen(phone, { screen: 'controls' });
   const lines = r.devices.lines('phone-device-0001');
   assert.match(lines, /- iPhone \(your app on its Home Screen\): these words came from here; open and in front, on Controls \(their scripts\); the one you hear and speak through/);
-  assert.match(lines, /- Krish’s MacBook Pro \(a computer running Jester\): open and in front; your hands[^\n]*at work on a task \(“open Canvas”\); being used now/);
+  assert.match(lines, /- Krish’s MacBook Pro \(a computer running you\): open and in front; your hands[^\n]*at work on a task \(“open Canvas”\); being used now/);
   assert.match(lines, /- Chrome on Krish’s MacBook Pro: open, behind something else/);
   // Closed, it's said to be, and since when; named by the user, it keeps its name.
   r.devices.rename('phone-device-0001', 'My phone');

@@ -562,7 +562,7 @@ if (process.argv[2] === 'serve') {
         paid.answer = () => ({ say: 'Not yet: Accessibility isn’t allowed.', do: '', new: false });
         await type('can you click things for me?');
         const system = lastSystem(paid);
-        check('his model is told what macOS hasn’t allowed and where it’s switched on', paid.requests.length > calls && /Not allowed by macOS yet\./.test(system) && /macOS hasn’t allowed Jester Accessibility, which is switched on in System Settings › Privacy & Security › Accessibility/.test(system) && !/works any app or site the way a person would/.test(system), system.split('\n').filter((line) => /Accessib|Not allowed/.test(line)).join(' | ').slice(0, 400));
+        check('his model is told what macOS hasn’t allowed and where it’s switched on', paid.requests.length > calls && /Not allowed by macOS yet\./.test(system) && /macOS hasn’t allowed you Accessibility \(you’re “Jester” in its list\), which is switched on in System Settings › Privacy & Security › Accessibility/.test(system) && !/works any app or site the way a person would/.test(system), system.split('\n').filter((line) => /Accessib|Not allowed/.test(line)).join(' | ').slice(0, 400));
       } finally {
         delete process.env.JESTER_PRETEND_REFUSED;
       }

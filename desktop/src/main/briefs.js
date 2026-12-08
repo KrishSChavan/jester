@@ -585,7 +585,7 @@ export function createBriefs({ whereabouts = null, weather = null, calendars = n
       if (scope.history) {
         const history = (Array.isArray(options.history) ? options.history : []).filter((entry) => !entry?.hidden && inRange(Date.parse(entry?.at)) && compact(entry?.text) && !secretIn(entry.text)).slice(-6);
         history.forEach((entry, index) => items.push({ kind: 'activity', id: `conversation-${hashed(`${entry.chat || ''}|${entry.at}|${index}`)}`, title: entry.who === 'you' ? 'You said' : 'Jester said', detail: compact(entry.text, 3000), start: Date.parse(entry.at), source: 'Conversation' }));
-        if (history.length) lines.push(`In conversation: ${history.slice(-2).map((entry) => `${entry.who === 'you' ? 'you said' : 'Jester said'} “${compact(entry.text, 400)}”`).join('; ')}.`);
+        if (history.length) lines.push(`In conversation: ${history.slice(-2).map((entry) => `${entry.who === 'you' ? 'you said' : 'I said'} “${compact(entry.text, 400)}”`).join('; ')}.`);
         else notes.push('There are no retained conversation notes in this period.');
         untrusted ||= history.length > 0;
       }
