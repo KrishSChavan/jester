@@ -6,13 +6,45 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		B1000000000000000000002C /* JesterActivities.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B10000000000000000000020 /* JesterActivities.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		B1000000000000000000002D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B10000000000000000000013 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B10000000000000000000024;
+			remoteInfo = JesterActivities;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		B1000000000000000000002B /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				B1000000000000000000002C /* JesterActivities.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
 		B1000000000000000000000A /* Jester.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Jester.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B1000000000000000000000B /* PhoneInfo.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = PhoneInfo.plist; sourceTree = "<group>"; };
+		B10000000000000000000020 /* JesterActivities.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = JesterActivities.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000000000000000000021 /* ActivitiesInfo.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = ActivitiesInfo.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		B1000000000000000000000D /* Phone */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Phone; sourceTree = "<group>"; };
+		B10000000000000000000022 /* Activities */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Activities; sourceTree = "<group>"; };
+		B10000000000000000000023 /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXGroup section */
@@ -20,7 +52,10 @@
 			isa = PBXGroup;
 			children = (
 				B1000000000000000000000D /* Phone */,
+				B10000000000000000000023 /* Shared */,
+				B10000000000000000000022 /* Activities */,
 				B1000000000000000000000B /* PhoneInfo.plist */,
+				B10000000000000000000021 /* ActivitiesInfo.plist */,
 				B1000000000000000000000F /* Products */,
 			);
 			sourceTree = "<group>";
@@ -29,6 +64,7 @@
 			isa = PBXGroup;
 			children = (
 				B1000000000000000000000A /* Jester.app */,
+				B10000000000000000000020 /* JesterActivities.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -42,18 +78,41 @@
 			buildPhases = (
 				B10000000000000000000011 /* Sources */,
 				B10000000000000000000012 /* Resources */,
+				B1000000000000000000002B /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				B1000000000000000000002E /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				B1000000000000000000000D /* Phone */,
+				B10000000000000000000023 /* Shared */,
+			);
+			name = JesterPhone;
+			productName = Jester;
+			productReference = B1000000000000000000000A /* Jester.app */;
+			productType = "com.apple.product-type.application";
+		};
+		B10000000000000000000024 /* JesterActivities */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B10000000000000000000028 /* Build configuration list for PBXNativeTarget "JesterActivities" */;
+			buildPhases = (
+				B10000000000000000000025 /* Sources */,
+				B10000000000000000000026 /* Resources */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				B1000000000000000000000D /* Phone */,
+				B10000000000000000000022 /* Activities */,
+				B10000000000000000000023 /* Shared */,
 			);
-			name = JesterPhone;
-			productName = Jester;
-			productReference = B1000000000000000000000A /* Jester.app */;
-			productType = "com.apple.product-type.application";
+			name = JesterActivities;
+			productName = JesterActivities;
+			productReference = B10000000000000000000020 /* JesterActivities.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -77,12 +136,20 @@
 			projectRoot = "";
 			targets = (
 				B10000000000000000000010 /* JesterPhone */,
+				B10000000000000000000024 /* JesterActivities */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		B10000000000000000000012 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B10000000000000000000026 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -99,7 +166,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B10000000000000000000025 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		B1000000000000000000002E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B10000000000000000000024 /* JesterActivities */;
+			targetProxy = B1000000000000000000002D /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		B10000000000000000000015 /* Debug */ = {
@@ -249,6 +331,65 @@
 			};
 			name = Release;
 		};
+		B10000000000000000000029 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = UXXL68D688;
+				ENABLE_PREVIEWS = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ActivitiesInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Jester;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.krishchavan.jester.iphone.activities;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		B1000000000000000000002A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = UXXL68D688;
+				ENABLE_PREVIEWS = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ActivitiesInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Jester;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.krishchavan.jester.iphone.activities;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -266,6 +407,15 @@
 			buildConfigurations = (
 				B10000000000000000000018 /* Debug */,
 				B10000000000000000000019 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B10000000000000000000028 /* Build configuration list for PBXNativeTarget "JesterActivities" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B10000000000000000000029 /* Debug */,
+				B1000000000000000000002A /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

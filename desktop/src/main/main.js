@@ -116,6 +116,7 @@ import { startSpeech } from './speech.js';
 import { createModelFetcher, fetchWords, FIRST_SET, MODEL_FILES, modelsAt } from './speech/model-fetch.js';
 import { MODELS_DIR, SPEECH_CHOICES } from './speech/models.js';
 import { createStopButton } from './stop-button.js';
+import { createLiveActivities, DONE_KEPT_S, privateQuestion } from './live-activities.js';
 import { createTasks } from './tasks.js';
 import { createScripts } from './scripts.js';
 import { draftManifest } from './script-draft.js';
@@ -288,6 +289,8 @@ let devices = null;
 let webLogin = null;
 /** On a server: notifications to his app on the user's devices (push.js), in place of ntfy. */
 let push = null;
+/** His iPhone's lock screen (live-activities.js): his server's only, with Apple's key. */
+let live = null;
 let recollections = null;
 /** The conversation going on, word for word (conversation-log.js), and what becomes of each once it's over (chat-keeper.js). */
 let conversationLog = null;
@@ -1263,9 +1266,212 @@ function showWork(work, key = 'local') {
   if (message.work.state === 'doing') workNow.set(key, message.work);
   else if (workNow.get(key)?.id === message.work.id) workNow.delete(key);
   toChat(message, key);
+  livelySafe(() => liveWork(message.work, key));
 }
 /** The tasks Stop was pressed on, by id, until they're over: their cards say "Stopping…" till then, and "Stopped". */
 const stopsAsked = new Set();
+
+// ——— His iPhone's lock screen and Dynamic Island (live-activities.js) ———
+//
+// The user, 2026-12-08: Live Activities, put up by themselves, for timers, tasks he's running, reminders due within the
+// hour and his questions, wherever they were asked for. Only on his server: it alone has Apple's key.
+
+/** A task still going after this long goes on the lock screen: a search or a light switched is over before then. */
+const LIVE_TASK_MS = 10_000;
+/** A question still waiting after this long, the same: one answered at once at the Mac needn't light up the phone. */
+const LIVE_QUESTION_MS = 5_000;
+/** A reminder goes on the lock screen this long before it's due, counting down. */
+const LIVE_REMINDER_MS = 60 * 60_000;
+/** A timer that rang with nothing ringing it (it was told on the phone, say) is over after this. */
+const LIVE_RANG_MS = 75_000;
+/** Tasks at work, by work id: when each began, its look, and whether it's on the lock screen yet. */
+const liveTasks = new Map();
+/** Questions waiting, by chat: the one put up (or to be), with its look. */
+const liveQuestions = new Map();
+/** A timer that rang, with no ring to end it: ended after LIVE_RANG_MS. */
+const liveRang = new Map();
+
+/** A lock-screen hook, run where it can't touch what called it: a timer, a turn, a question carry on whatever it does. */
+function livelySafe(fn) {
+  try {
+    fn();
+  } catch (err) {
+    log('live: couldn’t follow it:', err?.message || String(err));
+  }
+}
+
+/** What's shown of a task's step or result: the words of a message never (live-activities.js privateQuestion's rule). */
+const liveWords = (text) => String(text ?? '').replace(/[“"]([^”"]*)[”"]/g, (whole, inside) => (inside.length <= 24 ? whole : '“…”')).slice(0, 140);
+
+/** A tool of his at work, done or failed (showWork): on the lock screen once it's gone on LIVE_TASK_MS. */
+function liveWork(work, key = 'local') {
+  if (!live || !work?.id) return;
+  const itemId = `task:${work.id}`.slice(0, 80);
+  const entry = liveTasks.get(work.id);
+  if (work.state === 'doing') {
+    const where = work.mac?.name ? `On ${work.mac.name}` : '';
+    const look = { id: itemId, kind: 'task', title: work.label || 'Working on it', detail: liveWords(work.text) || where, state: 'doing', start: entry?.at || Date.now(), stop: work.stoppable === true };
+    if (entry) {
+      entry.look = look;
+      if (entry.shown) void live.show(look, { step: true });
+      return;
+    }
+    const made = { at: Date.now(), look, key, shown: false, timer: null };
+    made.timer = setTimeout(() => {
+      if (liveTasks.get(work.id) !== made) return;
+      made.shown = true;
+      void live.show(made.look);
+    }, LIVE_TASK_MS);
+    made.timer.unref?.();
+    liveTasks.set(work.id, made);
+    return;
+  }
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  liveTasks.delete(work.id);
+  if (!entry.shown) return;
+  const words = liveWords(work.text) || (work.state === 'done' ? 'Done' : 'Didn’t work');
+  void live.end(itemId, { final: { ...entry.look, state: work.state === 'done' ? 'done' : 'failed', detail: words, stop: false }, keepS: DONE_KEPT_S });
+}
+
+/** A question waiting in a chat (showAsking), or taken down (null): on the lock screen once it's waited LIVE_QUESTION_MS. */
+function liveAsking(key, shown) {
+  if (!live) return;
+  const was = liveQuestions.get(key);
+  if (was && (!shown || was.id !== shown.id)) {
+    clearTimeout(was.timer);
+    liveQuestions.delete(key);
+    if (was.shown) void live.end(was.look.id);
+  }
+  if (!shown || liveQuestions.has(key)) return;
+  const entry = { id: shown.id, key, shown: false, timer: null, look: { id: `question:${shown.id}`.slice(0, 80), kind: 'question', title: privateQuestion(shown.question), state: 'waiting', start: Date.now(), options: shown.options || [] } };
+  entry.timer = setTimeout(() => {
+    if (liveQuestions.get(key) !== entry) return;
+    entry.shown = true;
+    void live.show(entry.look);
+  }, LIVE_QUESTION_MS);
+  entry.timer.unref?.();
+  liveQuestions.set(key, entry);
+}
+
+/**
+ * A reminder due within LIVE_REMINDER_MS and not yet told: counting down on the lock screen. One that's rung waits
+ * there on a Done or a Snooze; one moved further off, given no time, or done, leaves it.
+ */
+function liveReminder(task, at = Date.now()) {
+  if (!live || !task || task.timer) return;
+  const id = `reminder:${task.id}`.slice(0, 80);
+  const soon = !task.done && !task.allDay && !task.told && Number.isFinite(task.due) && task.due - at <= LIVE_REMINDER_MS && task.due >= at - 60_000;
+  if (soon) return void live.show({ id, kind: 'reminder', title: task.text, state: 'soon', end: task.due });
+  if (task.told && !task.done && live.item(id)?.state === 'ringing') return;
+  if (live.item(id)) void live.end(id);
+}
+
+/** Timers and reminders as they change (tasks.js onChange): set, rung, snoozed, done, cancelled. */
+function liveTask(change = {}) {
+  if (!live || !change.task) return;
+  const { event, task } = change;
+  const full = tasks?.get(task.id) || null;
+  if (task.type === 'timer') {
+    const id = `timer:${task.id}`.slice(0, 80);
+    if (event === 'set') return void live.show({ id, kind: 'timer', title: task.text, state: 'running', start: full?.made || Date.now(), end: task.due, stop: true });
+    if (event === 'rang') {
+      void live.show({ id, kind: 'timer', title: task.text, detail: 'Time’s up', state: 'ringing', start: full?.made || 0, end: task.due || Date.now(), stop: true });
+      clearTimeout(liveRang.get(id));
+      const timer = setTimeout(() => {
+        liveRang.delete(id);
+        void live.end(id, { final: { state: 'done', detail: 'Done', stop: false }, keepS: DONE_KEPT_S });
+      }, LIVE_RANG_MS);
+      timer.unref?.();
+      liveRang.set(id, timer);
+      return;
+    }
+    if (['cancelled', 'removed', 'done'].includes(event)) return void live.end(id);
+    return;
+  }
+  const id = `reminder:${task.id}`.slice(0, 80);
+  if (event === 'rang' && task.type === 'reminder') return void live.show({ id, kind: 'reminder', title: task.text, detail: 'Now', state: 'ringing', end: task.due || Date.now() });
+  if (event === 'done' || event === 'removed' || !full) return void (live.item(id) && live.end(id));
+  liveReminder(full);
+}
+
+/** A timer's ring ended (ring.js onChange): it's done, on the lock screen for a glance, then gone. */
+function liveRingEnded(was) {
+  if (!live || !was?.id) return;
+  const id = `timer:${was.id}`.slice(0, 80);
+  clearTimeout(liveRang.get(id));
+  liveRang.delete(id);
+  void live.end(id, { final: { state: 'done', detail: 'Done', stop: false }, keepS: DONE_KEPT_S });
+}
+
+/** Each minute: reminders coming within the hour, put up (one set days ago, or before a restart). */
+function liveSweep() {
+  if (!live?.on || !tasks) return;
+  const at = Date.now();
+  for (const task of tasks.list().open) liveReminder(task, at);
+}
+
+/**
+ * His iPhone app's own side (web-gateway.js /live): hello as it opens, an activity's token, one swiped away, and a
+ * button pressed on the lock screen. `phone`: the id the app made for itself.
+ */
+async function liveFromPhone(asked) {
+  if (!live) return { ok: false, status: 404, error: 'Live Activities need his server.' };
+  try {
+    return await liveAsked(asked);
+  } catch (err) {
+    log('live: the app’s request went wrong:', err?.message || String(err));
+    return { ok: false, error: 'Something went wrong.' };
+  }
+}
+
+async function liveAsked(asked) {
+  const phone = String(asked.phone || '');
+  switch (asked.op) {
+    case 'hello':
+      return live.hello(phone, { start: asked.start, enabled: asked.enabled !== false, frequent: asked.frequent === true, has: asked.has });
+    case 'token':
+      return live.token(phone, String(asked.id || ''), String(asked.token || ''));
+    case 'gone':
+      return live.gone(phone, String(asked.id || ''));
+    case 'button':
+      return liveButton(String(asked.id || ''), String(asked.action || ''), String(asked.choice ?? ''));
+    default:
+      return { ok: false, status: 400, error: 'Not something the lock screen does.' };
+  }
+}
+
+/** A button on the lock screen: a timer stopped, a reminder done or snoozed, a task stopped, a question answered. */
+async function liveButton(id, action, choice) {
+  const item = live.item(id);
+  if (!item) return { ok: false, error: 'That’s over already.' };
+  const ref = id.slice(id.indexOf(':') + 1);
+  log(`live: “${action}” pressed on the lock screen, for a ${item.kind}`);
+  if (item.kind === 'timer') {
+    if (ring?.ringing?.id === ref) ring.stop('the lock screen');
+    else if (tasks?.get(ref)) tasks.remove(ref);
+    await live.end(id);
+    return { ok: true };
+  }
+  if (item.kind === 'reminder') {
+    if (!tasks?.get(ref)) {
+      await live.end(id);
+      return { ok: false, error: 'That reminder’s gone.' };
+    }
+    if (action === 'snooze') tasks.snooze(ref, 10);
+    else tasks.done(ref);
+    return { ok: true };
+  }
+  if (item.kind === 'task') return stopWork(ref);
+  if (item.kind === 'question') {
+    const entry = [...liveQuestions.values()].find((waiting) => waiting.look.id === id);
+    const words = String(choice || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!entry || !words) return { ok: false, error: entry ? 'Choose an answer.' : 'He isn’t asking that any more.' };
+    sessions?.get(entry.key).conversation.told(words, { typed: true });
+    return { ok: true };
+  }
+  return { ok: false, error: 'Not something that can be pressed.' };
+}
 /** A computer as a work card names it: {id, name}, or null for anything else. */
 function macOf(value) {
   if (!value || typeof value !== 'object') return null;
@@ -1418,6 +1624,7 @@ function showAsking(key = 'local', asking = null) {
     if (askingEnded.size > 100) askingEnded.delete(askingEnded.keys().next().value);
     toChat({ type: 'jester/asking', asking: null, chat: was.chat }, key);
     showChat(key);
+    livelySafe(() => liveAsking(key, null));
     return '';
   }
   const question = String(asking.question || '').replace(/\s+/g, ' ').trim().slice(0, 300);
@@ -1430,6 +1637,7 @@ function showAsking(key = 'local', asking = null) {
   timer.unref?.();
   askingTimers.set(key, timer);
   toChat({ type: 'jester/asking', asking: shown }, key);
+  livelySafe(() => liveAsking(key, shown));
   return id;
 }
 
@@ -4160,6 +4368,8 @@ function startWebGateway() {
   webGateway = createWebGateway({
     key,
     login: webLogin,
+    // His iPhone app's own side, for the lock screen: woken by iOS, with no page open (live-activities.js).
+    onLive: (asked) => liveFromPhone(asked),
     onZone: (zone) => deviceZone.use(zone),
     port: Number(env.JESTER_WEB_PORT) || 8770,
     log,
@@ -4950,7 +5160,10 @@ async function start() {
     log,
     // His window's Tasks panel, and the count on its button; with what happened to which, for the phone's pills
     // (tasks.js: set, rang, cancelled, done, snoozed, removed).
-    onChange: (change = {}) => post({ type: 'jester/tasks-changed', count: tasks.count, ...(change?.event && change.task ? { event: change.event, task: change.task } : {}) })
+    onChange: (change = {}) => {
+      post({ type: 'jester/tasks-changed', count: tasks.count, ...(change?.event && change.task ? { event: change.event, task: change.task } : {}) });
+      livelySafe(() => liveTask(change));
+    }
   });
   // A clock file lost or set aside mustn't lose a reminder: each is put back on it.
   tasks.reschedule();
@@ -5235,6 +5448,7 @@ async function start() {
       // Begun, it's rung; ended, it's quiet: for the phone's pill with its Stop.
       const now = ring?.ringing || null;
       const event = now ? { event: 'rang', task: { id: now.id, type: 'timer', text: now.label } } : ringWas ? { event: 'quiet', task: { id: ringWas.id, type: 'timer', text: ringWas.label } } : {};
+      if (!now && ringWas) livelySafe(() => liveRingEnded(ringWas));
       ringWas = now;
       post({ type: 'jester/tasks-changed', count: tasks.count, ...event });
       updateTray();
@@ -5295,8 +5509,14 @@ async function start() {
   await phone.start();
   if (SERVER) {
     // His iPhone app's notifications go through Apple, with the key kept in <userData>/apns (scripts/apns-key.mjs).
-    push = createPush({ storage: storage.local, apns: createApns({ dir: path.join(app.getPath('userData'), 'apns'), log }), log, onChange: devicesChanged });
+    // JESTER_APNS_ORIGIN: a stand-in for Apple's push service, for a test run (never set on his server).
+    const apns = createApns({ dir: path.join(app.getPath('userData'), 'apns'), log, ...(env.JESTER_APNS_ORIGIN ? { origin: () => env.JESTER_APNS_ORIGIN } : {}) });
+    push = createPush({ storage: storage.local, apns, log, onChange: devicesChanged });
     await push.start();
+    // The same key puts timers, tasks, reminders and his questions on his iPhone app's lock screen.
+    live = createLiveActivities({ storage: storage.local, apns, log });
+    await live.ready();
+    setInterval(liveSweep, 60_000).unref?.();
   }
   // Their Gmail: signed in to with Google, to read only, and watched for what matters.
   // On a server, Google's page opens in the browser that asked, and the address it lands on is pasted back (signInReturned).

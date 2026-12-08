@@ -142,6 +142,31 @@ export function apnsRequest(device, message, { jwt, at = Date.now() }) {
   return { host: HOSTS[device.env] || HOSTS.development, headers, body: apnsBody({ title: message?.title, body: message?.body, tag }) };
 }
 
+/** A Live Activity's push not delivered in this long is no use: the lock screen has moved on. */
+const ACTIVITY_KEEP_S = 60 * 60;
+
+/**
+ * One Live Activity push (live-activities.js activityPayload) as a request: Apple's own push type for them, to the
+ * app's topic with `.push-type.liveactivity` after it, at 10 (now, and counted against the hourly budget) or 5 (when
+ * it suits the phone, and not counted). Pure, so a test reads it.
+ * @param {{token:string, env:string, bundle?:string}} device  a push-to-start token, or an activity's own
+ * @param {{aps:object}} payload
+ * @param {{jwt:string, at?:number, priority?:number}} signed
+ */
+export function activityRequest(device, payload, { jwt, at = Date.now(), priority = 10 }) {
+  const headers = {
+    ':method': 'POST',
+    ':path': `/3/device/${device.token}`,
+    authorization: `bearer ${jwt}`,
+    'apns-topic': `${device.bundle || TOPIC}.push-type.liveactivity`,
+    'apns-push-type': 'liveactivity',
+    'apns-priority': priority >= 10 ? '10' : '5',
+    'apns-expiration': String(Math.floor(at / 1000) + ACTIVITY_KEEP_S),
+    'content-type': 'application/json'
+  };
+  return { host: HOSTS[device.env] || HOSTS.development, headers, body: JSON.stringify(payload) };
+}
+
 /**
  * @param {object} deps
  * @param {string} deps.dir  where the key is kept: <userData>/apns
@@ -255,29 +280,45 @@ export function createApns({ dir, team = process.env.JESTER_APNS_TEAM || TEAM, o
      */
     async send(device, message) {
       if (!key()) return 'unready';
-      const { host, headers, body } = apnsRequest(device, message, { jwt: jwt(), at: now() });
-      let answer;
-      try {
-        answer = await request(host, headers, body);
-        // A signed token Apple says is too old (a clock that jumped): made again, and tried once more.
-        if (answer.status === 403 && answer.reason === 'ExpiredProviderToken') {
-          signed = null;
-          answer = await request(host, { ...headers, authorization: `bearer ${jwt()}` }, body);
-        }
-        // A key Apple no longer takes (revoked, replaced): the folder's looked in again on the next send.
-        if (answer.status === 403 && answer.reason === 'InvalidProviderToken') lookedAt = -Infinity;
-      } catch (err) {
-        return err?.name === 'TimeoutError' ? 'late' : 'unreached';
-      }
-      if (answer.status === 200) return 'sent';
-      if (answer.status === 410 || GONE.has(answer.reason)) return 'gone';
-      // Why, never what: no token or words in the log.
-      log(`push: Apple refused a notification: ${answer.status} ${answer.reason || ''}`.trim());
-      return `refused ${answer.status}${answer.reason ? ` ${answer.reason}` : ''}`;
+      return deliver(apnsRequest(device, message, { jwt: jwt(), at: now() }));
+    },
+    /**
+     * A Live Activity's start, update or end (live-activities.js), to a push-to-start token or an activity's own.
+     * Said as `send` says it.
+     * @param {{token:string, env:string, bundle?:string}} device
+     * @param {{aps:object}} payload
+     * @param {{priority?:number}} [options]
+     */
+    async activity(device, payload, { priority = 10 } = {}) {
+      if (!key()) return 'unready';
+      if (!device?.token || !/^[0-9a-f]+$/i.test(device.token)) return 'gone';
+      return deliver(activityRequest(device, payload, { jwt: jwt(), at: now(), priority }));
     },
     close() {
       for (const open of sessions.values()) open.close();
       sessions.clear();
     }
   };
+
+  /** A request made, sent: how it went, as `send` says it. */
+  async function deliver({ host, headers, body }) {
+    let answer;
+    try {
+      answer = await request(host, headers, body);
+      // A signed token Apple says is too old (a clock that jumped): made again, and tried once more.
+      if (answer.status === 403 && answer.reason === 'ExpiredProviderToken') {
+        signed = null;
+        answer = await request(host, { ...headers, authorization: `bearer ${jwt()}` }, body);
+      }
+      // A key Apple no longer takes (revoked, replaced): the folder's looked in again on the next send.
+      if (answer.status === 403 && answer.reason === 'InvalidProviderToken') lookedAt = -Infinity;
+    } catch (err) {
+      return err?.name === 'TimeoutError' ? 'late' : 'unreached';
+    }
+    if (answer.status === 200) return 'sent';
+    if (answer.status === 410 || GONE.has(answer.reason)) return 'gone';
+    // Why, never what: no token or words in the log.
+    log(`push: Apple refused ${headers['apns-push-type'] === 'liveactivity' ? 'a Live Activity' : 'a notification'}: ${answer.status} ${answer.reason || ''}`.trim());
+    return `refused ${answer.status}${answer.reason ? ` ${answer.reason}` : ''}`;
+  }
 }

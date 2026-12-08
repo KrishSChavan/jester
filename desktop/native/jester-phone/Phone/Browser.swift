@@ -112,6 +112,8 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
      */
     @objc private func cameBack() {
         unmuteMic()
+        // Back in front: his server's told what's on the lock screen here, and says what's over.
+        Task { await LiveActivities.shared.hello() }
     }
 
     private func unmuteMic() {
@@ -278,6 +280,8 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         // What it was told as it opened may be old by now (measured meanwhile).
         tell("jester-voice", detail: VoiceMaker.shared.pageState)
         Notifier.shared.pageShown()
+        // Signed in: his key kept for the lock screen's Live Activities, and his server told what's here.
+        LiveActivities.shared.pageLoaded(server: server)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {

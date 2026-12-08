@@ -4,6 +4,10 @@
 <dict>
 	<key>JesterServer</key>
 	<string>$(JESTER_SERVER)</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
+	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

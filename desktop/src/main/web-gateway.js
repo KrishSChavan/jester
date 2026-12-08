@@ -246,7 +246,7 @@ export function landingAddress(pasted, page) {
  * @param {(client:object, message:object) => void} [options.onOther]   anything else a client sends (the Mac's hands)
  * @param {(client:object) => void} [options.onVoiceClient]   the client being talked to changed
  */
-export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessage, onStorage, onConnect = () => undefined, onClose = () => undefined, onAudio = () => undefined, onVoiceStatus = () => undefined, onOther = () => undefined, onVoiceClient = () => undefined, onSeen = () => undefined, onZone = () => undefined, login = null, log = () => undefined }) {
+export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessage, onStorage, onConnect = () => undefined, onClose = () => undefined, onAudio = () => undefined, onVoiceStatus = () => undefined, onOther = () => undefined, onVoiceClient = () => undefined, onSeen = () => undefined, onZone = () => undefined, onLive = null, login = null, log = () => undefined }) {
   if (!key || key.length < 16) throw new Error('The web gateway needs a key of at least 16 characters');
   const clients = new Set();
   /** The client being talked to: the mic is theirs, and so is his voice. */
@@ -349,9 +349,34 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
     return json(response, 200, { ok: true }, { 'Set-Cookie': `${COOKIE}=${encodeURIComponent(key)}; Path=/; Max-Age=${YEAR_S}; HttpOnly; Secure; SameSite=Strict` });
   }
 
+  /**
+   * His iPhone app's own side, with no page open (iOS wakes it for its lock screen's Live Activities, and their
+   * buttons run in it): JSON in, JSON out, signed in with his key as the Mac is, as a bearer token. live-activities.js
+   * and main.js say what's done with it.
+   */
+  async function live(request, response) {
+    if (!onLive) return json(response, 404, { ok: false, error: 'Not here.' });
+    if (!sameKey(keyOf(request), key)) return json(response, 401, { ok: false, error: 'Signed out: open Jester’s app to sign in again.' });
+    let body = '';
+    for await (const chunk of request) {
+      body += chunk;
+      if (body.length > 16_384) return json(response, 413, { ok: false, error: 'Too long.' });
+    }
+    let asked;
+    try {
+      asked = JSON.parse(body || '{}');
+    } catch {
+      return json(response, 400, { ok: false, error: 'That wasn’t JSON.' });
+    }
+    if (!asked || typeof asked !== 'object' || Array.isArray(asked)) return json(response, 400, { ok: false, error: 'That wasn’t one.' });
+    const answer = await onLive(asked);
+    return json(response, answer?.ok === false && answer.status ? answer.status : 200, answer && typeof answer === 'object' ? answer : { ok: true });
+  }
+
   async function serve(request, response) {
     const url = new URL(request.url, 'http://jester');
     if (request.method === 'POST' && url.pathname === '/sign-in') return passwordSignIn(request, response);
+    if (request.method === 'POST' && url.pathname === '/live') return live(request, response);
     if (request.method !== 'GET' && request.method !== 'HEAD') return refuse(response, 405, 'Not allowed');
     // Reachable from anywhere, he's nobody's to list: search engines are asked to stay out.
     if (url.pathname === '/robots.txt') return refuse(response, 200, 'User-agent: *\nDisallow: /\n');

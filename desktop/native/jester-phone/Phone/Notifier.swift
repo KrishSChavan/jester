@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = Notifier.shared
         Notifier.shared.launched()
+        // His lock screen's Live Activities: their tokens, wanted whether the app opened or was woken for one.
+        LiveActivities.shared.begin()
         return true
     }
 

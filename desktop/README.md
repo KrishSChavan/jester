@@ -3484,6 +3484,20 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     name only in a label on the screen ("“Use Jester in the cloud”"). Your About me note still says "Building
     Jester…": he's told that's him, and the note itself is unchanged. `npm run brain-check -- --match himself`
     measures it (15/15 with Claude Haiku 5.5 on 2026-12-08, 4/15 before).
+82. **His lock screen: Live Activities** (2026-12-08: "so I can see it on my lockscreen instead of having to open
+    the app on my phone"). After `npm run phone`, open the app once and let it load (that's when it hands his server
+    the token iOS gives it; the server log says `live: … started on a phone` later, for each one). Then, with the
+    phone locked: set a timer (at the Mac or the phone) and it shows on the lock screen, counting down, with Stop, and
+    in the Dynamic Island; when it rings, "Time's up"; Stop ends it. "Cancel the timer" by voice takes it away.
+    If none shows: Settings › Jester › Live Activities must be on; and the server log has `push: Apple refused a Live
+    Activity: …` with Apple's reason.
+83. **A task he's running** (something on the Mac that takes more than 10 seconds, like opening Hulu and picking a
+    profile) shows in amber, its step under it, with Stop; done or failed, it stays ten minutes with ✓ or ✕.
+84. **A reminder within the hour** counts down on the lock screen ("Call Mom · at 3:00 PM"); when it comes, Done and
+    Snooze 10 min. One set for tomorrow shows an hour before.
+85. **His questions** (a text to send, a profile to pick) show after 5 seconds unanswered, as "Send a text to Mom?",
+    never the words of the text, with Yes/No or his choices. Pressing one asks for Face ID first, then answers him.
+    Swiped away, one doesn't come back when the app's opened.
 
 ## Things learned the hard way
 
