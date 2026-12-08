@@ -3448,9 +3448,22 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     means the page is the old one, or it never showed him listening.
 74. **What to try flips smoothly.** With nothing going on, the big suggestion under "Say “Jester”, then try" rolls
     up and out as the next rolls up in, every few seconds, with no stutter, blur or jump in what's under it.
+75. **Windows moved between your two screens** (2026-12-07: "move my VS Code window to the laptop screen on the
+    right and put the Chrome tabs on the monitor on the left" failed twice, "didn't come to the front" / "Google
+    Chrome didn't come forward", with nothing moved). Chrome full screen on the laptop, VS Code on the monitor, say
+    it again. dev.log should show `assistant did:` for both places, with no `didn’t come forward`; VS Code should end
+    up filling the laptop screen, and Chrome should leave full screen and fill the monitor. If only one of Chrome's
+    windows moves, that's the one in front; say so and the other is next.
 
 ## Things learned the hard way
 
+- "The app in front" is the active app (the driver reads accessibility's `AXFocusedApplication`), not the first
+  ordinary window the window server lists. That list runs front to back across every screen, and an app in full
+  screen keeps windows over everyone's: Chrome full screen on the laptop lists a 1512 × 81 toolbar strip above any
+  app brought forward on the monitor (2026-12-07: every "move this window to the other screen" failed as "didn't
+  come to the front"). The first listed window is still given as `top`, for macOS's own dialogs. Don't read the
+  active app through AppKit (`NSWorkspace.frontmostApplication`, `NSRunningApplication.isActive`) in the driver:
+  those change only when a main run loop turns, and the driver has none, so they stay stale.
 - The Mac's own settings (system-settings.js): `osascript` that touches the sound (`get volume settings`, `set
   volume`) takes about 2.5 s of CPU on the user's MacBook every time, so a change reads and sets in one script.
   Brightness through DisplayServices takes 0.1–0.3 s. Handing CBBlueLightClient's `getBlueLightStatus:` a buffer

@@ -314,6 +314,10 @@ test('macOS’s own dialog in front ends the task with why, rather than a minute
   assert.deepEqual(await host.execute({ action: 'type', text: 'hello' }, SPOTIFY), { ok: false, asking: true, detail: MACOS_ASKING });
   assert.deepEqual(await host.execute({ action: 'open_app', name: 'Calculator' }, SPOTIFY), { ok: false, asking: true, detail: MACOS_ASKING });
   assert.match(MACOS_ASKING, /macOS is asking you something in a dialog of its own.*answer it, then say “keep going”/);
+  // The task's app is the active one, and the dialog is over everything all the same (the driver's `top`): still the user's to answer.
+  const over = { driver: { call: async (cmd) => (cmd === 'frontmost' ? { app: { name: 'Spotify', pid: 42 }, top: { name: 'UserNotificationCenter', pid: 900 } } : {}) }, activate: async () => undefined };
+  const covered = createDesktopHost({ driver: over.driver, activate: over.activate, openApp: async () => ({ ok: true }), openUrl: async () => undefined, dispatch: async () => ({ ok: true }), wait: async () => undefined, platform: 'darwin' });
+  assert.deepEqual(await covered.execute({ action: 'type', text: 'hello' }, SPOTIFY), { ok: false, asking: true, detail: MACOS_ASKING });
   // Another app in front is still only that: the step failed, and the model's told.
   const other = fakeDriver({ front: 77, comesBack: false });
   const plain = await createDesktopHost({ driver: other.driver, activate: other.activate, openApp: async () => ({ ok: true }), openUrl: async () => undefined, dispatch: async () => ({ ok: true }), wait: async () => undefined, platform: 'darwin' }).execute({ action: 'type', text: 'hello' }, SPOTIFY);

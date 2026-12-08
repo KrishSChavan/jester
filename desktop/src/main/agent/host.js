@@ -58,6 +58,12 @@ const OBSERVE_RETRY_MS = 400;
 const FRONT_TRIES = 20;
 /** The processes macOS shows its own dialogs from: permission prompts, alerts, passwords, "wants to control". */
 const SYSTEM_DIALOGS = /^(?:UserNotificationCenter|SecurityAgent|CoreServicesUIAgent|universalAccessAuthWarn|coreauthd|loginwindow)$/;
+/**
+ * The app in front, from a `frontmost` reply: the active one (`app`), unless macOS's own dialog is over everything
+ * (`top`, which the driver adds when the first window listed is another app's): then that dialog, as before the
+ * driver went by the active app.
+ */
+const frontApp = (reply) => (SYSTEM_DIALOGS.test(String(reply?.top?.name || '')) ? reply.top : reply?.app);
 export const MACOS_ASKING = 'macOS is asking you something in a dialog of its own, and I can’t work past it: answer it, then say “keep going”.';
 /** Between the presses of a key pressed several times. */
 const KEY_GAP_MS = 60;
@@ -214,7 +220,7 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
     quietly(() =>
       driver.call('act', { snapshot: snapshot.snapshot, ...(element ? { element: element.id } : {}), action, ...(value !== undefined ? { value } : {}), ...(after !== undefined ? { after } : {}) })
     );
-  const frontPid = async () => (await driver.call('frontmost').catch(() => null))?.app?.pid;
+  const frontPid = async () => frontApp(await driver.call('frontmost').catch(() => null))?.pid;
   /** Until when the screen isn't glanced at: Screen Recording was refused. */
   let glanceOffUntil = 0;
   /** The last picture taken: the read it's of, and what of the screen it shows (window-shot.js viewOf). */
@@ -264,7 +270,7 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
     // What a menu-bar icon opened is over everything, and its app (Control Center) is never "in front".
     if (snapshot.panel) return { front: true };
     const want = snapshot.app?.pid;
-    const app = (await driver.call('frontmost').catch(() => null))?.app;
+    const app = frontApp(await driver.call('frontmost').catch(() => null));
     const front = app?.pid;
     if (want && front === want) return { front: true };
     // macOS's own dialog is what's in front: it's the user's to answer, and nothing is worked on behind it (execute says so).
@@ -296,7 +302,7 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
    */
   async function systemDialog() {
     if (platform !== 'darwin') return '';
-    const name = String((await driver.call('frontmost').catch(() => null))?.app?.name || '');
+    const name = String(frontApp(await driver.call('frontmost').catch(() => null))?.name || '');
     return SYSTEM_DIALOGS.test(name) ? name : '';
   }
 

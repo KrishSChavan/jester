@@ -673,16 +673,58 @@ fn on_screen_windows() -> Result<Vec<WindowInfo>> {
     Ok(windows)
 }
 
-/// The front window: the first ordinary one (layer 0 — menus, the Dock and
-/// overlays sit above it).
-pub fn frontmost() -> Result<Value> {
-    let window = on_screen_windows()?.into_iter().find(|window| window.layer == 0 && substantial(window)).ok_or("no ordinary window is on screen")?;
+/// An ordinary window: on layer 0 (menus, the Dock and overlays sit above
+/// it), and big enough to work in.
+fn ordinary(window: &WindowInfo) -> bool {
+    window.layer == 0 && substantial(window)
+}
+
+/// The app macOS has active, the one the keyboard goes to, read live through
+/// accessibility. Not AppKit's record of it (NSWorkspace,
+/// NSRunningApplication), which changes only when the main run loop turns,
+/// and it never turns here: measured 2026-12-07, NSWorkspace still said
+/// Chrome after Code had come forward. None without Accessibility.
+fn active_pid() -> Option<i32> {
+    let system = unsafe { AXUIElement::new_system_wide() };
+    let app = attribute(&system, "AXFocusedApplication")?.downcast::<AXUIElement>().ok()?;
+    pid(&app)
+}
+
+/// The window in front: the active app's front-most ordinary one. Not just
+/// the first ordinary window listed: the list runs front to back across every
+/// screen, and an app in full screen on one keeps windows over everyone's
+/// (Chrome's toolbar strips, one of them 1512 × 81). With Chrome full screen
+/// on the laptop, Code brought forward on the monitor was listed third, so
+/// "move my VS Code window to the laptop" failed as "didn't come to the
+/// front" when it had (2026-12-07). The first listed stands in when the
+/// active app is unknown, skipped or has no ordinary window on screen.
+/// `skip`: an app never counted (Jester's own windows).
+fn front_of(windows: &[WindowInfo], active: Option<i32>, skip: Option<i32>) -> Option<&WindowInfo> {
+    let counted = |window: &&WindowInfo| ordinary(window) && Some(window.pid) != skip;
+    active.and_then(|active| windows.iter().filter(counted).find(|window| window.pid == active)).or_else(|| windows.iter().find(counted))
+}
+
+/// A window's app, named by the window server when the app has no name of its own.
+fn app_of(window: &WindowInfo) -> Value {
     let mut app = app_info(window.pid);
     if app["name"].is_null() {
         app["name"] = json!(window.owner);
     }
+    app
+}
+
+/// The window in front and its app (front_of). `top`: the app of the first
+/// ordinary window listed, when that's another one: what's over everything,
+/// as macOS's own dialogs are.
+pub fn frontmost() -> Result<Value> {
+    let windows = on_screen_windows()?;
+    let window = front_of(&windows, active_pid(), None).ok_or("no ordinary window is on screen")?;
     let bounds = window.bounds.map(|(x, y, w, h)| json!({ "x": x, "y": y, "w": w, "h": h }));
-    Ok(json!({ "app": app, "window": { "title": window.title, "bounds": bounds } }))
+    let mut reply = json!({ "app": app_of(window), "window": { "title": window.title, "bounds": bounds } });
+    if let Some(top) = windows.iter().find(|top| ordinary(top)).filter(|top| top.pid != window.pid) {
+        reply["top"] = app_of(top);
+    }
+    Ok(reply)
 }
 
 // ---------------------------------------------------------------------------
@@ -1025,11 +1067,7 @@ pub fn snapshot(pid: Option<i32>, exclude: Option<i32>, limit: usize, debug: boo
     let started = Instant::now();
     let pid = match pid {
         Some(pid) => pid,
-        None => on_screen_windows()?
-            .into_iter()
-            .find(|window| window.layer == 0 && substantial(window) && Some(window.pid) != exclude)
-            .map(|window| window.pid)
-            .ok_or("no ordinary window is on screen")?,
+        None => front_of(&on_screen_windows()?, active_pid(), exclude).map(|window| window.pid).ok_or("no ordinary window is on screen")?,
     };
     // Set on the system-wide element, this bounds every app's replies.
     unsafe { AXUIElement::new_system_wide().set_messaging_timeout(AX_TIMEOUT_S) };
@@ -2809,5 +2847,41 @@ fn element_under(x: f64, y: f64, trace: &mut Option<Vec<Value>>) -> Result<CFRet
         Ok(element) if kept => Ok(element),
         Ok(_) => Err(format!("nothing to aim at under {x},{y}")),
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(pid: i32, layer: i64, bounds: (f64, f64, f64, f64)) -> WindowInfo {
+        WindowInfo { id: 0, pid, layer, bounds: Some(bounds), owner: None, title: None }
+    }
+
+    #[test]
+    fn the_active_apps_window_is_in_front_whatever_another_screen_lists_first() {
+        // As this Mac listed them on 2026-12-07: Chrome full screen on the laptop keeps its toolbar strips over
+        // every app's windows, so Code, just brought forward on the monitor, came third.
+        const CHROME: i32 = 805;
+        const CODE: i32 = 795;
+        const JESTER: i32 = 16628;
+        let listed = [
+            window(JESTER, 1000, (0.0, 34.0, 1512.0, 982.0)),
+            window(CHROME, 0, (0.0, 33.0, 1512.0, 41.0)),
+            window(CHROME, 0, (0.0, 74.0, 1512.0, 81.0)),
+            window(CODE, 0, (-1920.0, -67.0, 1920.0, 1049.0)),
+            window(CHROME, 0, (0.0, 155.0, 1512.0, 827.0)),
+        ];
+        let front = |active, skip| front_of(&listed, active, skip).map(|window| (window.pid, window.bounds));
+        assert_eq!(front(Some(CODE), None), Some((CODE, Some((-1920.0, -67.0, 1920.0, 1049.0)))));
+        assert_eq!(front(Some(CHROME), None), Some((CHROME, Some((0.0, 74.0, 1512.0, 81.0)))));
+        // Not known (no Accessibility), or active with no ordinary window on screen (Jester's overlay is above
+        // layer 0): the first listed, as before.
+        assert_eq!(front(None, None).map(|(pid, _)| pid), Some(CHROME));
+        assert_eq!(front(Some(JESTER), None).map(|(pid, _)| pid), Some(CHROME));
+        // Skipped (a snapshot leaves Jester's own out): never counted, active or not.
+        assert_eq!(front(Some(CODE), Some(CODE)).map(|(pid, _)| pid), Some(CHROME));
+        // A 1512 × 41 strip isn't a window anyone works in.
+        assert!(front_of(&listed[..2], Some(CHROME), None).is_none());
     }
 }
