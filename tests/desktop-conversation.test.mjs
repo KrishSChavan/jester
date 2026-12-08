@@ -1634,8 +1634,17 @@ test('where his voice is slow to make sound, a piece too long to be made in time
   assert.deepEqual(spokenPieces('Okay, I won’t reply to her. Just let me know if you change your mind.', { timing: server }), ['Okay, I won’t reply to her.', 'Just let me know if you change your mind.']);
   assert.deepEqual(spokenPieces('Thanks, I’ll take that. Switching servers and then working on me sounds like a busy evening.', { timing: server }), [
     'Thanks, I’ll take that.',
-    'Switching servers and then working on me sounds like a busy evening.'
+    'Switching servers and then working on me sounds',
+    'like a busy evening.'
   ]);
+  // Before "at", "about", "like" as well, but not "in" or "on" (as often a verb's), and never inside a quote.
+  assert.deepEqual(spokenPieces('You’ve got two from today. Experian sent a credit alert at 11:34 this morning.', { timing: server }), [
+    'You’ve got two from today.',
+    'Experian sent a credit alert',
+    'at eleven thirty-four this morning.'
+  ]);
+  const quoted = 'Okay. Open Jester on it with "Use Jester in the cloud" turned on.';
+  assert.deepEqual(spokenPieces(quoted, { timing: server }), spokenPieces(quoted));
   // Short sentences after one another are each made while the one before is said: never cut.
   assert.deepEqual(spokenPieces('Good morning. Your brief’s ready: one thing today. Want me to read it?', { timing: server }), ['Good morning.', 'Your brief’s ready: one thing today.', 'Want me to read it?']);
 });

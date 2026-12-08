@@ -46,6 +46,13 @@ const START_CHARS = 11;
  */
 const AHEAD_MS = 250;
 const JOINING = /\s(?=(?:and|but|or|so|because|which|that|while|when|where|if|as|then|since|until|before|after|by|with|without|from|into|through|for|than)\s)/g;
+/**
+ * Where a piece after the first may be cut as well, when it has to be: before a word that starts a phrase of where,
+ * when or what like, too. "Experian sent a credit alert | at eleven thirty-four this morning", "simple things | like
+ * asking it about a page": with only JOINING, those sentences had nowhere to be cut and went quiet up to a second.
+ * Not "in", "on" or "over": as often a verb's ("rain moves | in tomorrow", "working | on me").
+ */
+const BREATHS = new RegExp(`${JOINING.source.slice(0, -4)}|at|about|like|during|around|unless|once|though|although|whether)\\s)`, 'g');
 /** A piece that ends like this ends where the sentence pauses; one that doesn't runs on into the next (runsOn). */
 const PAUSES = /[.!?…,;:—–]["'”’)]*$/;
 /** A full stop after one of these, a lone capital or a figure isn't a sentence's end. */
@@ -376,7 +383,9 @@ const knows = (timing) => timing?.makeMs > 0 && timing?.sayMs > 0;
  * Before each joining word in `text` where a breath might come: not straight after another ("and | then") or a
  * little word that leads into what follows ("to | before").
  */
-const joinings = (text) => [...text.matchAll(JOINING)].filter((cut) => !LEADS_ON.test(text.slice(0, cut.index)));
+const joinings = (text, words = JOINING) => [...text.matchAll(words)].filter((cut) => !LEADS_ON.test(text.slice(0, cut.index)) && !quoting(text.slice(0, cut.index)));
+/** Whether a quote is open here: "open controls" or “Use Jester in the cloud” is said whole. */
+const quoting = (before) => (before.match(/"/g) || []).length % 2 === 1 || (before.match(/“/g) || []).length > (before.match(/”/g) || []).length;
 const LEADS_ON = /\b(?:and|but|or|so|then|the|a|an|to|of|in|on|at|is|are|was|were|be|it)$/i;
 
 /**
@@ -388,7 +397,7 @@ const LEADS_ON = /\b(?:and|but|or|so|then|the|a|an|to|of|in|on|at|is|are|was|wer
 function cutWithin(piece, most) {
   const cuts = [
     ...[...piece.matchAll(/[,;:—–]\s/g)].map((cut) => ({ at: cut.index + 1, worse: 0 })),
-    ...joinings(piece).map((cut) => ({ at: cut.index, worse: COMMA_WORTH }))
+    ...joinings(piece, BREATHS).map((cut) => ({ at: cut.index, worse: COMMA_WORTH }))
   ].filter(({ at }) => at >= CLAUSE_LEAST && piece.length - at >= CLAUSE_LEAST);
   const soonEnough = cuts.filter(({ at }) => at <= most).sort((a, b) => most - a.at + a.worse - (most - b.at + b.worse));
   return soonEnough[0]?.at ?? cuts.sort((a, b) => a.at - b.at)[0]?.at ?? null;
