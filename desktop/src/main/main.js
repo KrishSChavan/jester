@@ -918,7 +918,9 @@ function orbTapped(sender, session = sessions ? sessionOf(sender) : null) {
  * a mic the tap opened waits a moment for those words, then closes once he's done with them (holdTalkNow).
  */
 function stopTalking(session) {
-  const saying = session.conversation.stopListening();
+  // Being said right now, as the speech service hears it: ended there, and answered.
+  const startedAt = speech?.utterance ?? null;
+  const saying = session.conversation.stopListening({ saying: startedAt !== null, startedAt: startedAt ?? undefined });
   if (saying) speech?.cut();
   if (talkNowUntil) {
     talkNowUntil = Date.now() + (saying ? CUT_WORDS_MS : 0);
@@ -1361,7 +1363,9 @@ function liveAsking(key, shown) {
 function liveReminder(task, at = Date.now()) {
   if (!live || !task || task.timer) return;
   const id = `reminder:${task.id}`.slice(0, 80);
-  const soon = !task.done && !task.allDay && !task.told && Number.isFinite(task.due) && task.due - at <= LIVE_REMINDER_MS && task.due >= at - 60_000;
+  // Past its time and not yet told (held while they're away, or behind what he's saying): still shown, till it's
+  // told. Only one not up already is never put up late.
+  const soon = !task.done && !task.allDay && !task.told && Number.isFinite(task.due) && task.due - at <= LIVE_REMINDER_MS && (task.due >= at - 60_000 || !!live.item(id));
   if (soon) return void live.show({ id, kind: 'reminder', title: task.text, state: 'soon', end: task.due });
   if (task.told && !task.done && live.item(id)?.state === 'ringing') return;
   if (live.item(id)) void live.end(id);
@@ -1408,7 +1412,28 @@ function liveRingEnded(was) {
 function liveSweep() {
   if (!live?.on || !tasks) return;
   const at = Date.now();
-  for (const task of tasks.list().open) liveReminder(task, at);
+  livelySafe(() => {
+    for (const task of tasks.list().open) liveReminder(task, at);
+  });
+}
+
+/**
+ * As he starts: what was on the lock screens when he stopped. A task he was at and a question he was asking didn't
+ * outlive him, so they go; a timer stays if it's still running (one that was ringing is over); a reminder as its
+ * task now says.
+ */
+function liveReconcile() {
+  for (const item of live?.list() || []) {
+    const ref = item.id.slice(item.id.indexOf(':') + 1);
+    if (item.kind === 'task' || item.kind === 'question') void live.end(item.id);
+    else if (item.kind === 'timer') {
+      if (item.state !== 'running' || !tasks?.get(ref)) void live.end(item.id);
+    } else if (item.kind === 'reminder') {
+      const task = tasks?.get(ref);
+      if (!task || task.done) void live.end(item.id);
+      else liveReminder(task);
+    }
+  }
 }
 
 /**
@@ -1444,7 +1469,8 @@ async function liveAsked(asked) {
 /** A button on the lock screen: a timer stopped, a reminder done or snoozed, a task stopped, a question answered. */
 async function liveButton(id, action, choice) {
   const item = live.item(id);
-  if (!item) return { ok: false, error: 'That’s over already.' };
+  // Over already (its end didn't reach the phone): the app takes it off the lock screen itself.
+  if (!item) return { ok: false, over: true, error: 'That’s over already.' };
   const ref = id.slice(id.indexOf(':') + 1);
   log(`live: “${action}” pressed on the lock screen, for a ${item.kind}`);
   if (item.kind === 'timer') {
@@ -5516,6 +5542,7 @@ async function start() {
     // The same key puts timers, tasks, reminders and his questions on his iPhone app's lock screen.
     live = createLiveActivities({ storage: storage.local, apns, log });
     await live.ready();
+    livelySafe(liveReconcile);
     setInterval(liveSweep, 60_000).unref?.();
   }
   // Their Gmail: signed in to with Google, to read only, and watched for what matters.

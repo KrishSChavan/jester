@@ -68,7 +68,8 @@ test('tapped mid-sentence: what was being said is still his, and answered; nothi
   j.conversation.hearing({ startedAt: began });
   j.pass(1600);
   assert.equal(j.conversation.listening, true);
-  assert.equal(j.conversation.stopListening(), true, 'they were saying something');
+  // main.js asks the speech service what's being said (speech.utterance), and says so.
+  assert.equal(j.conversation.stopListening({ saying: true, startedAt: began }), true, 'they were saying something');
   // The orb waits on those words a moment, listening still.
   assert.deepEqual(j.shown.at(-1), { active: true, start: true, hold: 4000 });
   j.pass(300);
@@ -100,7 +101,7 @@ test('a sound that turned out to be nobody’s, after a stop, takes the orb down
   const began = j.at() + 100;
   j.pass(100);
   j.conversation.hearing({ startedAt: began });
-  assert.equal(j.conversation.stopListening(), true);
+  assert.equal(j.conversation.stopListening({ saying: true, startedAt: began }), true);
   j.conversation.notYours({ startedAt: began });
   assert.deepEqual(j.shown.at(-1), { active: false });
   assert.equal(j.conversation.listening, false);
@@ -159,4 +160,66 @@ test('main.js: every orb goes through orbTapped, the pill’s through the server
 test('his window’s orb is clicked to talk, claiming his ears only in a browser', () => {
   const home = fs.readFileSync(new URL('../desktop/src/home/home.js', import.meta.url), 'utf8');
   assert.match(home, /\$\('orb'\)\.addEventListener\('click', async \(\) => \{\s*if \(phone\.on\) return;\s*if \(!globalThis\.jesterWeb\?\.macWindow\) globalThis\.jesterWeb\?\.claim\?\.\(\);\s*const reply = await chrome\.runtime\.sendMessage\(\{ type: 'jester\/talk-now' \}\)/);
+});
+
+// ——— After the review, 2026-12-08 ———
+
+test('stopped while words are being said, by the speech service’s word: those words are his; the rest of the breath, begun after, isn’t', async () => {
+  const j = rig();
+  j.conversation.listenNow({ ms: 12000 });
+  const began = j.at() + 300;
+  // Not even seen by hearing() (he'd just spoken, say): the speech service still knows it's going on.
+  j.pass(2000);
+  assert.equal(j.conversation.stopListening({ saying: true, startedAt: began }), true);
+  assert.equal(j.conversation.busy, true, 'its words are waited for: a mic the tap opened stays open');
+  const answering = j.conversation.heard('what time is it in Tokyo', { startedAt: began });
+  // What they went on saying, cut off by the tap and begun again just after (backdated a little), its words in while
+  // he's still on the first: not his.
+  const tail = j.conversation.heard('and that’s all I wanted', { startedAt: began + 500 });
+  assert.equal(tail, undefined);
+  await answering;
+  assert.equal(j.asked.length, 1, 'the words up to the tap, answered, and only those');
+  assert.match(j.asked[0], /Tokyo/);
+});
+
+test('a stop whose words turn out to be nobody’s stops waiting for them', () => {
+  const j = rig();
+  j.conversation.listenNow({ ms: 12000 });
+  const began = j.at() + 100;
+  j.pass(1000);
+  j.conversation.stopListening({ saying: true, startedAt: began });
+  assert.equal(j.conversation.busy, true);
+  j.conversation.notYours({ startedAt: began });
+  assert.equal(j.conversation.busy, false, 'nothing more to wait for');
+  assert.deepEqual(j.shown.at(-1), { active: false });
+});
+
+test('mid-task, a stop takes the listening down too (it sends a frame), so the next tap listens rather than stopping', () => {
+  const j = rig();
+  j.assistant.running = true;
+  j.conversation.listenNow({ ms: 12000 });
+  assert.equal(j.conversation.listening, true);
+  assert.equal(j.conversation.stopListening(), false);
+  assert.deepEqual(j.shown.at(-1), { active: false }, 'the orb and pill are told');
+  assert.equal(j.conversation.listening, false);
+});
+
+test('a sound left over from before (listening reset mid-word) doesn’t make a later stop wait for words', () => {
+  const j = rig();
+  j.conversation.listenNow({ ms: 12000 });
+  j.conversation.hearing({ startedAt: j.at() + 50 });
+  j.conversation.reset();
+  j.pass(30_000);
+  j.conversation.listenNow({ ms: 12000 });
+  assert.equal(j.conversation.stopListening({ saying: false }), false);
+  assert.deepEqual(j.shown.at(-1), { active: false });
+  assert.equal(j.conversation.busy, false);
+});
+
+test('main.js: a stop asks the speech service what’s being said, and the lock screen is tidied as he starts', () => {
+  const main = fs.readFileSync(new URL('../desktop/src/main/main.js', import.meta.url), 'utf8');
+  assert.match(main, /const startedAt = speech\?\.utterance \?\? null;\s*const saying = session\.conversation\.stopListening\(\{ saying: startedAt !== null, startedAt: startedAt \?\? undefined \}\);/);
+  assert.match(main, /await live\.ready\(\);\s*livelySafe\(liveReconcile\);/);
+  const speech = fs.readFileSync(new URL('../desktop/src/main/speech.js', import.meta.url), 'utf8');
+  assert.match(speech, /get utterance\(\) \{\s*return listener && soundAt > 0 && Date\.now\(\) - soundAt < UTTERANCE_MS/);
 });

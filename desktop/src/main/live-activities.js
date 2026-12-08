@@ -26,6 +26,10 @@ export const MOST = 4;
 export const DONE_KEPT_S = 10 * 60;
 /** Updates as a task goes, step by step, no more often than this: Apple budgets them. */
 export const STEP_MS = 4000;
+/** An end Apple didn't take (late, out of reach) is tried once more after this. */
+export const END_RETRY_MS = 30_000;
+/** What's been ended is remembered this long, so a token for it coming late gets the same end, not a blank one. */
+const ENDED_KEPT_MS = (DONE_KEPT_S + 5 * 60) * 1000;
 /** A start with no token come back from the phone in this long never came to anything there: it may be tried again. */
 const PENDING_MS = 2 * 60 * 1000;
 /** A phone not heard from in this long is let go: the app was removed, or put away for good. */
@@ -150,8 +154,13 @@ export function createLiveActivities({ storage, apns, now = Date.now, log = () =
     return saving;
   }
 
-  /** Apple's device record for a token of a phone's: the env and bundle its start token came with. */
-  const deviceFor = (phone, token) => ({ token, env: phone.start?.env || 'development', bundle: phone.start?.bundle || '' });
+  /**
+   * Apple's device record for a token of a phone's: the env and bundle the app said it has (kept apart from its start
+   * token, which Apple may say is gone while its activities' tokens are still good).
+   */
+  const deviceFor = (phone, token) => ({ token, env: phone.env || phone.start?.env || 'development', bundle: phone.bundle || phone.start?.bundle || '' });
+  /** id → {item, dismissAt, at}: ended lately, for a token that comes after (token). */
+  const ended = new Map();
 
   async function push(phoneId, token, payload, { priority = 10 } = {}) {
     const phone = phones[phoneId];
@@ -169,26 +178,43 @@ export function createLiveActivities({ storage, apns, now = Date.now, log = () =
     if (showing.length >= MOST) return void log(`live: ${MOST} on a phone already, “${item.kind}” not started`);
     phone.on[item.id] = { token: '', startedAt: now() };
     const outcome = await push(phoneId, phone.start.token, activityPayload({ event: 'start', item, at: now(), staleAt: staleOf(item) }));
-    if (outcome === 'gone') {
-      phone.start = null;
-      delete phone.on[item.id];
-    } else if (outcome !== 'sent') delete phone.on[item.id];
-    else log(`live: a ${item.kind} started on a phone`);
+    if (outcome === 'sent') return void log(`live: a ${item.kind} started on a phone`);
+    // Late or out of reach, it may have got there all the same: left pending, so it isn't started twice. If it
+    // never shows, the app's next hello says so after PENDING_MS, and it's started again.
+    if (outcome === 'late' || outcome === 'unreached') return;
+    if (outcome === 'gone') phone.start = null;
+    delete phone.on[item.id];
   }
 
   /** An update to one phone's activity, if it has its token: else it waits for the token (tokenFor sends it then). */
   async function updateOn(phoneId, item, { priority = 10 } = {}) {
     const started = phones[phoneId]?.on[item.id];
     if (!started?.token) return;
-    const outcome = await push(phoneId, started.token, activityPayload({ event: 'update', item, at: now(), staleAt: staleOf(item) }), { priority });
-    if (outcome === 'gone') delete phones[phoneId].on[item.id];
+    const token = started.token;
+    const outcome = await push(phoneId, token, activityPayload({ event: 'update', item, at: now(), staleAt: staleOf(item) }), { priority });
+    // Gone: unless the app handed over a newer token meanwhile.
+    if (outcome === 'gone' && phones[phoneId]?.on[item.id]?.token === token) delete phones[phoneId].on[item.id];
   }
 
-  async function endOn(phoneId, item, dismissAt) {
+  /**
+   * Ended on one phone, through its activity's token: false when there's no token yet. One Apple didn't take (late,
+   * out of reach) is tried once more after END_RETRY_MS; the app's next hello ends it there in any case.
+   */
+  async function endOn(phoneId, item, dismissAt, { retry = true } = {}) {
     const started = phones[phoneId]?.on[item.id];
     if (!started?.token) return false;
-    await push(phoneId, started.token, activityPayload({ event: 'end', item, at: now(), dismissAt }));
-    delete phones[phoneId].on[item.id];
+    const token = started.token;
+    const outcome = await push(phoneId, token, activityPayload({ event: 'end', item, at: now(), dismissAt }));
+    if (phones[phoneId]?.on[item.id]?.token === token) delete phones[phoneId].on[item.id];
+    if (retry && (outcome === 'late' || outcome === 'unreached')) {
+      const timer = setTimeout(() => {
+        const phone = phones[phoneId];
+        if (!phone || phone.on[item.id] || items[item.id]) return;
+        phone.on[item.id] = { token, startedAt: now() };
+        endOn(phoneId, item, dismissAt, { retry: false }).then(() => save()).catch((err) => log('live: an end, tried again, went wrong:', err?.message || String(err)));
+      }, END_RETRY_MS);
+      timer.unref?.();
+    }
     return true;
   }
 
@@ -271,8 +297,11 @@ export function createLiveActivities({ storage, apns, now = Date.now, log = () =
       sentAt.delete(id);
       const item = (final && itemIn({ ...was, ...final, id, kind: was.kind })) || was;
       delete items[id];
+      const dismissAtEnd = keepS > 0 ? now() + keepS * 1000 : now() - 1000;
+      ended.set(id, { item, dismissAt: dismissAtEnd, at: now() });
+      for (const [old, record] of ended) if (now() - record.at > ENDED_KEPT_MS) ended.delete(old);
       for (const phone of Object.values(phones)) if (phone.off) delete phone.off[id];
-      const dismissAt = keepS > 0 ? now() + keepS * 1000 : now() - 1000;
+      const dismissAt = dismissAtEnd;
       const pending = [];
       for (const phoneId of Object.keys(phones)) {
         if (!phones[phoneId].on[id]) continue;
@@ -301,13 +330,19 @@ export function createLiveActivities({ storage, apns, now = Date.now, log = () =
       const startToken = start && TOKEN.test(String(start.token || '')) ? { token: String(start.token), env: start.env === 'production' ? 'production' : 'development', bundle: plain(start.bundle, 120) } : null;
       const phone = (phones[phoneId] ||= { start: null, on: {}, off: {}, seen: 0 });
       phone.off ||= {};
-      if (startToken) phone.start = startToken;
+      if (startToken) {
+        phone.start = startToken;
+        phone.env = startToken.env;
+        phone.bundle = startToken.bundle;
+      }
       phone.enabled = enabled !== false;
       phone.frequent = frequent === true;
       phone.seen = now();
       const listed = (Array.isArray(has) ? has : []).map(String).filter((id) => ID.test(id));
       const end = listed.filter((id) => !items[id]);
       for (const id of end) delete phone.on[id];
+      // What it has that's still on: on it, whatever was lost of that here (its token comes with the app's watch).
+      for (const id of listed) if (items[id] && !phone.on[id]) phone.on[id] = { token: '', startedAt: now() };
       // What it no longer has (swiped away, or ended by iOS) is no longer on it, and isn't put back. A start that
       // never came to anything there (no token, not listed, a while on) is tried again below.
       for (const id of Object.keys(phone.on)) {
@@ -336,8 +371,11 @@ export function createLiveActivities({ storage, apns, now = Date.now, log = () =
       started.token = String(token);
       delete started.ending;
       phone.seen = now();
+      const over = ended.get(id);
       if (ending) await endOn(phoneId, ending.item, ending.dismissAt);
       else if (items[id]) await updateOn(phoneId, items[id]);
+      // Ended lately: the same end, its last look kept as long as it was to be.
+      else if (over) await endOn(phoneId, over.item, over.dismissAt);
       else await endOn(phoneId, { id, kind: 'task', title: 'Done', detail: '', state: 'done', start: 0, end: 0, options: [], stop: false }, now() - 1000);
       await save();
       return { ok: true };

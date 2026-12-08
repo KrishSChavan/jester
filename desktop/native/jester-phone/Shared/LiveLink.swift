@@ -102,12 +102,18 @@ final class LiveLink: @unchecked Sendable {
         }
     }
 
-    /** A button on the lock screen, pressed: whether his server took it. */
-    func button(id: String, action: String, choice: String = "") async -> Bool {
+    /** How a button press went: taken, over already there (its end never reached the phone), or not reached. */
+    enum Pressed {
+        case taken, over, failed
+    }
+
+    /** A button on the lock screen, pressed, told to his server. */
+    func button(id: String, action: String, choice: String = "") async -> Pressed {
         var body: [String: Any] = ["op": "button", "id": id, "action": action]
         if !choice.isEmpty { body["choice"] = choice }
-        let answer = await post(body)
-        return answer?["ok"] as? Bool == true
+        guard let answer = await post(body) else { return .failed }
+        if answer["ok"] as? Bool == true { return .taken }
+        return answer["over"] as? Bool == true ? .over : .failed
     }
 }
 

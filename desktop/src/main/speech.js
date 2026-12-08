@@ -35,6 +35,8 @@ const REVIVE_MS = 1000;
 
 /** If speech activity stops arriving, don't stay busy forever after a lost mic or service. */
 const HEARING_MS = 10_000;
+/** Still being said: the service's word that it goes on comes each second while it does. */
+const UTTERANCE_MS = 2500;
 
 export function startSpeech({ log = () => undefined } = {}) {
   /** The service, from the moment it's asked to load until it's let go. */
@@ -349,6 +351,13 @@ export function startSpeech({ log = () => undefined } = {}) {
     /** A voice is being heard right now, the always-on mic's: not the moment to start talking. */
     get hearing() {
       return !!listener && soundAt > 0 && Date.now() - soundAt < HEARING_MS;
+    },
+    /**
+     * What's being said to the always-on mic right now, by when it began (its startedAt); null when nothing is. The
+     * service says each second that speech goes on (service.js ACTIVITY_S): a word of it in the last UTTERANCE_MS.
+     */
+    get utterance() {
+      return listener && soundAt > 0 && Date.now() - soundAt < UTTERANCE_MS && Number.isFinite(soundStartedAt) ? soundStartedAt : null;
     },
     stopListening() {
       soundAt = 0;

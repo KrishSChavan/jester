@@ -9,7 +9,8 @@ import Foundation
  * the Mac stopped, an answer given. iOS runs them in the app, woken without opening it.
  *
  * Done what a press means at once where it can: what's stopped, done or answered leaves the lock screen there and
- * then, rather than when his server's end of it arrives.
+ * then, rather than when his server's end of it arrives; and so does one his server says is over already, whose
+ * end never reached the phone.
  */
 
 /** The activity on this phone for his server's id, if it's still here. */
@@ -35,9 +36,9 @@ struct StopActivityIntent: LiveActivityIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        let taken = await LiveLink.shared.button(id: id, action: "stop")
+        let pressed = await LiveLink.shared.button(id: id, action: "stop")
         // A task says how stopping went, from his server; a timer's just gone.
-        if taken && id.hasPrefix("timer:") { await endHere(id) }
+        if pressed == .over || (pressed == .taken && id.hasPrefix("timer:")) { await endHere(id) }
         return .result()
     }
 }
@@ -55,7 +56,7 @@ struct DoneActivityIntent: LiveActivityIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        if await LiveLink.shared.button(id: id, action: "done") { await endHere(id) }
+        if await LiveLink.shared.button(id: id, action: "done") != .failed { await endHere(id) }
         return .result()
     }
 }
@@ -73,7 +74,7 @@ struct SnoozeActivityIntent: LiveActivityIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        _ = await LiveLink.shared.button(id: id, action: "snooze")
+        if await LiveLink.shared.button(id: id, action: "snooze") == .over { await endHere(id) }
         return .result()
     }
 }
@@ -97,7 +98,7 @@ struct AnswerActivityIntent: LiveActivityIntent {
     }
 
     func perform() async throws -> some IntentResult {
-        if await LiveLink.shared.button(id: id, action: "answer", choice: choice) { await endHere(id) }
+        if await LiveLink.shared.button(id: id, action: "answer", choice: choice) != .failed { await endHere(id) }
         return .result()
     }
 }

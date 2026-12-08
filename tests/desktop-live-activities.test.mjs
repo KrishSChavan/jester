@@ -231,3 +231,89 @@ test('a start that never came to anything on the phone is tried again the next t
   await j.live.hello(PHONE, { start: { token: START, env: 'development' }, has: [] });
   assert.equal(j.sent.filter((one) => one.payload.aps.event === 'start').length, 2);
 });
+
+// ——— After the review, 2026-12-08 ———
+
+test('what the phone says it has is on it: never started a second time', async () => {
+  const j = rig();
+  await j.live.hello(PHONE, { start: { token: START, env: 'development' } });
+  await j.live.show({ id: 'task:x', kind: 'task', title: 'Opening Hulu', state: 'doing' });
+  await j.live.gone(PHONE, 'task:x');
+  // Lost here (gone said by mistake), while the phone still has it: hello says so, and nothing's started again.
+  const before = j.sent.length;
+  const fresh = rig();
+  await fresh.live.hello(PHONE, { start: { token: START, env: 'development' } });
+  await fresh.live.show({ id: 'task:y', kind: 'task', title: 'Opening Hulu', state: 'doing' });
+  const starts = () => fresh.sent.filter((one) => one.payload.aps.event === 'start').length;
+  assert.equal(starts(), 1);
+  // A second phone id comes up with it listed (the app was reinstalled): on it already, not started there.
+  await fresh.live.hello('phone-other-0001', { start: { token: 'b'.repeat(64), env: 'development' }, has: ['task:y'] });
+  assert.equal(starts(), 1);
+  assert.equal(j.sent.length, before);
+});
+
+test('a start Apple was slow to answer is left pending, not started twice', async () => {
+  let first = true;
+  const j = rig({ outcome: () => (first ? ((first = false), 'late') : 'sent') });
+  await j.live.hello(PHONE, { start: { token: START, env: 'development' } });
+  await j.live.show({ id: 'timer:l', kind: 'timer', title: 'Pasta timer', end: j.at() + 600_000 });
+  await j.live.show({ id: 'timer:l', kind: 'timer', title: 'Pasta timer', detail: 'Time’s up', state: 'ringing', end: j.at() + 600_000 });
+  assert.equal(j.sent.filter((one) => one.payload.aps.event === 'start').length, 1);
+});
+
+test('Apple saying an old token is gone doesn’t lose the newer one the app handed over meanwhile', async () => {
+  let release;
+  let updates = 0;
+  // The second update to the first token is the one Apple's slow to answer, then says is gone.
+  const j = rig({ outcome: (device, payload) => (payload.aps.event === 'update' && device.token === ACT(1) && ++updates === 2 ? new Promise((resolve) => (release = () => resolve('gone'))) : 'sent') });
+  await j.live.hello(PHONE, { start: { token: START, env: 'development' } });
+  await j.live.show({ id: 'timer:r', kind: 'timer', title: 'Pasta timer' });
+  await j.live.token(PHONE, 'timer:r', ACT(1));
+  const updating = j.live.show({ id: 'timer:r', kind: 'timer', title: 'Pasta timer', detail: 'x' });
+  await new Promise((resolve) => setImmediate(resolve));
+  await j.live.token(PHONE, 'timer:r', ACT(2));
+  release();
+  await updating;
+  await j.live.end('timer:r');
+  assert.equal(j.sent.at(-1).payload.aps.event, 'end');
+  assert.equal(j.sent.at(-1).device.token, ACT(2), 'ended through the newer token');
+});
+
+test('an end Apple didn’t take is tried once more', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let ends = 0;
+  const j = rig({ outcome: (device, payload) => (payload.aps.event === 'end' && ++ends === 1 ? 'unreached' : 'sent') });
+  await j.live.hello(PHONE, { start: { token: START, env: 'development' } });
+  await j.live.show({ id: 'question:e', kind: 'question', title: 'Send a text to Mom?', options: ['Yes', 'No'] });
+  await j.live.token(PHONE, 'question:e', ACT(3));
+  await j.live.end('question:e');
+  assert.equal(ends, 1);
+  t.mock.timers.tick(31_000);
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ends, 2, 'tried again');
+  assert.equal(j.sent.at(-1).device.token, ACT(3));
+});
+
+test('a token coming after its end gets the same end, its last look kept as long as it was to be', async () => {
+  const j = rig();
+  await j.live.hello(PHONE, { start: { token: START, env: 'development' } });
+  await j.live.show({ id: 'task:d', kind: 'task', title: 'Opening Hulu', state: 'doing' });
+  await j.live.token(PHONE, 'task:d', ACT(4));
+  await j.live.end('task:d', { final: { state: 'done', detail: 'Done' }, keepS: 600 });
+  const first = j.sent.at(-1).payload.aps;
+  await j.live.token(PHONE, 'task:d', ACT(5));
+  const again = j.sent.at(-1).payload.aps;
+  assert.equal(again.event, 'end');
+  assert.equal(again['dismissal-date'], first['dismissal-date']);
+  assert.equal(again['content-state'].title, 'Opening Hulu');
+});
+
+test('a production build’s phone keeps its push service when its start token goes', async () => {
+  const j = rig({ outcome: (device, payload) => (payload.aps.event === 'start' && device.token === START ? 'gone' : 'sent') });
+  await j.live.hello(PHONE, { start: { token: START, env: 'production', bundle: 'com.krishchavan.jester.iphone' } });
+  await j.live.show({ id: 'timer:p', kind: 'timer', title: 'Pasta timer' });
+  await j.live.hello(PHONE, { start: { token: 'c'.repeat(64), env: 'production', bundle: 'com.krishchavan.jester.iphone' }, has: [] });
+  // A token of its own comes, the start token gone or not: updates go to Apple's production service.
+  await j.live.token(PHONE, 'timer:p', ACT(6));
+  assert.equal(j.sent.at(-1).device.env, 'production');
+});

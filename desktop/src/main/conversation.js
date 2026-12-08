@@ -95,6 +95,11 @@ const HEARING_MS = 4000;
  * listening this long at most for its words, which come in well under a second; then it rests.
  */
 const CUT_MS = 4000;
+/**
+ * Ended by a tap, its words are waited for this long at most (busy, so a mic the tap opened stays open for them):
+ * they come in well under a second, a long sentence on a slow server in a few.
+ */
+const CUT_WAIT_MS = 15000;
 /** His own voice can still be on its way through the recognizer this long after he stops. */
 const QUIET_MS = 1200;
 /** How much of the conversation the model is given. */
@@ -951,6 +956,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   let wokenAt = 0;
   /** The sound the pill is listening on for (hearing): it comes down when that turns out to be nobody's (notYours). */
   let heldFor;
+  /** What was being said when the orb was tapped to stop (its startedAt), and until when its words are waited for. */
+  let cutFor;
+  let cutUntil = 0;
   /** Times listening has ended (reset): a line being said then was cut off with nobody there to hear it. */
   let resets = 0;
   /** Commands he's handed on, at work or with their results being said: however long, still this conversation. */
@@ -2626,6 +2634,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       wokenEarly = false;
       // The sound the pill was listening on for has its words: it's no longer being said (stopListening).
       if (Number.isFinite(startedAt) && startedAt === heldFor) heldFor = undefined;
+      // The words of what a tap ended: no longer waited for.
+      if (Number.isFinite(startedAt) && startedAt === cutFor) cutUntil = 0;
       const turned = overheard(text, { unsure, lag, startedAt });
       // He looked up at his name, and it wasn't him they wanted after all.
       if (!turned && early && !assistant.running && !interruption) show({ active: false });
@@ -2671,6 +2681,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
      * is still open, or gone.
      */
     notYours({ startedAt } = {}) {
+      if (Number.isFinite(startedAt) && startedAt === cutFor) cutUntil = 0;
       if (!Number.isFinite(startedAt) || startedAt !== heldFor) return;
       heldFor = undefined;
       if (startedAt === wokenStartedAt) wokenEarly = false;
@@ -2707,27 +2718,36 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     },
     /**
      * The orb tapped while he's listening (the user, 2026-12-08: "if he IS [listening] then make him stop"): he stops.
-     * What they're in the middle of saying is still his, and answered: the speech service ends it where it is
-     * (main.js speech.cut), and since it began before now it's inside the window it began in. Nothing begun after
-     * this is, and nobody's waited on. With nothing being said, he just goes back to rest.
+     * What they're in the middle of saying (`saying`, as the speech service has it: main.js speech.utterance) is still
+     * his, and answered: the speech service ends it where it is (speech.cut). The windows close just after it began
+     * (`startedAt`), so it's inside them and nothing begun later is: not even the rest of the same breath, which the
+     * cut starts afresh. Nobody's waited on, and no offer of his is taken up by a "yes" now. With nothing being said,
+     * he just goes back to rest.
+     * @param {{saying?:boolean, startedAt?:number}} [now]
      * @returns {boolean}  something was being said, whose words are on their way
      */
-    stopListening() {
+    stopListening({ saying = false, startedAt } = {}) {
       const at = now();
-      const saying = heldFor !== undefined && !talking && !assistant.asking && !assistant.running;
-      if (openUntil > at) openUntil = at;
-      if (tappedUntil > at) tappedUntil = at;
+      const until = saying && Number.isFinite(startedAt) && startedAt < at ? startedAt + 1 : at;
+      if (openUntil > until) openUntil = until;
+      if (tappedUntil > until) tappedUntil = until;
       question = null;
+      workOffer = null;
+      briefingOffer = null;
       expect(0);
       if (saying) {
+        cutFor = Number.isFinite(startedAt) ? startedAt : undefined;
+        cutUntil = at + CUT_WAIT_MS;
+        if (cutFor !== undefined) heldFor = cutFor;
         show({ active: true, start: true, hold: CUT_MS });
         return true;
       }
       heldFor = undefined;
+      cutFor = undefined;
+      cutUntil = 0;
       wokenEarly = false;
-      // A task's pill stays up: only the listening goes.
-      if (assistant.running) listeningUntil = 0;
-      else show({ active: false });
+      // On the pill too, mid-task: its listening face had taken the task's place, which comes back with its next step.
+      show({ active: false });
       return false;
     },
     /**
@@ -2735,7 +2755,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
      * assistant's waiting, or listening on for what's said next. main.js keeps a tapped orb's mic open until he isn't.
      */
     get busy() {
-      return answering > 0 || talking > 0 || acting > 0 || !!pending || now() < quietUntil || now() < openUntil || now() < tappedUntil || !!assistant.asking || !!assistant.running;
+      return answering > 0 || talking > 0 || acting > 0 || !!pending || now() < quietUntil || now() < openUntil || now() < tappedUntil || now() < cutUntil || !!assistant.asking || !!assistant.running;
     },
     woken({ startedAt } = {}) {
       if (talking || now() < quietUntil || assistant.asking || assistant.running) return;
@@ -2983,6 +3003,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       overlaps.clear();
       resets += 1;
       wokenEarly = false;
+      heldFor = undefined;
+      cutFor = undefined;
+      cutUntil = 0;
       openUntil = 0;
       tappedUntil = 0;
       expect(0);
