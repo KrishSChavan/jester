@@ -222,8 +222,12 @@ pub enum Command {
         window: Option<u32>,
     },
     /// An app's window: where it is, and whether it's minimized or full screen.
+    /// `title`: words from its title, for one of an app's several windows
+    /// (title_fits); else the one the user sees.
     Window {
         pid: i32,
+        #[serde(default)]
+        title: Option<String>,
     },
     /// Move and size an app's window, bringing it out of the Dock (or the
     /// taskbar) and out of full screen first. `maximize` then maximizes it
@@ -239,6 +243,9 @@ pub enum Command {
         maximize: bool,
         #[serde(default)]
         fullscreen: bool,
+        /// Words from the title of the window meant, as for Window.
+        #[serde(default)]
+        title: Option<String>,
     },
     /// What has the keyboard focus.
     Focused,
@@ -630,6 +637,16 @@ pub fn settled_frame(mut read: impl FnMut() -> Option<Frame>, mut pause: impl Fn
 }
 
 /// Whether a point is inside a frame.
+/// Whether a window's title holds every word asked for, in any case, and
+/// wherever: "jester" fits "jester-extension". How one of an app's several
+/// windows (VS Code has one per folder) is told from the others. Quotes and
+/// other marks round a word don't count; no words at all fit nothing.
+pub fn title_fits(title: &str, words: &str) -> bool {
+    let title = title.to_lowercase();
+    let mut words = words.split_whitespace().map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).filter(|word| !word.is_empty()).peekable();
+    words.peek().is_some() && words.all(|word| title.contains(&word))
+}
+
 pub fn holds(frame: Frame, (x, y): (f64, f64)) -> bool {
     x >= frame.0 && y >= frame.1 && x <= frame.0 + frame.2 && y <= frame.1 + frame.3
 }
@@ -656,6 +673,16 @@ pub fn stand_in(label: Option<&str>, children: &[(bool, Option<String>)]) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_is_told_by_words_from_its_title() {
+        assert!(title_fits("jester-extension", "jester"));
+        assert!(title_fits("jester-extension", "“Jester-Extension”"));
+        assert!(title_fits("20261118120000_migration-071.sql — we-rewards-clone", "we-rewards clone"));
+        assert!(!title_fits("jester.json — roku projector", "jester code"), "every word, not some");
+        assert!(!title_fits("jester-extension", ""));
+        assert!(!title_fits("jester-extension", " “” "));
+    }
 
     #[test]
     fn a_click_lands_where_the_element_is_not_covered() {

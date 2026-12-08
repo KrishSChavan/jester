@@ -332,6 +332,22 @@ test('macOS’s own dialog in front ends the task with why, rather than a minute
   assert.equal(asked, 1);
 });
 
+test('a place step names the window meant by its title, for an app with several', async () => {
+  // 2026-12-07: "move my VS Code window running Jester's code to the laptop": VS Code had a window per folder.
+  const asked = [];
+  const host = createDesktopHost({ driver: fakeDriver().driver, activate: async () => undefined, openApp: async () => ({ ok: true }), openUrl: async () => undefined, dispatch: async () => ({ ok: true }), place: async (request) => (asked.push(request), { ok: true, text: 'Moved.' }), wait: async () => undefined, platform: 'darwin' });
+  assert.deepEqual(await host.execute({ action: 'place', where: 'full', screen: 'laptop', app: 'Visual Studio Code', window: 'jester-extension' }, SPOTIFY), { ok: true, detail: 'Moved.' });
+  // No app named: the one read, and still the window named.
+  await host.execute({ action: 'place', where: 'left', window: 'Premium' }, SPOTIFY);
+  // Neither: as before, the app read and its window in front.
+  await host.execute({ action: 'place', where: 'right' }, SPOTIFY);
+  assert.deepEqual(asked, [
+    { app: 'Visual Studio Code', window: 'jester-extension', where: 'full', screen: 'laptop' },
+    { app: null, pid: 42, name: 'Spotify', window: 'Premium', where: 'left', screen: 'current' },
+    { app: null, pid: 42, name: 'Spotify', where: 'right', screen: 'current' }
+  ]);
+});
+
 test('the host presses through accessibility, clicks where drawn if refused, and guards typing', async () => {
   const fake = fakeDriver();
   const { calls } = fake;

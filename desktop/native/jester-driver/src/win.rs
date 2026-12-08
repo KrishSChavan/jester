@@ -1360,9 +1360,26 @@ fn window_state(window: HWND) -> Value {
     })
 }
 
-/// An app's top window: where it is, and whether it's minimized.
-pub fn window(pid: i32) -> Result<Value> {
-    Ok(window_state(windows_of(pid)?[0]))
+/// An app's top window, or the one `title` names: where it is, and whether it's minimized.
+pub fn window(pid: i32, title: Option<&str>) -> Result<Value> {
+    Ok(window_state(chosen_window(pid, title)?))
+}
+
+/// An app's window meant: with `title`, its window with those words in its
+/// title (title_fits), top one first; else its top one.
+fn chosen_window(pid: i32, title: Option<&str>) -> Result<HWND> {
+    let windows = windows_of(pid)?;
+    let Some(words) = title.filter(|words| !words.trim().is_empty()) else { return Ok(windows[0]) };
+    let text = |window: HWND| {
+        let mut buffer = [0u16; 512];
+        let length = unsafe { GetWindowTextW(window, &mut buffer) };
+        String::from_utf16_lossy(&buffer[..length.max(0) as usize])
+    };
+    if let Some(found) = windows.iter().copied().find(|&window| crate::protocol::title_fits(&text(window), words)) {
+        return Ok(found);
+    }
+    let titles: Vec<String> = windows.iter().map(|&window| text(window)).filter(|title| !title.is_empty()).collect();
+    Err(format!("none of its windows has “{}” in its title (its windows: {})", words.trim(), titles.join("; ")))
 }
 
 /// The window moved so what's drawn lands on the frame given: the invisible
@@ -1392,8 +1409,8 @@ pub fn move_window_to(_x: f64, _y: f64) -> Result<()> {
     Err("carrying a window by hand isn't on Windows".into())
 }
 
-pub fn place_window(pid: i32, (x, y, w, h): (f64, f64, f64, f64), maximize: bool, fullscreen: bool) -> Result<Value> {
-    let window = windows_of(pid)?[0];
+pub fn place_window(pid: i32, (x, y, w, h): (f64, f64, f64, f64), maximize: bool, fullscreen: bool, title: Option<&str>) -> Result<Value> {
+    let window = chosen_window(pid, title)?;
     if unsafe { IsIconic(window) }.as_bool() || unsafe { IsZoomed(window) }.as_bool() {
         let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         if unsafe { GetWindowPlacement(window, &mut placement) }.is_ok() {

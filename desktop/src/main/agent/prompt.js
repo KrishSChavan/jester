@@ -33,7 +33,7 @@ scroll: direction up|down|left|right, id? (scroll inside that element), to? "end
 scroll_to: text (scrolls the window until something with those words is on screen)
 menu: path (a command in the app's menu bar, like "Edit > Find > Find…")
 ${mac ? 'menu_bar: name (an icon at the right of the menu bar, from any app: "Wi-Fi", "Battery", "Control Center", an app\'s own; what it opens is the next screen, and a wrong name comes back with the names there are)\n' : ''}drag: from, to (ids: drag one control onto another)
-place: where ${PLACES.join('|')}, screen? ${SCREENS.join('|')}, app? (moves a window; default the app in front)
+place: where ${PLACES.join('|')}, screen? ${SCREENS.join('|')}, app?, window? (moves a window; default the app in front; window: words in its title, when the app has several)
 open_app: name (opens the app, or brings it to the front)
 open_url: url (an https link, in the default browser)
 media: key ${Object.keys(MEDIA_KEYS).join('|')}
@@ -79,7 +79,7 @@ export const DESKTOP_SCHEMA = {
     menu: action(['menu'], { path: string }, ['path']),
     menuBar: action(['menu_bar'], { name: string }, ['name']),
     drag: action(['drag'], { from: id, to: id }, ['from', 'to']),
-    place: action(['place'], { where: { type: 'string', enum: [...PLACES] }, screen: { type: 'string', enum: [...SCREENS] }, app: string }, ['where']),
+    place: action(['place'], { where: { type: 'string', enum: [...PLACES] }, screen: { type: 'string', enum: [...SCREENS] }, app: string, window: string }, ['where']),
     openApp: action(['open_app'], { name: string }, ['name']),
     openUrl: action(['open_url'], { url: string }, ['url']),
     media: action(['media'], { key: { type: 'string', enum: Object.keys(MEDIA_KEYS) } }, ['key']),

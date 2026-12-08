@@ -2028,15 +2028,37 @@ fn window_state(window: &AXUIElement) -> Value {
     })
 }
 
-/// An app's window, as the user sees it (or would, out of the Dock).
-pub fn window(pid: i32) -> Result<Value> {
+/// An app's window, as the user sees it (or would, out of the Dock), or the
+/// one `title` names (chosen_window).
+pub fn window(pid: i32, title: Option<&str>) -> Result<Value> {
     if !unsafe { AXIsProcessTrusted() } {
         return Err("Accessibility permission has not been granted".into());
     }
     unsafe { AXUIElement::new_system_wide().set_messaging_timeout(AX_TIMEOUT_S) };
     let app = unsafe { AXUIElement::new_application(pid) };
-    let window = visible_window(&app, pid)?;
+    let window = chosen_window(&app, pid, title)?;
     Ok(window_state(&window))
+}
+
+/// The app's window meant. With `title`, the one with those words in its
+/// title (title_fits): VS Code has a window per folder, and the one running
+/// Jester's code isn't always the one in front. The app's main and focused
+/// windows are tried first, then the rest as it lists them. Without, the one
+/// the user sees (visible_window).
+fn chosen_window(app: &AXUIElement, pid: i32, title: Option<&str>) -> Result<CFRetained<AXUIElement>> {
+    let Some(words) = title.filter(|words| !words.trim().is_empty()) else { return visible_window(app, pid) };
+    let mut windows: Vec<CFRetained<AXUIElement>> = ["AXMainWindow", "AXFocusedWindow"].iter().filter_map(|name| attribute(app, name)?.downcast::<AXUIElement>().ok()).collect();
+    if let Some(listed) = attribute(app, "AXWindows").and_then(|value| value.downcast::<CFArray>().ok()) {
+        let listed: CFRetained<CFArray<AXUIElement>> = unsafe { CFRetained::cast_unchecked(listed) };
+        windows.extend((0..listed.len()).filter_map(|i| listed.get(i)));
+    }
+    if let Some(found) = windows.iter().find(|window| string_attribute(window, "AXTitle").is_some_and(|text| crate::protocol::title_fits(&text, words))) {
+        return Ok(found.clone());
+    }
+    let mut titles: Vec<String> = windows.iter().filter_map(|window| string_attribute(window, "AXTitle")).collect();
+    titles.sort();
+    titles.dedup();
+    Err(format!("none of its windows has “{}” in its title (its windows: {})", words.trim(), if titles.is_empty() { "none with a title".into() } else { titles.join("; ") }))
 }
 
 /// Waits up to `tries` tenths of a second for a window's full-screen state.
@@ -2060,7 +2082,7 @@ fn await_fullscreen(window: &AXUIElement, want: bool, tries: u32) -> bool {
 /// macOS animates frame changes made through accessibility and a size set
 /// mid-animation is lost: it's off while the window moves, then back on, as
 /// Rectangle and yabai do.
-pub fn place_window(pid: i32, frame: (f64, f64, f64, f64), _maximize: bool, fullscreen: bool) -> Result<Value> {
+pub fn place_window(pid: i32, frame: (f64, f64, f64, f64), _maximize: bool, fullscreen: bool, title: Option<&str>) -> Result<Value> {
     if !unsafe { AXIsProcessTrusted() } {
         return Err("Accessibility permission has not been granted".into());
     }
@@ -2076,7 +2098,7 @@ pub fn place_window(pid: i32, frame: (f64, f64, f64, f64), _maximize: bool, full
     if enhanced {
         set_attribute(&app, "AXEnhancedUserInterface", CFBoolean::new(false));
     }
-    let placed = move_window(&app, pid, frame, fullscreen);
+    let placed = move_window(&app, pid, frame, fullscreen, title);
     if enhanced {
         set_attribute(&app, "AXEnhancedUserInterface", CFBoolean::new(true));
         // Chromium rebuilds its tree when the flag comes back: the next read waits for it.
@@ -2130,8 +2152,8 @@ pub fn move_window_to(x: f64, y: f64) -> Result<()> {
     })
 }
 
-fn move_window(app: &AXUIElement, pid: i32, (x, y, w, h): (f64, f64, f64, f64), fullscreen: bool) -> Result<Value> {
-    let window = visible_window(app, pid)?;
+fn move_window(app: &AXUIElement, pid: i32, (x, y, w, h): (f64, f64, f64, f64), fullscreen: bool, title: Option<&str>) -> Result<Value> {
+    let window = chosen_window(app, pid, title)?;
     if bool_attribute(&window, "AXMinimized") == Some(true) {
         set_attribute(&window, "AXMinimized", CFBoolean::new(false));
         std::thread::sleep(Duration::from_millis(400));
@@ -2165,10 +2187,48 @@ fn move_window(app: &AXUIElement, pid: i32, (x, y, w, h): (f64, f64, f64, f64), 
             }
         }
         std::thread::sleep(Duration::from_millis(700));
-    } else {
-        std::thread::sleep(Duration::from_millis(100));
+        return Ok(window_state(&window));
     }
-    Ok(window_state(&window))
+    std::thread::sleep(Duration::from_millis(100));
+    let (shown, raised) = shown_after_move(&window);
+    let mut state = window_state(&window);
+    state["shown"] = json!(shown);
+    state["raised"] = json!(raised);
+    Ok(state)
+}
+
+/// Whether a window is drawn on a screen now, by the window server's number
+/// for it. None when that can't be told.
+fn on_screen(window: &AXUIElement) -> Option<bool> {
+    let id = window_number(window)?;
+    Some(on_screen_windows().ok()?.iter().any(|drawn| drawn.id == id))
+}
+
+/// A window just moved, made sure of. Moved onto a screen that's showing
+/// another app in full screen, it goes onto that screen's desktop, out of
+/// sight, within a few hundredths of a second (2026-12-07, Chrome full screen
+/// on the laptop: "Code: full size on the laptop screen", and no Code to be
+/// seen). Made its app's main window and raised, it brings that desktop onto
+/// the screen (measured: in view within the second). Gives whether it's in
+/// view (None: can't be told) and whether it had to be raised.
+fn shown_after_move(window: &AXUIElement) -> (Option<bool>, bool) {
+    let mut shown = on_screen(window);
+    if shown == Some(true) {
+        std::thread::sleep(Duration::from_millis(150));
+        shown = on_screen(window);
+    }
+    if shown != Some(false) {
+        return (shown, false);
+    }
+    set_attribute(window, "AXMain", CFBoolean::new(true));
+    perform(window, "AXRaise");
+    for _ in 0..15 {
+        std::thread::sleep(Duration::from_millis(100));
+        if on_screen(window) == Some(true) {
+            return (Some(true), true);
+        }
+    }
+    (on_screen(window), true)
 }
 
 #[link(name = "Carbon", kind = "framework")]

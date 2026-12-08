@@ -219,12 +219,12 @@ fn run_query(command: Command, dry_run: bool) -> Result<Map<String, Value>> {
         }
         Command::TextBehind { pid, text, .. } if dry_run => Ok(object(json!({ "events": [{ "event": "textBehind", "pid": pid, "text": text }], "via": "behind" }))),
         Command::TextBehind { pid, text, window } => platform::text_behind(pid, &text, window).map(object),
-        Command::Window { pid } => platform::window(pid).map(object),
+        Command::Window { pid, title } => platform::window(pid, title.as_deref()).map(object),
         Command::PlaceWindow { w, h, .. } if !(w >= 1.0 && h >= 1.0) => Err("a window needs a width and height of at least 1".into()),
-        Command::PlaceWindow { pid, x, y, w, h, maximize, fullscreen } if dry_run => Ok(object(json!({
-            "events": [{ "event": "placeWindow", "pid": pid, "frame": { "x": x, "y": y, "w": w, "h": h }, "maximize": maximize, "fullscreen": fullscreen }]
+        Command::PlaceWindow { pid, x, y, w, h, maximize, fullscreen, title } if dry_run => Ok(object(json!({
+            "events": [{ "event": "placeWindow", "pid": pid, "frame": { "x": x, "y": y, "w": w, "h": h }, "maximize": maximize, "fullscreen": fullscreen, "title": title }]
         }))),
-        Command::PlaceWindow { pid, x, y, w, h, maximize, fullscreen } => platform::place_window(pid, (x, y, w, h), maximize, fullscreen).map(object),
+        Command::PlaceWindow { pid, x, y, w, h, maximize, fullscreen, title } => platform::place_window(pid, (x, y, w, h), maximize, fullscreen, title.as_deref()).map(object),
         // A stand-in in a dry run: nothing real is brought to the front or moved.
         Command::WindowAt { x, y } if dry_run => Ok(object(json!({
             "events": [{ "event": "windowAt", "x": x, "y": y }],

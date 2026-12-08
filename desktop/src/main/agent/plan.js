@@ -29,7 +29,7 @@ const FIELDS = {
   menu: ['path'],
   press: ['keys', 'times'],
   media: ['key'],
-  place: ['where', 'screen', 'app'],
+  place: ['where', 'screen', 'app', 'window'],
   write: ['text', 'into', 'enter'],
   look: ['what', 'until']
 };
@@ -45,7 +45,7 @@ const ON_SCREEN_VERB = /^\W*(?:(?:(?:can|could|would|will) you|please)\b[\s,]*)*
 export function plannerPrompt(platform) {
   const mac = platform === 'darwin';
   const primary = mac ? 'cmd' : 'ctrl';
-  return `You plan one spoken command on the user's ${mac ? 'Mac' : 'Windows PC'} before anything is done. You never see the screen. An executor does your steps in order and stops when they're done.
+  return `You plan one spoken command on the user's ${mac ? 'Mac' : 'Windows PC'}. You never see the screen. An executor does your steps in order.
 Use only what the user finally meant: "tomatoes, mozzarella, actually, instead of mozzarella, white bread" means tomatoes and white bread.
 Use the fewest steps. Add nothing after the goal is met: no checks, no tidying.${mac ? ' On a Mac "notepad" means TextEdit.' : ''}
 Steps, each with a label of a few words for the user:
@@ -54,7 +54,7 @@ open_url: url
 menu: path, like "File > New"
 press: keys, like "${primary}+n", times?
 media: key ${Object.keys(MEDIA_KEYS).join('|')}
-place: where ${PLACES.join('|')}, screen? ${SCREENS.join('|')}, app?
+place: where ${PLACES.join('|')}, screen? ${SCREENS.join('|')}, app?, window? (words in its title, when the app has several)
 write: text (exactly the document's words, one list item per line), into? empty|end (empty, the default: a new, blank field; end: added to what's there), enter? (true presses Enter after)
 look: what (something that needs eyes), until? (the name of a control that appears when it's done, like "Pause")
 Use look for anything that needs eyes, and a single look for the whole command if you're unsure.
@@ -85,7 +85,7 @@ export const PLAN_SCHEMA = object(
           step('menu', { path: string }, ['path']),
           step('press', { keys: string, times: { type: 'integer', minimum: 1, maximum: 10 } }, ['keys']),
           step('media', { key: { type: 'string', enum: Object.keys(MEDIA_KEYS) } }, ['key']),
-          step('place', { where: { type: 'string', enum: [...PLACES] }, screen: { type: 'string', enum: [...SCREENS] }, app: string }, ['where']),
+          step('place', { where: { type: 'string', enum: [...PLACES] }, screen: { type: 'string', enum: [...SCREENS] }, app: string, window: string }, ['where']),
           step('write', { text: string, into: { type: 'string', enum: INTO }, enter: { type: 'boolean' } }, ['text']),
           step('look', { what: string, until: string }, ['what'])
         ]

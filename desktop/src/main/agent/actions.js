@@ -21,7 +21,7 @@ const FIELDS = {
   menu: ['path'],
   menu_bar: ['name'],
   drag: ['from', 'to'],
-  place: ['where', 'screen', 'app'],
+  place: ['where', 'screen', 'app', 'window'],
   open_app: ['name'],
   open_url: ['url'],
   media: ['key'],
@@ -163,6 +163,7 @@ export function validateAction(input) {
     if (action.where === undefined) throw new Error(`where must be one of ${PLACES.join(', ')}.`);
     oneOf(action.screen, 'screen', SCREENS);
     text(action.app, 'app', 80);
+    text(action.window, 'window', 80);
   }
   if (action.action === 'open_app') text(action.name, 'name', 80, true);
   if (action.action === 'open_url') webUrl(action.url);
@@ -279,7 +280,7 @@ export function describeAction(action, screen = null, platform = 'darwin') {
     case 'drag':
       return `Drag ${named(elementById(screen, action.from)) || 'it'} onto ${named(elementById(screen, action.to)) || 'there'}`;
     case 'place':
-      return `Put ${action.app || screen?.app?.name || 'the window'} ${PLACE_WORDS[action.where]}${action.where === 'fullscreen' ? '' : SCREEN_WORDS[action.screen || 'current']}`;
+      return `Put ${action.app || screen?.app?.name || 'the window'}${action.window ? ` ${quoted(action.window)}` : ''} ${PLACE_WORDS[action.where]}${action.where === 'fullscreen' ? '' : SCREEN_WORDS[action.screen || 'current']}`;
     case 'open_app':
       return `Open ${action.name}`;
     case 'open_url':

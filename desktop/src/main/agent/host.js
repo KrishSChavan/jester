@@ -1079,7 +1079,7 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
         return drag(snapshot, action);
       case 'place': {
         if (!place) return { ok: false, detail: 'Jester can’t move windows here.' };
-        const outcome = await place({ app: action.app || null, ...(action.app ? {} : { pid: snapshot.app?.pid, name: snapshot.app?.name }), where: action.where, screen: action.screen || 'current' });
+        const outcome = await place({ app: action.app || null, ...(action.app ? {} : { pid: snapshot.app?.pid, name: snapshot.app?.name }), ...(action.window ? { window: action.window } : {}), where: action.where, screen: action.screen || 'current' });
         return { ok: outcome.ok, detail: outcome.text };
       }
       case 'open_app': {

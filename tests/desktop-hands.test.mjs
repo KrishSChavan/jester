@@ -39,6 +39,7 @@ test('the new actions are checked like the old: menus, drags, places, scrolls an
     { action: { action: 'menu', path: 'File > New Note' } },
     { action: { action: 'drag', from: 1, to: 5 } },
     { action: { action: 'place', where: 'left', screen: 'monitor', app: 'Safari' } },
+    { action: { action: 'place', where: 'full', screen: 'laptop', app: 'Visual Studio Code', window: 'jester-extension' } },
     { action: { action: 'scroll', direction: 'right', to: 'end' } },
     { action: { action: 'scroll_to', text: 'Trip ideas' } },
     { action: { action: 'click', id: 1, button: 'right' } },
@@ -54,6 +55,8 @@ test('the new actions are checked like the old: menus, drags, places, scrolls an
     { action: { action: 'drag', from: 1 } },
     { action: { action: 'place', where: 'upside down' } },
     { action: { action: 'place', screen: 'monitor' } },
+    { action: { action: 'place', where: 'full', window: 7 } },
+    { action: { action: 'place', where: 'full', window: 'x'.repeat(81) } },
     { action: { action: 'click', id: 1, count: 3 } },
     { action: { action: 'click', id: 1, button: 'middle' } },
     { action: { action: 'scroll', direction: 'diagonal' } },
@@ -92,6 +95,7 @@ test('the user\'s rule holds for the new actions: a delete by menu, drop or plai
   assert.equal(describeAction({ action: 'press', keys: 'cmd+z', times: 3 }, NOTES, 'darwin'), 'Press ⌘Z 3 times');
   assert.equal(describeAction({ action: 'scroll', direction: 'down', to: 'end' }, NOTES), 'Scroll to the bottom');
   assert.equal(describeAction({ action: 'place', where: 'left', screen: 'monitor' }, NOTES), 'Put Notes on the left of the monitor');
+  assert.equal(describeAction({ action: 'place', where: 'full', screen: 'laptop', app: 'Visual Studio Code', window: 'jester-extension' }, NOTES), 'Put Visual Studio Code “jester-extension” full size of the laptop screen');
 });
 
 test('what a step changed is said by name, a ticking clock is no change, and nothing is "nothing"', () => {

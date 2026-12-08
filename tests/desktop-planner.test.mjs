@@ -598,8 +598,9 @@ test('tokens: a plan and a step stay small, and a run’s prompts don’t grow',
     assert.ok(estimateTokens(request) <= 2900, `${estimateTokens(request)} tokens`);
     assert.ok(JSON.parse(request.prompt).screen.length <= SCREEN_LIMITS.chars);
   }
-  // 3,000 until 2026-11-21, and 3,200 until 2026-11-22, for the same lines.
-  for (const request of longest) assert.ok(estimateTokens(request) < 3300, `${estimateTokens(request)} tokens`);
+  // 3,000 until 2026-11-21, and 3,200 until 2026-11-22, for the same lines; 3,300 until 2026-12-07, when place
+  // learned to name the window meant by words in its title (VS Code has one per folder: about 10 tokens).
+  for (const request of longest) assert.ok(estimateTokens(request) < 3325, `${estimateTokens(request)} tokens`);
   const without = ({ prompt }) => {
     const { lastResult, memory, ...rest } = JSON.parse(prompt);
     return JSON.stringify(rest).length;
@@ -672,6 +673,7 @@ test('a plan is checked before anything is done', () => {
     { action: 'press', keys: 'cmd+n', times: 2 },
     { action: 'media', key: 'play' },
     { action: 'place', where: 'left', screen: 'monitor', app: 'Safari' },
+    { action: 'place', where: 'full', screen: 'laptop', app: 'Visual Studio Code', window: 'jester-extension' },
     { action: 'write', text: 'hello', into: 'end', enter: true },
     { action: 'look', what: 'find it' }
   ]) {

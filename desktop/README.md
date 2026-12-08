@@ -3448,12 +3448,14 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     means the page is the old one, or it never showed him listening.
 74. **What to try flips smoothly.** With nothing going on, the big suggestion under "Say “Jester”, then try" rolls
     up and out as the next rolls up in, every few seconds, with no stutter, blur or jump in what's under it.
-75. **Windows moved between your two screens** (2026-12-07: "move my VS Code window to the laptop screen on the
-    right and put the Chrome tabs on the monitor on the left" failed twice, "didn't come to the front" / "Google
-    Chrome didn't come forward", with nothing moved). Chrome full screen on the laptop, VS Code on the monitor, say
-    it again. dev.log should show `assistant did:` for both places, with no `didn’t come forward`; VS Code should end
-    up filling the laptop screen, and Chrome should leave full screen and fill the monitor. If only one of Chrome's
-    windows moves, that's the one in front; say so and the other is next.
+75. **Windows moved between your two screens** (2026-12-07: "move my VS Code window running jester code to the
+    laptop screen on the right and put the Google Chrome tabs on the monitor on the left" failed three times: first
+    "didn't come to the front" with nothing moved; then a VS Code window went onto the laptop out of sight, behind
+    Chrome's full screen, and was called done). With Chrome full screen on the laptop and VS Code's jester-extension
+    window on the monitor, say it again. The window moved should be jester-extension, not another VS Code window
+    (dev.log: `Put Visual Studio Code “jester…”`), and the laptop should switch from Chrome to its desktop to show
+    it. Chrome should then leave full screen and fill the monitor. If only one of Chrome's windows moves, that's
+    the one in front; say so and the other is next.
 
 ## Things learned the hard way
 
@@ -3464,6 +3466,11 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
   come to the front"). The first listed window is still given as `top`, for macOS's own dialogs. Don't read the
   active app through AppKit (`NSWorkspace.frontmostApplication`, `NSRunningApplication.isActive`) in the driver:
   those change only when a main run loop turns, and the driver has none, so they stay stale.
+- A window moved onto a screen that's showing another app in full screen lands on that screen's desktop, out of
+  sight: the window server drops it from the on-screen list within a few hundredths of a second, while its frame
+  says it's there. Made its app's main window and raised (`AXMain`, `AXRaise`), it brings that desktop onto the
+  screen; `placeWindow` does that and says `raised`/`shown`. Test this with a regular app's window: an accessory
+  app's (a menu-bar app's) floats over full screen, so it never goes out of sight (2026-12-07, a test that misled).
 - The Mac's own settings (system-settings.js): `osascript` that touches the sound (`get volume settings`, `set
   volume`) takes about 2.5 s of CPU on the user's MacBook every time, so a change reads and sets in one script.
   Brightness through DisplayServices takes 0.1–0.3 s. Handing CBBlueLightClient's `getBlueLightStatus:` a buffer

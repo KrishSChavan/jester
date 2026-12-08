@@ -350,6 +350,42 @@ test('"put Code on the left": moved, and where it landed checked, never assumed'
   assert.deepEqual(placed(alone.calls), []);
 });
 
+test('the window meant is named by its title; one that lands out of sight behind a full-screen app is raised into view, or said so', async () => {
+  // 2026-12-07: VS Code had a window per folder, Chrome was full screen on the laptop, and "move my VS Code window
+  // running Jester's code to the laptop" put a window out of sight there, and called it done.
+  const onMonitor = { frame: { x: 1600, y: 0, w: 1200, h: 900 } };
+  const moved = (extra) => (params) => ({ frame: { x: params.x, y: params.y, w: params.w, h: params.h }, ...extra });
+  const request = { app: 'Visual Studio Code', window: 'jester-extension', where: 'full', screen: 'laptop' };
+  const raised = rig({ displays: [LAPTOP, MONITOR], answers: { window: onMonitor, placeWindow: moved({ shown: true, raised: true }) } });
+  const outcome = await raised.runner.place(request);
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.text, 'Visual Studio Code (“jester-extension”): full size on the laptop screen');
+  // Both the read and the move are of that window, never just the app's front one.
+  assert.deepEqual(raised.calls.filter(([cmd]) => cmd === 'window').map(([, params]) => params), [{ pid: 41, title: 'jester-extension' }]);
+  assert.deepEqual(placed(raised.calls), [{ pid: 41, x: 0, y: 25, w: 1512, h: 957, maximize: true, fullscreen: false, title: 'jester-extension' }]);
+  // Raised into view, its app is brought forward again: the desktop that came into view may have put another in front.
+  assert.deepEqual(raised.runs, [['open', '-a', '/Applications/Visual Studio Code.app'], ['open', '-a', '/Applications/Visual Studio Code.app']]);
+
+  // In view without help: nothing more is done.
+  const plain = rig({ displays: [LAPTOP, MONITOR], answers: { window: onMonitor, placeWindow: moved({ shown: true, raised: false }) } });
+  assert.equal((await plain.runner.place(request)).ok, true);
+  assert.equal(plain.runs.length, 1);
+
+  // Still out of sight: not done, and why.
+  const hidden = rig({ displays: [LAPTOP, MONITOR], answers: { window: onMonitor, placeWindow: moved({ shown: false, raised: true }) } });
+  assert.deepEqual(await hidden.runner.place(request), {
+    ok: false,
+    text: 'Visual Studio Code (“jester-extension”) went to the laptop screen, but it’s out of sight there: that screen is showing another app in full screen. Move that app off it, or take it out of full screen, first.'
+  });
+
+  // A title no window has: the driver's answer, with the titles there are, goes back to the model.
+  const wrong = rig({ displays: [LAPTOP, MONITOR], answers: { window: new Error('none of its windows has “jester code” in its title (its windows: jester-extension; we-rewards-clone)') } });
+  const missed = await wrong.runner.place({ ...request, window: 'jester code' });
+  assert.equal(missed.ok, false);
+  assert.match(missed.text, /its windows: jester-extension; we-rewards-clone/);
+  assert.deepEqual(placed(wrong.calls), []);
+});
+
 test('a window not open yet is opened first, then placed; the one in front needs no name', async () => {
   const { said, calls, runs } = rig({ answers: { window: { frame: { x: 0, y: 25, w: 700, h: 500 } }, placeWindow: (params) => ({ frame: { x: params.x, y: params.y, w: params.w, h: params.h } }) } });
   assert.deepEqual(await said('Put notes on the right.'), { ok: true, text: 'Notes: right half' });

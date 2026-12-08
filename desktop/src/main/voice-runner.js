@@ -364,15 +364,19 @@ export function createVoiceRunner({
   /**
    * A window moved: onto the screen meant, into the place meant, and checked
    * — where it landed, never where it was asked to go (a window in its own
-   * full-screen space, or one that refuses, stays put).
+   * full-screen space, or one that refuses, stays put), and that it can be
+   * seen there. `window`: words from the title of the one meant, of an app
+   * with several (VS Code has a window per folder).
    */
   async function placeWindow(request, apps) {
     const target = await placeTarget(request, apps);
     if (target.problem) return bad(target.problem);
-    const label = target.name || 'The window';
+    const title = String(request.window || '').trim();
+    const which = title ? { title } : {};
+    const label = `${target.name || 'The window'}${title ? ` (“${title}”)` : ''}`;
     let shown;
     try {
-      shown = await quietly(() => driver.call('window', { pid: target.pid }));
+      shown = await quietly(() => driver.call('window', { pid: target.pid, ...which }));
     } catch (err) {
       return bad(`Couldn’t find ${label}’s window: ${err.message}`);
     }
@@ -387,7 +391,7 @@ export function createVoiceRunner({
     const want = frameFor(where, display.workArea, shown.minimized ? null : frame);
     let placed;
     try {
-      placed = await quietly(() => driver.call('placeWindow', { pid: target.pid, ...toOsFrame(want), maximize: where === 'full', fullscreen: where === 'fullscreen' }));
+      placed = await quietly(() => driver.call('placeWindow', { pid: target.pid, ...toOsFrame(want), maximize: where === 'full', fullscreen: where === 'fullscreen', ...which }));
     } catch (err) {
       return bad(`Couldn’t move ${label}: ${err.message}`);
     }
@@ -399,6 +403,12 @@ export function createVoiceRunner({
     const landed = toDipFrame(placed.frame);
     if (!landed || !holds(display.bounds, centre(landed))) return bad(`${label} didn’t move there: it may be full screen in a space of its own.`);
     if (where === 'fullscreen' && !(mac ? placed.fullscreen : placed.maximized)) return bad(`${label} moved, but couldn’t go full screen.`);
+    // Moved onto a screen that's showing another app in full screen, a window goes onto that screen's desktop, out
+    // of sight; the driver raises it, which brings that desktop into view (2026-12-07). Still out of sight, it isn't
+    // called done.
+    if (placed.shown === false) return bad(`${label} went to the ${named || 'screen'}, but it’s out of sight there: that screen is showing another app in full screen. Move that app off it, or take it out of full screen, first.`);
+    // Brought into view that way, the desktop it's on may have put another app in front: its own is brought forward.
+    if (placed.raised && mac) await perform({ kind: 'open', app: target.names?.[0] || target.name, heard: String(target.name || '').toLowerCase() }, apps).catch(() => undefined);
     // A window with a fixed or least size keeps it: said so, not called a half.
     const sized = where === 'fullscreen' || (where === 'full' && !mac && placed.maximized) || (Math.abs(landed.w - want.w) <= SIZE_SLACK && Math.abs(landed.h - want.h) <= SIZE_SLACK);
     return done(sized ? said : `${said}, as near as its size allows`);
