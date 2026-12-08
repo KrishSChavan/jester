@@ -1591,10 +1591,11 @@ test('a line is made and played a sentence at a time, and a long first sentence 
 });
 
 // 2026-11-21, "the speech is taking a while to say anything on the web": his server makes a character's worth of sound
-// in about 42 ms, where an M4 Pro takes about 10, and both take about 60 to say one.
+// in about 36 ms (and eleven characters' worth more for each piece), where an M4 Pro takes about 7.4, and both take
+// about 66 to say one (measured 2026-12-08).
 test('where his voice is slow to make sound, his opening sentence is cut sooner, but never so soon he waits mid-sentence', () => {
-  const server = { makeMs: 42, sayMs: 60 };
-  const mac = { makeMs: 10, sayMs: 60 };
+  const server = { makeMs: 36, sayMs: 66 };
+  const mac = { makeMs: 7.4, sayMs: 66 };
   // Too short to be cut before: made whole, there, it was 2 s before any sound.
   const meeting = 'Your next meeting is at three, with Sam from design.';
   assert.deepEqual(spokenPieces(meeting), [meeting]);
@@ -1609,6 +1610,52 @@ test('where his voice is slow to make sound, his opening sentence is cut sooner,
   assert.equal(spokenPieces(weather)[0], 'It is fifty-two degrees and cloudy right now,');
   // A voice as quick as an M4 Pro's is cut where it always was.
   for (const line of [meeting, longer, weather]) assert.deepEqual(spokenPieces(line, { timing: mac }), spokenPieces(line));
+});
+
+// 2026-12-08, "the phone … will pause after a period or a comma for some time and then continue": his server made the
+// rest of a sentence after its opening clause, or a long sentence after a short one, slower than the piece before it
+// was said. Six of his last ten replies went quiet mid-line, for up to 2.4 s.
+test('where his voice is slow to make sound, a piece too long to be made in time is cut too, at a breath', () => {
+  const server = { makeMs: 36, sayMs: 66 };
+  const mac = { makeMs: 7.4, sayMs: 66 };
+  const weather = "It's 34°F and clear in State College right now, feeling like 27°F with a breeze gusting to 27 mph.";
+  assert.deepEqual(spokenPieces(weather, { timing: server }), [
+    "It's 34 degrees Fahrenheit",
+    'and clear in State College right now,',
+    'feeling like 27 degrees Fahrenheit',
+    'with a breeze gusting to 27 miles an hour.'
+  ]);
+  // A Mac makes it five times as fast: the rest is ready long before the opening is said.
+  assert.equal(spokenPieces(weather, { timing: mac }).length, 2);
+  // A long sentence after a short one, on either.
+  const later = 'The second sentence here is a long one and it goes on for quite a while without a comma.';
+  for (const timing of [server, mac]) assert.deepEqual(spokenPieces(`Right. ${later}`, { timing }), ['Right.', 'The second sentence here is a long one', 'and it goes on for quite a while without a comma.']);
+  // Never between any two words ("let me know if you | change your mind"), nor after a word that leads on ("and | then").
+  assert.deepEqual(spokenPieces('Okay, I won’t reply to her. Just let me know if you change your mind.', { timing: server }), ['Okay, I won’t reply to her.', 'Just let me know if you change your mind.']);
+  assert.deepEqual(spokenPieces('Thanks, I’ll take that. Switching servers and then working on me sounds like a busy evening.', { timing: server }), [
+    'Thanks, I’ll take that.',
+    'Switching servers and then working on me sounds like a busy evening.'
+  ]);
+  // Short sentences after one another are each made while the one before is said: never cut.
+  assert.deepEqual(spokenPieces('Good morning. Your brief’s ready: one thing today. Want me to read it?', { timing: server }), ['Good morning.', 'Your brief’s ready: one thing today.', 'Want me to read it?']);
+});
+
+test('each piece is made as soon as the one before it is, not when that one starts or ends playing', async () => {
+  const order = [];
+  const playing = [];
+  const speaker = createSpeaker({
+    voice: { sound: async (text) => (order.push(`make ${text}`), { bytes: new Uint8Array([1]), type: 'audio/wav' }) },
+    play: (_bytes, _type) => new Promise((resolve) => playing.push(resolve)),
+    stopPlaying: () => undefined,
+    system: { say: async () => undefined, stop: () => undefined }
+  });
+  const said = speaker.say('One. Two. Three. Four.');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  // Nothing has finished playing, and all four are made.
+  assert.deepEqual(order, ['make One.', 'make Two.', 'make Three.', 'make Four.']);
+  speaker.stop();
+  for (const end of playing) end();
+  await said;
 });
 
 test('the speaker learns how quickly its voice makes sound, and a line made ahead is cut as it was when it was begun', async () => {

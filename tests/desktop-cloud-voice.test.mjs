@@ -169,7 +169,8 @@ test('how quickly the Mac makes his voice is kept apart from how quickly the ser
   for (let n = 0; n < 3; n++) await slow.speaker.say(line);
   const fast = await rig(t, { mac: macVoice });
   for (let n = 0; n < 3; n++) await fast.speaker.say(line);
-  assert.equal(slow.played.at(-2), 'server:Your wrap-up is ready,');
+  // And, slow, what comes after is cut at its breaths, so each part is made while the one before is said.
+  assert.deepEqual(slow.played.slice(-3), ['server:Your wrap-up is ready,', 'server:the weather is cold and wet,', 'server:and the gym is at eleven tomorrow.']);
   assert.equal(fast.played.at(-2), 'mac:Your wrap-up is ready, the weather is cold');
 });
 

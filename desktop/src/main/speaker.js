@@ -34,6 +34,17 @@ const COMMA_WORTH = 8;
  * 61-character opening sentence (the median of his there) cut at 40 was 1.6 s before any sound; cut at 26, 1.2 s.
  */
 const FIRST_SOUND_MS = 400;
+/**
+ * What a piece costs to make, beyond its characters: about as much as this many more. Measured 2026-12-08 with his
+ * George voice, a piece of 9 to 160 characters: his server 374 ms + 35.6 ms a character, an M4 Pro 81 ms + 7.4, each
+ * about eleven characters' worth. So `timing.makeMs` is a piece's making time over its characters and these.
+ */
+const START_CHARS = 11;
+/**
+ * A piece is to be made by this long before the one before it ends: it has still to reach the phone or page that
+ * plays it, and a sound isn't always made in the time the last ones were.
+ */
+const AHEAD_MS = 250;
 const JOINING = /\s(?=(?:and|but|or|so|because|which|that|while|when|where|if|as|then|since|until|before|after|by|with|without|from|into|through|for|than)\s)/g;
 /** A piece that ends like this ends where the sentence pauses; one that doesn't runs on into the next (runsOn). */
 const PAUSES = /[.!?…,;:—–]["'”’)]*$/;
@@ -310,7 +321,7 @@ export function forEar(text) {
       .replace(/\bi\.e\.,?/gi, 'that is,')
       .replace(/\be\.g\.,?/gi, 'for example,')
       .replace(/\betc\./gi, 'et cetera')
-      .replace(/\bvs\.?(?=\s)/gi, 'versus')
+      .replace(/\bvs\.?(?=\s)/g, 'versus')
       // Titles, said whole and with no full stop: one there ends the sentence, with a pause before the name.
       .replace(/\bMr\.?(?=\s[A-Z])/g, 'Mister')
       .replace(/\bMrs\.?(?=\s[A-Z])/g, 'Missus')
@@ -354,9 +365,65 @@ export function forEar(text) {
  * The part after the cut is made while the part before it is said, so the cut is no sooner than that takes.
  */
 function cutNear(length, timing) {
-  if (!(timing?.makeMs > 0 && timing?.sayMs > 0)) return CUT_NEAR;
+  if (!knows(timing)) return CUT_NEAR;
   const { makeMs, sayMs } = timing;
-  return Math.min(CUT_NEAR, Math.max(CLAUSE_LEAST, Math.round(FIRST_SOUND_MS / makeMs), Math.ceil((length * makeMs) / (makeMs + sayMs))));
+  return Math.min(CUT_NEAR, Math.max(CLAUSE_LEAST, Math.round(FIRST_SOUND_MS / makeMs) - START_CHARS, Math.ceil(((length + START_CHARS) * makeMs) / (makeMs + sayMs))));
+}
+
+const knows = (timing) => timing?.makeMs > 0 && timing?.sayMs > 0;
+
+/**
+ * Before each joining word in `text` where a breath might come: not straight after another ("and | then") or a
+ * little word that leads into what follows ("to | before").
+ */
+const joinings = (text) => [...text.matchAll(JOINING)].filter((cut) => !LEADS_ON.test(text.slice(0, cut.index)));
+const LEADS_ON = /\b(?:and|but|or|so|then|the|a|an|to|of|in|on|at|is|are|was|were|be|it)$/i;
+
+/**
+ * Where a piece is best cut, no further in than `most` characters: at a comma, or before a joining word, whichever is
+ * nearest `most` once a comma's being the better place is counted; neither side shorter than CLAUSE_LEAST. Never
+ * between any two words: "let me know if you | change your mind" and "a 97 | percent chance" sounded broken, worse
+ * than a moment's wait. None comes that soon: the soonest there is, for the shortest wait. None at all: null.
+ */
+function cutWithin(piece, most) {
+  const cuts = [
+    ...[...piece.matchAll(/[,;:—–]\s/g)].map((cut) => ({ at: cut.index + 1, worse: 0 })),
+    ...joinings(piece).map((cut) => ({ at: cut.index, worse: COMMA_WORTH }))
+  ].filter(({ at }) => at >= CLAUSE_LEAST && piece.length - at >= CLAUSE_LEAST);
+  const soonEnough = cuts.filter(({ at }) => at <= most).sort((a, b) => most - a.at + a.worse - (most - b.at + b.worse));
+  return soonEnough[0]?.at ?? cuts.sort((a, b) => a.at - b.at)[0]?.at ?? null;
+}
+
+/**
+ * The pieces after the first, each cut so it's made before the one before it has been said: each is made as soon as
+ * the one before it is (createSpeaker), one at a time. His server makes sound in about half the time it takes to say,
+ * and a piece costs about eleven characters more besides (START_CHARS), so a long sentence after a short one wasn't
+ * ready when that one ended: measured on his server (2026-12-08) with his last ten real replies, six went quiet for
+ * 0.2 to 2.4 s mid-line ("It's 34 degrees Fahrenheit" … 2.4 s … "and clear in State College right now, feeling…").
+ * A voice as quick as a Mac's is never cut here: it's always ahead.
+ */
+function paced(pieces, { makeMs, sayMs }) {
+  const making = (piece) => makeMs * (piece.length + START_CHARS);
+  const out = [];
+  const left = [...pieces];
+  /** When the last piece is made, and when it's been said, from when the line was begun. */
+  let madeAt = 0;
+  let saidAt = 0;
+  while (left.length) {
+    let piece = left.shift();
+    const room = saidAt - AHEAD_MS - madeAt;
+    if (out.length && making(piece) > room) {
+      const at = cutWithin(piece, Math.floor(room / makeMs) - START_CHARS);
+      if (at) {
+        left.unshift(piece.slice(at).trim());
+        piece = piece.slice(0, at).trim();
+      }
+    }
+    madeAt += making(piece);
+    saidAt = Math.max(saidAt, madeAt) + sayMs * piece.length;
+    out.push(piece);
+  }
+  return out;
 }
 
 /**
@@ -388,12 +455,12 @@ export function spokenPieces(text, { timing = null } = {}) {
     // At a comma or before a joining word, whichever is nearest where the cut's wanted and leaves enough either side.
     const cuts = [
       ...[...first.matchAll(/[,;:—–]\s/g)].map((cut) => ({ at: cut.index + 1, far: Math.abs(cut.index + 1 - near) })),
-      ...[...first.matchAll(JOINING)].map((cut) => ({ at: cut.index, far: Math.abs(cut.index - near) + COMMA_WORTH }))
+      ...joinings(first).map((cut) => ({ at: cut.index, far: Math.abs(cut.index - near) + COMMA_WORTH }))
     ].filter(({ at }) => at >= CLAUSE_LEAST && first.length - at >= CLAUSE_LEAST);
     const at = cuts.sort((a, b) => a.far - b.far)[0]?.at;
     if (at) pieces.splice(0, 1, first.slice(0, at).trim(), first.slice(at).trim());
   }
-  return pieces;
+  return knows(timing) ? paced(pieces, timing) : pieces;
 }
 
 /** Whether a piece stops mid-sentence with no pause written: its sound is made to run straight into the next. */
@@ -422,7 +489,7 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
   const timingNow = () => timings.get(where()) ?? null;
   const timed = (piece, sound, place) => {
     if (piece.length < CLAUSE_LEAST || !(sound?.tookMs > 0) || !(sound?.seconds > 0)) return;
-    const now = { makeMs: sound.tookMs / piece.length, sayMs: (sound.seconds * 1000) / piece.length };
+    const now = { makeMs: sound.tookMs / (piece.length + START_CHARS), sayMs: (sound.seconds * 1000) / piece.length };
     const before = timings.get(place);
     timings.set(place, before ? { makeMs: before.makeMs * 0.7 + now.makeMs * 0.3, sayMs: before.sayMs * 0.7 + now.sayMs * 0.3 } : now);
   };
@@ -470,7 +537,12 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
       ahead = null;
       const dropEarly = () => early?.controller.abort();
       if (early) signal.addEventListener('abort', dropEarly, { once: true });
-      let next = pieces.length ? early?.made || made(pieces[0], signal, pace) : null;
+      // Each piece is made as soon as the one before it is, not when that one starts playing: one at a time, and as far
+      // ahead as it can get. Waiting for the piece before the one playing to end left his voice idle while it played.
+      const sounds = [];
+      pieces.forEach((piece, index) => {
+        sounds[index] = index ? sounds[index - 1].then((before) => (before && !signal.aborted ? made(piece, signal, pace) : null)) : early?.made || made(piece, signal, pace);
+      });
       /** The piece playing, handed over: its place in the line, and its end (an error, or null when it played). */
       let current = null;
       /** What's left of the line, in the computer's voice, from piece `from` on: after the piece playing ends. */
@@ -480,7 +552,7 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
         await system.say(pieces.slice(from).join(' '));
       };
       for (let index = 0; index < pieces.length; index++) {
-        const sound = await next;
+        const sound = await sounds[index];
         if (index === 0) signal.removeEventListener('abort', dropEarly);
         if (signal.aborted) return;
         if (!sound) {
@@ -490,7 +562,6 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
           if (failed) log('Jester’s voice:', failed.message);
           return void (await rest(failed ? current.index : index));
         }
-        next = index + 1 < pieces.length ? made(pieces[index + 1], signal, pace) : null;
         begin();
         // Queued behind the piece playing, it starts as that one ends, with no gap: a sentence never waits to hear
         // that the one before it is over (2026-11-19, a pause at the end of every sentence).
