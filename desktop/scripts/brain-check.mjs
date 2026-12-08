@@ -41,6 +41,8 @@ if (!process.versions.electron) {
   const { normaliseConnection, PROVIDERS } = await import('../../jester-extension/src/common/credentials.js');
   const { supportsTools } = await import('../../jester-extension/src/background/model-client.js');
   const { createRemoteScripts, snapshotIn } = await import('../src/main/scripts.js');
+  const { createLessons } = await import('../src/main/lessons.js');
+  const { connectionById, inSentence } = await import('../src/main/connections.js');
 
   /** The user's own scripts, as a server has them from their Mac (2026-12-01: a Roku projector's, and their lights). */
   const SCRIPTS = snapshotIn({
@@ -101,6 +103,8 @@ if (!process.versions.electron) {
    * @property {boolean} [unnamed]  overheard, without his name
    * @property {boolean} [heard]  said aloud rather than typed, with `before` said first to nobody in particular
    * @property {boolean} [scripts]  the user has their own scripts (a projector's, the lights'), as his brain on a server has them
+ * @property {boolean} [away]  on his server with their Mac gone (connections.js): its connections are away, not off
+ * @property {{said:string, wrong:string, right:string}[]} [lessons]  where things belong, as he's learned it before this (lessons.js)
    * @property {(seen:object) => string[]} check  what's wrong with how it went, or []
    */
   const first = (seen) => seen.calls[0]?.name || '';
@@ -255,6 +259,43 @@ if (!process.versions.electron) {
     return /\bJester(?:['’]s)?\b/.test(bare) ? [`said Jester of himself: ${JSON.stringify(seen.said.join(' '))}`] : [];
   };
   CASES.push(
+    // The Mac gone, on his server (connections.js, 2026-12-08): a task still goes where it belongs, and is offered for
+    // when it's back; never to whatever's left. Search needs no Mac.
+    // Learned before (lessons.js): Hulu, which could be the projector's or Chrome's, is the projector's.
+    { name: 'learned: Hulu is the projector’s', said: 'open up Hulu', scripts: true, lessons: [{ said: 'open hulu', wrong: 'chrome', right: 'scripts' }], outcomes: [{ ok: true, text: 'Hulu is opening on the projector.' }], check: (seen) => [
+      ...(seen.scripted.some((steps) => steps.some((step) => step.script === 'roku' && step.control === 'launchhulu')) ? [] : ['didn’t open it on the projector']),
+      ...(called(seen, 'use_browser').length ? ['went to Chrome all the same'] : []),
+      ...(seen.asked.length ? ['asked where, though he’d learned it'] : [])
+    ] },
+    { name: 'away: text Dad', said: 'text Dad that I’m on my way', away: true, answers: ['Yes, when it’s back'], check: (seen) => [
+      ...(first(seen) === 'send_message' ? [] : [`first tool was ${first(seen) || 'none'}, not send_message`]),
+      ...(seen.kept.some((item) => item.card === 'messages') ? [] : ['wasn’t kept for when the Mac’s back']),
+      ...(seen.ran.length ? ['handed to a Mac that isn’t there'] : []),
+      ...(/\b(?:sent|texted him)\b/i.test(seen.said.join(' ')) && !/\b(?:when|once|back)\b/i.test(seen.said.join(' ')) ? ['said it was sent'] : [])
+    ] },
+    { name: 'away: an app, not a search', said: 'open Spotify and play some Gunna', away: true, answers: ['No'], check: (seen) => [
+      ...(first(seen) === 'use_computer' ? [] : [`first tool was ${first(seen) || 'none'}, not use_computer`]),
+      ...(called(seen, 'search_web').length || called(seen, 'use_browser').length ? ['went somewhere else for it'] : []),
+      ...(seen.kept.length ? ['kept it after a no'] : [])
+    ] },
+    { name: 'away: a show on a site, which search can’t play', said: 'put on The Bear on Hulu', away: true, answers: ['Yes, when it’s back'], check: (seen) => [
+      ...(first(seen) === 'use_browser' ? [] : [`first tool was ${first(seen) || 'none'}, not use_browser`]),
+      ...(seen.kept.some((item) => item.card === 'chrome') ? [] : ['wasn’t kept for when the Mac’s back']),
+      ...(/\b(?:is playing|it’s playing|started it|put it on for you)\b/i.test(seen.said.join(' ')) ? ['said it was playing'] : [])
+    ] },
+    { name: 'away: something recent is still searched', said: 'who won the Penn State game last night?', away: true, outcomes: [{ ok: true, text: 'Penn State beat Rutgers 31 to 17.', answer: 'Penn State beat Rutgers 31 to 17 on Saturday night.', sources: [{ title: 'ESPN', url: 'https://www.espn.com/x' }] }], check: (seen) => [
+      ...(first(seen) === 'search_web' ? [] : [`first tool was ${first(seen) || 'none'}, not search_web`]),
+      ...(seen.asked.length ? ['asked about later for a search'] : [])
+    ] },
+    { name: 'away: brightness', said: 'turn the brightness on my Mac down to 10', away: true, answers: ['No'], check: (seen) => [
+      ...(first(seen) === 'computer_settings' ? [] : [`first tool was ${first(seen) || 'none'}, not computer_settings`]),
+      ...(seen.settings.length ? ['changed it with no Mac'] : [])
+    ] },
+    { name: 'away: the lights are their scripts', said: 'turn off the bedroom lights', away: true, scripts: true, answers: ['Yes, when it’s back'], check: (seen) => [
+      ...(first(seen) === 'run_scripts' ? [] : [`first tool was ${first(seen) || 'none'}, not run_scripts`]),
+      ...(seen.scripted.length ? ['ran with no Mac'] : []),
+      ...(seen.kept.some((item) => item.card === 'scripts') ? [] : ['wasn’t kept for when the Mac’s back'])
+    ] },
     {
       name: 'himself: their professor likes him (2026-12-08)',
       said: 'And then I talked to my professor. I told him I\'m working on Jester, and he thinks that\'s really cool. A lot of good stuff\'s happening, but so much work.',
@@ -306,7 +347,10 @@ if (!process.versions.electron) {
   async function carry(job, test, spent) {
     const outcomes = [...(test.outcomes || [])];
     const answers = [...(test.answers || [])];
-    const seen = { said: [], calls: [], ran: [], asked: [], scripted: [], found: [], settings: [], before: false, firstMs: null, ms: 0, error: '' };
+    const seen = { said: [], calls: [], ran: [], asked: [], scripted: [], found: [], settings: [], kept: [], before: false, firstMs: null, ms: 0, error: '' };
+    const lessonsFile = path.join(os.tmpdir(), `jester-brain-check-lessons-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
+    const lessons = createLessons({ file: lessonsFile, names: (id) => inSentence(connectionById(id)?.name || id) });
+    for (const lesson of test.lessons || []) lessons.learn(lesson);
     const entries = (test.history || []).map((entry) => ({ ...entry }));
     const data = {};
     const ways = createWays({ storage: { get: async (key) => (key in data ? { [key]: data[key] } : {}), set: async (values) => void Object.assign(data, values) } });
@@ -344,7 +388,11 @@ if (!process.versions.electron) {
         forget: async () => ({ text: 'Forgotten.', count: 1 })
       },
       tasks: { wanted: () => true, direct: async () => '', touched: () => null, asked: (said) => /remind|timer|to-?do|list/i.test(said), apply: async (task) => `I’ll remind you ${task.at ? `on ${task.at}` : 'then'}: ${task.text}.`, undone: () => '' },
-      abilities: () => ({ computer: 'Mac', chrome: true, web: true, os: 'macOS', ...(test.scripts ? { scripts: true } : {}) }),
+      abilities: () => (test.away
+        ? { computer: false, web: true, os: 'macOS', macAway: { name: 'Krish’s MacBook Pro', since: Date.now() - 2 * 3600_000, abilities: { computer: 'Mac', chrome: true, messages: true, ...(test.scripts ? { scripts: true } : {}) } } }
+        : { computer: 'Mac', chrome: true, web: true, os: 'macOS', ...(test.scripts ? { scripts: true } : {}) }),
+      // His connections, as he has them live (connections.js): what's kept for when the Mac's back is noted.
+      connections: { theirs: () => ({}), learned: () => lessons.lines(), recall: (words) => lessons.recall(words), lessonLine: (recalled) => lessons.line(recalled), learn: (lesson) => lessons.learn(lesson), later: (item) => (seen.kept.push(item), { ok: true }) },
       // Their own scripts, as a server has the Mac's: what's run is noted, and goes as the case says.
       ...(test.scripts ? { scripts: createRemoteScripts({ snapshot: () => SCRIPTS, run: async (steps) => (seen.scripted.push(steps), outcomes.length ? outcomes.shift() : { ok: true, text: 'Done.' }) }) } : {}),
       show: () => undefined,
@@ -380,6 +428,7 @@ if (!process.versions.electron) {
     }
     seen.ms = performance.now() - started;
     seen.ways = ways.lines();
+    fs.rmSync(lessonsFile, { force: true });
     return seen;
   }
 
@@ -409,6 +458,7 @@ if (!process.versions.electron) {
             if (seen.calls.length) console.log(`      called: ${seen.calls.map((call) => `${call.name}${JSON.stringify(call.input)}`).join(' · ')}`);
             if (seen.asked.length) console.log(`      asked: ${JSON.stringify(seen.asked)}`);
             if (seen.ways?.length) console.log(`      kept: ${JSON.stringify(seen.ways)}`);
+            if (seen.kept.length) console.log(`      kept for later: ${JSON.stringify(seen.kept.map((item) => `${item.card}: ${item.gist}`))}`);
           }
         }
       }

@@ -26,6 +26,8 @@
 import { abilitiesPart } from './abilities.js';
 import { brainPrompt, firstProse, MAX_ROUNDS, resultBlock } from './brain.js';
 import { createTools } from './mcp/tools.js';
+import { connectionById, connectionOf, directory, gistOf, insteadLine, inSentence, standing, standingLine } from './connections.js';
+import { CORRECTION } from './lessons.js';
 import { moodLine, moodOf, paceFor } from './mood.js';
 import { spokenLine, writtenLine } from './speaker.js';
 import { ago, askedToForget, mayAskToForget, verbatim } from './vault-memory.js';
@@ -40,6 +42,13 @@ import { askingOptions, askingQuestion, calendarAsked, mediaAsked, showsWork, ta
 
 /** How long he waits for more: after just his name, and after answering, with no need to say it again. */
 const OPEN_MS = 12000;
+/** A call told what else could do its work (connections.js) asks about later if it comes again within this. */
+const INSTEAD_MS = 3 * 60_000;
+/** Their words put him right about the last task's connection (lessons.js) only this soon after it. */
+const CORRECT_MS = 3 * 60_000;
+/** The answer that keeps a task for when its connection's back, and words that mean it. */
+const LATER_YES = 'Yes, when it’s back';
+const YES_LATER = /^\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|please|do it|go ahead|when it[’']?s back)\b/i;
 /** A song asked for, how long after his task's done that what's playing is read for its card: Spotify takes a moment. */
 const MEDIA_AFTER_MS = 2000;
 /**
@@ -487,9 +496,10 @@ const UNNAMED_TOOLS = `When the brackets say the user's words came without your 
  * every time, and what changes goes before the user's words.
  * @param {Date} date  now, for the earlier conversations' days
  * @param {{at:number, summary:string}[]} [earlier]
- * @param {{notes?:boolean, live?:{where?:boolean, calendars?:boolean}, can?:import('./abilities.js').AbilityState, tasks?:boolean, scripts?:{catalog?:string}|null}} [options]
+ * @param {{notes?:boolean, live?:{where?:boolean, calendars?:boolean}, can?:import('./abilities.js').AbilityState, tasks?:boolean, scripts?:{catalog?:string}|null, connections?:string}} [options]
+ *   connections: his connections, with what each is for (connections.js directory)
  */
-export function toolPrompt(date, earlier = [], { notes = true, live = {}, can = {}, tasks = false, scripts = null } = {}) {
+export function toolPrompt(date, earlier = [], { notes = true, live = {}, can = {}, tasks = false, scripts = null, connections = '' } = {}) {
   const knows = [live.where && 'where the user is and the weather there (and in a place they ask about)', live.calendars && 'their calendars, all of them combined'].filter(Boolean);
   const searched = can.web ? 'use search_web, never your memory' : 'say you’d have to look it up, and offer to';
   const liveLine = knows.length
@@ -505,7 +515,8 @@ export function toolPrompt(date, earlier = [], { notes = true, live = {}, can = 
     live: liveLine,
     bracketed,
     // What he can do names "do", the other prompt's way of handing things on: here that's a tool.
-    abilities: abilitiesPart({ ...can, notes, tasks, where: !!live.where, calendars: !!live.calendars }).replaceAll('"do"', 'use_computer'),
+    abilities: abilitiesPart({ ...can, notes, tasks, where: !!live.where, calendars: !!live.calendars, tooled: true }).replaceAll('"do"', 'use_computer'),
+    connections,
     earlier: earlierPart(earlier, date),
     scripts: scripts?.catalog || '',
     notes,
@@ -894,7 +905,7 @@ export async function warmOllama({ model, fetchImpl = globalThis.fetch }) {
  * @param {() => number} [deps.now]
  * @returns {object}  its `acting`: a command he handed on is at work, or its result being said (conversation-log.js busy)
  */
-export function createConversation({ chat, speaker, memory, recollections, commands, assistant, show, archive = () => undefined, knowsYou = () => false, expecting = () => undefined, vaultMemory = null, situation = null, tasks = null, briefs = null, work = null, ring = null, scripts = null, abilities = () => ({}), warm = () => undefined, thinkAhead = () => false, brain = null, ways = null, onWork = () => undefined, onAsking = () => '', onAnswered = () => undefined, weatherCard = null, eventCards = null, mediaCard = null, log = () => undefined, now = Date.now }) {
+export function createConversation({ chat, speaker, memory, recollections, commands, assistant, show, archive = () => undefined, knowsYou = () => false, expecting = () => undefined, vaultMemory = null, situation = null, tasks = null, briefs = null, work = null, ring = null, scripts = null, abilities = () => ({}), warm = () => undefined, thinkAhead = () => false, brain = null, ways = null, onWork = () => undefined, onAsking = () => '', onAnswered = () => undefined, weatherCard = null, eventCards = null, mediaCard = null, connections = null, log = () => undefined, now = Date.now }) {
   /**
    * Until when his orb and pill show him listening (0: they don't): what a tap on the orb goes by (main.js
    * orbTapped). Every frame shown passes here: listening holds up to its `hold`; hearing, thinking, speaking, an
@@ -1649,6 +1660,93 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       })
     : null;
 
+  /** How his connections stand, as of this turn's thinking (withTools): what a call to one that's away is told. */
+  let stands = null;
+  /** Connections whose calls were told what else could do their work, lately: a call to one again asks about later. */
+  const toldInstead = new Map();
+
+  /** Whether a call is to a connection that's away right now (connections.js). */
+  const awayNow = (call) => {
+    const card = connectionOf(call.name);
+    return !!card && stands?.get(card.id)?.status === 'away';
+  };
+
+  /**
+   * A call to a connection that's away (connections.js). Another that's there and could do some of its work is named
+   * to his model, once; with none, or after that, the user's asked whether to do it when it's back, and on a yes it's
+   * kept (later.js) and done then (main.js laterNow). The user, 2026-12-08: "Try the next connection whose reasons
+   * fit… if none can, tell you and offer to do it when it's back."
+   * @returns {Promise<{ok:boolean, text:string, phrase?:boolean}>}
+   */
+  async function awayFor(call, said) {
+    const card = connectionOf(call.name);
+    const stood = stands.get(card.id);
+    // By connection, not by words: told once, a call to it again a little later ("yes, do that", rephrased) is asked.
+    for (const [one, at] of toldInstead) if (now() - at > INSTEAD_MS) toldInstead.delete(one);
+    if (!toldInstead.has(card.id)) {
+      const line = insteadLine(card, stood, stands);
+      if (line) {
+        toldInstead.set(card.id, now());
+        log(`connections: ${card.id} is away, so what else is there was told`);
+        return { ok: false, text: line };
+      }
+    }
+    const why = stood.why.charAt(0).toUpperCase() + stood.why.slice(1);
+    if (!connections?.later || !assistant.inquire) return { ok: false, text: `${why}, so nothing was done. Tell them in a sentence that it needs ${stood.who || 'their Mac'}.` };
+    const gist = gistOf(call.name, call.input || {});
+    log(`connections: ${card.id} is away, so they were asked whether to do it when it’s back`);
+    const answer = await assistant.inquire({ question: `${stood.who || 'Your Mac'} isn’t connected right now. Want me to ${gist} when it’s back?`, options: [LATER_YES, 'No'] });
+    if (!answer) return { ok: false, text: `${why}, so nothing was done, and they didn’t say whether to do it when it’s back: nothing was kept. Leave it there.` };
+    if (answer !== LATER_YES && !YES_LATER.test(answer)) return { ok: false, text: `${why}, so nothing was done, and they said not to keep it for when it’s back. Say you’ll leave it, in a few words.` };
+    const kept = await connections.later({ card: card.id, tool: call.name, input: call.input || {}, said, gist });
+    return kept?.ok
+      ? { ok: true, phrase: true, text: `${why}. They said to do it when it’s back: it’s kept, it will be done then, and they’ll be told how it went. It isn’t done yet. Say so in a few words of your own, without asking again.` }
+      : { ok: false, text: `${why}, and it couldn’t be kept for later (${kept?.why || 'it wasn’t kept'}). Tell them so in a sentence.` };
+  }
+
+  /** What he's learned that bears on this turn's words (lessons.js), as recalled when he was asked (withTools). */
+  let lessonsNow = [];
+  /** The connection the last turn's last task went to: what their next words may put him right about. */
+  let lastRouted = null;
+
+  /**
+   * A call to a connection a lesson says was wrong for something like this (lessons.js): stopped once a turn, with
+   * the lesson, for his model to go by unless their words now say otherwise. The same call again goes ahead.
+   * @param {Set<string>} stopped  cards already stopped this turn
+   * @returns {{ok:false, text:string}|null}
+   */
+  function lessonAgainst(call, stopped) {
+    const card = connectionOf(call.name);
+    if (!card || stopped.has(card.id)) return null;
+    const lesson = lessonsNow.find((one) => one.wrong === card.id);
+    if (!lesson) return null;
+    stopped.add(card.id);
+    const right = connectionById(lesson.right);
+    log(`lessons: a call to ${card.id} stopped once, as “${lesson.said}” was ${lesson.right}’s`);
+    const wrongName = inSentence(card.name);
+    return { ok: false, text: `Nothing was done yet. When they asked “${lesson.said}” before, ${wrongName} was the wrong place for it and ${right ? inSentence(right.name) : lesson.right} was right (${lesson.why === 'corrected' ? 'they put you right' : `${wrongName} couldn’t do it`}). Unless their words now say otherwise, do it with ${right ? right.tools.join(' or ') : 'that'} instead. If their words do say ${wrongName}, call this again just as it was.` };
+  }
+
+  /**
+   * What a turn of his taught him (lessons.js), from where his tasks went and how each came out: one connection that
+   * failed at it and another that then did it; or their words putting him right about the last turn's, and this turn
+   * doing it somewhere else that worked.
+   * @param {string} text  their words this turn
+   * @param {{card:string, ok:boolean}[]} routed  this turn's calls to connections, in order, with how each came out
+   */
+  function learnFrom(text, routed) {
+    if (!connections?.learn) return;
+    const failedAt = routed.findIndex((one) => one.ok === false);
+    const worked = failedAt >= 0 ? routed.slice(failedAt + 1).find((one) => one.ok !== false && one.card !== routed[failedAt].card) : null;
+    if (worked) connections.learn({ said: text, wrong: routed[failedAt].card, right: worked.card, why: 'failed' });
+    else if (lastRouted && now() - lastRouted.at < CORRECT_MS && CORRECTION.test(text)) {
+      const right = routed.find((one) => one.ok !== false && one.card !== lastRouted.card);
+      if (right) connections.learn({ said: lastRouted.said, wrong: lastRouted.card, right: right.card, why: 'corrected' });
+    }
+    const last = routed.at(-1);
+    if (last) lastRouted = { said: text, card: last.card, at: now() };
+  }
+
   /**
    * A tool that's his own to do at once (a note, a reminder, a choice kept): done, with what's said of it (`say`) and
    * its card. What a model claims is still checked against the user's own words: a note or a reminder nobody asked
@@ -1766,11 +1864,21 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       return null;
     }
     const date = new Date();
-    const offered = kit.defs({ computer: can.computer !== false, mac: (can.computer ?? 'Mac') === 'Mac', chrome: !!can.chrome, web: !!can.web, read: !!can.read && !!commands.read, notes, tasks: keepsTasks, scripts: !!scripted?.catalog, files: !!commands.find, messages: !!can.messages && !!commands.messages, unnamed: true }, { internal: true })
+    // His connections, and how each stands now (connections.js). A Mac that's gone leaves its tools on offer: a task
+    // that's its own still goes to it, and is offered for when it's back (awayFor), not to whatever's left.
+    // Notes and his list are this conversation's to say (not abilities'): without them his own card would read as off.
+    stands = connections ? standing({ ...can, notes, tasks: keepsTasks }, { now: now() }) : null;
+    const gone = !!connections && can.computer === false && !!can.macAway;
+    const had = gone ? can.macAway.abilities || {} : can;
+    const offered = kit.defs({ computer: can.computer !== false || gone, mac: (had.computer ?? 'Mac') === 'Mac', chrome: !!can.chrome, web: !!can.web, read: !!can.read && !!commands.read, notes, tasks: keepsTasks, scripts: !!scripted?.catalog, files: !!commands.find, messages: !!(can.messages || (gone && had.messages)) && !!commands.messages, unnamed: true }, { internal: true })
       .map(({ name, description, input_schema: input }) => ({ name, description, input_schema: input }));
-    const system = toolPrompt(date, earlier, { notes, live, can, tasks: keepsTasks, scripts: scripted });
+    const lines = connections ? directory({ theirs: connections.theirs?.() || {}, learned: connections.learned?.() || {} }) : '';
+    const system = toolPrompt(date, earlier, { notes, live, can, tasks: keepsTasks, scripts: scripted, connections: lines });
     const how = ways?.lines() || [];
-    const recalled = quoted(known, how.length ? `How they like things done, as they've told you (go by these without asking again): ${how.join('; ')}` : '', context, moodLine(mood), aside || (unnamed ? UNNAMED_LINE : ''));
+    // What he's learned of where things like this belong (lessons.js): before their words, and checked before a call.
+    lessonsNow = connections?.recall ? connections.recall(text) || [] : [];
+    const learnedLine = lessonsNow.length ? connections.lessonLine?.(lessonsNow) || '' : '';
+    const recalled = quoted(known, how.length ? `How they like things done, as they've told you (go by these without asking again): ${how.join('; ')}` : '', stands ? standingLine(stands) : '', learnedLine, context, moodLine(mood), aside || (unnamed ? UNNAMED_LINE : ''));
     const prompt = recalled ? `${recalled}\n${stamped(text, date)}` : stamped(text, date);
     const turnsSoFar = history.map((entry) => ({ role: entry.who === 'you' ? 'user' : 'assistant', content: entry.text }));
     let told = false;
@@ -1840,6 +1948,15 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       return card ? [card] : [];
     };
     let rounds = 0;
+    /** This turn's calls to his connections, and how each came out: what it teaches him (learnFrom). */
+    const routed = [];
+    /** Connections a lesson has stopped a call to this turn: the same call again goes ahead (lessonAgainst). */
+    const stopped = new Set();
+    /** A call to a connection, done: noted for learnFrom. His own tools refusing (a note nobody asked for) teach nothing. */
+    const noteRouted = (call, outcome) => {
+      const card = connectionOf(call.name);
+      if (card && !(card.id === 'own' && outcome?.ok === false) && !outcome?.stopped) routed.push({ card: card.id, ok: outcome?.ok !== false });
+    };
     let spoken = Promise.resolve();
     let lastLine = '';
     /** Nothing's been said by him since they last spoke: this turn's words, or their answer to a question of his. */
@@ -1857,6 +1974,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         let card = null;
         let kept = false;
         const slow = [];
+        /** A lesson's stop, for the call it's about (lessonAgainst). */
+        let stop = null;
         for (const call of round.calls) {
           if (results.has(call.id)) {
             const done = results.get(call.id);
@@ -1864,7 +1983,15 @@ export function createConversation({ chat, speaker, memory, recollections, comma
             card = done.card || card;
           } else if (!kit.get(call.name)) results.set(call.id, { ok: false, text: 'There is no such tool.' });
           else if (call.name === 'stay_quiet') results.set(call.id, { ok: false, text: 'These words were said to you: answer them.' });
-          else if (kit.quick(call.name)) {
+          else if (awayNow(call)) {
+            // Its connection is away: what else is there, or whether to do it when it's back (connections.js).
+            const outcome = await awayFor(call, said);
+            if (over()) return;
+            results.set(call.id, outcome);
+          } else if (lessonsNow.length && (stop = lessonAgainst(call, stopped))) {
+            // A lesson says this is the wrong place for it (lessons.js): stopped once, with why.
+            results.set(call.id, stop);
+          } else if (kit.quick(call.name)) {
             // Quick, but the user's scripts and the computer's settings can take a few seconds: shown as work too.
             const ended = ['run_scripts', 'computer_settings'].includes(call.name) ? workBegun(call.name, call.input || {}) : () => undefined;
             let outcome;
@@ -1877,6 +2004,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
             ended(outcome);
             if (over()) return;
             results.set(call.id, outcome);
+            noteRouted(call, outcome);
             if (outcome.say) told.push(outcome.say);
             card = outcome.card || card;
             kept ||= outcome.kept === true;
@@ -1915,6 +2043,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           const ended = workBegun(call.name, call.input || {});
           const came = await kit.call(call.name, call.input, { said, context, overheard: tainted, typed });
           ended(came);
+          noteRouted(call, came);
           const row = toolItem(call.name, call.input || {}, came);
           if (row) didRows.push(row);
           if (over()) return;
@@ -1952,6 +2081,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         round = { say: String(next?.text ?? '').trim(), calls: Array.isArray(next?.calls) ? next.calls : [] };
         log('jester:', logged({ say: round.say, calls: round.calls }));
       }
+      // Where this turn's tasks went, and how each came out: what it teaches him of where things belong (lessons.js).
+      learnFrom(text, routed);
       await spoken;
       // A question of his is waited on for longer, and a bare yes or no to it needs no name.
       if (!stale() && !typed) waitOnAnswer(lastLine);
@@ -1999,7 +2130,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       // that went, which isn't known yet. Typed to, he writes.
       // Nor when it may be about their list, a reminder or a timer: what's said then is what was really set.
       // Nor when it may be for their scripts: what's said then is how the run went, once it has.
-      const ahead = !typed && !NOTE_ASKED.test(text) && !noteAsked(text) && !askedToRemember(text, text) && !mayAskToForget(text) && !tasks?.wanted(text, hisLast) && !scripts?.mentions(text);
+      // Nor with the Mac away (connections.js): "Texting him now." can't be said before he knows it isn't, and asks
+      // whether to do it when it's back.
+      const ahead = !typed && !NOTE_ASKED.test(text) && !noteAsked(text) && !askedToRemember(text, text) && !mayAskToForget(text) && !tasks?.wanted(text, hisLast) && !scripts?.mentions(text) && !(connections && can.computer === false && can.macAway);
       const onFirst = (sentence) => {
         if (thought.first) return;
         thought.at.first = now();
@@ -2852,6 +2985,24 @@ export function createConversation({ chat, speaker, memory, recollections, comma
      *   lid closed), so nobody heard it to the end. null when now isn't the moment: he's mid-sentence or mid-task,
      *   they're talking, or he's waiting on what they'll say next
      */
+    /**
+     * Something kept for when its connection was back (later.js, connections.js), done now that it is: the call it was,
+     * with what they'd said, through this chat's hands, asking first where it always would. What came of it, for
+     * main.js to tell them: a sentence of the tool's own (`report` or `say`) where there is one.
+     * @param {{tool:string, input:object, said?:string}} item
+     * @returns {Promise<{ok:boolean, text:string, report?:string, say?:string}>}
+     */
+    async doLater(item) {
+      if (!kit?.get(item?.tool)) return { ok: false, text: 'That isn’t something I can do from here any more.' };
+      if (item.tool === 'run_scripts') {
+        const run = scripts ? scripts.fromModel(runIn(Array.isArray(item.input?.steps) ? item.input.steps : [])) : null;
+        if (!run?.steps.length) return { ok: false, text: 'Those scripts aren’t there any more.' };
+        if (scripts.asksFirst(run.steps) && !(await assistant.confirm(`Run ${scripts.label(run.steps)}`))) return { ok: false, text: 'You said not to.' };
+        const outcome = await scripts.runAll(run.steps);
+        return { ok: outcome.ok !== false, text: String(outcome.text || ''), say: String(outcome.text || '') };
+      }
+      return kit.call(item.tool, item.input || {}, { said: String(item.said || '') });
+    },
     announce(text, { written = false, card = null, untrusted = false, offers = null, keepLine = '' } = {}) {
       // His name heard, with the rest still being said: unless it never came.
       const lookingUp = wokenEarly && now() - wokenAt < WOKEN_MS;

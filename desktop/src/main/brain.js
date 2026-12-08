@@ -67,8 +67,9 @@ export const resultBlock = (id, result) => ({ type: 'tool_result', tool_use_id: 
  * @param {boolean} [parts.notes]  there's a vault to keep notes in
  * @param {boolean} [parts.tasks]  he keeps their list, reminders and timers
  * @param {string} [parts.unnamed]  what to do with words overheard without his name
+ * @param {string} [parts.connections]  his connections, each with what it's for and not for (connections.js directory)
  */
-export function brainPrompt({ self = '', facts, known, live, bracketed, abilities, earlier = '', scripts = '', notes = false, tasks = false, unnamed = '' }) {
+export function brainPrompt({ self = '', facts, known, live, bracketed, abilities, earlier = '', scripts = '', notes = false, tasks = false, unnamed = '', connections = '' }) {
   const keeps = [notes && 'a note or a list', notes && 'something to remember', tasks && 'a reminder, a timer or their to-do list'].filter(Boolean);
   const kept = keeps.length
     ? `\nFor ${keeps.join(', ')}, call the tool and write nothing else: what was really kept or set, and for when, is told to them for you, so never say yourself that it's done.${tasks ? ' Said right after you’ve reminded them of something, "done" or "snooze ten minutes" is about that one.' : ''}`
@@ -82,7 +83,7 @@ First, what you can do yourself: answer from what you know and from the brackets
 Then the computer's own apps: send_message for a text to someone, reply_message to answer one, read_messages when they ask about their texts, use_computer for anything that names an app or belongs to one.
 Then a website, with use_browser, when they name a site or the thing only exists on the web. Never send something to a website that an app on the computer does.
 And search_web for anything recent that you weren't given, then read_page on a result when its words don't say enough. Searching needs no computer: it works from anywhere, the Mac on or off.
-When their words fit two of these equally well, or you can't tell who or what they mean, and how they like things done (in the brackets) doesn't settle it, ask one short question with ask_user instead of guessing. When their answer is how they'll want it every time, keep it with remember_choice, so you never ask it twice.
+When their words fit two of these equally well, or you can't tell who or what they mean, and how they like things done (in the brackets) doesn't settle it, ask one short question with ask_user instead of guessing. When their answer is how they'll want it every time, keep it with remember_choice, so you never ask it twice.${connections ? `\n${connections}` : ''}
 
 How you carry yourself while you do it.
 A reply that calls send_message, reply_message, use_computer, use_browser or search_web always begins with one short sentence, written before the call, so they hear that you've started and aren't left in silence while it runs: about the thing itself, in your own words, never the same twice ("Texting him now.", "Let me pull up Hulu."). Never "On it", and never say it's done before the tool has said so.

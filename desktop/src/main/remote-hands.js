@@ -104,6 +104,8 @@ export function namedIn(text, computers) {
 /**
  * @param {object} deps
  * @param {(label:string, chat:string) => void} [deps.onAsk]   a computer's task has a question for the user: ask it in the chat that started it
+ * @param {(gone:{name:string, since:number, abilities:object, scripts:object|null}) => void} [deps.onGone]   a computer went:
+ *   what's known of it, kept so his connections are away rather than off, even after a restart (main.js)
  * @param {(chat:string, answered?:boolean|string) => void} [deps.onSettled]   that question's over (answered, left, or its computer gone): the phone's
  *   card for it goes (main.js showAsking)
  * @param {(text:string, computer:object) => void} [deps.onTold]   typed to him in a computer's own window
@@ -115,8 +117,14 @@ export function namedIn(text, computers) {
  * @param {() => string} [deps.adopt]   the chat that takes a computer's task no chat here started (begun on the computer itself): the one in front
  * @param {() => number} [deps.now]
  */
-export function createRemoteHands({ onAsk = () => undefined, onSettled = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onOrbTap = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, onStep = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now } = {}) {
+export function createRemoteHands({ onGone = () => undefined, onAsk = () => undefined, onSettled = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onOrbTap = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, onStep = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now } = {}) {
   /** The computers connected, by the gateway's client: { client, id, name, state, idle, joinedAt, owner }. */
+  /**
+   * The last computer that went, while none is connected: its name, when it went, what it could do and its scripts.
+   * His connections (connections.js) are then away, not off: still where a task belongs, and done when it's back.
+   * @type {{name:string, since:number, abilities:object, scripts:object|null}|null}
+   */
+  let lastGone = null;
   const macs = new Map();
   let nextId = 0;
   const waiting = new Map();
@@ -176,7 +184,9 @@ export function createRemoteHands({ onAsk = () => undefined, onSettled = () => u
   /** The user's scripts as his brain here has them, for a chat on `device` (scripts.js createRemoteScripts). */
   function scriptsFor(device = () => '') {
     return createRemoteScripts({
-      snapshot: () => scriptsMac(device())?.scripts || null,
+      // With no computer connected, the last one's list: what a script works is still theirs to ask for, and offered
+      // for when it's back (connections.js), though it can't run now.
+      snapshot: () => scriptsMac(device())?.scripts || (macs.size ? null : lastGone?.scripts || null),
       now,
       async run(steps) {
         const mac = scriptsMac(device());
@@ -363,6 +373,8 @@ export function createRemoteHands({ onAsk = () => undefined, onSettled = () => u
     leave(client) {
       const gone = macs.get(client);
       if (!macs.delete(client)) return;
+      lastGone = { name: gone.name, since: now(), abilities: { ...(gone.state.abilities || {}) }, scripts: gone.scripts || null };
+      onGone(lastGone);
       if (gone?.state.asking) onSettled(gone.owner || adopt());
       onLeave(client);
       settleAll(client, NO_MAC);
@@ -438,6 +450,15 @@ export function createRemoteHands({ onAsk = () => undefined, onSettled = () => u
     /** What the computer being used says it can do (abilities.js's state), or null with none connected. */
     get abilities() {
       return nearest()?.state.abilities || null;
+    },
+    /** With none connected, the last computer that was ({name, since, abilities, scripts}), or null. */
+    get away() {
+      return macs.size ? null : lastGone;
+    },
+    /** The last computer that went, as kept before a restart. */
+    remember(gone) {
+      if (!gone || typeof gone !== 'object' || lastGone) return;
+      lastGone = { name: String(gone.name || 'your Mac').slice(0, 80), since: Number(gone.since) || 0, abilities: gone.abilities && typeof gone.abilities === 'object' ? gone.abilities : {}, scripts: gone.scripts && typeof gone.scripts === 'object' ? gone.scripts : null };
     },
     /** Seconds since the user touched any of them, as of now; Infinity with none or nothing said yet. */
     idleSeconds() {

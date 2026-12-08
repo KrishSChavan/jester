@@ -123,6 +123,9 @@ import { draftManifest } from './script-draft.js';
 import { findFiles } from './find-files.js';
 import { createSystemSettings } from './system-settings.js';
 import { createTeller, SETTLE_MS } from './tell.js';
+import { createLater } from './later.js';
+import { createLessons } from './lessons.js';
+import { connectionById, inSentence, standing } from './connections.js';
 import { createTray } from './tray.js';
 import { bridgePath, createWatch } from './watch.js';
 import { createWeather, placeName, unitsFor, weatherCard, weatherLines } from './weather.js';
@@ -4250,6 +4253,48 @@ let deviceLocate = null;
 let locateHere = null;
 /** On a server: the Mac's hands, when it's connected (remote-hands.js). */
 let remoteHands = null;
+/** What was kept for when the Mac was back (later.js): his server's, where a Mac can be away. */
+let later = null;
+/** Where things belong, as he's learned it (lessons.js): kept by whichever Jester is thinking. */
+let lessons = null;
+const lessonsKept = () => (lessons ||= createLessons({ file: path.join(app.getPath('userData'), 'lessons.json'), names: (id) => inSentence(connectionById(id)?.name || id), log }));
+let laterTimer = null;
+/** Long enough after a Mac links for it to have said what it can do (its first state), before what was kept is done. */
+const LATER_SETTLE_MS = 5000;
+
+/** Soon after a Mac's linked or changed: what was kept for when it was back, if anything is. */
+function laterSoon() {
+  if (!later?.count || !remoteHands?.abilities) return;
+  clearTimeout(laterTimer);
+  laterTimer = setTimeout(() => void laterNow().catch((err) => log('later: couldn’t be done:', err.message)), LATER_SETTLE_MS);
+}
+
+/**
+ * What was kept for when the Mac was back (later.js, connections.js), done now that it is: each as the call it was, in
+ * the chat it was asked in, one at a time; then told like a reminder (said if they're here, sent to their phone if
+ * not, held if neither), with what it was and when they asked.
+ */
+async function laterNow() {
+  if (!later || !sessions || !clock) return;
+  const stands = standing(await abilitiesNow());
+  const due = later.take((card) => ['ready', 'limited'].includes(stands.get(card)?.status));
+  for (const item of due) {
+    const session = sessions.get(item.chat && item.chat !== 'local' ? item.chat : sessions.frontKey);
+    log(`later: doing a ${item.tool} kept for when the Mac was back`);
+    let done;
+    try {
+      done = await session.conversation.doLater(item);
+    } catch (err) {
+      done = { ok: false, text: String(err?.message || 'it failed') };
+    }
+    const when = new Date(item.at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    const said = String(done?.say || done?.report || '').trim();
+    const line = done?.ok !== false
+      ? `Your Mac’s back, so I did what you asked at ${when}: ${item.gist}.${said ? ` ${said}` : ''}`
+      : `Your Mac’s back, and I tried what you asked at ${when}, to ${item.gist}, but it didn’t work${said ? `: ${said}` : '.'}`;
+    clock.add({ id: `later-${item.id}`, kind: 'say', at: Date.now(), payload: { text: line, title: 'Done now your Mac’s back', priority: 3 } });
+  }
+}
 /** On a Mac using him in the cloud: the server's link ("https://…/?key=…", parsed), and the line to it (cloud-link.js). */
 let cloudTarget = null;
 let cloudLink = null;
@@ -4337,6 +4382,44 @@ async function movedIn(client, frame) {
 }
 
 /**
+ * What's connected now, as abilities.js and his connections (connections.js) read it: each turn of a conversation,
+ * and whatever was kept for when the Mac was back (laterNow). On a server with no Mac connected, the last one that was
+ * (`macAway`): its work is away then, not gone.
+ */
+async function abilitiesNow() {
+  const gone = SERVER ? remoteHands.away : null;
+  return SERVER ? {
+    // The Mac's, while it's connected; with none, there's no computer to work, and the last one's work is away.
+    ...(remoteHands.abilities || { computer: false, macAway: gone ? { name: gone.name, since: gone.since, abilities: gone.abilities } : null }),
+    web: webReady() || !!remoteHands.abilities?.web,
+    google: webSearch.google,
+    // Pages read here, on the server: its own Scrapling (setup.sh).
+    read: readReady(),
+    voice: !!voiceprint,
+    phone: !!push?.ready,
+    mail: !!google?.signedIn
+  } : ({
+    chrome: !!chromeLink?.linked,
+    web: webReady(),
+    google: webSearch.google,
+    read: readReady(),
+    pictures: await assistant.canSee(),
+    voice: !!voiceprint,
+    gestures: settings?.gesturesEnabled !== false,
+    watch: !!watch?.state?.paired,
+    phone: phoneReady(),
+    scripts: (scripts?.count || 0) > 0,
+    mail: !!google?.signedIn,
+    // Texts (Settings › Messages): readable, or what's in the way.
+    ...messagesAbilities(),
+    computer: process.platform === 'darwin' ? 'Mac' : 'computer',
+    // What the OS hasn't allowed of what's switched on, and where it's allowed: said when he's asked for it.
+    blocked: await blockedNow(),
+    os: OS_NAME
+  });
+}
+
+/**
  * JESTER_SERVER: his window as a website (web-gateway.js). Its pages are his own window's, their messages answered
  * as that window's are, and the browser last clicked in is his ears and mouth.
  */
@@ -4352,6 +4435,8 @@ function startWebGateway() {
     onJoin: (client) => settingsToMacs(client).catch((err) => log('settings: couldn’t send them to the Mac:', err.message)),
     onSettings: (values, client) => takeMacSettings(values, client).catch((err) => log('settings: couldn’t keep the Mac’s:', err.message)),
     onLeave: (client) => serverSync.forget(client),
+    // Kept, so after a restart with the Mac shut his connections to it are away, not off (connections.js).
+    onGone: (gone) => void storage.local.set({ macLastGone: gone }).catch((err) => log('hands: the Mac that went couldn’t be kept:', err.message)),
     // A computer's task has a question: asked in the chat that started it, aloud or written, and answered there.
     onAsk: (label, chat, more) => sessions?.get(chat && chat !== 'local' ? chat : sessions.frontKey).conversation.ask(label, more),
     // That question's over: its card on the phone goes (showAsking).
@@ -4383,11 +4468,13 @@ function startWebGateway() {
     onStep: (chat, step, computer) => macStep(chat, step, computer),
     // A task begun on a computer itself is the chat in front's.
     adopt: () => sessions?.frontKey || 'local',
-    onChange: () => (syncTraining(), post(desktopState()), devicesChanged()),
+    onChange: () => (syncTraining(), post(desktopState()), devicesChanged(), laterSoon()),
     // The Mac's scripts changed, or the Mac came or went: Controls, on his website, reads them again.
     onScriptsChanged: (change) => post({ type: 'jester/scripts-changed', ...change }),
     log
   });
+  storage.local.get('macLastGone').then(({ macLastGone }) => remoteHands.remember(macLastGone)).catch(() => undefined);
+  later = createLater({ file: path.join(app.getPath('userData'), 'later.json'), log });
   // Its times are told by the clock of the device being talked to, not the server's UTC (device-zone.js).
   const deviceZone = createDeviceZone({ file: path.join(app.getPath('userData'), 'time-zone'), log });
   deviceZone.restore();
@@ -5396,35 +5483,16 @@ async function start() {
         ? briefingManager.respond(made.briefingId, 'interrupted', { token: made.readToken }) : undefined
     },
     // The rest of what's connected, read each turn, so what he says he can do is what's true now (abilities.js).
-    abilities: async () => SERVER ? {
-      // The Mac's, while it's connected; with none, there's no computer to work.
-      ...(remoteHands.abilities || { computer: false }),
-      web: webReady() || !!remoteHands.abilities?.web,
-      google: webSearch.google,
-      // Pages read here, on the server: its own Scrapling (setup.sh).
-      read: readReady(),
-      voice: !!voiceprint,
-      phone: !!push?.ready,
-      mail: !!google?.signedIn
-    } : ({
-      chrome: !!chromeLink?.linked,
-      web: webReady(),
-      google: webSearch.google,
-      read: readReady(),
-      pictures: await assistant.canSee(),
-      voice: !!voiceprint,
-      gestures: settings?.gesturesEnabled !== false,
-      watch: !!watch?.state?.paired,
-      phone: phoneReady(),
-      scripts: (scripts?.count || 0) > 0,
-      mail: !!google?.signedIn,
-      // Texts (Settings › Messages): readable, or what's in the way.
-      ...messagesAbilities(),
-      computer: process.platform === 'darwin' ? 'Mac' : 'computer',
-      // What the OS hasn't allowed of what's switched on, and where it's allowed: said when he's asked for it.
-      blocked: await blockedNow(),
-      os: OS_NAME
-    }),
+    abilities: abilitiesNow,
+    // His connections' reasons beyond the written ones, and what's kept for when one's back (connections.js, later.js).
+    connections: {
+      theirs: () => settings?.connectionLines || {},
+      learned: () => lessonsKept().lines(),
+      recall: (words) => lessonsKept().recall(words),
+      lessonLine: (recalled) => lessonsKept().line(recalled),
+      learn: (lesson) => lessonsKept().learn(lesson),
+      later: (item) => later ? later.add({ ...item, chat: key }) : { ok: false, why: 'nothing keeps it here' }
+    },
     assistant: SERVER ? hands.assistant : assistant,
     // The model he talks through, given his tools when it takes them (Claude), unless Settings says not to: then,
     // and with any other model, he's asked for JSON as ever.

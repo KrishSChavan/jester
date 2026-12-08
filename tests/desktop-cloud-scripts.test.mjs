@@ -120,7 +120,7 @@ test('a run his brain chooses is done on the Mac, checked there again, and how i
   assert.deepEqual(await scripts.runChecked([{ script: 'lights', control: 'off' }, 'rm -rf /']), { ok: false, text: 'None of that is in Controls on this Mac any more.' });
 });
 
-test('when the Mac’s scripts change, the server knows at once; with the Mac gone, there are none to run', async (t) => {
+test('when the Mac’s scripts change, the server knows at once; with the Mac gone, their list is kept but none run', async (t) => {
   const folder = projectorFolder(t);
   const scripts = macScripts(folder);
   await scripts.ready();
@@ -137,8 +137,12 @@ test('when the Mac’s scripts change, the server knows at once; with the Mac go
   assert.ok(changed.some((change) => change.script === 'roku'), 'Controls on his website reads them again too');
   link.close();
   await until(() => !hands.connected);
-  assert.equal(chat.count, 0);
-  assert.equal(chat.prompt(), null);
+  // The last Mac's list stays, so "turn off the lights" still goes to its scripts and is offered for when it's back
+  // (connections.js, 2026-12-08); nothing can run without it.
+  assert.equal(chat.count, 1);
+  assert.match(chat.catalog(), /roku\.launchnetflix/);
+  assert.ok(hands.away?.since > 0, 'the Mac that went is known, and since when');
+  assert.equal(hands.away.scripts.blocks.length, 1);
   assert.deepEqual(await chat.runAll([{ script: 'roku', control: 'launchhulu' }]), { ok: false, text: NO_MAC_SCRIPTS });
 });
 

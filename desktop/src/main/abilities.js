@@ -50,6 +50,9 @@
  *   camera, screen, files, bluetooth (main.js blockedNow). What needs one isn't claimed, and is listed as not allowed
  *   yet with where it's switched on, so asked for it he says both (the user, 2026-11-19).
  * @property {string} [os]  'macOS' or 'Windows', for saying who hasn't allowed it
+ * @property {{name:string, since:number, abilities:object}|null} [macAway]  on a server with no Mac connected, the last
+ *   one that was (remote-hands.js away): its work is away, not gone (connections.js)
+ * @property {boolean} [tooled]  said to a model given his tools (conversation.js toolPrompt)
  */
 
 const os = (state) => state.os || 'The computer';
@@ -59,7 +62,7 @@ const listed = (state) => (state.os === 'Windows' ? '' : ' (you’re “Jester�
 /**
  * `off`: said while a connector isn't on, with where in Settings it's turned on. `blocked`: said instead while it's a
  * permission of the OS's that's in the way, with where that's switched on.
- * @type {readonly {id:string, on?:(state:AbilityState) => boolean, can:(state:AbilityState) => string, off?:string, blocked?:(state:AbilityState) => string}[]}
+ * @type {readonly {id:string, on?:(state:AbilityState) => boolean, can:(state:AbilityState) => string, off?:string|((state:AbilityState) => string), blocked?:(state:AbilityState) => string}[]}
  */
 /** The computer's own settings: done directly, so they work whatever's on its screen (system-settings.js). */
 const SETTINGS_LINE = 'Its own settings are changed directly, in a moment, even with the screen saver up or the screen locked: the screen’s brightness, the volume, mute, dark mode, Night Shift, the screen off or on, the screen saver, locking it, and how much battery is left.';
@@ -71,7 +74,11 @@ export const ABILITIES = Object.freeze([
     id: 'laptop',
     // Off only on his server with no Mac connected (main.js JESTER_SERVER, remote-hands.js): there's no computer to work.
     on: (state) => state.computer !== false,
-    off: 'Working their computer: their Mac isn’t connected to you right now (opening you on it, with “Use Jester in the cloud” on, connects it). Until it is, you can’t open, play, type or click anything, so asked to, say so plainly and do nothing with "do".',
+    // With his tools and a Mac that was connected before (connections.js), a task of its own still goes to its tool,
+    // which says what else could do it, or offers it for when the Mac is back: never to whatever else is there.
+    off: (state) => (state.tooled && state.macAway
+      ? 'Working their computer: their Mac isn’t connected to you right now (opening you on it, with “Use Jester in the cloud” on, connects it). A task that’s its own still goes to the tool it belongs to: you’ll be told what else could do it, and they’ll be offered it for when the Mac is back.'
+      : 'Working their computer: their Mac isn’t connected to you right now (opening you on it, with “Use Jester in the cloud” on, connects it). Until it is, you can’t open, play, type or click anything, so asked to, say so plainly and do nothing with "do".'),
     blocked: (state) =>
       state.computer !== false && state.blocked?.accessibility
         ? `Typing, clicking, pressing keys, using menus and reading what’s on the screen: ${os(state)} hasn’t allowed you Accessibility${listed(state)}, which is switched on in ${state.blocked.accessibility}. Asked for any of these, still pass it on with "do": the laptop puts ${os(state)}’s question up and opens that page of settings for them, and its answer says the same.`
@@ -190,7 +197,7 @@ export function abilitiesPart(state = {}, abilities = ABILITIES) {
   const can = abilities.filter((ability) => !ability.on || ability.on(state)).map((ability) => ability.can(state)).filter(Boolean).map((line) => `- ${line}`);
   // In the way of one: a permission of the OS's, said with where it's switched on, and never also as "not connected".
   const barred = new Map(abilities.map((ability) => [ability.id, ability.blocked?.(state) || '']).filter(([, line]) => line));
-  const off = abilities.filter((ability) => ability.on && !ability.on(state) && ability.off && !barred.has(ability.id)).map((ability) => `- ${ability.off}`);
+  const off = abilities.filter((ability) => ability.on && !ability.on(state) && ability.off && !barred.has(ability.id)).map((ability) => `- ${typeof ability.off === 'function' ? ability.off(state) : ability.off}`);
   return [
     'What you can do, all of it. Never claim an ability that isn’t here, and never deny one that is: anything a person can do on a computer, short of typing their secrets, the laptop can, so asked "can you…?" about one, the answer is yes. Asked what you can do, answer from this confidently, the most useful things first, and offer to say more; asked about something not connected, say it isn’t yet and where in Settings it’s turned on.',
     ...can,
