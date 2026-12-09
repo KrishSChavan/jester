@@ -109,7 +109,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     static let askCategory = "JESTER_MAIL_ASK"
     /** A reply on its way, for its few seconds: Undo. */
     static let sendingCategory = "JESTER_SENDING"
-    private static let mailActions: Set<String> = ["send", "reply", "later", "undo"]
+    private nonisolated static let mailActions: Set<String> = ["send", "reply", "later", "undo"]
 
     /**
      * The buttons iOS shows on his notifications (and the watch, which shows the phone's): given once, as the app
