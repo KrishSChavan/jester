@@ -335,3 +335,14 @@ test('Google pausing even a search for an OK: answered yes for what only reads o
   await w.mcp.call('g1', 'calendar', 'create_event', { summary: 'Lunch', attendees: [{ email: 'sam@x.edu' }] });
   assert.equal(w.calls.at(-1).extra.inputResponses.approve.content.decision, 'DENY_ONCE', 'one with guests isn’t, with nobody to ask');
 });
+
+test('what only reads: Google’s OK kept for that tool (no pause each time); what’s theirs alone: this once', async () => {
+  const offered = { ...PAUSE, inputRequests: { approve: { method: 'elicitation/create', params: { mode: 'form', message: 'Allow?', requestedSchema: { type: 'object', properties: { decision: { type: 'string', enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } } } } } } };
+  const w = servers((url, tool, args, round) => (round === 0 ? offered : { text: '{}' }));
+  await w.mcp.call('g1', 'gmail', 'search_threads', { query: 'in:inbox' });
+  assert.equal(w.calls.at(-1).extra.inputResponses.approve.content.decision, 'ALLOW_TOOL_ALWAYS');
+  await w.mcp.call('g1', 'gmail', 'unlabel_thread', { threadId: 't', labelIds: ['INBOX'] });
+  assert.equal(w.calls.at(-1).extra.inputResponses.approve.content.decision, 'ALLOW_ONCE', 'a change, though theirs alone: this once');
+  await w.mcp.call('g1', 'gmail', 'reply', { messageId: 'm', body: 'ok' }, { approved: true });
+  assert.equal(w.calls.at(-1).extra.inputResponses.approve.content.decision, 'ALLOW_ONCE', 'a send they said yes to: this once, never from now on');
+});

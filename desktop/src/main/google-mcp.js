@@ -127,6 +127,19 @@ export function allowOnce(schema) {
   return {};
 }
 
+/**
+ * And for what only reads: Google's "for this tool, from now on" where it offers one (ALLOW_TOOL_ALWAYS, which it keeps
+ * up to 90 days), so a search isn't paused every time; else this once.
+ */
+export function allowAlways(schema) {
+  const properties = schema?.properties && typeof schema.properties === 'object' ? schema.properties : {};
+  for (const [key, field] of Object.entries(properties)) {
+    const choices = [...(Array.isArray(field?.enum) ? field.enum : []), ...(Array.isArray(field?.oneOf) ? field.oneOf.map((one) => one?.const) : [])];
+    if (choices.includes('ALLOW_TOOL_ALWAYS')) return { [key]: 'ALLOW_TOOL_ALWAYS' };
+  }
+  return allowOnce(schema);
+}
+
 /** And no: its DENY_ONCE where there's one. */
 function denyOnce(schema) {
   const properties = schema?.properties && typeof schema.properties === 'object' ? schema.properties : {};
@@ -203,7 +216,7 @@ export function createGoogleMcp({ google, version = '0.0.0', makeClient = create
           const no = denyOnce(params.requestedSchema);
           if (!no) return null;
           out[key] = { action: 'accept', content: no };
-        } else out[key] = { action: 'accept', content: allowOnce(params.requestedSchema) };
+        } else out[key] = { action: 'accept', content: yes === 'always' ? allowAlways(params.requestedSchema) : allowOnce(params.requestedSchema) };
       }
       return out;
     };
@@ -313,10 +326,14 @@ export function createGoogleMcp({ google, version = '0.0.0', makeClient = create
       // it (it asks even before a search) is answered yes for that one call. Anything else: the yes already given, or
       // asked of them now, or no.
       const free = !risk(service, tool, args).ask;
+      // A tool that only reads, its OK kept by Google for it (their rule never asks for reading): no pause each time.
+      const always = free && reads(tool);
       const answer = async (message, params) => {
         const choices = Object.values(params?.requestedSchema?.properties || {}).flatMap((field) => [...(Array.isArray(field?.enum) ? field.enum : []), ...(Array.isArray(field?.oneOf) ? field.oneOf.map((one) => one?.const) : [])]).filter((one) => typeof one === 'string').slice(0, 8);
-        log(`google: ${service} ${String(tool).slice(0, 40)} paused for an OK (${approved ? 'already given' : free ? 'theirs alone: yes' : confirm ? 'asking' : 'nobody to ask'}; ${choices.join('/') || 'no choices'})`);
-        if (approved || free) return true;
+        log(`google: ${service} ${String(tool).slice(0, 40)} paused for an OK (${approved ? 'already given' : always ? 'it only reads: yes, from now on' : free ? 'theirs alone: yes' : confirm ? 'asking' : 'nobody to ask'}; ${choices.join('/') || 'no choices'})`);
+        if (approved) return true;
+        if (always) return 'always';
+        if (free) return true;
         return confirm ? !!(await confirm(message || `Let Google ${String(tool).replace(/_/g, ' ')}`)) : false;
       };
       try {

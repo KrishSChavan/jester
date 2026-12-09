@@ -129,15 +129,17 @@ test('what he says, and its card: who, what they want, and his question; a few a
 });
 
 /** An inbox behind Google's Gmail server, pretend: `arrive` puts a message in; what the model says is `judge`. */
-function watching({ judge = null, sent = [] } = {}) {
+function watching({ judge = null, sent = [], sparse = false } = {}) {
   const w = { time: NOW, inbox: [], asked: [], prompts: [], kept: {}, logs: [], wrote: new Set(), sent, signin: false };
+  // `sparse`: Gmail's search as it really answered (2026-12-09), each message's id, sender, subject, thread and To only.
+  const shown = (one) => (sparse ? { id: one.id, sender: one.sender, subject: one.subject, threadId: one.threadId, toRecipients: one.toRecipients } : one);
   const gmail = {
     async call(account, service, tool, args) {
       w.asked.push({ account, tool, args });
       if (w.signin) return { ok: false, signin: true, text: 'sign in' };
       if (tool === 'search_threads' && /^in:sent to:/.test(args.query)) return { ok: true, text: JSON.stringify({ threads: w.wrote.has(args.query.slice('in:sent to:'.length)) ? [{ id: 't' }] : [] }) };
       if (tool === 'search_threads' && /^in:sent/.test(args.query)) return { ok: true, text: JSON.stringify({ threads: w.sent.map((_, i) => ({ id: `s${i}` })) }) };
-      if (tool === 'search_threads') return { ok: true, text: JSON.stringify({ threads: w.inbox.map((one) => ({ id: one.threadId, messages: [one] })) }) };
+      if (tool === 'search_threads') return { ok: true, text: JSON.stringify({ threads: w.inbox.map((one) => ({ id: one.threadId, messages: [shown(one)] })) }) };
       if (tool === 'get_thread' && args.threadId.startsWith('s')) return { ok: true, text: JSON.stringify({ messages: [{ id: args.threadId, sender: 'me@gmail.com', plaintextBody: w.sent[Number(args.threadId.slice(1))] }] }) };
       if (tool === 'get_thread') return { ok: true, text: JSON.stringify({ messages: w.inbox.filter((one) => one.threadId === args.threadId).map((one) => ({ ...one, plaintextBody: one.body })) }) };
       return { ok: false, text: 'no' };
@@ -289,4 +291,17 @@ test('a first look that found nothing (Gmail refusing, an empty inbox) isn’t h
   w.arrive('m2', 'jo@school.edu', 'Jo', 'Notes');
   assert.deepEqual((await w.mail.check()).map((one) => one.id), ['m2']);
   assert.ok(w.logs.some((line) => /^mail: Gmail’s search gives /.test(line)), 'what the search gives, by name');
+});
+
+test('Gmail’s search as it really is (sender and subject only): the labels and opening words asked of the message, never its words, and only past its address', async () => {
+  const w = watching({ judge: async () => PERSON, sparse: true });
+  await w.mail.check();
+  w.time += 60_000;
+  w.arrive('m1', 'dan@newsletter.example', 'Dan', 'This week', { labels: ['INBOX', 'CATEGORY_UPDATES'], snippet: `Ten stories${PAD}` });
+  w.arrive('m2', 'noreply@accounts.example', 'Security', 'New sign-in');
+  w.arrive('m3', 'sam@school.edu', 'Lee, Sam', 'Thursday?');
+  const found = await w.mail.check();
+  assert.deepEqual(found.map((one) => [one.id, one.from]), [['m3', 'Sam Lee']], 'the name from the message, not the address');
+  const looked = w.asked.filter((one) => one.tool === 'get_thread');
+  assert.deepEqual(looked.map((one) => [one.args.threadId, one.args.messageFormat]), [['tm1', 'MINIMAL'], ['tm3', 'MINIMAL'], ['tm3', 'PLAIN_TEXT']], 'the no-reply one not even looked at; the newsletter not read');
 });

@@ -39,6 +39,8 @@ const MOST_KEPT = 40;
 const SEEN_MS = 4 * 24 * 3600_000;
 /** No more than this many are read from one look: a flood is a flood, not twenty announcements. */
 const MOST_READ = 8;
+/** Nor this many looked at for their labels and opening words. */
+const MOST_LOOKED = 30;
 const MOST_BODY = 6000;
 const MOST_LINKS = 10;
 const READ_TOKENS = 900;
@@ -547,8 +549,20 @@ export function createMail({ gmail, google, storage, read = null, calendar = () 
       if (!fresh.length) return;
       const candidates = [];
       const why = new Map();
+      let looked = 0;
       for (const message of fresh) {
-        let reason = bulkWhy(message, { self: account.email });
+        // Gmail's search gives a message's sender and subject (seen 2026-12-09: id, sender, subject, threadId,
+        // toRecipients): its labels, its opening words, its date and its cc come from the message itself, asked for
+        // only when its address alone hasn't ruled it out, and without its words (MINIMAL).
+        let reason = bulkWhy({ ...message, labels: [], snippet: '' }, { self: account.email });
+        if (!reason && !message.labels.length && looked < MOST_LOOKED) {
+          looked += 1;
+          const got = await call(account.id, 'get_thread', { threadId: message.thread, messageFormat: 'MINIMAL' }).catch((err) => (err.code === 'signin' ? Promise.reject(err) : null));
+          if (over()) return;
+          const raw = (Array.isArray(got?.messages) ? got.messages : []).find((one) => String(one?.id) === message.id);
+          if (raw) Object.assign(message, messageOf({ threadId: message.thread, ...raw }), { id: message.id, thread: message.thread });
+        }
+        if (!reason) reason = bulkWhy(message, { self: account.email });
         // A personal-looking address in Promotions or the like: a person, if they've written to it themselves.
         if (reason.startsWith('filed by Gmail') && !SERVICE.test(message.address.split('@')[0]) && (await wroteTo(account.id, message.address))) reason = '';
         if (reason) why.set(reason, (why.get(reason) || 0) + 1);
