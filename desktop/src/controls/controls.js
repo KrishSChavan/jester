@@ -252,6 +252,22 @@ function buildCard(view, { preview = false } = {}) {
     parts.choices.set(control.id, map);
     body.append(h('div', {}, h('div', { class: 'choices-head', text: control.label }), row));
   }
+  // Words to run it with: a title, a name. Enter or its button sends them; what came of it is the line below.
+  for (const control of view.controls.filter((item) => item.kind === 'text')) {
+    const input = h('input', { type: 'text', class: 'words-input', maxlength: 100, placeholder: control.hint || 'Type it here', 'aria-label': control.hint ? `${control.label}: ${control.hint}` : control.label, enterkeyhint: 'go' });
+    const go = async () => {
+      const words = input.value.replace(/\s+/g, ' ').trim();
+      if (!words || preview) return;
+      await runControl(card, view.id, control, words);
+    };
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.isComposing) {
+        event.preventDefault();
+        go();
+      }
+    });
+    body.append(h('div', { class: 'words' }, input, h('button', { class: 'act words-go', type: 'button', text: control.label, onclick: go })));
+  }
   parts.result = h('div', { class: 'result', role: 'status', 'aria-live': 'polite' });
   if (!preview) body.append(parts.result);
   card.append(body);
@@ -422,7 +438,7 @@ function defaultStep(script) {
   return { script: view.id, control: control.id, ...valueDefault(control) };
 }
 
-const valueDefault = (control) => (control.kind === 'slider' ? { value: Math.round((control.min + control.max) / 2) } : control.kind === 'choices' ? { value: control.choices[0].value } : {});
+const valueDefault = (control) => (control.kind === 'slider' ? { value: Math.round((control.min + control.max) / 2) } : control.kind === 'choices' ? { value: control.choices[0].value } : control.kind === 'text' ? { value: '' } : {});
 
 function renderSteps() {
   const list = $('scene-steps');
@@ -446,6 +462,7 @@ function renderSteps() {
           row.append(h('input', { class: 'value-input', type: 'number', min: control.min, max: control.max, step: control.step || 1, value: step.value, 'aria-label': `${control.label}${control.unit ? ` (${control.unit})` : ''}`, oninput: (event) => (step.value = Number(event.target.value)) }));
           if (control.unit) row.append(h('span', { class: 'faint', text: control.unit }));
         }
+        if (control.kind === 'text') row.append(h('input', { class: 'value-input words-value', type: 'text', maxlength: 100, value: step.value || '', placeholder: control.hint || 'Words', 'aria-label': control.hint ? `${control.label}: ${control.hint}` : control.label, oninput: (event) => (step.value = event.target.value) }));
         if (control.kind === 'choices') row.append(h('select', { 'aria-label': control.label, onchange: (event) => (step.value = event.target.value) }, ...control.choices.map((choice) => h('option', { value: choice.value, text: choice.label, selected: choice.value === step.value }))));
         if (view.aim?.choices?.length > 1) row.append(h('select', { 'aria-label': view.aim.label, onchange: (event) => (event.target.value ? (step.aim = event.target.value) : delete step.aim) }, ...view.aim.choices.map((choice) => h('option', { value: choice.value, text: choice.label, selected: (step.aim || '') === choice.value }))));
       }
@@ -681,7 +698,7 @@ function renderIcons() {
 
 /** The command a control runs, as it would be typed, with its slots shown. */
 const commandLine = (manifest, control) => [manifest.run.replace(/^\.\//, ''), ...control.args].map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(' ');
-const KIND_WORDS = { button: 'Button', slider: 'Slider', choices: 'Choices', ask: 'Answers' };
+const KIND_WORDS = { button: 'Button', slider: 'Slider', choices: 'Choices', ask: 'Answers', text: 'Words' };
 
 function renderReviewControls() {
   const manifest = review.manifest;

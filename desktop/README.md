@@ -2868,14 +2868,21 @@ files, `.env`, keys and lines that look like they set a password or token are ne
       "done": "{aim} off.", "words": ["turn off the {aim?} lights", "lights out"] },
     { "id": "brightness", "kind": "slider", "label": "Brightness", "min": 1, "max": 100, "unit": "%",
       "track": "brightness", "args": ["brightness", "{value}", "{aim}"], "drag": ["--quick"],
-      "done": "{aim} at {value}%.", "words": ["dim the {aim?} lights to {value}"] }
+      "done": "{aim} at {value}%.", "words": ["dim the {aim?} lights to {value}"] },
+    { "id": "play", "kind": "text", "label": "Play", "hint": "A show or movie", "args": ["play", "{value}"],
+      "done": "Playing {value}.", "words": ["play {value} on the projector"] }
   ]
 }
 ```
 
 Kinds: `button`, `slider` (`min`, `max`, `unit`, `low`/`high`, `track` brightness|warmth, `names` for spoken steps,
 `drag` arguments added while it's dragged), `choices` (`choices` with `color` for swatches), `ask` (prints what's
-on; his to answer questions with, not shown as a button). `{aim}` with All picked is left out, so `lights off`
+on; his to answer questions with, not shown as a button), `text` (any words: a title to play, a profile to pick; `hint`
+says what to type; a box with the control's button in Controls, nothing in the menu bar). A `text` control's words are
+one argument, up to 100 characters, never starting with a dash; they're only ever his model's to hear out (the
+no-model matcher drops "the", so "play The Office" would be "office"), and what it prints as JSON (`{"say": …}`) is
+how it went, told to his model to say in its own words, so "Modern Family should be starting" isn't said as "it's
+playing". `{aim}` with All picked is left out, so `lights off`
 acts on everything. A choice with `"chip": false` is a name he takes by voice but not a chip.
 
 **Safe by construction**: the window, a model, a scene or a task only ever names a control, a value and an aim.
@@ -3552,6 +3559,27 @@ of the real inbox's senders. Nothing has been signed in to Google's servers for 
     in. If Penn State's admins block outside apps, Google says so and Settings says why.
 103. **Google's rules**: sign one account out: his chats' lines from it become "Something from your Google account was
     here…", and what was waiting about its mail goes.
+
+
+### The projector's Hulu stays the projector's (2026-12-08)
+
+That night "turn on the projector, open up Hulu and go to Modern Family" turned it on and opened Hulu, and dropped
+Modern Family without a word (no control could take a title). "Click on Krish in Hulu" went to the browser, and the Mac
+guessed it into the projector's "open Hulu" again; "check it" read the screen, and "the player is starting up" became
+"give it a moment and I'll check again", four times; "try now" ran the connection test. Now: `text` controls carry
+words to a script; a browser or computer task naming what a script just worked (within 45 minutes, unless your words
+say Chrome, the browser, the computer or the Mac) is stopped once and sent back to the script's controls; the Mac
+never guesses a task the brain gave the browser or computer onto a script; the catalog gives each control a phrase, so
+the three that "say what's on" are told apart; a reading is all he knows; and what no control can do is said
+(`not_done`). Unit tests only: needs the server and the Mac updated, and the Roku script's own `text` controls.
+
+104. **A show by name**: "turn on the projector, open Hulu and go to Modern Family". It's played by name, and he says
+    what the script said of it ("should be starting", not "it's playing" unless it is).
+105. **Hulu's menus are the projector's**: with Hulu up there, "click on Krish" goes to the projector's controls, or he
+    says plainly he can't pick that there and what he can do; nothing opens in Chrome, and Hulu isn't reopened.
+106. **What he can see**: "do you see it now?" with Hulu on its own menus: he says what the script could tell and that
+    he can't see the rest from here, never "give it a minute, I'll check again".
+107. **Chrome when you say so**: right after, "open Hulu in Chrome": it opens in Chrome, no question.
 
 ## Things learned the hard way
 

@@ -26,23 +26,43 @@
  *       {"id": "color", "kind": "choices", "label": "Color", "choices": [{"label": "Red", "value": "red", "color": "#ff453a"}],
  *        "args": ["color", "{value}", "{aim}"], "done": "{aim} {name}.", "words": ["make the {aim?} lights {value}"]},
  *       {"id": "status", "kind": "ask", "label": "What's on", "args": ["status", "--json"],
- *        "words": ["are the {aim?} lights on"]}
+ *        "words": ["are the {aim?} lights on"]},
+ *       {"id": "play", "kind": "text", "label": "Play", "hint": "A show or movie", "args": ["play", "{value}"],
+ *        "words": ["play {value} on the projector"]}
  *     ]
  *   }
  *
  * A step is only ever a control's id, a value and an aim: the arguments are the
  * manifest's own, with `{value}` and `{aim}` filled in from what the manifest
  * allows (a number in the slider's range, one of the choices, one of the aim's
- * values). Nothing a model or a page says becomes an argument of its own, and
- * the program is never run through a shell (script-runner.js). An `{aim}` with
- * nothing picked is left out, so "lights off" acts on all of them.
+ * values, or for a "text" control the words themselves, a title or a name, as
+ * one argument). Nothing a model or a page says becomes an argument of its own,
+ * and the program is never run through a shell (script-runner.js). An `{aim}`
+ * with nothing picked is left out, so "lights off" acts on all of them.
+ *
+ * A "text" control is for what no list could hold (the user, 2026-12-08: "open up Hulu and go to Modern Family", and
+ * the projector's script could play any title by name, but no button, slider or choice could carry one, so it was
+ * dropped). What it prints as JSON ({"say": …}) is how it went, told to his model; without it, its "done" line.
  */
 
 export const MANIFEST_FILE = 'jester.json';
 export const ICONS = Object.freeze(['script', 'bulb', 'plug', 'fan', 'speaker', 'tv', 'lock', 'blinds', 'thermostat', 'music', 'power', 'bolt', 'camera', 'desktop', 'sparkle', 'home']);
-export const KINDS = Object.freeze(['button', 'slider', 'choices', 'ask']);
+export const KINDS = Object.freeze(['button', 'slider', 'choices', 'ask', 'text']);
 const TRACKS = new Set(['brightness', 'warmth', 'plain']);
-const LIMITS = Object.freeze({ name: 40, about: 240, label: 32, args: 24, arg: 200, controls: 24, choices: 40, words: 30, word: 80, done: 120, timeout: 300 });
+const LIMITS = Object.freeze({ name: 40, about: 240, label: 32, args: 24, arg: 200, controls: 24, choices: 40, words: 30, word: 80, done: 120, timeout: 300, hint: 40, value: 100 });
+
+/**
+ * A "text" control's words as they're given to the script: one argument, spaces made single, nothing unprintable.
+ * @returns {{ok:true, value:string} | {ok:false, why:string}}
+ */
+export function textValue(control, value) {
+  const words = typeof value === 'string' || typeof value === 'number' ? String(value).replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').replace(/\s+/g, ' ').trim() : '';
+  if (!words) return { ok: false, why: `${control.label} needs words to go with it${control.hint ? ` (${control.hint.toLowerCase()})` : ''}.` };
+  // An argument starting with a dash is an option to most programs, not words.
+  if (words.startsWith('-')) return { ok: false, why: `${control.label} can’t start with a dash.` };
+  if (words.length > LIMITS.value) return { ok: false, why: `${control.label} takes ${LIMITS.value} characters at most.` };
+  return { ok: true, value: words };
+}
 const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 const text = (value, most) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, most) : '');
@@ -190,6 +210,13 @@ export function checkManifest(raw) {
         continue;
       }
       control.choices = choices;
+    } else if (kind === 'text') {
+      if (!usesValue) {
+        problems.push(`${where} takes words but has no {value} in its command, so it was left out.`);
+        continue;
+      }
+      const hint = text(entry.hint, LIMITS.hint);
+      if (hint) control.hint = hint;
     } else if (usesValue) {
       problems.push(`${where} is a ${kind} but its command needs a {value}, so it was left out.`);
       continue;
@@ -279,13 +306,20 @@ export function stepArgs(manifest, step) {
     if (!choice) return { ok: false, why: `${control.label} can be ${control.choices.map((item) => item.label).join(', ')}.` };
     value = choice.value;
     name = choice.label;
+  } else if (control.kind === 'text') {
+    const words = textValue(control, step.value);
+    if (!words.ok) return { ok: false, why: words.why };
+    value = words.value;
+    name = words.value;
   }
   let aim = null;
   if (manifest.aim) {
     aim = aimChoice(manifest, step.aim);
     if (!aim) return { ok: false, why: `${manifest.name} has nothing called “${String(step.aim).slice(0, 40)}”: ${manifest.aim.choices.filter((choice) => choice.value).map((choice) => choice.label).slice(0, 8).join(', ')}.` };
   }
-  const fill = (arg) => arg.replaceAll('{value}', String(value)).replaceAll('{aim}', aim?.value ?? '');
+  // In one pass, with what's put in taken as it is: a title's "$&" or "{aim}" is only words (replaceAll's string would
+  // read "$&" as a pattern, and the second pass would fill the words' own "{aim}").
+  const fill = (arg) => arg.replace(/\{(value|aim)\}/g, (_, slot) => (slot === 'value' ? String(value) : aim?.value ?? ''));
   const args = control.args.filter((arg) => !(arg === '{aim}' && !aim?.value)).map(fill);
   if (step.drag && control.kind === 'slider') args.push(...control.drag);
   return { ok: true, args, control, value, name, aim };
@@ -301,6 +335,7 @@ export function aimSaid(manifest, aim) {
 export function doneLine(manifest, { control, value, name, aim }) {
   const template = control.done || (control.kind === 'button' ? `{aim}: ${control.label.toLowerCase()}.` : control.kind === 'ask' ? '' : `${control.label} {name}.`);
   if (!template) return '';
-  const line = template.replaceAll('{aim}', aimSaid(manifest, aim)).replaceAll('{value}', String(value)).replaceAll('{name}', String(name || value)).replace(/\s+/g, ' ').trim();
+  const slots = { aim: aimSaid(manifest, aim), value: String(value), name: String(name || value) };
+  const line = template.replace(/\{(aim|value|name)\}/g, (_, slot) => slots[slot]).replace(/\s+/g, ' ').trim();
   return line.charAt(0).toUpperCase() + line.slice(1);
 }

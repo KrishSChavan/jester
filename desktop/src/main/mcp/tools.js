@@ -241,8 +241,11 @@ const DEFINITIONS = Object.freeze([
   {
     name: 'run_scripts',
     title: 'Run the user’s own scripts',
-    description: 'Run one or more of the user’s own scripts, listed in your instructions with what each does (their lights, their TV or projector, their own automations). Use it for anything one of them does: use_computer and use_browser can’t reach what they work. Each step is the script’s id, with "value" when it takes one and "aim" for which of several things it is for. To run one later, also set_task with the time.',
-    input_schema: object({ steps: { type: 'array', items: object({ id: text('The script’s id from the list.'), value: text('Its value, when it takes one.'), aim: text('Which one it is for, by a name from the list.') }, ['id']) } }, ['steps']),
+    description: 'Run one or more of the user’s own scripts, listed in your instructions with what each does (their lights, their TV or projector, their own automations). Use it for anything one of them does: use_computer and use_browser can’t reach what they work. Each step is the script’s id, with "value" when it takes one and "aim" for which of several things it is for. A step that takes words (a title, a name) gets them as they said them: "Modern Family", never a guess at its id. Do every part of what they asked that a step can do, in order, in this one call. To run one later, also set_task with the time.',
+    input_schema: object({
+      steps: { type: 'array', items: object({ id: text('The script’s id from the list.'), value: text('Its value, when it takes one: a number, one of its choices, or the words themselves.'), aim: text('Which one it is for, by a name from the list.') }, ['id']) },
+      not_done: text('Only when part of what they asked is something none of these steps or scripts can do: one short spoken sentence of your own about that part alone ("I can’t pick a show on the projector, though."), never what the steps did, which they say themselves just before it. Leave it out when the steps do all of it.')
+    }, ['steps']),
     quick: true,
     internal: true,
     annotations: { readOnlyHint: false, destructiveHint: false },

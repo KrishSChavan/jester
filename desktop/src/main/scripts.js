@@ -21,7 +21,7 @@ import nodeFs from 'node:fs';
 import path from 'node:path';
 import { MANIFEST_FILE, aimChoice, checkManifest, doneLine, manifestText, readManifest, slug, stepArgs } from './script-manifest.js';
 import { createScriptRunner } from './script-runner.js';
-import { blockWords, greetingOf, matchWords, mentions, sceneAsked } from './script-words.js';
+import { blockWords, greetingOf, matchWords, mentions, sceneAsked, thingWords, wordsSaid } from './script-words.js';
 
 export const SCRIPTS_KEY = 'scripts';
 export const SCENES_KEY = 'scenes';
@@ -108,6 +108,9 @@ export function outcomeOf(manifest, built, result) {
     const printed = String(result.out || '').split('\n').map((line) => line.trim().replace(/\s{2,}/g, ' ')).filter(Boolean).slice(0, 8).join('; ').slice(0, 400);
     return { ok: true, text: part?.say || part?.summary || (state ? '' : printed) || `${manifest.name} said nothing.` };
   }
+  // A "text" control's run ("play Modern Family") says itself how it went: found, started, or only opened.
+  const report = built.control.kind === 'text' ? stateIn(result.state ?? result.out) : null;
+  if (report?.say || report?.summary) return { ok: true, text: report.say || report.summary };
   const done = doneLine(manifest, built) || 'Done.';
   const failed = resultLines(result.out).filter((line) => FAILED.has(line.mark)).map((line) => line.name);
   if (!failed.length) return { ok: true, text: done };
@@ -130,6 +133,12 @@ export function sliderPresets(control) {
     const value = Math.min(control.max, Math.max(control.min, Math.round((control.min + span * share) / nice) * nice));
     return { value, label: `${value}${control.unit}` };
   });
+}
+
+/** A control's first phrase, with its slots as they'd sound: "what's on the projector screen", "play … on the projector". */
+function saidFor(control) {
+  const entry = control.words.find((word) => !('value' in word));
+  return entry ? entry.say.replace(/\{aim\??\}\s*/g, '').replace(/\{value\??\}/g, '…').replace(/\s+/g, ' ').trim() : '';
 }
 
 /** A scene as kept: an id, a name, its steps, and whether it asks first. */
@@ -163,7 +172,7 @@ export function scriptsView({ list, scenes, now = Date.now }) {
         problems.push(built.why);
         continue;
       }
-      good.push({ script: block.id, control: built.control.id, ...(built.control.kind === 'slider' || built.control.kind === 'choices' ? { value: built.value } : {}), ...(built.aim?.value ? { aim: built.aim.value } : {}) });
+      good.push({ script: block.id, control: built.control.id, ...(['slider', 'choices', 'text'].includes(built.control.kind) ? { value: built.value } : {}), ...(built.aim?.value ? { aim: built.aim.value } : {}) });
     }
     return { steps: good, problems };
   }
@@ -176,10 +185,14 @@ export function scriptsView({ list, scenes, now = Date.now }) {
       if (manifest.about) lines.push(`${manifest.name}: ${manifest.about}`);
       if (aims.length) lines.push(`  aim (leave it out for all of them): ${aims.join(', ')}`);
       for (const control of manifest.controls) {
+        // What it's for, said as the user would say it: three "ask"s that were all "says what's on" (status, the
+        // screen, a connection test) were told apart by a guess, and "try now" ran the connection test (2026-12-08).
+        const example = saidFor(control);
         const takes =
           control.kind === 'slider' ? `, value ${control.min} to ${control.max}${control.unit}${control.low && control.high ? ` (${control.min} ${control.low.toLowerCase()}, ${control.max} ${control.high.toLowerCase()})` : ''}`
           : control.kind === 'choices' ? `, value one of ${control.choices.map((choice) => choice.value).join(', ')}`
-          : control.kind === 'ask' ? ': says what’s on; use it to answer questions about them'
+          : control.kind === 'ask' ? `: says what’s on${example ? `, for “${example}”` : ''}; use it to answer questions about them`
+          : control.kind === 'text' ? `, value: the words themselves${control.hint ? ` (${control.hint.toLowerCase()})` : ''}, exactly as they said them${example ? `, for “${example}”` : ''}`
           : '';
         lines.push(`- ${id}.${control.id}: ${manifest.name}, ${control.label}${takes}${control.askFirst ? ' (asks the user first)' : ''}`);
       }
@@ -267,6 +280,39 @@ export function scriptsView({ list, scenes, now = Date.now }) {
     asking(steps) {
       return Array.isArray(steps) && steps.length > 0 && steps.every((step) => !step.scene && byId(step.script)?.manifest?.controls.find((control) => control.id === step.control)?.kind === 'ask');
     },
+    /**
+     * Whether one of these steps took words ("play Modern Family"): how it went is the script's own report (found it,
+     * started it, or only opened the app), his model's to tell, not a "done" line said as if it surely worked.
+     */
+    reporting(steps) {
+      return Array.isArray(steps) && steps.some((step) => !step.scene && byId(step.script)?.manifest?.controls.find((control) => control.id === step.control)?.kind === 'text');
+    },
+    /**
+     * What these steps worked, by name: the words that say a task is about it ("hulu", "projector", "roku"), and the
+     * scripts' names. A scene's steps count as its own.
+     * @returns {{words:Set<string>, names:string[]}}
+     */
+    thingsOf(steps) {
+      const words = new Set();
+      const names = new Set();
+      const each = (list, depth = 0) => {
+        for (const step of Array.isArray(list) ? list : []) {
+          if (step?.scene) {
+            if (depth === 0) each(scenes().find((scene) => scene.id === step.scene)?.steps, 1);
+            continue;
+          }
+          const manifest = byId(step?.script)?.manifest;
+          const built = manifest && stepArgs(manifest, step);
+          if (!built?.ok) continue;
+          names.add(manifest.name);
+          for (const word of thingWords(manifest, built.control, { value: built.value, aim: built.aim })) words.add(word);
+        }
+      };
+      each(steps);
+      return { words, names: [...names] };
+    },
+    /** Which of these words a sentence names (thingsOf's), as said: [] when none. */
+    named: (said, words) => wordsSaid(said, words),
     /** The scripts for his prompt (conversation.js personaPrompt): the catalog and an example, or null with none. */
     prompt() {
       const text = catalog();
@@ -646,6 +692,9 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
     fromModel: seen.fromModel,
     asksFirst: seen.asksFirst,
     asking: seen.asking,
+    reporting: seen.reporting,
+    thingsOf: seen.thingsOf,
+    named: seen.named,
     label: seen.label,
     catalog: seen.catalog,
     prompt: seen.prompt,
@@ -819,7 +868,8 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
         id: block.id,
         name: block.manifest.name,
         summary: block.state?.summary || '',
-        items: block.manifest.controls.filter((control) => control.kind !== 'ask').map((control) => {
+        // A menu can't be typed in: "text" controls are the window's and his.
+        items: block.manifest.controls.filter((control) => control.kind !== 'ask' && control.kind !== 'text').map((control) => {
           if (control.kind === 'button') return { label: control.label, step: { script: block.id, control: control.id } };
           const options = control.kind === 'slider' ? sliderPresets(control) : control.choices.map((choice) => ({ value: choice.value, label: choice.label }));
           return { label: control.label, items: options.map((option) => ({ label: option.label, step: { script: block.id, control: control.id, value: option.value } })) };

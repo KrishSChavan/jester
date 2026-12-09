@@ -6,7 +6,8 @@
  *
  *   {aim}    one of the manifest's aim choices, by label, value or its words ("bedside", "Krish's bedroom")
  *   {aim?}   the same, or nothing: then all of them
- *   {value}  a slider's number ("30", "thirty", "30 percent", "full") or one of a control's choices ("red")
+ *   {value}  a slider's number ("30", "thirty", "30 percent", "full") or one of a control's choices ("red"); a
+ *            "text" control's words are never matched here, only by his model
  *
  * A phrase may come with its value fixed: {"say": "make the {aim?} lights warm", "value": 0}.
  */
@@ -120,6 +121,9 @@ export function matchWords(said, blocks) {
   let best = null;
   for (const { id, manifest } of blocks) {
     for (const control of manifest.controls) {
+      // Words a "text" control takes (a title, a name) are his model's to hear out: read here, "the" and "a" are
+      // dropped, so "play The Office" would play "office".
+      if (control.kind === 'text') continue;
       for (const entry of control.words) {
         const tokens = patternWords(entry.say);
         const own = tokens.filter((token) => !token.startsWith('{')).length;
@@ -156,6 +160,51 @@ export function blockWords(manifest) {
   return vocabulary;
 }
 const GENERIC = new Set(['turn', 'set', 'make', 'put', 'switch', 'on', 'off', 'to', 'up', 'down', 'and', 'what', 'whats', 'is', 'are', 'it', 'them', 'they', 'that', 'this', 'run', 'start', 'stop', 'open', 'show', 'status', 'all']);
+
+/** A control's own label that names what it does, not what it's done to: "Play", "Mute", "Power On". */
+const DOINGS = new Set(['power', 'mute', 'unmute', 'volume', 'play', 'pause', 'resume', 'stop', 'back', 'home', 'select', 'press', 'toggle', 'input', 'check', 'status', 'launch', 'search', 'remote', 'open', 'screen', 'playback', 'app', 'brightness', 'color', 'colour', 'warmth', 'white',
+  // A remote's buttons and a player's: "Right" pressed on the projector isn't what "move the window to the right" is about.
+  'left', 'right', 'enter', 'option', 'options', 'info', 'menu', 'rewind', 'forward', 'fast', 'replay', 'normal', 'speed', 'guide', 'channel', 'caption', 'captions', 'subtitle', 'subtitles', 'keyboard', 'hdmi', 'tuner', 'louder', 'quieter', 'next', 'previous', 'skip']);
+const own = (word) => word.length > 2 && !GENERIC.has(word) && !FILLER.has(word);
+/** A word as both sides of "is this task about it?" read it: one or many alike, "Krish's" as "krish". */
+const token = (word) => stem(word.replace(/'s$/, ''));
+/** A control that opens something ("open hulu on the projector"): what it names is a thing, not a setting like "red". */
+const OPENS = /\b(?:open|launch|start|put on|bring up|switch to)\b/;
+
+/**
+ * The words that name what a step worked, for "is this other task about the same thing?" (conversation.js): the
+ * script's name, the app a control that opens things named ("Hulu"), and the words most of its controls' phrases share,
+ * which are the thing itself ("projector"; "lights"). Never a setting's value or an aim's name: "make the Brown lights
+ * red" isn't what "search Amazon for a red jacket" or "look up Brown University" is about. One or many alike.
+ * @param {object} manifest
+ * @param {object} control
+ * @param {{value?:any, aim?:{label:string, value:string}|null}} [step]
+ * @returns {Set<string>}
+ */
+export function thingWords(manifest, control, { value = '', aim = null } = {}) {
+  const words = new Set();
+  const add = (phrase, skip = new Set()) => {
+    for (const word of plainWords(phrase)) if (own(word) && !skip.has(word)) words.add(token(word));
+  };
+  add(manifest.name);
+  const opens = control.words.some((entry) => OPENS.test(entry.say.toLowerCase()));
+  if (opens && control.kind === 'button') add(control.label, DOINGS);
+  if (opens && control.kind === 'choices') add(control.choices.find((choice) => choice.value === value)?.label || '', DOINGS);
+  // The thing itself: a word in the phrases of at least half its controls, and of three at least.
+  const spoken = manifest.controls.filter((item) => item.words.length);
+  const counts = new Map();
+  for (const item of spoken) {
+    const said = new Set(item.words.flatMap((entry) => plainWords(entry.say.replace(/\{[^}]*\}/g, ' '))).filter(own).map(token));
+    for (const word of said) counts.set(word, (counts.get(word) || 0) + 1);
+  }
+  for (const [word, count] of counts) if (count >= 3 && count * 2 >= spoken.length && !DOINGS.has(word)) words.add(word);
+  return words;
+}
+
+/** Which of these words a sentence says, one or many alike, and "the projector's screen" as "projector". */
+export function wordsSaid(said, words) {
+  return [...new Set(plainWords(said).map(token).filter((word) => words.has(word)))];
+}
 
 /** Whether a sentence names anything of these blocks'. */
 export function mentions(said, vocabularies) {

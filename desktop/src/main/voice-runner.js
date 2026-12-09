@@ -686,7 +686,10 @@ export function createVoiceRunner({
       if (outcome) (outcome.ok ? learned.used(alias.key, 'alias') : learned.unalias(text)).catch(() => undefined);
       return { steps, outcome };
     }
-    if (unknown && !researched && scripts?.mentions(text)) {
+    // Not when the conversation, which knows the scripts and can run them itself, chose the computer or the browser:
+    // a guess here made "In Hulu, click the Krish profile, then open Modern Family" the projector's "open Hulu" again,
+    // and nothing was clicked (2026-12-08). A sentence that is one of a script's own phrases still runs it (match).
+    if (unknown && !researched && !context.where && scripts?.mentions(text)) {
       const resolved = await scripts.resolve(text).catch((err) => (log('voice: scripts couldn’t resolve:', err.message), null));
       if (superseded()) return cancelled();
       if (resolved) {

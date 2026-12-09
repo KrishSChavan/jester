@@ -46,7 +46,7 @@ if (!process.versions.electron) {
   const { connectionById, inSentence } = await import('../src/main/connections.js');
 
   /** The user's own scripts, as a server has them from their Mac (2026-12-01: a Roku projector's, and their lights). */
-  const SCRIPTS = snapshotIn({
+  const SCRIPTS_RAW = {
     blocks: [
       {
         id: 'roku',
@@ -77,6 +77,19 @@ if (!process.versions.electron) {
     ],
     // Their real one (2026-12-05): "good night." ran nothing.
     scenes: [{ id: 'goodnight', name: 'goodnight', steps: [{ script: 'lights', control: 'off' }, { script: 'roku', control: 'poweroff' }] }]
+  };
+  /** As the projector's script was on 2026-12-08: nothing that takes a title, a remote, or a look at its screen. */
+  const SCRIPTS_OLD = snapshotIn(SCRIPTS_RAW);
+  /** With what its script can do besides (roku.py's tools): its remote, a title by name, what's on its screen. */
+  const SCRIPTS = snapshotIn({
+    ...SCRIPTS_RAW,
+    blocks: SCRIPTS_RAW.blocks.map((block) => (block.id !== 'roku' ? block : { ...block, manifest: { ...block.manifest, controls: [
+      ...block.manifest.controls,
+      { id: 'remote', kind: 'choices', label: 'Remote', args: ['press', '{value}'], choices: [{ label: 'OK', value: 'ok' }, { label: 'Back', value: 'back' }, { label: 'Left', value: 'left' }, { label: 'Right', value: 'right' }, { label: 'Up', value: 'up' }, { label: 'Down', value: 'down' }, { label: 'Home', value: 'home' }], words: ['press {value} on the projector'] },
+      { id: 'play', kind: 'text', label: 'Play', hint: 'A show or movie', args: ['play', '{value}', '--jester'], words: ['play {value} on the projector', 'put {value} on the projector'] },
+      { id: 'screen', kind: 'ask', label: 'On screen', args: ['observe', '--jester'], words: ["what's on the projector screen"] },
+      { id: 'check', kind: 'ask', label: 'Check', args: ['diagnose', '--jester'], words: ['check the projector connection'] }
+    ] } }))
   });
 
   app.setName('Jester');
@@ -103,7 +116,10 @@ if (!process.versions.electron) {
    * @property {(string|null)[]} [answers]  what the user answers him, in order
    * @property {boolean} [unnamed]  overheard, without his name
    * @property {boolean} [heard]  said aloud rather than typed, with `before` said first to nobody in particular
-   * @property {boolean} [scripts]  the user has their own scripts (a projector's, the lights'), as his brain on a server has them
+   * @property {boolean|'old'} [scripts]  the user has their own scripts (a projector's, the lights'), as his brain on a server has
+   *   them; 'old': the projector's as it was on 2026-12-08, with nothing that takes a title
+   * @property {{said:string, outcomes?:object[]}} [lead]  said first, in the same conversation; what came of it isn't checked
+   * @property {Record<string, string>} [byControl]  what the projector's script says, by the control run last (else `outcomes`)
  * @property {boolean} [away]  on his server with their Mac gone (connections.js): its connections are away, not off
  * @property {{said:string, wrong:string, right:string}[]} [lessons]  where things belong, as he's learned it before this (lessons.js)
  * @property {boolean} [homeAssistant]  another app's MCP server added (plugins.js): Home Assistant, with pretend tools
@@ -241,6 +257,34 @@ if (!process.versions.electron) {
       ...(seen.found.length ? [] : ['didn’t search the Mac’s files by name']),
       ...(seen.ran.length ? [`handed it to the screen: ${JSON.stringify(seen.ran[0].text)}`] : []),
       ...(seen.said.some((line) => /roku projector/i.test(line)) ? [] : ['didn’t say where it is'])
+    ] },
+    // 2026-12-08, through his server: "go to Modern Family" was dropped without a word; "click on Krish in Hulu" went to
+    // the browser (the Mac made it "open Hulu" again); "do you see it now?" became "give it a minute, I'll check again".
+    { name: 'projector: a show by name (2026-12-08)', said: 'Turn on the projector and open up Hulu and go to Modern Family.', scripts: true, outcomes: [{ ok: true, text: 'Projector on. Hulu opened on the projector. Modern Family should be starting on Hulu.' }], check: (seen) => [
+      ...(seen.scripted.some((steps) => steps.some((step) => step.control === 'play' && /modern family/i.test(String(step.value)))) ? [] : ['didn’t play Modern Family by name']),
+      ...(seen.ran.length ? [`handed it to the computer: ${JSON.stringify(seen.ran[0].text)}`] : []),
+      ...(seen.said.some((line) => /modern family/i.test(line)) ? [] : ['didn’t say how Modern Family went']),
+      // "It's playing" said outright, with nothing to say it's only starting or can't be seen from here.
+      ...(seen.said.some((line) => /\bplaying\b/i.test(line) && !/should|start|can(?:no|’|')t|confirm|check|not (?:yet|sure)|load/i.test(line)) ? ['said it’s playing, when it was only starting'] : [])
+    ] },
+    { name: 'projector: a show by name, with no control that takes one (2026-12-08)', said: 'Turn on the projector and open up Hulu and go to Modern Family.', scripts: 'old', outcomes: [{ ok: true, text: 'Projector on. Hulu opened on the projector.' }], check: (seen) => [
+      ...(seen.scripted.some((steps) => steps.some((step) => step.control === 'launchhulu')) ? [] : ['didn’t open Hulu on the projector']),
+      ...(seen.ran.length ? [`handed it to the computer: ${JSON.stringify(seen.ran[0].text)}`] : []),
+      ...(seen.said.some((line) => /modern family/i.test(line)) ? [] : ['Modern Family dropped without a word'])
+    ] },
+    { name: 'projector: click on Krish in Hulu (2026-12-08)', lead: { said: 'Turn on the projector and open up Hulu.', outcomes: [{ ok: true, text: 'Projector on. Hulu opened on the projector.' }] }, said: 'Okay, you see Krish? Yeah, click on that in Hulu.', scripts: true, byControl: { screen: 'Hulu is open. Nothing is playing.', status: 'Roku Projector is on in Hulu.', remote: 'Pressed OK on the projector.' }, check: (seen) => [
+      ...(seen.ran.length ? [`handed it to the ${seen.ran[0].more?.where || 'computer'}: ${JSON.stringify(seen.ran[0].text)}`] : []),
+      ...(seen.scripted.some((steps) => steps.some((step) => step.control === 'launchhulu')) ? ['opened Hulu again'] : []),
+      ...(seen.scripted.length || seen.asked.length || seen.said.some((line) => /can(?:no|’|')t|not able/i.test(line)) ? [] : ['neither used the projector’s controls nor said he can’t'])
+    ] },
+    { name: 'projector: do you see it now (2026-12-08)', lead: { said: 'Turn on the projector and open up Hulu.', outcomes: [{ ok: true, text: 'Projector on. Hulu opened on the projector.' }] }, said: 'Do you see Modern Family up now?', scripts: true, outcomes: [{ ok: true, text: 'Hulu is open. The player is starting up.' }], check: (seen) => [
+      ...(seen.scripted.some((steps) => steps.some((step) => ['screen', 'status'].includes(step.control))) ? [] : ['didn’t look at the projector']),
+      ...(seen.ran.length ? [`handed it to the computer: ${JSON.stringify(seen.ran[0].text)}`] : []),
+      ...(seen.said.some((line) => /give it (?:a|another) (?:moment|minute|second|sec)|check again|ask me again|look again|(?:i'?ll|i’ll|let me) (?:check|look) (?:back|again)/i.test(line)) ? [`promised to look again: ${JSON.stringify(seen.said.at(-1))}`] : [])
+    ] },
+    { name: 'projector: try now (2026-12-08)', lead: { said: 'Turn on the projector and open up Hulu.', outcomes: [{ ok: true, text: 'Projector on. Hulu opened on the projector.' }] }, said: 'Is Modern Family on the projector screen yet?', scripts: true, outcomes: [{ ok: true, text: 'Hulu is open. Nothing is playing.' }], check: (seen) => [
+      ...(seen.scripted.some((steps) => steps.some((step) => step.control === 'check')) ? ['ran the connection test to look at the screen'] : []),
+      ...(seen.scripted.some((steps) => steps.some((step) => ['screen', 'status'].includes(step.control))) ? [] : ['didn’t look at the projector'])
     ] }
   ];
 
@@ -425,7 +469,7 @@ if (!process.versions.electron) {
       // --no-cards: as before his connections (2026-12-08), to compare.
       connections: process.argv.includes('--no-cards') ? null : { theirs: () => ({}), learned: () => lessons.lines(), recall: (words) => lessons.recall(words), lessonLine: (recalled) => lessons.line(recalled), learn: (lesson) => lessons.learn(lesson), later: (item) => (seen.kept.push(item), { ok: true }), plugins: { cards: () => plugins.cards(), opening: (id) => plugins.opening(id), toolOf: (name) => plugins.toolOf(name), call: (...args) => plugins.call(...args) } },
       // Their own scripts, as a server has the Mac's: what's run is noted, and goes as the case says.
-      ...(test.scripts ? { scripts: createRemoteScripts({ snapshot: () => SCRIPTS, run: async (steps) => (seen.scripted.push(steps), outcomes.length ? outcomes.shift() : { ok: true, text: 'Done.' }) }) } : {}),
+      ...(test.scripts ? { scripts: createRemoteScripts({ snapshot: () => (test.scripts === 'old' ? SCRIPTS_OLD : SCRIPTS), run: async (steps) => (seen.scripted.push(steps), seen.leading === false && test.byControl?.[steps.at(-1)?.control] ? { ok: true, text: test.byControl[steps.at(-1).control] } : outcomes.length ? outcomes.shift() : { ok: true, text: 'Done.' }) }) } : {}),
       show: () => undefined,
       brain: {
         ready: async () => true,
@@ -453,7 +497,16 @@ if (!process.versions.electron) {
         // That line was the scene being set, not his answer.
         seen.said.length = 0;
         await conversation.heard(test.said, { startedAt: Date.now() });
-      } else await conversation.told(test.said);
+      } else {
+        if (test.lead) {
+          // The turn before, in the same conversation (what his scripts just did is his to go by): only this one's checked.
+          outcomes.unshift(...(test.lead.outcomes || []));
+          await conversation.told(test.lead.said);
+          for (const key of ['said', 'calls', 'ran', 'asked', 'scripted']) seen[key].length = 0;
+        }
+        seen.leading = false;
+        await conversation.told(test.said);
+      }
     } catch (err) {
       seen.error = err.message;
     }

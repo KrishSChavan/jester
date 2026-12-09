@@ -6,7 +6,7 @@ import path from 'node:path';
 import { aimSaid, checkManifest, doneLine, insidePath, manifestText, programIn, readManifest, stepArgs } from '../desktop/src/main/script-manifest.js';
 import { matchWords, mentions, blockWords, plainWords, sceneAsked } from '../desktop/src/main/script-words.js';
 import { commandFor, createScriptRunner, scriptEnv } from '../desktop/src/main/script-runner.js';
-import { createScripts, failureLine, outcomeOf, resultLines, sliderPresets, stateFor, stateIn } from '../desktop/src/main/scripts.js';
+import { createRemoteScripts, createScripts, failureLine, outcomeOf, resultLines, sliderPresets, snapshotIn, stateFor, stateIn } from '../desktop/src/main/scripts.js';
 import { draftManifest, folderPicture, helpTarget, mergeUpdate, shellWords, tidyDraft } from '../desktop/src/main/script-draft.js';
 import { askModel, createConversation, personaPrompt } from '../desktop/src/main/conversation.js';
 import { createTasks } from '../desktop/src/main/tasks.js';
@@ -941,4 +941,153 @@ test('an update draft shows the model the current jester.json, asks for the whol
   assert.deepEqual(result.manifest.status, ['status']);
   assert.deepEqual(result.newControls, ['osc']);
   fs.rmSync(dir, { recursive: true });
+});
+
+// ——— Found 2026-12-08: "open up Hulu and go to Modern Family", "click on Krish in Hulu", "check it" ———
+
+/** The projector's script as it was that night, with a control that takes words added. */
+const ROKU = {
+  jester: 1, name: 'Roku', icon: 'tv', about: 'The Roku projector.', run: 'roku.py',
+  controls: [
+    { id: 'poweron', kind: 'button', label: 'Power On', args: ['on'], done: 'Projector on.', words: ['turn on the projector', 'projector on'] },
+    { id: 'launchhulu', kind: 'button', label: 'Hulu', args: ['launch', 'hulu'], done: 'Hulu opened on the projector.', words: ['open hulu on the projector', 'open hulu on the roku'] },
+    { id: 'remote', kind: 'choices', label: 'Remote', args: ['press', '{value}'], choices: [{ label: 'OK', value: 'ok' }, { label: 'Right', value: 'right' }], done: 'Pressed {name} on the projector.', words: ['press {value} on the projector'] },
+    { id: 'play', kind: 'text', label: 'Play', hint: 'A show or movie', args: ['play', '{value}', '--jester'], done: 'Playing {value} on the projector.', words: ['play {value} on the projector', 'put {value} on the projector'] },
+    { id: 'status', kind: 'ask', label: 'Status', args: ['status', '--json'], words: ['is the projector on', 'projector status'] },
+    { id: 'screen', kind: 'ask', label: 'On screen', args: ['observe', '--jester'], words: ["what's on the projector screen"] },
+    { id: 'check', kind: 'ask', label: 'Check', args: ['diagnose'], words: ['check the projector connection'] }
+  ]
+};
+
+test('a "text" control takes the words themselves, as one argument (2026-12-08: “go to Modern Family” had nowhere to go)', () => {
+  const { manifest, problems } = checkManifest(ROKU);
+  assert.deepEqual(problems, []);
+  const play = manifest.controls.find((control) => control.id === 'play');
+  assert.equal(play.kind, 'text');
+  assert.equal(play.hint, 'A show or movie');
+  const built = stepArgs(manifest, { control: 'play', value: '  Modern   Family ' });
+  assert.deepEqual(built.args, ['play', 'Modern Family', '--jester']);
+  assert.equal(built.name, 'Modern Family');
+  assert.equal(doneLine(manifest, built), 'Playing Modern Family on the projector.');
+  // A shell's characters are only words here: one argument, and no shell runs it.
+  assert.deepEqual(stepArgs(manifest, { control: 'play', value: 'Tom & Jerry; rm -rf ~' }).args, ['play', 'Tom & Jerry; rm -rf ~', '--jester']);
+  assert.equal(stepArgs(manifest, { control: 'play', value: 'line\nbreak\u0007' }).args[1], 'line break');
+  assert.equal(stepArgs(manifest, { control: 'play', value: 1917 }).args[1], '1917');
+  assert.match(stepArgs(manifest, { control: 'play' }).why, /Play needs words to go with it \(a show or movie\)/);
+  assert.match(stepArgs(manifest, { control: 'play', value: '   ' }).why, /needs words/);
+  assert.match(stepArgs(manifest, { control: 'play', value: '--factory-reset' }).why, /can’t start with a dash/);
+  assert.match(stepArgs(manifest, { control: 'play', value: 'x'.repeat(101) }).why, /100 characters at most/);
+  assert.equal(stepArgs(manifest, { control: 'play', value: 'x'.repeat(100) }).ok, true);
+  // Words are put in as they are: a "$" is never read as a pattern, nor their own "{aim}" filled (review, 2026-12-08).
+  for (const words of ['$&', "$'", '$`', 'Ca$$h', 'a {aim} b']) {
+    const filled = stepArgs(manifest, { control: 'play', value: words });
+    assert.deepEqual(filled.args, ['play', words, '--jester'], words);
+    assert.equal(doneLine(manifest, filled), `Playing ${words} on the projector.`, words);
+  }
+  // One with no {value} could never get them.
+  const bad = checkManifest({ ...ROKU, controls: [{ id: 'play', kind: 'text', label: 'Play', args: ['play'] }, ROKU.controls[0]] });
+  assert.match(bad.problems[0], /takes words but has no \{value\}/);
+  assert.deepEqual(bad.manifest.controls.map((control) => control.id), ['poweron']);
+  // Written back as it came, hint and all.
+  const again = readManifest(manifestText(manifest)).manifest;
+  assert.deepEqual(again.controls.find((control) => control.id === 'play'), play);
+});
+
+test('words for a "text" control are his model’s to hear out; the catalog says what each control is for, as it’s said', () => {
+  const { manifest } = checkManifest(ROKU);
+  const blocks = [{ id: 'roku', manifest }];
+  assert.equal(matchWords('play the office on the projector', blocks), null, 'never “office”');
+  assert.equal(matchWords('open hulu on the projector', blocks).control, 'launchhulu');
+  assert.equal(mentions('play the office on the projector', [blockWords(manifest)]), true, 'still his scripts’ to work out');
+  const scripts = createRemoteScripts({ snapshot: () => snapshotIn({ blocks: [{ id: 'roku', manifest: ROKU }] }), run: async () => ({ ok: true, text: '' }) });
+  const { catalog } = scripts.prompt();
+  assert.match(catalog, /- roku\.play: Roku, Play, value: the words themselves \(a show or movie\), exactly as they said them, for “play … on the projector”/);
+  // Three that all "say what's on" (2026-12-08: "try now" ran the connection test) are told apart.
+  assert.match(catalog, /- roku\.status: Roku, Status: says what’s on, for “is the projector on”/);
+  assert.match(catalog, /- roku\.screen: Roku, On screen: says what’s on, for “what's on the projector screen”/);
+  assert.match(catalog, /- roku\.check: Roku, Check: says what’s on, for “check the projector connection”/);
+  assert.deepEqual(scripts.fromModel([{ id: 'roku.play', value: 'Modern Family' }]).steps, [{ script: 'roku', control: 'play', value: 'Modern Family' }]);
+  assert.match(scripts.fromModel([{ id: 'roku.play' }]).problems[0], /needs words/);
+  assert.equal(scripts.reporting([{ script: 'roku', control: 'launchhulu' }, { script: 'roku', control: 'play', value: 'Modern Family' }]), true);
+  assert.equal(scripts.reporting([{ script: 'roku', control: 'launchhulu' }]), false);
+  assert.equal(scripts.label([{ script: 'roku', control: 'play', value: 'Modern Family' }]), 'Roku: Play Modern Family');
+});
+
+test('what a step worked is named by its words: Hulu on the projector, not the computer’s Spotify (2026-12-08)', () => {
+  const scripts = createRemoteScripts({ snapshot: () => snapshotIn({ blocks: [{ id: 'roku', manifest: ROKU }] }), run: async () => ({ ok: true, text: '' }) });
+  const { words, names } = scripts.thingsOf([{ script: 'roku', control: 'poweron' }, { script: 'roku', control: 'launchhulu' }]);
+  assert.deepEqual(names, ['Roku']);
+  for (const word of ['hulu', 'projector', 'roku']) assert.ok(words.has(word), word);
+  for (const word of ['power', 'open', 'turn']) assert.equal(words.has(word), false, word);
+  assert.deepEqual(scripts.named('In Hulu, click the Krish profile, then open Modern Family.', words), ['hulu']);
+  assert.deepEqual(scripts.named('Look at the Hulu window on the projector’s screen and say what’s showing.', words), ['hulu', 'projector']);
+  assert.deepEqual(scripts.named('Open Spotify and play my liked songs', words), []);
+  assert.deepEqual(scripts.thingsOf([{ script: 'nothing', control: 'x' }]).names, []);
+  // A remote's button is what's done, not what it's done to: "Right" on the projector isn't the window's right.
+  const pressed = scripts.thingsOf([{ script: 'roku', control: 'remote', value: 'right' }]).words;
+  assert.equal(pressed.has('right'), false);
+  assert.deepEqual(scripts.named('Move this window to the right half of the screen', pressed), []);
+  // A setting's value or an aim's name isn't what a task is about (review, 2026-12-08): "make the Brown lights red"
+  // then "search Amazon for a red rain jacket" or "look up Brown University".
+  const lights = createRemoteScripts({ snapshot: () => snapshotIn({ blocks: [{ id: 'lights', manifest: {
+    name: 'Lights', run: 'lights', aim: { label: 'Which', all: 'lights', choices: [{ label: 'Brown', value: 'Brown' }, { label: 'Krish’s Bedroom', value: 'bedroom' }] },
+    controls: [
+      { id: 'on', kind: 'button', label: 'On', args: ['on', '{aim}'], words: ['turn on the {aim?} lights'] },
+      { id: 'off', kind: 'button', label: 'Off', args: ['off', '{aim}'], words: ['turn off the {aim?} lights'] },
+      { id: 'color', kind: 'choices', label: 'Color', choices: [{ label: 'Red', value: 'red' }], args: ['color', '{value}', '{aim}'], words: ['make the {aim?} lights {value}'] }
+    ] } }] }), run: async () => ({ ok: true, text: '' }) });
+  const lit = lights.thingsOf([{ script: 'lights', control: 'color', value: 'red', aim: 'Brown' }]).words;
+  assert.deepEqual([...lit].sort(), ['light']);
+  assert.deepEqual(lights.named('Search Amazon for a red rain jacket', lit), []);
+  assert.deepEqual(lights.named('Look up Brown University', lit), []);
+  assert.deepEqual(lights.named('open the lights app', lit), ['light']);
+  // Two controls with "music" in them are not enough to make it the thing itself.
+  const speaker = createRemoteScripts({ snapshot: () => snapshotIn({ blocks: [{ id: 'speaker', manifest: { name: 'Speaker', run: 'speaker', controls: [
+    { id: 'play', kind: 'button', label: 'Play', args: ['play'], words: ['play music on the speaker'] },
+    { id: 'pause', kind: 'button', label: 'Pause', args: ['pause'], words: ['pause the music'] }
+  ] } }] }), run: async () => ({ ok: true, text: '' }) });
+  assert.deepEqual(speaker.named('Play some music on YouTube', speaker.thingsOf([{ script: 'speaker', control: 'pause' }]).words), []);
+  // A name with an apostrophe is the same name on both sides.
+  const owned = createRemoteScripts({ snapshot: () => snapshotIn({ blocks: [{ id: 'tv', manifest: { name: 'Krish’s TV', run: 'tv', controls: [{ id: 'on', kind: 'button', label: 'On', args: ['on'], words: ['turn on the tv'] }] } }] }), run: async () => ({ ok: true, text: '' }) });
+  assert.deepEqual(owned.named('Look at what’s on Krish’s TV', owned.thingsOf([{ script: 'tv', control: 'on' }]).words), ['krish']);
+});
+
+test('how a "text" control’s run went is what it says of itself; without that, its done line; the menu bar has no box to type in', async () => {
+  const { manifest } = checkManifest(ROKU);
+  const built = stepArgs(manifest, { control: 'play', value: 'Modern Family' });
+  assert.deepEqual(outcomeOf(manifest, built, { code: 0, out: '{"say":"Modern Family should be starting on Hulu.","summary":"Hulu opened"}', err: '' }), { ok: true, text: 'Modern Family should be starting on Hulu.' });
+  assert.deepEqual(outcomeOf(manifest, built, { code: 0, out: 'ok', err: '' }), { ok: true, text: 'Playing Modern Family on the projector.' });
+  assert.equal(outcomeOf(manifest, built, { code: 1, out: '', err: 'roku: Modern Family isn’t on Hulu.' }).ok, false);
+  // A button's own done line is still what's said, whatever it printed.
+  const button = stepArgs(manifest, { control: 'launchhulu' });
+  assert.deepEqual(outcomeOf(manifest, button, { code: 0, out: '{"say":"Launched 2285"}', err: '' }), { ok: true, text: 'Hulu opened on the projector.' });
+  const h = harness({ manifest: ROKU });
+  await h.scripts.list();
+  assert.deepEqual(h.scripts.menu().scripts[0].items.map((item) => item.label), ['Power On', 'Hulu', 'Remote']);
+  const done = await h.scripts.run({ script: 'lights', control: 'play', value: 'Modern Family' });
+  assert.equal(done.ok, true);
+  assert.deepEqual(h.ran, ['play Modern Family --jester']);
+  h.done();
+});
+
+test('a task the conversation chose the browser or the computer for isn’t guessed onto a script; a script’s own phrase still runs (2026-12-08)', async () => {
+  const runs = [];
+  const resolved = [];
+  const scripts = {
+    match: (text) => (/^open hulu on the projector$/i.test(text) ? { steps: [{ script: 'roku', control: 'launchhulu' }] } : null),
+    mentions: (text) => /hulu|projector/i.test(text),
+    resolve: async (text) => (resolved.push(text), { steps: [{ script: 'roku', control: 'launchhulu' }] }),
+    runAll: async (steps) => (runs.push(steps), { ok: true, text: 'Hulu opened on the projector.' }),
+    asksFirst: () => false
+  };
+  const runner = createVoiceRunner({ driver: { call: async () => ({}) }, dispatch: async () => ({ ok: true }), canPost: () => true, onJester: () => undefined, run: async () => '', installed: () => [], scripts });
+  await runner.run('In Hulu, click the Krish profile, then open Modern Family.', { talking: true, where: 'browser' });
+  await runner.run('Look at the Hulu window on the projector screen.', { talking: true, where: 'computer' });
+  assert.deepEqual(resolved, [], 'the projector’s “open Hulu” isn’t a click');
+  assert.deepEqual(runs, []);
+  await runner.run('open hulu on the projector', { talking: true, where: 'browser' });
+  assert.deepEqual(runs, [[{ script: 'roku', control: 'launchhulu' }]]);
+  // With no place chosen (words alone, the old way), they're worked out against the scripts as before.
+  await runner.run('In Hulu, click the Krish profile');
+  assert.equal(resolved.length, 1);
 });

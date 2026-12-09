@@ -24,7 +24,7 @@ import { checkManifest } from './script-manifest.js';
 export const PICKED_MS = 60 * 60 * 1000;
 
 /** What only names, words or shows a manifest's parts: none of it changes what runs, or with what. */
-const COSMETIC = new Set(['jester', 'name', 'icon', 'about', 'label', 'askFirst', 'done', 'words', 'unit', 'low', 'high', 'track', 'names', 'color', 'said', 'chip', 'all', 'lit', 'timeout']);
+const COSMETIC = new Set(['jester', 'name', 'icon', 'about', 'label', 'askFirst', 'done', 'words', 'unit', 'low', 'high', 'track', 'names', 'color', 'said', 'chip', 'all', 'lit', 'timeout', 'hint']);
 
 /** A manifest's parts that decide what runs: its program, every list of arguments, and the values filled into them. */
 function runtime(value) {
@@ -59,6 +59,8 @@ export function commandLines(manifest) {
   if (manifest.serve?.length) lines.push(`Kept running while in use: ${line(manifest.serve)}`);
   const aims = (manifest.aim?.choices || []).map((choice) => choice.value).filter(Boolean);
   if (aims.length) lines.push(`{aim} is one of: ${aims.join(', ')}`);
+  const worded = manifest.controls.filter((control) => control.kind === 'text').map((control) => control.label);
+  if (worded.length) lines.push(`{value} in ${worded.join(', ')}: any words typed or said, as one argument`);
   return lines;
 }
 

@@ -64,6 +64,14 @@ const meansPlugin = (text, card) => {
 };
 /** Their words put him right about the last task's connection (lessons.js) only this soon after it. */
 const CORRECT_MS = 3 * 60_000;
+/** A computer or browser task about what one of their scripts worked is stopped once (scriptedAgainst) this soon after. */
+const SCRIPTED_MS = 45 * 60_000;
+/** Their own words naming the computer or the browser: a task there about the projector's app is meant there. */
+const COMPUTER_WORDS = '(?:chrome|browser|computer|laptop|mac|macbook|desktop)';
+const NAMES_COMPUTER = new RegExp(`\\b${COMPUTER_WORDS}\\b`, 'i');
+/** "Not in Chrome", "no, not on the computer", "instead of the browser": named only to say it isn't there. */
+const NOT_COMPUTER = new RegExp(`\\b(?:not|no|never|isn[’']t|don[’']t|didn[’']t|instead of|rather than)(?:\\s+(?:in|on|at|to|my|the|your|a|it|that|this|from|use|using|with))*\\s+${COMPUTER_WORDS}\\b`, 'gi');
+const meansComputer = (said) => NAMES_COMPUTER.test(String(said ?? '').replace(NOT_COMPUTER, ' '));
 /** The answer that keeps a task for when its connection's back, and words that mean it. */
 const LATER_YES = 'Yes, when it’s back';
 const YES_LATER = /^\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|please|do it|go ahead|when it[’']?s back)\b/i;
@@ -844,7 +852,7 @@ function runIn(list) {
   return list
     .filter((step) => step && typeof step === 'object' && typeof step.id === 'string' && step.id.trim())
     .slice(0, 12)
-    .map(({ id, value, aim }) => ({ id: id.trim().slice(0, 80), ...(value !== undefined && value !== null && String(value).trim() !== '' ? { value: String(value).trim().slice(0, 60) } : {}), ...(typeof aim === 'string' && aim.trim() ? { aim: aim.trim().slice(0, 60) } : {}) }));
+    .map(({ id, value, aim }) => ({ id: id.trim().slice(0, 80), ...(value !== undefined && value !== null && String(value).trim() !== '' ? { value: String(value).trim().slice(0, 200) } : {}), ...(typeof aim === 'string' && aim.trim() ? { aim: aim.trim().slice(0, 60) } : {}) }));
 }
 
 /** A finished conversation, in the sentence recollections.js keeps, by the model he talks through. */
@@ -1735,6 +1743,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   let lessonsNow = [];
   /** The connection the last turn's last task went to: what their next words may put him right about. */
   let lastRouted = null;
+  /** What his run_scripts last worked, by the words that name it ("hulu", "projector"), and when (scriptedAgainst). */
+  let lastScripted = null;
   /** Other apps' connections opened for a task lately, by id: when (their tools stay on offer a while). */
   const pluginsOpen = new Map();
 
@@ -1796,6 +1806,32 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     log(`lessons: a call to ${card.id} stopped once, as “${lesson.said}” was ${lesson.right}’s`);
     const wrongName = inSentence(card.name);
     return { ok: false, text: `Nothing was done yet. When they asked “${lesson.said}” before, ${wrongName} was the wrong place for it and ${right ? inSentence(right.name) : lesson.right} was right (${lesson.why === 'corrected' ? 'they put you right' : `${wrongName} couldn’t do it`}). Unless their words now say otherwise, do it with ${right ? right.tools.join(' or ') : 'that'} instead. If their words do say ${wrongName}, call this again just as it was.` };
+  }
+
+  /**
+   * A task for the computer or the browser about what one of their scripts has just worked: stopped once a turn, and
+   * his model told why. The user, 2026-12-08: Hulu was opened on the projector by its script, and "click on Krish in
+   * Hulu" went to the browser, which can't see the projector (on the Mac it became "open Hulu" again); "check it"
+   * went to the computer's screen. Their own words naming the computer or Chrome let it through, as the same call again.
+   * @param {Set<string>} stopped  what's been stopped this turn
+   * @returns {{ok:false, text:string}|null}
+   */
+  function scriptedAgainst(call, said, stopped) {
+    if ((call.name !== 'use_browser' && call.name !== 'use_computer') || !lastScripted || stopped.has('scripted')) return null;
+    const ago = now() - lastScripted.at;
+    if (ago > SCRIPTED_MS) return null;
+    const named = scripts?.named?.(`${call.input?.task || ''} ${call.input?.app || ''}`, lastScripted.words) || [];
+    if (!named.length) return null;
+    // "Open Hulu in Chrome": it's the computer's now, this turn and after.
+    if (meansComputer(said)) {
+      lastScripted = null;
+      return null;
+    }
+    stopped.add('scripted');
+    const whose = lastScripted.names.length ? `their ${lastScripted.names.join(' and ')} script` : 'one of their scripts';
+    const when = ago < 90_000 ? 'just now' : `${Math.round(ago / 60_000)} minutes ago`;
+    log(`scripts: a ${call.name} task about what ${whose} worked (${named.join(', ')}) stopped once`);
+    return { ok: false, text: `Nothing was done yet. That's about what ${whose} worked ${when} (${named.join(', ')}), and the computer and the browser can't see or touch it. Do it with run_scripts and that script's controls. If none of them can, tell them plainly what you can't do there, and what you can do instead with its controls; never guess. If their words do mean the computer or Chrome, call this again just as it was.` };
   }
 
   /**
@@ -1888,10 +1924,22 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         }
         if (!typed && scripts.asksFirst(run.steps) && !(await assistant.confirm(`Run ${scripts.label(run.steps)}`))) return { ok: false, text: 'The user said no.', say: 'Okay, I won’t.' };
         const outcome = await scripts.runAll(run.steps);
+        // What it worked is the script's now, if it worked: a Hulu that didn't open on the projector isn't there.
+        const things = outcome.ok !== false ? scripts.thingsOf?.(run.steps) : null;
+        if (things?.words.size) lastScripted = { at: now(), ...things };
+        // What they asked that none of these steps does ("…and go to Modern Family", with nothing that takes a title):
+        // said too, not left out in silence (2026-12-08).
+        const also = typeof input.not_done === 'string' ? input.not_done.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+        const alsoLine = also ? ` Also tell them this, in your own words: “${also}”` : '';
         // A question of what's on ("is the projector on?"): what the script said goes back to his model, to answer in a
-        // sentence of its own. Said as printed, it was "Roku Projector (Vankyo 3RFlip, Roku OS 15.2.4)".
-        if (outcome.ok !== false && scripts.asking?.(run.steps)) return { ok: true, text: `It said: “${outcome.text}” Answer what they asked from that, in a sentence of your own; never read it out as it is.`, phrase: true };
-        return { ok: outcome.ok !== false, text: outcome.text, say: outcome.text };
+        // sentence of its own. Said as printed, it was "Roku Projector (Vankyo 3RFlip, Roku OS 15.2.4)". It's all he
+        // knows: 2026-12-08 "the player is starting up" became "give it a moment and I'll check again", four times,
+        // while Hulu sat on its own menus.
+        if (outcome.ok !== false && scripts.asking?.(run.steps)) return { ok: true, text: `It said: “${outcome.text}” Answer what they asked from that, in a sentence of your own; never read it out as it is. It's all you know of it: don't guess past it (that something is loading, or will be along in a minute), never say you'll look again later on your own, and when it doesn't say what they asked about, tell them you can't see that from here.${alsoLine}`, phrase: true };
+        // A step that took words ("play Modern Family"): how it went is the script's report, for his model to tell.
+        if (outcome.ok !== false && scripts.reporting?.(run.steps)) return { ok: true, text: `It said: “${outcome.text}” Tell them how it went, in a sentence of your own, from that alone: if it only says an app opened or a player is starting, say that, not that it's playing.${alsoLine}`, phrase: true };
+        const spoken = [outcome.text, also].filter(Boolean).join(' ');
+        return { ok: outcome.ok !== false, text: spoken, say: spoken };
       }
       default: {
         // A choice kept or forgotten (ways.js): nothing's said of it but what he says himself.
@@ -2079,6 +2127,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
             results.set(call.id, outcome);
           } else if (lessonsNow.length && (stop = lessonAgainst(call, stopped))) {
             // A lesson says this is the wrong place for it (lessons.js): stopped once, with why.
+            results.set(call.id, stop);
+          } else if ((stop = scriptedAgainst(call, said, stopped))) {
+            // About what one of their scripts works (the projector's Hulu): theirs, not the computer's.
             results.set(call.id, stop);
           } else if (kit.quick(call.name)) {
             // Quick, but the user's scripts and the computer's settings can take a few seconds: shown as work too.

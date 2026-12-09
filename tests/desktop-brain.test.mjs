@@ -344,3 +344,137 @@ test('asked to look for a file, he searches the computer by name, hears what was
   await k.conversation.told('look for my resume');
   assert.equal(k.requests[0].tools.some((tool) => tool.name === 'find_files'), false);
 });
+
+// ——— 2026-12-08: Hulu on the projector, "click on Krish in Hulu", "check it", "go to Modern Family" ———
+
+const PROJECTOR = { name: 'Roku', about: 'The projector.', run: 'roku.py', controls: [
+  { id: 'poweron', kind: 'button', label: 'Power On', args: ['on'], done: 'Projector on.', words: ['turn on the projector', 'projector on'] },
+  { id: 'launchhulu', kind: 'button', label: 'Hulu', args: ['launch', 'hulu'], done: 'Hulu opened on the projector.', words: ['open hulu on the projector'] },
+  { id: 'remote', kind: 'choices', label: 'Remote', args: ['press', '{value}'], choices: [{ label: 'OK', value: 'ok' }], words: ['press {value} on the projector'] },
+  { id: 'play', kind: 'text', label: 'Play', hint: 'A show or movie', args: ['play', '{value}'], words: ['play {value} on the projector'] },
+  { id: 'screen', kind: 'ask', label: 'On screen', args: ['observe'], words: ["what's on the projector screen"] }
+] };
+
+async function projector(answer) {
+  const { createRemoteScripts, snapshotIn } = await import('../desktop/src/main/scripts.js');
+  const snapshot = snapshotIn({ blocks: [{ id: 'roku', manifest: PROJECTOR }] });
+  const runs = [];
+  const scripts = createRemoteScripts({ snapshot: () => snapshot, run: async (steps) => (runs.push(steps), answer(steps)) });
+  return { scripts, runs };
+}
+
+test('what a script opened on the projector stays its: a browser task about it is stopped once and done with its controls; their words naming Chrome let it through (2026-12-08)', async () => {
+  const { scripts, runs } = await projector((steps) => ({ ok: true, text: steps[0].control === 'remote' ? 'Pressed OK on the projector.' : 'Hulu opened on the projector.' }));
+  const j = jester({
+    scripts,
+    script: [
+      says('', ['run_scripts', { steps: [{ id: 'roku.launchhulu' }] }]),
+      says('Let me click Krish’s profile in Hulu.', ['use_browser', { task: 'In Hulu, click the Krish profile, then open Modern Family.' }]),
+      (request) => {
+        assert.match(results(request)[0].text, /^Nothing was done yet\. That's about what their Roku script worked just now \(hulu\), and the computer and the browser can't see or touch it\. Do it with run_scripts/);
+        assert.equal(results(request)[0].ok, false);
+        return says('', ['run_scripts', { steps: [{ id: 'roku.remote', value: 'ok' }] }]);
+      }
+    ]
+  });
+  await j.conversation.told('open Hulu on the projector');
+  await j.conversation.told('Okay, you see Krish? Yeah, click on that in Hulu.');
+  assert.equal(j.ran.length, 0, 'nothing handed to the browser or the computer');
+  assert.deepEqual(runs, [[{ script: 'roku', control: 'launchhulu' }], [{ script: 'roku', control: 'remote', value: 'ok' }]]);
+  assert.deepEqual(j.said, ['Hulu opened on the projector.', 'Pressed OK on the projector.'], 'never “Let me click” for a click that wasn’t made');
+  // The same call again goes ahead: his model knows better than the guard when it's sure.
+  const again = jester({
+    scripts,
+    script: [
+      says('', ['run_scripts', { steps: [{ id: 'roku.launchhulu' }] }]),
+      says('', ['use_computer', { task: 'Look at the projector screen.' }]),
+      says('', ['use_computer', { task: 'Look at the projector screen.' }]),
+      says('Nothing there.')
+    ]
+  });
+  await again.conversation.told('open Hulu on the projector');
+  await again.conversation.told('check it');
+  assert.equal(again.ran.length, 1);
+  // Their own words naming Chrome: it's meant there, at once.
+  const k = jester({ scripts, script: [says('', ['run_scripts', { steps: [{ id: 'roku.launchhulu' }] }]), says('Opening it in Chrome.', ['use_browser', { task: 'open Hulu' }]), says('It’s open in Chrome.')] });
+  await k.conversation.told('open Hulu on the projector');
+  await k.conversation.told('now open Hulu in Chrome too');
+  assert.equal(k.ran.length, 1);
+  assert.equal(k.ran[0].more.where, 'browser');
+  // "Not in Chrome" is the correction the guard is for: it holds (review, 2026-12-08).
+  const no = jester({ scripts, script: [
+    says('', ['run_scripts', { steps: [{ id: 'roku.launchhulu' }] }]),
+    says('', ['use_browser', { task: 'In Hulu, click the Krish profile' }]),
+    (request) => (assert.match(results(request)[0].text, /^Nothing was done yet/), says('', ['run_scripts', { steps: [{ id: 'roku.remote', value: 'ok' }] }]))
+  ] });
+  await no.conversation.told('open Hulu on the projector');
+  await no.conversation.told('No, on the projector, not in Chrome. Click Krish.');
+  assert.equal(no.ran.length, 0);
+  // Once their words have moved it to Chrome, the next task about it isn't stopped either.
+  const later = jester({ scripts, script: [says('', ['run_scripts', { steps: [{ id: 'roku.launchhulu' }] }]), says('Opening it in Chrome.', ['use_browser', { task: 'open Hulu' }]), says('It’s open.'), says('Clicking it.', ['use_browser', { task: 'In Hulu, click the Krish profile' }]), says('Done.')] });
+  await later.conversation.told('open Hulu on the projector');
+  await later.conversation.told('open Hulu in Chrome instead');
+  await later.conversation.told('click on Krish');
+  assert.equal(later.ran.length, 2);
+  // A Hulu that didn't open on the projector isn't there to keep the browser from.
+  const failed = await projector(() => ({ ok: false, text: 'The projector didn’t answer.' }));
+  const n = jester({ scripts: failed.scripts, script: [says('', ['run_scripts', { steps: [{ id: 'roku.launchhulu' }] }]), says('Let me open it.', ['use_browser', { task: 'open Hulu' }]), says('It’s open.')] });
+  await n.conversation.told('open Hulu on the projector');
+  await n.conversation.told('just open Hulu then');
+  assert.equal(n.ran.length, 1);
+  // A task about something else entirely isn't stopped.
+  const m = jester({ scripts, script: [says('', ['run_scripts', { steps: [{ id: 'roku.launchhulu' }] }]), says('Putting it on.', ['use_computer', { task: 'Play my liked songs in Spotify', app: 'Spotify' }]), says('It’s playing.')] });
+  await m.conversation.told('open Hulu on the projector');
+  await m.conversation.told('play my liked songs on Spotify');
+  assert.equal(m.ran.length, 1);
+});
+
+test('“go to Modern Family” is played by name, and how it went is the script’s to say; what nothing can do is said, not dropped; a reading is all he knows (2026-12-08)', async () => {
+  const { scripts, runs } = await projector((steps) => ({ ok: true, text: steps.some((step) => step.control === 'play') ? 'Projector on. Hulu opened on the projector. Modern Family should be starting on Hulu.' : steps[0].control === 'screen' ? 'Hulu is open. The player is starting up.' : 'Hulu opened on the projector.' }));
+  const j = jester({
+    scripts,
+    script: [
+      says('', ['run_scripts', { steps: [{ id: 'roku.poweron' }, { id: 'roku.launchhulu' }, { id: 'roku.play', value: 'Modern Family' }] }]),
+      (request) => {
+        assert.match(results(request)[0].text, /^It said: “Projector on\. Hulu opened on the projector\. Modern Family should be starting on Hulu\.” Tell them how it went, in a sentence of your own, from that alone/);
+        return says('Hulu’s up on the projector, and Modern Family should be starting.');
+      }
+    ]
+  });
+  await j.conversation.told('Turn on the projector and open up Hulu and go to Modern Family.');
+  assert.deepEqual(runs[0], [{ script: 'roku', control: 'poweron' }, { script: 'roku', control: 'launchhulu' }, { script: 'roku', control: 'play', value: 'Modern Family' }]);
+  assert.deepEqual(j.said, ['Hulu’s up on the projector, and Modern Family should be starting.']);
+  // A title too long to be one is turned back with why, never cut short and played (review, 2026-12-08).
+  const long = jester({ scripts, script: [
+    says('', ['run_scripts', { steps: [{ id: 'roku.play', value: `Modern Family ${'x'.repeat(130)}` }] }]),
+    (request) => (assert.match(results(request)[0].text, /Play takes 100 characters at most/), says('That title’s too long for me.'))
+  ] });
+  await long.conversation.told('play this on the projector');
+  assert.equal(runs.length, 1, 'not run');
+  // A part no control does is said after what the steps said, in his model's words.
+  const k = jester({ scripts, script: [says('', ['run_scripts', { steps: [{ id: 'roku.launchhulu' }], not_done: 'I can’t pick a profile on the projector, though.' }])] });
+  await k.conversation.told('open Hulu on the projector and pick my profile');
+  assert.deepEqual(k.said, ['Hulu opened on the projector. I can’t pick a profile on the projector, though.']);
+  assert.equal(k.requests.length, 1);
+  // What a screen check said is all he knows: no "give it a moment and I'll check again".
+  const m = jester({
+    scripts,
+    script: [
+      says('', ['run_scripts', { steps: [{ id: 'roku.screen' }] }]),
+      (request) => {
+        const told = results(request)[0].text;
+        assert.match(told, /^It said: “Hulu is open\. The player is starting up\.” Answer what they asked from that/);
+        assert.match(told, /don't guess past it \(that something is loading, or will be along in a minute\), never say you'll look again later on your own, and when it doesn't say what they asked about, tell them you can't see that from here\./);
+        return says('Hulu’s open on the projector, but I can’t see which screen it’s on from here.');
+      }
+    ]
+  });
+  await m.conversation.told('do you see Modern Family up now?');
+  assert.deepEqual(m.said, ['Hulu’s open on the projector, but I can’t see which screen it’s on from here.']);
+  // The standing rules say so too, and the tool takes the words and what's left out.
+  assert.match(j.requests[0].system, /Something a script opened there \(Hulu on the projector, say\) stays the script's while it's up/);
+  assert.match(j.requests[0].system, /Offer only what a control or a tool of yours can really do\./);
+  const tool = j.requests[0].tools.find((one) => one.name === 'run_scripts');
+  assert.ok(tool.input_schema.properties.not_done);
+  assert.match(tool.description, /"Modern Family", never a guess at its id/);
+});
