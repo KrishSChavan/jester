@@ -78,7 +78,15 @@ export function createTeller({ where, announce, release, held, phone = async () 
       const tardy = String(job.payload.late ?? '').trim().slice(0, MOST_CHARS);
       const line = late >= LATE_MS ? tardy || lateLine(text, meant, now()) : text;
       // What goes to a phone: `payload.phone` false keeps a line off it (the morning's brief is for sitting down to).
-      const message = { title: String(job.payload.title || 'Jester').slice(0, 80), text: line, priority: Number(job.payload.priority) || 3 };
+      const message = { title: String(job.payload.title || 'Jester').slice(0, 80), text: line, priority: Number(job.payload.priority) || 3, ...(job.payload.push && typeof job.payload.push === 'object' ? { push: job.payload.push } : {}) };
+      // Written in his window and nothing more: no voice, no phone (a person's email in the night, to find there in
+      // the morning, its buttons on it).
+      if (job.payload.silent === true) {
+        // Not while he's busy saying something else: tried again in a moment.
+        if (show(text, message.title, job.payload.card || null, { untrusted: job.payload.untrusted === true, quiet: true, ...(Array.isArray(job.payload.shown) ? { shown: job.payload.shown } : {}), ...(job.payload.google ? { google: true } : {}) }) === null) return { retryIn: busyMs };
+        log('telling: a line, written and not said (quiet hours)');
+        return undefined;
+      }
       const off = { went: false, again: false };
       const phoned = async () => {
         if (job.payload.phone === false) return off;
@@ -106,12 +114,12 @@ export function createTeller({ where, announce, release, held, phone = async () 
       // A film or a call: if their phone takes it, it's shown here too and never said across what's playing. With
       // no phone to take it, it's said all the same: a timer missed is worse than a film interrupted.
       if (watching() && (await phoned()).went) {
-        show(line, message.title, job.payload.card || null, { untrusted: job.payload.untrusted === true });
+        show(line, message.title, job.payload.card || null, { untrusted: job.payload.untrusted === true, ...(Array.isArray(job.payload.shown) ? { shown: job.payload.shown } : {}), ...(job.payload.google ? { google: true } : {}) });
         log('telling: a line, shown and not said: something’s playing');
         return undefined;
       }
       // Work he could do about it (offers.js), asked with it: only when it's said here, never to a phone.
-      const said = announce(line, job.payload.card || null, { untrusted: job.payload.untrusted === true, ...(Array.isArray(job.payload.offers) && job.payload.offers.length ? { offers: job.payload.offers } : {}) });
+      const said = announce(line, job.payload.card || null, { untrusted: job.payload.untrusted === true, ...(Array.isArray(job.payload.offers) && job.payload.offers.length ? { offers: job.payload.offers } : {}), ...(job.payload.asked ? { asked: true } : {}), ...(Array.isArray(job.payload.shown) ? { shown: job.payload.shown } : {}), ...(job.payload.google ? { google: true } : {}) });
       if (!said) return { retryIn: busyMs };
       // Cut off as the screen locked or the lid closed: nobody heard it out, so it's still to tell.
       if ((await said) === false) {

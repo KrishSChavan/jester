@@ -101,8 +101,11 @@ export function apnsJwt({ keyId, team = TEAM, key, at = Date.now() }) {
  * What's sent for a notification: {aps:{alert:{title, body}, sound, thread-id}, tag}. The tag is the page's too (a
  * reply's is 'reply'). Kept under Apple's 4 KB, the body cut if it must be.
  */
-export function apnsBody({ title = 'Jester', body = '', tag = '' } = {}) {
-  const make = (text) => JSON.stringify({ aps: { alert: { title: String(title || 'Jester').slice(0, 80), body: text }, sound: 'default', 'thread-id': String(tag || '') || 'jester' }, tag: String(tag || '') });
+export function apnsBody({ title = 'Jester', body = '', tag = '', category = '', offer = '' } = {}) {
+  // `category`: the buttons iOS shows with it (Notifier.swift's, an email's Send / Reply / Not now), and `offer` what
+  // they answer.
+  const buttons = /^[A-Z_]{3,40}$/.test(String(category)) ? { category: String(category) } : {};
+  const make = (text) => JSON.stringify({ aps: { alert: { title: String(title || 'Jester').slice(0, 80), body: text }, sound: 'default', 'thread-id': String(tag || '') || 'jester', ...buttons }, tag: String(tag || ''), ...(buttons.category && offer ? { offer: String(offer).slice(0, 80) } : {}) });
   const text = String(body || '');
   const made = make(text);
   if (Buffer.byteLength(made) <= MOST_BYTES) return made;
@@ -139,7 +142,7 @@ export function apnsRequest(device, message, { jwt, at = Date.now() }) {
   };
   // The same tag again (a timer's ring, then its follow-up) shows as one notification, the newest.
   if (tag) headers['apns-collapse-id'] = tag;
-  return { host: HOSTS[device.env] || HOSTS.development, headers, body: apnsBody({ title: message?.title, body: message?.body, tag }) };
+  return { host: HOSTS[device.env] || HOSTS.development, headers, body: apnsBody({ title: message?.title, body: message?.body, tag, category: message?.category, offer: message?.offer }) };
 }
 
 /** A Live Activity's push not delivered in this long is no use: the lock screen has moved on. */

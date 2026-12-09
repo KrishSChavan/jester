@@ -434,3 +434,80 @@ test('a no said politely is a no, and its card leaves the shelf (2026-11-22: “
   assert.deepEqual(j.calls.answered, [['no', ['d', 'm']]], 'declined, so the card goes');
   assert.deepEqual(j.calls.ran, []);
 });
+
+// 2026-12-08: a person's email (mail.js), and what he'd do about it: a reply in their words, sent after their OK with
+// ten seconds to undo it, and next steps through their Google account (google-mcp.js).
+
+test('a person’s email as offers: the reply first, then its steps, grouped under it and lasting three days', async () => {
+  const { mailOffers } = await import('../desktop/src/main/offers.js');
+  const item = { accountId: 'g1', id: '1a23cf9bea63b969', thread: '1a23cf9bea63b969', from: 'Sam Lee', subject: 'Thursday?', gist: 'They’re asking if Thursday works.', reply: 'Hi Sam,\nThursday works.\nKrish', replyAll: false,
+    steps: [{ kind: 'calendar', title: 'Lab meeting', start: at(15, 0, 17), end: at(16, 0, 17), allDay: false, where: 'Room 120' }, { kind: 'archive' }, { kind: 'open', url: 'https://docs.google.com/d/1' }, { kind: 'remind', text: 'Bring the slides', at: at(9, 0, 17) }] };
+  const made = mailOffers(item, at(8));
+  assert.deepEqual(made.map((offer) => [offer.kind, offer.label]), [['reply', 'Reply to Sam Lee'], ['calendar', 'Add “Lab meeting” to your calendar'], ['tidy', 'Archive it'], ['open', 'Open docs.google.com'], ['remind', 'Remind me tomorrow at 9:00 AM']]);
+  assert.ok(made.every((offer) => offer.group === 'mail:g1:1a23cf9bea63b969' && offer.untrusted && offer.expiresAt === at(8) + 3 * 864e5));
+  assert.deepEqual(made[0].action, { type: 'gmail-reply', account: 'g1', messageId: '1a23cf9bea63b969', thread: '1a23cf9bea63b969', body: 'Hi Sam,\nThursday works.\nKrish', replyAll: false, to: 'Sam Lee' });
+  const storage = memoryStore();
+  let n = 0;
+  const offers = createOffers({ storage, now: () => at(8), newId: () => `r${++n}` });
+  const kept = await offers.propose(made, { source: 'mail', most: 4 });
+  assert.equal(kept.length, 4, 'an email’s card has room for four');
+  assert.equal(kept[0].text, 'Hi Sam,\nThursday works.\nKrish', 'a reply’s words are shown on its card');
+  assert.equal(kept[3].site, 'docs.google.com', 'of a link, only where it goes');
+  assert.ok(!JSON.stringify(kept).includes('https://docs.google.com/d/1'));
+});
+
+test('a reply changed before it’s sent; begun with its seconds to undo; called back to wait again; an account’s let go', async () => {
+  const { mailOffers } = await import('../desktop/src/main/offers.js');
+  const storage = memoryStore();
+  let now = at(8);
+  const offers = createOffers({ storage, now: () => now, newId: () => 'r1' });
+  await offers.propose(mailOffers({ accountId: 'g1', id: 'm1abcdef', thread: 'm1abcdef', from: 'Sam', reply: 'Yes.' }, now), { most: 4 });
+  assert.equal(await offers.edit('r1', 'Yes, see you at 3.\nKrish'), true);
+  assert.equal(offers.get('r1').text, 'Yes, see you at 3.\nKrish');
+  assert.equal(await offers.edit('r1', 'card 4111 1111 1111 1111'), false, 'nothing like a secret is kept as a reply');
+  await offers.answer(['r1'], 'yes');
+  await offers.sending('r1', now + 10_000);
+  assert.equal(offers.get('r1').undoUntil, now + 10_000);
+  assert.equal(await offers.edit('r1', 'too late'), false, 'not while it’s on its way');
+  // Quit in its ten seconds: it never went, so it's waiting on them again.
+  const reread = createOffers({ storage, now: () => now + 3000 });
+  await reread.start();
+  assert.equal(reread.get('r1').status, 'open');
+  assert.equal(await offers.reopen('r1'), true);
+  assert.equal(offers.get('r1').status, 'open');
+  await offers.answer(['r1'], 'yes');
+  await offers.sending('r1', now + 10_000);
+  now += 60_000;
+  const later = createOffers({ storage, now: () => now });
+  await later.start();
+  assert.equal(later.get('r1').status, 'failed');
+  assert.equal(later.get('r1').result, 'It may not have gone: look in Gmail’s Sent.');
+  await offers.forgetAccount('g1');
+  assert.equal(offers.get('r1'), null);
+});
+
+test('done through their Google account, the OK already given; a reply handed to the outbox; a link opened', async () => {
+  const calls = [];
+  const google = { call: async (account, service, tool, args, options) => (calls.push({ account, service, tool, args, options }), { ok: true, text: 'ok' }) };
+  const opened = [];
+  const run = createOfferRunner({ tasks: {}, openExternal: async (url) => opened.push(url), google, reply: (offer) => ({ ok: true, text: 'Sending.', after: Promise.resolve({ ok: true, text: 'Sent.' }), id: offer.id }) });
+  assert.deepEqual(await run({ action: { type: 'gmail-tidy', account: 'g1', thread: 't1' } }), { ok: true, text: 'Archived.' });
+  assert.deepEqual(calls.at(-1), { account: 'g1', service: 'gmail', tool: 'unlabel_thread', args: { threadId: 't1', labelIds: ['INBOX', 'UNREAD'] }, options: { approved: true } });
+  assert.deepEqual(await run({ action: { type: 'calendar-add', account: 'g1', title: 'Lab meeting', start: at(15, 0, 17), end: at(16, 0, 17), where: 'Room 120' } }), { ok: true, text: 'Added “Lab meeting” to your calendar.' });
+  assert.deepEqual(calls.at(-1).args, { summary: 'Lab meeting', startTime: '2026-11-17T15:00:00', endTime: '2026-11-17T16:00:00', location: 'Room 120' });
+  assert.deepEqual(await run({ action: { type: 'calendar-respond', account: 'g1', eventId: 'evt12345', response: 'declined' } }), { ok: true, text: 'Declined.' });
+  assert.deepEqual(calls.at(-1).args, { eventId: 'evt12345', responseStatus: 'declined' });
+  assert.deepEqual(await run({ action: { type: 'open-link', url: 'https://docs.google.com/d/1' } }), { ok: true, text: 'It’s open.' });
+  assert.deepEqual(opened, ['https://docs.google.com/d/1']);
+  const sending = await run({ id: 'r1', action: { type: 'gmail-reply', account: 'g1', messageId: 'm1', body: 'Yes' } });
+  assert.equal(sending.text, 'Sending.');
+  assert.deepEqual(await sending.after, { ok: true, text: 'Sent.' });
+  const refused = createOfferRunner({ tasks: {}, openExternal: async () => undefined, google: { call: async () => ({ ok: false, text: 'Google Calendar couldn’t do it: it answered 500.' }) } });
+  assert.deepEqual(await refused({ action: { type: 'calendar-respond', account: 'g1', eventId: 'evt12345', response: 'accepted' } }), { ok: false, text: 'Google Calendar couldn’t do it: it answered 500.' });
+});
+
+test('a reply on its way, called back by voice: “undo”, “wait, don’t send it”; never something else', async () => {
+  const { UNDO_SEND } = await import('../desktop/src/main/conversation.js');
+  for (const said of ['Undo', 'undo that', 'Wait, don’t send it.'.replace('’', "'"), "don't send it yet", 'Cancel the reply', 'no no stop', 'Jester, undo', 'unsend it', 'call it back']) assert.ok(UNDO_SEND.test(said), said);
+  for (const said of ['send it', 'stop the music', 'what did Sam say?', 'undo my last reminder please and then play music']) assert.ok(!UNDO_SEND.test(said), said);
+});

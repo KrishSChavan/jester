@@ -19,9 +19,16 @@
  * request, and a 4xx without a modern error in it means legacy. The old HTTP+SSE transport of 2024-11-05, deprecated
  * since 2025-03-26, isn't spoken: such a server is said to be too old.
  *
- * Asks for nothing of the server's: no sampling, roots or elicitation are offered, and a legacy server that asks for
- * one anyway is told there's no such method. What a tool hands back is a server's words: information, never
+ * Asks for nothing of the server's unless its caller can answer: a client made with `capabilities` (Google's Workspace
+ * servers, google-mcp.js, which pause a send or a delete to have the user approve it) says so in every request's
+ * `_meta`, and a tool's call that comes back `input_required` (the spec's multi round-trip requests, MRTR) is
+ * answered by the caller's `onInput` and sent again, a new id, with `inputResponses` and the server's own
+ * `requestState` exactly as it came. Without one, nothing is offered, and a legacy server that asks for something
+ * anyway is told there's no such method. What a tool hands back is a server's words: information, never
  * instructions (plugins.js marks it so for his model).
+ *
+ * A server's `headers` may be a function, asked again for every request: a sign-in's token that's renewed every hour
+ * (google.js) is never kept here.
  */
 
 import { spawn as nodeSpawn } from 'node:child_process';
@@ -41,6 +48,8 @@ const MOST_CHARS = 2_000_000;
 const MOST_PAGES = 20;
 /** A program's own complaints kept, for saying what went wrong. */
 const MOST_STDERR = 4000;
+/** Times a paused call (MRTR) is answered and sent again before it's given up. */
+export const MOST_ROUNDS = 4;
 
 /** An error of the protocol's, with its code and data. */
 const protocolError = (error) => Object.assign(new Error(String(error?.message || 'The server said no.').slice(0, 300)), { code: Number(error?.code), data: error?.data, protocol: true });
@@ -116,7 +125,8 @@ export function headerParams(inputSchema) {
  * @property {Record<string,string>} [env]  program: added to a small, safe environment
  * @property {string} [cwd]
  * @property {string} [url]  address: the MCP endpoint
- * @property {Record<string,string>} [headers]  address: sent with every request (an Authorization token)
+ * @property {Record<string,string>|(() => Record<string,string>|Promise<Record<string,string>>)} [headers]  address:
+ *   sent with every request (an Authorization token); a function is asked afresh each time
  */
 
 /**
@@ -128,8 +138,10 @@ export function headerParams(inputSchema) {
  * @param {(...parts:any[]) => void} [options.log]
  * @param {number} [options.probeMs]
  * @param {() => void} [options.onToolsChanged]  the server said its tools changed
+ * @param {object} [options.capabilities]  what the caller can answer (`{elicitation: {form: {}}}`), said in every
+ *   modern request; none by default
  */
-export function createMcpClient({ server, version = '0.0.0', spawn = nodeSpawn, fetchImpl = globalThis.fetch, log = () => undefined, probeMs = PROBE_MS, onToolsChanged = () => undefined }) {
+export function createMcpClient({ server, version = '0.0.0', spawn = nodeSpawn, fetchImpl = globalThis.fetch, log = () => undefined, probeMs = PROBE_MS, onToolsChanged = () => undefined, capabilities = {} }) {
   const clientInfo = { name: 'jester', title: 'Jester', version };
   const label = String(server?.name || 'a server').slice(0, 60);
   let serial = 0;
@@ -272,11 +284,17 @@ export function createMcpClient({ server, version = '0.0.0', spawn = nodeSpawn, 
     return last;
   }
 
+  /** The server's own headers for one request: a function's asked now, so a renewed token is the one sent. */
+  async function ownHeaders() {
+    const given = typeof server.headers === 'function' ? await server.headers() : server.headers;
+    return given && typeof given === 'object' ? given : {};
+  }
+
   async function post(body, headers, signal) {
     const url = new URL(server.url);
     const response = await fetchImpl(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(server.headers || {}), ...headers },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(await ownHeaders()), ...headers },
       body: JSON.stringify(body),
       redirect: 'error',
       signal
@@ -320,7 +338,7 @@ export function createMcpClient({ server, version = '0.0.0', spawn = nodeSpawn, 
   }
 
   // ---- Either --------------------------------------------------------------------------------------------------------
-  const meta = () => ({ [`${META}protocolVersion`]: MODERN, [`${META}clientCapabilities`]: {}, [`${META}clientInfo`]: clientInfo });
+  const meta = () => ({ [`${META}protocolVersion`]: MODERN, [`${META}clientCapabilities`]: capabilities && typeof capabilities === 'object' ? capabilities : {}, [`${META}clientInfo`]: clientInfo });
   const program = () => server.kind === 'program';
 
   /** Which era it speaks, found out once: modern if it answers as a modern server does, else its legacy handshake. */
@@ -446,14 +464,32 @@ export function createMcpClient({ server, version = '0.0.0', spawn = nodeSpawn, 
       return out;
     },
     /**
-     * One of its tools, called.
-     * @returns {Promise<{ok:boolean, text:string}>}
+     * One of its tools, called. A server that pauses the call for something of the user's (MRTR: `input_required`,
+     * its `inputRequests`) is answered by `onInput`, when there is one, and the call is sent again with the answers
+     * and its `requestState` as it came; at most MOST_ROUNDS times.
+     * @param {object} [options]
+     * @param {(requests:Record<string, {method:string, params:object}>, call:{name:string, args:object}) => Promise<Record<string, object>|null>} [options.onInput]
+     *   the answers by each request's key ({action:'accept', content}…), or null when there's no answering it
+     * @returns {Promise<{ok:boolean, text:string, result?:object, declined?:boolean}>}  `result`: the server's own, for a
+     *   caller that reads its structured content
      */
-    async call(name, args = {}, { signal, ms = REQUEST_MS } = {}) {
-      const result = await request('tools/call', { name, arguments: args && typeof args === 'object' ? args : {} }, { signal, ms, tool: known.get(name) || null });
-      // A result that needs more of the user than a tool's call gives (MRTR): not something he can answer for them.
-      if (result?.resultType === 'input_required') return { ok: false, text: 'It needs more from them than it can be given here (it asked for input of its own).' };
-      return { ok: result?.isError !== true, text: resultText(result) || (result?.isError ? 'It failed, and didn’t say why.' : 'Done.') };
+    async call(name, args = {}, { signal, ms = REQUEST_MS, onInput = null } = {}) {
+      const given = args && typeof args === 'object' ? args : {};
+      let extra = {};
+      for (let round = 0; round <= MOST_ROUNDS; round += 1) {
+        const result = await request('tools/call', { name, arguments: given, ...extra }, { signal, ms, tool: known.get(name) || null });
+        // The server's own answer goes with it, unlisted, for a caller that reads its structured content.
+        if (result?.resultType !== 'input_required') return Object.defineProperty({ ok: result?.isError !== true, text: resultText(result) || (result?.isError ? 'It failed, and didn’t say why.' : 'Done.') }, 'result', { value: result, enumerable: false });
+        // A result that needs more of the user than a tool's call gives (MRTR): not something he can answer for them,
+        // unless whoever called can.
+        if (typeof onInput !== 'function' || round === MOST_ROUNDS) return { ok: false, text: 'It needs more from them than it can be given here (it asked for input of its own).' };
+        const requests = result.inputRequests && typeof result.inputRequests === 'object' ? result.inputRequests : {};
+        const answers = Object.keys(requests).length ? await onInput(requests, { name, args: given }) : {};
+        if (answers === null) return { ok: false, text: 'It was asked for their OK, and didn’t have it, so nothing was done.', declined: true };
+        // Each round carries only its own answers; the server's state goes back byte for byte, or not at all.
+        extra = { ...(Object.keys(answers || {}).length ? { inputResponses: answers } : {}), ...(typeof result.requestState === 'string' ? { requestState: result.requestState } : {}) };
+      }
+      return { ok: false, text: 'It kept asking for more, so it was left.' };
     },
     /** Stopped, and its program ended: until it's needed again. */
     close() {

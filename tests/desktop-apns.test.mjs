@@ -374,3 +374,14 @@ test('in the app, as it opens: the token’s sent again if they were on, once; n
     await off.restore();
   }
 });
+
+test('an email’s notification carries its buttons: the category the app gave them, and the offer they answer', () => {
+  const made = JSON.parse(apnsBody({ title: 'Email from Sam', body: 'Sam emailed.', tag: 'm1', category: 'JESTER_MAIL', offer: 'r1' }));
+  assert.equal(made.aps.category, 'JESTER_MAIL');
+  assert.equal(made.offer, 'r1');
+  const plain = JSON.parse(apnsBody({ body: 'x', category: 'not a category!', offer: 'r1' }));
+  assert.equal(plain.aps.category, undefined);
+  assert.equal(plain.offer, undefined, 'no buttons, nothing for them to answer');
+  const sent = apnsRequest({ token: 'a'.repeat(64), env: 'development' }, { title: 'Email', body: 'x', category: 'JESTER_SENDING', offer: 'r1' }, { jwt: 'j', at: 0 });
+  assert.equal(JSON.parse(sent.body).aps.category, 'JESTER_SENDING');
+});

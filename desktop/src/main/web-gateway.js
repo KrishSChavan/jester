@@ -246,7 +246,7 @@ export function landingAddress(pasted, page) {
  * @param {(client:object, message:object) => void} [options.onOther]   anything else a client sends (the Mac's hands)
  * @param {(client:object) => void} [options.onVoiceClient]   the client being talked to changed
  */
-export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessage, onStorage, onConnect = () => undefined, onClose = () => undefined, onAudio = () => undefined, onVoiceStatus = () => undefined, onOther = () => undefined, onVoiceClient = () => undefined, onSeen = () => undefined, onZone = () => undefined, onLive = null, login = null, log = () => undefined }) {
+export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessage, onStorage, onConnect = () => undefined, onClose = () => undefined, onAudio = () => undefined, onVoiceStatus = () => undefined, onOther = () => undefined, onVoiceClient = () => undefined, onSeen = () => undefined, onZone = () => undefined, onLive = null, onGoogleBack = null, login = null, log = () => undefined }) {
   if (!key || key.length < 16) throw new Error('The web gateway needs a key of at least 16 characters');
   const clients = new Set();
   /** The client being talked to: the mic is theirs, and so is his voice. */
@@ -380,6 +380,14 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
     if (request.method !== 'GET' && request.method !== 'HEAD') return refuse(response, 405, 'Not allowed');
     // Reachable from anywhere, he's nobody's to list: search engines are asked to stay out.
     if (url.pathname === '/robots.txt') return refuse(response, 200, 'User-agent: *\nDisallow: /\n');
+    // Google's sign-in sending the browser back (google.js landed): from whatever browser Google's page was in, so
+    // with no sign-in of his own. Only the sign-in he's waiting for, by its state, is answered; the page says how
+    // it went and nothing else.
+    if (url.pathname === '/google/back' && onGoogleBack) {
+      const back = await Promise.resolve(onGoogleBack(url.searchParams)).catch(() => ({ status: 500, html: 'Something went wrong.' }));
+      response.writeHead(back?.status || 200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY' });
+      return void response.end(String(back?.html || ''));
+    }
     // For his sign-in page: whether there's a password to ask for.
     if (url.pathname === '/sign-in.json') return json(response, 200, { password: !!login?.state().set });
     // This browser, signed out: its cookie's taken back.

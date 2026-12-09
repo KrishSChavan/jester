@@ -160,10 +160,12 @@ export function createConversationLog({ file, now = Date.now, endAfterMs = Infin
      *   unasked: a line of his own accord (a reminder told, a briefing, a text come in), not an answer to what they
      *   asked: the phone's row leaves its cards out (phone.js rowOf)
      */
-    add(who, text, { card = null, cards = null, sources = null, untrusted = false, unasked = false } = {}) {
+    add(who, text, { card = null, cards = null, sources = null, untrusted = false, unasked = false, google = false } = {}) {
       expire(who === 'jester');
       const more = Array.isArray(cards) && cards.length ? { cards: cards.slice(0, 6) } : {};
-      data.entries.push(safeSources({ at: new Date(now()).toISOString(), who, text: String(text), conversation: data.conversation, chat: data.chat, ...(card ? { card } : {}), ...more, sources, ...(untrusted ? { untrusted: true } : {}), ...(unasked && who === 'jester' ? { unasked: true } : {}) }));
+      // `google`: it holds what he read in their Google account (an email, a file), which Google's rules for AI tools
+      // keep out of what he learns of them, and out of his chats after 30 days (chat-archive.js forgetGoogle).
+      data.entries.push(safeSources({ at: new Date(now()).toISOString(), who, text: String(text), conversation: data.conversation, chat: data.chat, ...(card ? { card } : {}), ...more, sources, ...(untrusted ? { untrusted: true } : {}), ...(unasked && who === 'jester' ? { unasked: true } : {}), ...(google ? { google: true } : {}) }));
       write();
       changed();
     },
@@ -225,7 +227,7 @@ export function createConversationLog({ file, now = Date.now, endAfterMs = Infin
         // A line kept as only that it held a secret stays so: it's a placeholder, not the user's words.
         const hidden = entry?.hidden ? { hidden: true } : {};
         // What a line was about, and whether it held someone else's words, come back with it.
-        const more = { ...(entry?.card && typeof entry.card === 'object' ? { card: entry.card } : {}), ...(Array.isArray(entry?.cards) && entry.cards.length ? { cards: entry.cards.slice(0, 6) } : {}), ...(entry?.untrusted ? { untrusted: true } : {}), ...(who === 'jester' && entry?.unasked ? { unasked: true } : {}) };
+        const more = { ...(entry?.card && typeof entry.card === 'object' ? { card: entry.card } : {}), ...(Array.isArray(entry?.cards) && entry.cards.length ? { cards: entry.cards.slice(0, 6) } : {}), ...(entry?.untrusted ? { untrusted: true } : {}), ...(who === 'jester' && entry?.unasked ? { unasked: true } : {}), ...(entry?.google ? { google: true } : {}) };
         data.entries.push(safeSources({ at: String(entry?.at ?? new Date(now()).toISOString()), who, text: String(entry?.text ?? ''), conversation: data.conversation, chat: data.chat, earlier: true, ...hidden, ...more, sources: entry?.sources }));
       }
       write();

@@ -60,7 +60,7 @@ import { createRemoteVoice, createRemoteVoicePage, createWebGateway, landingAddr
 import { createRemoteHands } from './remote-hands.js';
 import { cloudKeyFor, createCloudLink, parseCloudLink, serverOrigin } from './cloud-link.js';
 import { createBriefs, CHECKIN_MIN, EVENING_AT, EVENING_KEEP_MS, MORNING_ENDS, MORNING_KEEP_MS } from './briefs.js';
-import { callOffer, createOfferRunner, createOffers, draftOffer, openerLine, personal } from './offers.js';
+import { callOffer, createOfferRunner, createOffers, mailOffers, openerLine } from './offers.js';
 import { briefingRequest, createBriefingManager } from './briefing-manager.js';
 import { openBriefingItem } from './briefing-actions.js';
 import { researchWeb } from '../../../jester-extension/src/background/web-research.js';
@@ -89,6 +89,7 @@ import { fillsDisplay, wakeHint } from './os-actions.js';
 import { createOverlays } from './overlay.js';
 import { createPointer } from './pointer.js';
 import { createGoogle } from './google.js';
+import { createGoogleMcp } from './google-mcp.js';
 import { createMacLocate, loadMacLocation } from './mac-location.js';
 import { CHECK_MS, createMail, mailCard, mailLine } from './mail.js';
 import { createChatDb } from './messages/chat-db.js';
@@ -352,7 +353,15 @@ let tasks = null;
 let phone = null;
 /** Signing in with Google (google.js), and their Gmail, watched for what matters (mail.js). */
 let google = null;
+/** Google's own servers for AI assistants, for every account signed in (google-mcp.js). */
+let googleMcp = null;
 let mail = null;
+/**
+ * Replies on their way: offer id → {timer, settle, until, to}. Sent after SEND_DELAY_MS unless called back (Undo,
+ * "don't send it"), the user's choice, 2026-12-08: "Tap or voice, with undo".
+ */
+const outbox = new Map();
+const SEND_DELAY_MS = 10_000;
 /** He's said Google signed him out, this time round: not said again until they've signed back in. */
 let signInTold = false;
 /** A sign-in is being finished: Gmail isn't looked at until his place in the new inbox is made. */
@@ -1465,6 +1474,9 @@ async function liveAsked(asked) {
       return live.gone(phone, String(asked.id || ''));
     case 'button':
       return liveButton(String(asked.id || ''), String(asked.action || ''), String(asked.choice ?? ''));
+    // An email's notification's buttons (Notifier.swift): Send, Reply with their words, Not now, Undo.
+    case 'mail':
+      return mailPush(String(asked.offer || '').slice(0, 80), String(asked.action || ''), String(asked.text ?? ''));
     default:
       return { ok: false, status: 400, error: 'Not something the lock screen does.' };
   }
@@ -2257,6 +2269,7 @@ async function webSearchState({ account = null, fresh = false } = {}) {
 function ownWeb() {
   return {
     search: (question, options) => webSearch.find(question, options),
+    videos: (query, options) => webSearch.videos(query, options),
     read: (url, options) => readWeb({ op: 'scrape', url, mode: 'auto' }, options)
   };
 }
@@ -2321,40 +2334,140 @@ function startInput() {
 }
 
 /**
- * Gmail's asked what's new, and what's worth telling is put on the clock to be told like any line of his: said, sent
- * to their phone or held, by where they are.
+ * Gmail's asked what's new (mail.js): what people wrote, read, with what could be done about it as offers on its card
+ * (the reply first), and told like any line of his: said, sent to their phone or held, by where they are. In the
+ * night it's written in his window and nothing more, for the morning brief to bring up.
  */
 async function checkMail() {
-  if (!google.signedIn || settings?.mailWatch === false || mailBusy) return undefined;
+  if (!google?.signedIn || settings?.mailWatch === false || mailBusy) return undefined;
   const hour = new Date().getHours();
   const quiet = !env.JESTER_ANY_HOUR && (hour >= 22 || hour < 8);
+  let found;
   try {
-    await mail.check();
+    found = await mail.check();
   } catch (err) {
     if (err.code !== 'signin') return void log('mail: couldn’t look:', String(err.code || 'error'));
-    // Signed out by Google (a week in its Testing state, or access taken away): nothing's read till they're back in,
-    // and his place in the inbox is made afresh then. Said once, and not in the night.
-    await mail.reset();
+    // Signed out by Google (access taken away, a password changed): nothing's read till they're back in, and his
+    // place in the inbox is made afresh then. Said once, and not in the night.
+    await mail.reset(err.account || '');
     if (signInTold) return undefined;
     signInTold = true;
     const morning = new Date();
     morning.setHours(8, 0, 0, 0);
     if (hour >= 22) morning.setDate(morning.getDate() + 1);
-    clock.add({ id: 'mail-signin', kind: 'say', ...(quiet ? { at: morning.getTime() } : { inMs: 0 }), keepFor: 12 * 3600_000, payload: { text: 'Google has signed me out of your Gmail. Sign in again in Settings, under Email, and I’ll go on watching it.', title: 'Email' } });
+    clock.add({ id: 'mail-signin', kind: 'say', ...(quiet ? { at: morning.getTime() } : { inMs: 0 }), keepFor: 12 * 3600_000, payload: { text: 'Google has signed me out of your account. Sign in again in Settings, under Google, and I’ll go on watching your mail.', title: 'Google' } });
     return undefined;
   }
-  // What's been found worth telling and not told yet: this look's, and the night's if the morning's brief didn't
-  // take it. In the night it's left for the morning.
-  const due = mail.unsaid();
-  if (!due.length) return undefined;
-  if (quiet) return void log(`mail: ${due.length} kept for the morning`);
-  // Someone who wrote to them, with the linked Chrome there: he offers to draft a reply in Gmail, and leave it unsent.
-  const writer = settings?.offerWork !== false && chromeLink?.linked ? due.find((message) => personal(message) && /^[0-9a-f]{6,32}$/.test(message.thread || '')) : null;
-  const offered = writer && offers ? await offers.propose([draftOffer(writer)], { source: 'mail' }).catch(() => []) : [];
-  // A line like any other he tells: said, sent to their phone or held, by where they are. Other people's words.
-  clock.add({ kind: 'say', inMs: 0, keepFor: 12 * 3600_000, payload: { text: mailLine(due), card: mailCard(due), untrusted: true, title: 'Email', priority: 3, ...(offered.length ? { offers: offered } : {}) } });
-  await mail.said(due.map((message) => message.id));
+  if (!found.length) return undefined;
+  const accounts = google.accounts().length;
+  const telling = [];
+  for (const item of found) {
+    // What could be done about it, as offers: the reply, then its steps. Its card has a button for each.
+    const made = settings?.offerWork !== false && offers ? await offers.propose(mailOffers(item), { source: 'mail', most: 4 }).catch(() => []) : [];
+    telling.push({ item, made });
+  }
+  const [first, ...rest] = telling;
+  const card = (one) => mailCard(one.item);
+  // The rest, written in his window with their own buttons, before the one that's said (it's the one asked about).
+  for (const one of rest) clock.add({ kind: 'say', inMs: 0, keepFor: 12 * 3600_000, payload: { text: mailLine([one.item], { accounts }), card: card(one), untrusted: true, google: true, title: 'Email', silent: true, shown: one.made.map((offer) => offer.id) } });
+  const asks = first.made.filter((offer) => offer.kind === 'reply' || !first.item.reply).slice(0, 1);
+  const reply = first.made.find((offer) => offer.kind === 'reply');
+  clock.add({ kind: 'say', inMs: 0, keepFor: 12 * 3600_000, payload: {
+    text: mailLine(telling.map((one) => one.item), { accounts }), card: card(first), untrusted: true, google: true, title: `Email from ${first.item.from}`.slice(0, 80), priority: 3,
+    ...(quiet ? { silent: true } : {}),
+    // The question in the line is the first offer's (the reply's): a yes is to that alone; the card has them all.
+    ...(asks.length && first.item.ask ? { offers: asks, asked: true } : {}), shown: first.made.map((offer) => offer.id),
+    // On his iPhone's lock screen (and the watch): Send, Reply with their own words, or Not now.
+    push: { category: reply ? 'JESTER_MAIL' : 'JESTER_MAIL_ASK', offer: reply?.id || first.made[0]?.id || '' }
+  } });
+  if (quiet) return void log(`mail: ${found.length} from people written down for the morning`);
+  await mail.said(found.map((item) => item.id));
   return undefined;
+}
+
+/**
+ * A reply taken up (its card's Send, a yes, the lock screen's Send): sent after SEND_DELAY_MS, unless it's called back
+ * meanwhile. `after` settles with how it went, {undone:true} when it was called back.
+ * @returns {{ok:boolean, text:string, after?:Promise<{ok:boolean, text:string, undone?:boolean}>}}
+ */
+function queueReply(offer) {
+  const action = offer?.action;
+  if (!googleMcp || !action) return { ok: false, text: 'Google isn’t connected here.' };
+  if (outbox.has(offer.id)) return { ok: true, text: 'It’s already on its way.', after: outbox.get(offer.id).done };
+  const until = Date.now() + SEND_DELAY_MS;
+  let settle;
+  const done = new Promise((resolve) => (settle = resolve));
+  const entry = { until, settle, done, to: action.to || 'them', timer: null };
+  entry.timer = setTimeout(async () => {
+    outbox.delete(offer.id);
+    const sent = await googleMcp.call(action.account, 'gmail', 'reply', { messageId: action.messageId, body: action.body, ...(action.replyAll ? { replyAll: true } : {}) }, { approved: true });
+    log(`mail: a reply ${sent.ok ? 'sent' : `didn’t go (${String(sent.text).slice(0, 80)})`}`);
+    if (sent.ok) {
+      // Read, now it's answered: it's dealt with.
+      void googleMcp.call(action.account, 'gmail', 'unlabel_thread', { threadId: action.thread, labelIds: ['UNREAD'] }, { approved: true }).catch(() => undefined);
+    } else clock?.add({ kind: 'say', inMs: 0, keepFor: 3600_000, payload: { text: `Your reply to ${entry.to} didn’t go: ${String(sent.text).replace(/[.!]+$/, '')}.`, title: 'Email', untrusted: true } });
+    settle({ ok: sent.ok, text: sent.ok ? `Sent to ${entry.to}.` : 'It didn’t go.' });
+    mailPushSent(offer, sent.ok);
+  }, SEND_DELAY_MS);
+  entry.timer.unref?.();
+  outbox.set(offer.id, entry);
+  void offers?.sending(offer.id, until);
+  return { ok: true, text: `Sending your reply to ${entry.to} in ten seconds. Say “undo” to stop it.`, after: done };
+}
+
+/** A reply on its way called back: the one named, or the newest. Whether there was one to call back. */
+async function undoReply(id = '') {
+  const key = id && outbox.has(id) ? id : [...outbox.keys()].at(-1);
+  const entry = key ? outbox.get(key) : null;
+  if (!entry) return false;
+  clearTimeout(entry.timer);
+  outbox.delete(key);
+  await offers?.reopen(key);
+  entry.settle({ ok: false, undone: true, text: 'Not sent.' });
+  log('mail: a reply called back before it went');
+  return true;
+}
+
+/**
+ * The lock screen's word for a reply sent from it: "Sending… Undo", then "Sent", the one notification replaced (same
+ * tag). Only when it began from there (mailPush below), else nothing.
+ */
+const pushedSends = new Set();
+function mailPushSent(offer, ok) {
+  if (!pushedSends.delete(offer.id) || !SERVER || !push) return;
+  void push.send({ title: 'Email', text: ok ? `Your reply to ${offer.action?.to || 'them'} was sent.` : `Your reply to ${offer.action?.to || 'them'} didn’t go. Open Jester to try again.`, tag: `send-${offer.id}`.slice(0, 60), priority: 3 }, { anyway: true }).catch(() => undefined);
+}
+
+/**
+ * A button on an email's notification (his iPhone app's Notifier.swift, POST /live): Send the reply he wrote, Reply
+ * with their own words, Not now, or Undo while one's going. Done here and not said aloud: they're at their phone.
+ */
+async function mailPush(id, action, text) {
+  const offer = offers?.get(id);
+  if (!offer) return { ok: false, over: true, error: 'That’s over already.' };
+  log(`mail: “${action}” pressed on a notification`);
+  if (action === 'undo') return { ok: await undoReply(id) };
+  if (action === 'later') {
+    await offers.answer([id], 'later');
+    conversation?.offersSettled?.([id]);
+    return { ok: true };
+  }
+  if (action === 'reply' && !String(text || '').trim()) return { ok: false, error: 'There was nothing to send.' };
+  if (action === 'reply' && !(await offers.edit(id, String(text).slice(0, 4000)))) return { ok: false, error: 'That reply can’t be changed now.' };
+  if (action !== 'send' && action !== 'reply') return { ok: false, status: 400, error: 'Not something an email’s notification does.' };
+  const [taken] = await offers.answer([id], 'yes');
+  if (!taken) return { ok: false, over: true, error: 'That’s been answered already.' };
+  conversation?.offersSettled?.([id]);
+  const begun = await Promise.resolve(runOffer(taken)).catch((err) => ({ ok: false, text: err.message }));
+  if (!begun?.after) {
+    await offers.finish(id, { ok: !!begun?.ok, text: begun?.text || '' });
+    return { ok: !!begun?.ok };
+  }
+  pushedSends.add(id);
+  // On the lock screen meanwhile: "Sending… Undo", replaced by how it went.
+  if (SERVER && push) void push.send({ title: 'Email', text: `Sending your reply to ${taken.action?.to || 'them'}…`, tag: `send-${id}`.slice(0, 60), priority: 3, push: { category: 'JESTER_SENDING', offer: id } }, { anyway: true }).catch(() => undefined);
+  void begun.after.then((outcome) => (outcome?.undone ? undefined : offers.finish(id, { ok: !!outcome?.ok, text: outcome?.text || '' }))).catch(() => undefined);
+  return { ok: true };
 }
 
 /**
@@ -2408,6 +2521,29 @@ async function setupState(place = {}) {
   if (summary.ready && !setUpOnce) void storage.local.set({ setUpOnce: (setUpOnce = true) }).catch(() => undefined);
   return { steps, ...summary };
 }
+
+/**
+ * An account signed out, gone, or signed in afresh: what was kept of its data goes (Google's rules for AI tools, the
+ * user's choice: nothing kept after they disconnect). What was seen and told of its mail, how it writes, its tools,
+ * the offers about its mail, and what his chats hold of it.
+ */
+async function forgetGoogleData(account) {
+  if (!account) return;
+  await mail?.reset(account).catch(() => undefined);
+  googleMcp?.forget(account);
+  for (const [id, entry] of outbox) {
+    if (offers?.take(id)?.action?.account !== account) continue;
+    clearTimeout(entry.timer);
+    outbox.delete(id);
+    entry.settle({ ok: false, text: 'Signed out before it went.' });
+  }
+  await offers?.forgetAccount?.(account).catch(() => undefined);
+  // What his chats held of it: the lines stay, as that something was there.
+  chatArchive?.forgetGoogle();
+}
+
+/** A line as what he learns of them sees it: one that held their Google data, only that it did. */
+const forLearning = (entry) => (entry?.google ? { ...entry, text: entry.who === 'jester' ? 'Jester told them about something from their Google account (an email, an event or a file). Keep nothing of it.' : entry.text } : entry);
 
 /** Gmail's looked at every few minutes while they're signed in and want it watched, and not otherwise. */
 function syncMail() {
@@ -3429,6 +3565,12 @@ function listenToPages() {
         } else if ((message.op === 'later' || message.op === 'no') && ids.length) {
           await offers.answer(ids, message.op);
           conversation.offersSettled(ids);
+        } else if (message.op === 'edit' && ids.length === 1) {
+          // A reply's words, changed on its card before it's sent.
+          if (!(await offers.edit(ids[0], String(message.text ?? '').slice(0, 4000)))) return { ok: false, error: 'That reply can’t be changed now.', offers: offers.list() };
+        } else if (message.op === 'undo') {
+          // Called back in its seconds before it goes.
+          if (!(await undoReply(ids[0] || ''))) return { ok: false, error: 'Too late: it’s already gone.', offers: offers.list() };
         }
         return { ok: true, offers: offers.list() };
       }
@@ -3601,8 +3743,6 @@ function listenToPages() {
         post({ type: 'jester/desktop-models', models: modelsState() });
         return desktopState();
       }
-      // Settings › Email: the file from Google's console (chosen here, read here, never shown), signing in and out,
-      // and a card's Open, which opens that conversation in Gmail.
       // Settings › Messages (messages-page.js): macOS's questions and panes, a test, and who's muted. Never a message.
       case 'jester/messages': {
         if (SERVER || process.platform !== 'darwin') return { ok: false, error: 'Messages is set on the Mac.' };
@@ -3632,46 +3772,68 @@ function listenToPages() {
             return messagesState();
         }
       }
+      // Settings › Google (home/settings.js): each account's file from Google's console (sent by the page, or read
+      // here, never shown back), signing in and out, and a card's Open, which opens that email in Gmail.
+      case 'jester/google':
       case 'jester/mail': {
+        const account = String(message.account || '').slice(0, 40);
         try {
           if (message.op === 'client') {
-            // A server has no file picker: the file is the one JESTER_GOOGLE_CLIENT names.
-            if (SERVER && !env.JESTER_GOOGLE_CLIENT) throw new Error('On the server, put Google’s file on it and name it in JESTER_GOOGLE_CLIENT (server/README.md).');
-            const picked = SERVER
-              ? { canceled: false, filePaths: [path.resolve(env.JESTER_GOOGLE_CLIENT)] }
-              : await dialog.showOpenDialog({ title: 'Choose the file from Google', buttonLabel: 'Use this file', properties: ['openFile'], filters: [{ name: 'Google client', extensions: ['json'] }], defaultPath: app.getPath('downloads') });
-            const file = picked.filePaths[0];
-            if (picked.canceled || !file) return { ok: true, ...google.state() };
-            if (fs.statSync(file).size > 100_000) throw new Error('That isn’t the file from Google: it’s far too big.');
-            // Another client than before is another sign-in: nothing of the last one's mail is carried over.
-            if (await google.setClient(fs.readFileSync(file, 'utf8'))) await mail.reset();
+            let text = typeof message.text === 'string' ? message.text : '';
+            if (!text) {
+              // A server has no file picker: the page reads the file and sends it, or JESTER_GOOGLE_CLIENT names one.
+              if (SERVER && !env.JESTER_GOOGLE_CLIENT) throw new Error('Choose the file on this page: it’s read here and kept, sealed, on Jester’s server.');
+              const picked = SERVER
+                ? { canceled: false, filePaths: [path.resolve(env.JESTER_GOOGLE_CLIENT)] }
+                : await dialog.showOpenDialog({ title: 'Choose the file from Google', buttonLabel: 'Use this file', properties: ['openFile'], filters: [{ name: 'Google client', extensions: ['json'] }], defaultPath: app.getPath('downloads') });
+              const file = picked.filePaths[0];
+              if (picked.canceled || !file) return { ok: true, ...google.state() };
+              if (fs.statSync(file).size > 100_000) throw new Error('That isn’t the file from Google: it’s far too big.');
+              text = fs.readFileSync(file, 'utf8');
+            }
+            if (text.length > 100_000) throw new Error('That isn’t the file from Google: it’s far too big.');
+            const kept = await google.setClient(text, { account });
+            // Another client than before is another sign-in: nothing of the last one's is carried over.
+            if (kept.changed) await forgetGoogleData(kept.account);
+            return { ok: true, added: kept.account, ...google.state() };
           } else if (message.op === 'connect') {
+            const origin = typeof message.origin === 'string' ? message.origin.slice(0, 200) : '';
+            // Answered as soon as Google's page is known: a browser opens a window only in the tap itself, so a page
+            // that opened one blank (`opens`, web/shim.js) sends it there. The sign-in goes on, and how it went
+            // comes with his state (google.js `last`).
+            let known;
+            const address = new Promise((resolve) => (known = resolve));
             // Gmail isn't looked at while this is finished: his place in the inbox is made before anything's read.
             mailBusy = true;
-            try {
-              const signed = await google.connect();
+            const signing = google.connect(account, { origin, open: (url, how) => {
+              known(url);
+              if (SERVER && how?.landing) return openInBrowser(url);
+              return message.opens === true ? undefined : openFor(sender, url, {});
+            } }).then(async (signed) => {
               if (signed.ok) {
                 signInTold = false;
-                await mail.reset();
+                await forgetGoogleData(signed.account);
                 // The first look makes his mark in the inbox: from here on, what arrives is news.
                 await mail.check().catch(() => undefined);
               }
-              syncMail();
-              return { ...signed, ...google.state() };
-            } finally {
+              return signed;
+            }).finally(() => {
               mailBusy = false;
-            }
+              syncMail();
+              post(desktopState());
+            });
+            const first = await Promise.race([address.then((url) => ({ url })), signing]);
+            return first.url ? { ok: true, url: first.url, ...google.state() } : { ...first, ...google.state() };
           } else if (message.op === 'check') await checkMail();
           else if (message.op === 'cancel') google.cancel();
-          else if (message.op === 'signout') {
-            await google.signOut();
-            await mail.reset();
-          } else if (message.op === 'forget') {
-            await google.forget();
-            await mail.reset();
+          else if (message.op === 'signout' || message.op === 'forget') {
+            if (message.op === 'forget') await google.forget(account);
+            else await google.signOut(account);
+            await forgetGoogleData(account);
           } else if (message.op === 'open') {
             const id = String(message.id ?? '');
-            const who = google.state().email;
+            const known = google.state().accounts;
+            const who = (known.find((one) => one.id === String(message.accountId || '')) || known.find((one) => one.signedIn) || {}).email;
             const opened = await openFor(sender, `https://mail.google.com/mail/${who ? `?authuser=${encodeURIComponent(who)}` : ''}#inbox${/^[0-9a-f]{6,32}$/.test(id) ? `/${id}` : ''}`, message);
             syncMail();
             return { ok: true, ...google.state(), ...(opened.url ? { url: opened.url, sent: opened.sent } : {}) };
@@ -4377,6 +4539,25 @@ let signInPage = null;
  * @param {{opens?:boolean}} [message]  what the page asked: `opens` true when it opens what's answered itself
  * @returns {Promise<{ok:true, url?:string, sent?:boolean}>}
  */
+/** A link opened where the user is: on a server, the page they last talked through or touched; here, in the browser. */
+function openOnFront(url) {
+  if (!SERVER) return shell.openExternal(url);
+  const page = webGateway?.voiceClient || (webGateway?.clients || []).filter((client) => client.role === 'page').sort((a, b) => (b.activeAt || 0) - (a.activeAt || 0))[0];
+  if (!page) return Promise.reject(new Error('no page of his is open'));
+  postRemote({ type: 'jester/open-url', url }, (remote) => remote === page);
+  return Promise.resolve();
+}
+
+/** Their next seven days on the calendar, a line each, for reading an email that asks about a time (mail.js). */
+function weekAhead() {
+  if (!calendars?.connected) return '';
+  const from = Date.now();
+  const events = calendars.between(from, from + 7 * 864e5).slice(0, 40);
+  if (!events.length) return 'nothing on it.';
+  const when = (ms) => new Date(ms).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return `\n${events.map((event) => `- ${event.allDay ? new Date(event.start).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : when(event.start)}${!event.allDay && event.end ? ` to ${new Date(event.end).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : ''}: ${String(event.title || 'busy').replace(/\s+/g, ' ').slice(0, 60)}`).join('\n')}`;
+}
+
 async function openFor(sender, url, message = {}) {
   if (SERVER && sender?.remote) {
     const send = /^https:\/\//i.test(String(url)) && message?.opens !== true;
@@ -4401,7 +4582,7 @@ async function signInReturned(pasted) {
   const local = landingAddress(pasted, signInPage);
   if (!local) return { ok: false, error: 'That isn’t the address this sign-in ended on. Copy it from the address bar of the tab Google left you on.' };
   const status = await fetch(local, { redirect: 'error', signal: AbortSignal.timeout(5000) }).then((response) => response.status, () => 0);
-  if (status !== 200) return { ok: false, error: 'That sign-in is over. Start it again from Settings › Email.' };
+  if (status !== 200) return { ok: false, error: 'That sign-in is over. Start it again from Settings › Google.' };
   signInPage = null;
   return { ok: true };
 }
@@ -4539,6 +4720,8 @@ function startWebGateway() {
     // His iPhone app's own side, for the lock screen: woken by iOS, with no page open (live-activities.js).
     onLive: (asked) => liveFromPhone(asked),
     onZone: (zone) => deviceZone.use(zone),
+    // Google's sign-in, come back to his own address (google.js landed): no sign-in of his needed, only its state.
+    onGoogleBack: (params) => (google ? google.landed(params) : { status: 404, html: 'Not here.' }),
     port: Number(env.JESTER_WEB_PORT) || 8770,
     log,
     onConnect: (client) => {
@@ -5219,6 +5402,7 @@ async function start() {
       setting: (request) => machine.change(request),
       // His own web search and page reader (web-search.js, readWeb): Google first.
       search: (question, options) => webSearch.find(question, options),
+      videos: (query, options) => webSearch.videos(query, options),
       read: (url, options) => readWeb({ op: 'scrape', url, mode: 'auto' }, options),
       ways,
       log
@@ -5340,7 +5524,9 @@ async function start() {
   // Work he offers to do (offers.js): kept, so a "no" outlasts a restart, and shown in his window to answer.
   offers = createOffers({ storage: storage.local, log, onChange: publishOffers });
   await offers.start();
-  runOffer = createOfferRunner({ tasks, calendars, openExternal: (url) => shell.openExternal(url) });
+  // Google's tools are made further down (they need the sign-ins): asked for when an offer's done, not now.
+  runOffer = createOfferRunner({ tasks, calendars, openExternal: (url) => (SERVER ? openOnFront(url) : shell.openExternal(url)), reply: queueReply,
+    google: { call: (...args) => (googleMcp ? googleMcp.call(...args) : Promise.resolve({ ok: false, text: 'Google isn’t connected here.' })) } });
   // Past its time an offer is over, with nothing else changing: his window is told, looked at each minute.
   setInterval(() => offers.ready && offersKey() !== offersShown && publishOffers(), 60_000).unref?.();
   situation = createSituation({
@@ -5352,13 +5538,14 @@ async function start() {
     server: SERVER,
     presence,
     tasks,
-    // New mail that looked worth telling, once Gmail's connected (made further down).
+    // What people wrote lately, once Gmail's connected (made further down).
     mail: { wanted: (text) => !!mail?.wanted(text), lines: () => mail.lines() }
   });
   recollections = createRecollections({
     file: path.join(app.getPath('userData'), 'recollections.json'),
     // One call sums a conversation up and keeps what's worth keeping in the vault: not if it's been deleted meanwhile.
-    summarize: async (entries) => (await vaultMemory.ended(entries, { wanted: () => keeper.wanted(entries) })).summary,
+    // What he read in their Google account (an email, a file) isn't learned from: Google's rules for AI tools.
+    summarize: async (entries) => (await vaultMemory.ended(entries.map(forLearning), { wanted: () => keeper.wanted(entries) })).summary,
     log
   });
   chatArchive = createChatArchive({
@@ -5369,6 +5556,10 @@ async function start() {
     onChanged: (change) => chatSync?.changed(change),
     log
   });
+  // What he read in their Google account leaves his chats after 30 days (Google's rules for AI tools, 2026-11-24).
+  const sweepGoogle = () => chatArchive.forgetGoogle({ olderThan: 30 * 864e5 });
+  sweepGoogle();
+  setInterval(sweepGoogle, 6 * 3600_000).unref?.();
   // The same chats on his server and on each linked Mac, to read there with the server out of reach (chat-sync.js).
   chatSync = SERVER
     ? createServerChatSync({ archive: chatArchive, macs: () => remoteHands?.clients() || [], onChats: () => chatsChanged(), log })
@@ -5518,7 +5709,10 @@ async function start() {
       asked: (ids) => offers.asked(ids),
       answer: (ids, op) => offers.answer(ids, op),
       run: (offer) => runOffer(offer),
-      finish: (id, outcome) => offers.finish(id, outcome)
+      finish: (id, outcome) => offers.finish(id, outcome),
+      // A reply on its way, and calling it back by voice ("undo", "don't send it").
+      sending: () => outbox.size > 0,
+      undoSend: () => undoReply()
     },
     // The day's brief and its wrap-up, when they ask for one.
     briefs: {
@@ -5550,11 +5744,13 @@ async function start() {
       learn: (lesson) => lessonsKept().learn(lesson),
       later: (item) => later ? later.add({ ...item, chat: key }) : { ok: false, why: 'nothing keeps it here' },
       // Other apps' connections (plugins.js): read when asked, as they may be added any time.
+      // Their Google accounts (google-mcp.js) are connections the same way, Google's servers in place of a plug-in.
       plugins: {
-        cards: () => plugins?.cards() || [],
-        opening: (id) => plugins.opening(id),
-        toolOf: (name) => plugins?.toolOf(name) || null,
-        call: (id, tool, args, options) => plugins.call(id, tool, args, options)
+        cards: () => [...(googleMcp?.cards() || []), ...(plugins?.cards() || [])],
+        opening: (id) => (googleMcp?.connectionOf(id) ? googleMcp.opening(id) : plugins.opening(id)),
+        toolOf: (name) => googleMcp?.toolOf(name) || plugins?.toolOf(name) || null,
+        call: (id, tool, args, options) => (googleMcp?.connectionOf(id) ? googleMcp.callAs(id, tool, args, options) : plugins.call(id, tool, args, options)),
+        needs: (id, tool, args) => googleMcp?.needs(id, tool, args) || null
       }
     },
     assistant: SERVER ? hands.assistant : assistant,
@@ -5582,7 +5778,8 @@ async function start() {
     // Not across the lines being read to teach him their voice, or anyone mid-sentence.
     // What he'd offer to do about it, if it's still waiting on an answer by the time it's said (held while they were away).
     announce: (text, card, more) => (teaching || (listening && speech.hearing) ? null : conversation.announce(text, { written: !listening, card, untrusted: more?.untrusted === true,
-      offers: more?.offers?.length && settings?.offerWork !== false ? offers?.waiting(more.offers.map((offer) => offer.id)) || [] : [] })),
+      offers: more?.offers?.length && settings?.offerWork !== false ? offers?.waiting(more.offers.map((offer) => offer.id)) || [] : [],
+      ...(more?.asked ? { asked: true } : {}), ...(Array.isArray(more?.shown) && settings?.offerWork !== false ? { shown: offers?.waiting(more.shown) || [] } : {}), ...(more?.google ? { google: true } : {}) })),
     release: () => clock.release(),
     // Held, or waiting on another try at their phone: back, they're told now.
     held: () => clock.held + clock.waiting,
@@ -5592,8 +5789,10 @@ async function start() {
     phone: (message) => (SERVER ? push.send(message) : phone.send(message)),
     watching: () => presence.watching,
     show: (text, title, card, more) => {
-      overlays.toast(text, { detail: title });
-      conversation.announce(text, { written: true, card, untrusted: more?.untrusted === true });
+      // Quiet hours: written down for the morning, with no toast to light the screen.
+      if (!more?.quiet) overlays.toast(text, { detail: title });
+      const shown = Array.isArray(more?.shown) && settings?.offerWork !== false ? offers?.waiting(more.shown) || [] : [];
+      return conversation.announce(text, { written: true, card, untrusted: more?.untrusted === true, ...(shown.length ? { shown } : {}), ...(more?.google ? { google: true } : {}) });
     },
     settleMs: Number(env.JESTER_SETTLE_MS) || undefined,
     log
@@ -5677,11 +5876,17 @@ async function start() {
     livelySafe(liveReconcile);
     setInterval(liveSweep, 60_000).unref?.();
   }
-  // Their Gmail: signed in to with Google, to read only, and watched for what matters.
-  // On a server, Google's page opens in the browser that asked, and the address it lands on is pasted back (signInReturned).
-  google = createGoogle({ storage: storage.local, open: (url) => (SERVER ? openInBrowser(url) : shell.openExternal(url)), log, onChange: () => post(desktopState()) });
+  // Their Google accounts (google.js): everything Google's servers for AI assistants offer, through them
+  // (google-mcp.js). On a server, a web client's sign-in comes back to his own address; Google's page opens in the
+  // browser that asked (the jester/google handler gives it its own way to open).
+  google = createGoogle({ storage: storage.local, server: SERVER, open: (url, how) => (SERVER ? (how?.landing ? openInBrowser(url) : postRemote({ type: 'jester/open-url', url })) : shell.openExternal(url)), log, onChange: () => post(desktopState()) });
   await google.start();
-  mail = createMail({ google, storage: storage.local, request: talking, judged: () => settings?.mailJudge !== false, log });
+  googleMcp = createGoogleMcp({ google, version: app.getVersion(), log });
+  // Their Gmail, watched for people writing to them (mail.js). A whole email goes only to a model the user pays for,
+  // or this computer's: never a free one's servers.
+  mail = createMail({ gmail: googleMcp, google, storage: storage.local, calendar: () => weekAhead(), log,
+    // Settings' switch off: no model reads their mail, and only Gmail's own Primary is told of, plainly.
+    read: (request) => (settings?.mailJudge === false ? Promise.reject(Object.assign(new Error('reading mail is off in Settings'), { code: 'off' })) : talking({ ...request, accept: (connection) => connection.plan === 'paid' || connection.provider === 'ollama' })) });
   await mail.start();
   // Not waited for: a look at Gmail can take a while, and a timer mustn't wait behind it (the clock does one job at
   // a time). One look at a time is mail.js's own rule.

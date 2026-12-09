@@ -575,7 +575,8 @@ function drawBriefings(cards = []) {
 let offerShelfKey = '';
 function drawOffers(list = []) {
   tookOffers(list);
-  const waiting = list.filter((offer) => ['open', 'asked'].includes(offer.status)).slice(0, 3).map((offer) => offer.id);
+  // A person's email's reply and steps are on its own card (cards.js mailBlock), with Send and Edit: not here too.
+  const waiting = list.filter((offer) => ['open', 'asked'].includes(offer.status) && !String(offer.group || '').startsWith('mail:')).slice(0, 3).map((offer) => offer.id);
   const key = waiting.join(',');
   if (key === offerShelfKey) return;
   offerShelfKey = key;

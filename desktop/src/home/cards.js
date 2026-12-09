@@ -68,8 +68,9 @@ export function cardView(card, state = {}) {
     const waiting = rows.some((row) => row.actions.length);
     return { label: waiting ? 'Want me to?' : 'Offered', title: `${['', 'One', 'Two', 'Three'][rows.length] || rows.length} things I could do`, detail: '', icon: 'i-pulse', tick: null, tone: '', actions: [], rows };
   }
-  // New mail: who and what, and the conversation to open in Gmail when it's just the one.
-  if (card?.kind === 'mail') return { label: 'Email', title: String(card.title || 'New mail'), detail: '', lines: Array.isArray(card.lines) ? card.lines.map(String) : [], icon: 'i-mail', tick: null, tone: '', actions: ['mail'] };
+  // A person's email: who, the subject and what they want, and the conversation to open in Gmail. What could be done
+  // about it (the reply, its steps) is drawn under it by mailBlock.
+  if (card?.kind === 'mail') return { label: card.account ? `Email · ${String(card.account)}` : 'Email', title: String(card.title || 'New mail'), detail: '', lines: Array.isArray(card.lines) ? card.lines.map(String) : [], icon: 'i-mail', tick: null, tone: '', actions: ['mail'] };
   // Texts that came in (main/messages/index.js): who, and what when Settings says to read it; nothing to open here.
   if (card?.kind === 'messages') return { label: 'Messages', title: String(card.title || 'New texts'), detail: '', lines: Array.isArray(card.lines) ? card.lines.map(String) : [], icon: 'i-chats', tick: null, tone: '', actions: [] };
   const id = String(card?.id ?? '');
@@ -509,7 +510,7 @@ function counting() {
 
 async function act(action, card) {
   if (action === 'open') return void chrome.runtime.sendMessage({ type: 'jester/notes', op: 'open', rel: card.rel }).catch(() => null);
-  if (action === 'mail') return void chrome.runtime.sendMessage({ type: 'jester/mail', op: 'open', id: card.id || '' }).catch(() => null);
+  if (action === 'mail') return void chrome.runtime.sendMessage({ type: 'jester/mail', op: 'open', id: card.id || '', accountId: card.accountId || '' }).catch(() => null);
   const op = { done: { op: 'done', on: true }, undo: { op: 'done', on: false }, remove: { op: 'remove' }, cancel: { op: 'remove' }, snooze: { op: 'snooze', minutes: 10 }, quiet: { op: 'quiet' } }[action];
   if (op) took(await ask({ ...op, id: card.id }));
   return undefined;
@@ -522,14 +523,16 @@ export function tookOffers(list) {
   for (const el of document.querySelectorAll('.card')) if (el.card?.kind === 'offers' || el.card?.offerIds?.length) fill(el);
 }
 
-/** Their click on an offer's Yes, Not now or No: main does it, and says how it went. */
-async function offerAction(el, op, ids) {
-  if (el.offerPending) return;
+/** Their click on an offer's Yes, Not now or No (or a reply's Edit and Undo): main does it, and says how it went. */
+async function offerAction(el, op, ids, more = {}) {
+  if (el.offerPending) return false;
   el.offerPending = true;
   el.offerError = '';
   fill(el);
+  let ok = false;
   try {
-    const result = await chrome.runtime.sendMessage({ type: 'jester/offers', op, ids });
+    const result = await chrome.runtime.sendMessage({ type: 'jester/offers', op, ids, ...more });
+    ok = !!result?.ok;
     if (Array.isArray(result?.offers)) tookOffers(result.offers);
     if (!result?.ok) el.offerError = String(result?.error || 'That didn’t go through. Try again.');
   } catch {
@@ -538,6 +541,120 @@ async function offerAction(el, op, ids) {
     el.offerPending = false;
     fill(el);
   }
+  return ok;
+}
+
+/** A button with its words, for an email's card. */
+function wordButton(text, glyph, kind, title, onClick, disabled) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = `act worded${kind ? ` ${kind}` : ''}`;
+  button.title = title;
+  button.setAttribute('aria-label', title);
+  button.disabled = !!disabled;
+  if (glyph) button.append(icon(glyph));
+  button.append(text);
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+const WAITS = ['open', 'asked', 'later'];
+
+/**
+ * A person's email's reply, as he wrote it: its words to read, Send and Edit while it waits on them, Undo in its
+ * seconds on the way, and how it went after.
+ */
+function replyBlock(el, offer) {
+  const block = document.createElement('div');
+  const waiting = WAITS.includes(offer.status);
+  block.className = `mail-reply ${String(offer.status || '')}`;
+  const head = document.createElement('span');
+  head.className = 'mail-reply-head';
+  head.textContent = offer.status === 'doing' ? `Sending to ${offer.to || 'them'} in a few seconds…`
+    : offer.status === 'done' ? offer.result || 'Sent.'
+      : offer.status === 'failed' ? offer.result || 'It didn’t go.'
+        : !waiting ? 'Not sent.' : `Reply${offer.replyAll ? ' to everyone' : offer.to ? ` to ${offer.to}` : ''}`;
+  block.append(head);
+  const editing = waiting && el.mailEdit?.id === offer.id;
+  if (editing) {
+    const area = document.createElement('textarea');
+    area.className = 'mail-reply-edit';
+    area.value = el.mailEdit.text;
+    area.rows = Math.min(10, Math.max(3, area.value.split('\n').length + 1));
+    area.setAttribute('aria-label', 'Your reply');
+    area.maxLength = 4000;
+    area.addEventListener('input', () => {
+      el.mailEdit.text = area.value;
+    });
+    block.append(area);
+  } else if (offer.text) {
+    const text = document.createElement('p');
+    text.className = 'mail-reply-text';
+    text.textContent = offer.text;
+    block.append(text);
+  }
+  const acts = document.createElement('div');
+  acts.className = 'acts';
+  const busy = !!el.offerPending;
+  if (editing) {
+    acts.append(
+      wordButton('Save', 'i-tick', 'yes', 'Save your changes to the reply', async () => {
+        const text = String(el.mailEdit?.text || '').trim();
+        if (!text) return;
+        if (await offerAction(el, 'edit', [offer.id], { text })) {
+          el.mailEdit = null;
+          fill(el);
+        }
+      }, busy),
+      wordButton('Cancel', 'i-close', '', 'Leave the reply as it was', () => {
+        el.mailEdit = null;
+        fill(el);
+      }, busy)
+    );
+  } else if (waiting) {
+    acts.append(
+      wordButton('Send', 'i-send', 'yes', `Send the reply${offer.to ? ` to ${offer.to}` : ''}`, () => offerAction(el, 'yes', [offer.id]), busy),
+      wordButton('Edit', '', '', 'Change the reply before it’s sent', () => {
+        el.mailEdit = { id: offer.id, text: offer.text || '' };
+        fill(el);
+        el.querySelector('textarea.mail-reply-edit')?.focus();
+      }, busy)
+    );
+  } else if (offer.status === 'doing') {
+    acts.append(wordButton('Undo', 'i-close', 'danger', 'Don’t send it', () => offerAction(el, 'undo', [offer.id]), busy));
+  }
+  if (acts.childElementCount) block.append(acts);
+  return block;
+}
+
+/** An email's other steps (an event, an invitation, a reminder, archiving, a link): a button each, then how it went. */
+function stepButton(el, offer) {
+  if (!WAITS.includes(offer.status)) {
+    const done = document.createElement('span');
+    done.className = `mail-step-done ${offer.status === 'done' ? 'ok' : ''}`;
+    done.textContent = offer.status === 'doing' ? 'Doing it…' : offer.status === 'done' ? offer.result || 'Done.' : offer.status === 'failed' ? offer.result || 'That didn’t work.' : `${offer.label}: not done`;
+    return done;
+  }
+  const glyph = { calendar: 'i-calendar', respond: 'i-calendar', remind: 'i-bell', tidy: 'i-tick', open: 'i-open', research: 'i-search' }[offer.kind] || 'i-tick';
+  return wordButton(offer.label, glyph, '', offer.why ? `${offer.label} (${offer.why})` : offer.label, () => offerAction(el, 'yes', [offer.id]), !!el.offerPending);
+}
+
+/** Under a person's email: its reply, then its other steps. */
+function mailBlock(el, ids) {
+  const known = ids.map((id) => offersKnown.get(id)).filter(Boolean);
+  if (!known.length) return null;
+  const box = document.createElement('div');
+  box.className = 'mail-offers';
+  const reply = known.find((offer) => offer.kind === 'reply');
+  if (reply) box.append(replyBlock(el, reply));
+  const steps = known.filter((offer) => offer !== reply);
+  if (steps.length) {
+    const row = document.createElement('div');
+    row.className = 'mail-steps acts';
+    for (const offer of steps) row.append(stepButton(el, offer));
+    box.append(row);
+  }
+  return box;
 }
 
 /** An offer's three buttons. */
@@ -1150,10 +1267,15 @@ function fill(el) {
   // His line can reach the page before the list that holds what it made: until the list's been asked again, a card
   // that isn't in it is shown as what it's of, and not as finished.
   if (view.gone && !el.settled) view = { ...view, detail: '', tone: '', gone: false };
-  const offered = view.rows || (card.offerIds?.length ? offerRows(card.offerIds.map(String), offersKnown) : null);
+  // A person's email draws its offers its own way (mailBlock): its reply's words, Send, Edit, Undo, its steps.
+  const mailed = card.kind === 'mail' && card.offerIds?.length > 0;
+  const offered = mailed ? null : view.rows || (card.offerIds?.length ? offerRows(card.offerIds.map(String), offersKnown) : null);
+  // A reply being changed keeps its place and what's typed when the card's drawn again.
+  const typing = el.querySelector?.('textarea.mail-reply-edit');
+  const caret = typing && document.activeElement === typing ? typing.selectionStart : null;
   // Its kind, for the colour of its edge on the phone (phone.css: --card-edge).
   el.dataset.kind = String(card.kind || 'task');
-  el.className = `card${card.kind === 'brief' ? ' briefing-card' : ''}${offered || card.kind === 'offers' ? ' offer-card' : ''}${el.dataset.compact ? ' compact' : ''}${view.tone ? ` ${view.tone}` : ''}${view.due ? ' timer' : ''}${el.onClose ? ' closable' : ''}${view.live ? ' mac-task' : ''}`;
+  el.className = `card${card.kind === 'brief' ? ' briefing-card' : ''}${offered || mailed || card.kind === 'offers' ? ' offer-card' : ''}${el.dataset.compact ? ' compact' : ''}${view.tone ? ` ${view.tone}` : ''}${view.due ? ' timer' : ''}${el.onClose ? ' closable' : ''}${view.live ? ' mac-task' : ''}`;
   const parts = [];
   // The song's art where another card has its icon.
   if (view.media) parts.push(mediaArt(view));
@@ -1223,7 +1345,7 @@ function fill(el) {
   }
   const details = briefingDetails(el, view);
   if (details) words.append(details);
-  const rows = offered ? offerList(el, offered) : null;
+  const rows = offered ? offerList(el, offered) : mailed ? mailBlock(el, card.offerIds.map(String)) : null;
   if (rows) words.append(rows);
   if (el.offerError) {
     const error = document.createElement('span');
@@ -1273,6 +1395,11 @@ function fill(el) {
   if (acts.childElementCount) parts.push(acts);
   if (el.onClose) parts.push(closeButton(el));
   el.replaceChildren(...parts);
+  if (caret !== null) {
+    const again = el.querySelector('textarea.mail-reply-edit');
+    again?.focus();
+    again?.setSelectionRange(caret, caret);
+  }
 }
 
 /**

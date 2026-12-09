@@ -856,3 +856,29 @@ test('Chats reads them a page at a time, newest first, leaving out the ones goin
   assert.deepEqual(last, { chats: [], more: false });
   assert.equal(checkedChat({ id: 'x', endedAt: 1, lines: [] }), null, 'a chat with no lines isn’t one');
 });
+
+// 2026-12-08: what he read in their Google account (an email he told them of, an answer from their files) is kept in
+// a chat 30 days at most, and not at all once they sign out: Google's rules for AI tools, the user's choice.
+test('a line from their Google account: kept as it was for 30 days, then only that it was there; all of it on sign-out', () => {
+  const file = path.join(scratch(), 'chats.json');
+  let time = Date.UTC(2026, 11, 1, 15);
+  const changes = [];
+  const archive = createChatArchive({ file, now: () => time, onChanged: (change) => changes.push(change) });
+  archive.keep([
+    { who: 'jester', text: 'Sam Lee emailed. They’re asking if Thursday works.', at: iso(time), chat: 'a', google: true, card: { kind: 'mail', title: 'From Sam Lee' } },
+    { who: 'you', text: 'thanks', at: iso(time), chat: 'a' }
+  ]);
+  time += minutes(60);
+  archive.keep([{ who: 'you', text: 'what’s next on my calendar', at: iso(time), chat: 'b' }, { who: 'jester', text: 'Your next event is the lab meeting.', at: iso(time), chat: 'b', google: true }]);
+  assert.equal(archive.get('a').lines[0].google, true, 'the mark is kept with the line');
+  assert.equal(archive.forgetGoogle({ olderThan: 30 * 864e5 }), 0, 'not yet 30 days');
+  time += 30 * 864e5 - minutes(30);
+  assert.equal(archive.forgetGoogle({ olderThan: 30 * 864e5 }), 1);
+  const [gone, kept] = archive.get('a').lines;
+  assert.deepEqual(gone, { who: 'jester', text: 'Something from your Google account was here. It isn’t kept any more.', at: gone.at, hidden: true });
+  assert.equal(kept.text, 'thanks');
+  assert.deepEqual(changes.at(-1), { kept: ['a'], gone: [] });
+  assert.equal(archive.get('b').lines[1].google, true);
+  assert.equal(archive.forgetGoogle(), 1, 'signed out: all of it now');
+  assert.equal(createChatArchive({ file, now: () => time }).get('b').lines[1].hidden, true, 'and so on disk');
+});

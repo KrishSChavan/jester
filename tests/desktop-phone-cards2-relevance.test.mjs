@@ -25,9 +25,12 @@ function scratch() {
 test('a line of his own accord brings no cards to the row, only what it offers to do', () => {
   const told = { who: 'jester', at: 'a', unasked: true, text: 'Your pasta timer is done.', card: { kind: 'task', id: 't1', type: 'timer', text: 'Pasta' } };
   assert.deepEqual(answerCards(told), []);
-  // A text come in, with a reply offered: the offer, not the text.
-  const mail = { who: 'jester', at: 'b', unasked: true, text: 'Mom wrote. Want me to draft a reply?', card: { kind: 'mail', id: 'm1', offerIds: ['o1'] } };
-  assert.deepEqual(answerCards(mail), [{ kind: 'offers', ids: ['o1'] }]);
+  // A person's email, with a reply offered (2026-12-08): its own card, the reply's words with Send and Edit on it.
+  const mail = { who: 'jester', at: 'b', unasked: true, text: 'Mom emailed. Want me to say yes?', card: { kind: 'mail', id: 'm1', offerIds: ['o1'] } };
+  assert.deepEqual(answerCards(mail), [mail.card]);
+  // Anything else told unasked with offers on it: the offers, not the thing.
+  const other = { who: 'jester', at: 'b', unasked: true, text: 'A call soon. Want me to open it?', card: { kind: 'event', id: 'e1', offerIds: ['o3'] } };
+  assert.deepEqual(answerCards(other), [{ kind: 'offers', ids: ['o3'] }]);
   const offers = { who: 'jester', at: 'c', unasked: true, text: 'Want me to…?', card: { kind: 'offers', ids: ['o2'] } };
   assert.deepEqual(answerCards(offers), [{ kind: 'offers', ids: ['o2'] }]);
   // The morning's briefing offered is a question waiting on them; one given unasked is not.
@@ -96,7 +99,7 @@ test('Chats keeps it too, and a copy from another computer', () => {
 
 test('announce marks its line, which takes none of the cards held for an answer; main passes the mark to the page', async () => {
   const source = await readFile(new URL('../desktop/src/main/conversation.js', import.meta.url), 'utf8');
-  assert.match(source, /say\(whole, \{ written, card: shown, untrusted, keepLine, unasked: true \}\)/);
+  assert.match(source, /say\(whole, \{ written, card: shown, untrusted, keepLine, unasked: true(?:, google)? \}\)/);
   assert.match(source, /const kept = unasked \? Object\.assign\(\[\], \{ untrusted: false \}\) : takeHeld\(\);/);
   const main = await readFile(new URL('../desktop/src/main/main.js', import.meta.url), 'utf8');
   assert.match(main, /\.\.\.\(unasked && who === 'jester' \? \{ unasked: true \} : \{\}\)/);

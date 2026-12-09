@@ -160,7 +160,9 @@
   // shown in his window, opened blank, would flash a tab open and shut. A note opens in Obsidian, never a web page.
   const OPENED_BY_TAP = new Set(['jester/research', 'jester/mail', 'jester/briefings']);
   function opensHere(message) {
-    if (message?.op !== 'open' || !OPENED_BY_TAP.has(message.type)) return false;
+    // Google's sign-in, begun from Settings › Google: its page opened in the tap too.
+    const signIn = message?.type === 'jester/google' && message?.op === 'connect';
+    if (!signIn && (message?.op !== 'open' || !OPENED_BY_TAP.has(message.type))) return false;
     if (message.type === 'jester/briefings' && message.web !== true) return false;
     return !/\b(?:Electron|JesterPhone)\//.test(navigator.userAgent) && !document.documentElement.classList?.contains('phone-app');
   }

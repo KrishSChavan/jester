@@ -99,7 +99,9 @@ export function createModelJob({ job, local, keepAlive, saved = loadConnections,
     const tooled = options.tools?.length > 0;
     // With a picture, only the models that read one count: this computer's takes it when none of the saved ones can.
     // With tools to call, only the models that can be given them: whoever asked falls back to asking for JSON.
-    const fit = (connection) => !!connection && (!picture || supportsImages(connection)) && (!tooled || supportsTools(connection));
+    // `accept`: whoever asked allows only some (whole emails go to a paid model or this computer's, never a free
+    // one); the pool keeps to it too.
+    const fit = (connection) => !!connection && (!picture || supportsImages(connection)) && (!tooled || supportsTools(connection)) && (typeof options.accept !== 'function' || options.accept(connection));
     const localFits = async () => fit(await localOne());
     const mine = (await savedOnes()).filter(fit);
     let skip = new Set(mine.filter((connection) => resting.get(connection.id) > now()).map((connection) => connection.id));

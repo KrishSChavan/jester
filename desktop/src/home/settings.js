@@ -1634,42 +1634,94 @@ for (const use of ['talk', 'act']) {
   });
 }
 $('jesterVoice').addEventListener('change', (event) => save({ jesterVoice: event.target.value }));
-// ——— Email: Google's file, signing in and out, and what he tells (main.js jester/mail) ———
+// ——— Google: each account's file, signing in and out, and what he tells (main.js jester/google) ———
+
+const SERVICE_WORDS = { gmail: 'Gmail', calendar: 'Calendar', drive: 'Drive', docs: 'Docs', sheets: 'Sheets', slides: 'Slides', tasks: 'Tasks', people: 'Contacts', chat: 'Chat' };
+/** Where Google sends the browser back: this website's own address, or on a Mac alone, a port on it. */
+const googleBack = () => (/^https:/.test(location.protocol) ? `${location.origin}/google/back` : 'http://localhost:8771/google/back');
+
+/** How one account stands, in words. */
+function accountWords(account, connecting) {
+  if (connecting) return 'Waiting for you to finish signing in, in the browser that opened.';
+  if (account.problem === 'old') return 'Signed in before Jester could do more than read mail: choose the new file from Google’s Personal mode page and sign in again.';
+  if (account.problem === 'signin') return 'Google signed him out (a changed password, or access taken away). Sign in again to go on.';
+  if (account.problem === 'client') return 'Google no longer takes this file’s sign-in. Choose a new file.';
+  if (!account.signedIn) return account.email ? 'Signed out.' : 'Its file is kept: sign in with the account that made it.';
+  const services = account.services.map((name) => SERVICE_WORDS[name] || name);
+  return services.length ? `Signed in. He can use ${services.join(', ')}.` : 'Signed in, but nothing was ticked on Google’s page: sign in again and leave the boxes ticked.';
+}
 
 function drawMail(mail, { error = null } = {}) {
-  if (!mail) return;
-  $('mail-connect').hidden = !mail.client || mail.signedIn || mail.connecting;
-  $('mail-connect').textContent = mail.problem === 'signin' ? 'Sign in again' : 'Sign in with Google';
+  if (!mail || !Array.isArray(mail.accounts)) return;
+  const list = $('google-accounts');
+  list.replaceChildren(...mail.accounts.map((account) => {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const words = document.createElement('span');
+    const name = document.createElement('strong');
+    name.textContent = account.email ? `${account.email}${mail.accounts.length > 1 ? ` (${account.label})` : ''}` : 'A Google account';
+    const status = document.createElement('small');
+    status.textContent = accountWords(account, account.connecting);
+    words.append(name, status);
+    const buttons = document.createElement('span');
+    buttons.className = 'buttons';
+    const button = (text, op, title) => {
+      const one = document.createElement('button');
+      one.type = 'button';
+      one.textContent = text;
+      if (title) one.title = title;
+      one.disabled = !!mail.connecting;
+      one.addEventListener('click', () => (op === 'connect' ? connectAccount(account.id) : mailOp(op, { account: account.id })));
+      return one;
+    };
+    if (!account.signedIn || account.problem) buttons.append(button(account.email ? 'Sign in again' : 'Sign in with Google', 'connect'));
+    if (account.signedIn) buttons.append(button('Sign out', 'signout', 'Google is told to forget his access; what he kept of this account goes too'));
+    buttons.append(button('Remove', 'forget', 'Signs out and forgets this account’s file'));
+    row.append(words, buttons);
+    return row;
+  }));
   $('mail-cancel').hidden = !mail.connecting;
-  $('mail-signout').hidden = !mail.signedIn;
-  $('mail-forget').hidden = !mail.client;
-  $('mail-client').textContent = mail.client ? 'Choose another…' : 'Choose the file…';
-  $('mail-client-hint').textContent = mail.client
-    ? 'Kept, sealed, on this computer. It says which Google sign-in Jester uses, and holds nothing of yours.'
-    : 'Google has each app sign in through a “client” of its own. In Google Cloud’s console, under Clients, make one of type “Desktop app”, press Download JSON, and choose that file here. It’s read once and kept sealed.';
+  $('mail-client').disabled = !!mail.connecting;
+  $('mail-client').textContent = mail.accounts.length ? 'Add another…' : 'Choose the file…';
+  $('google-back').textContent = googleBack();
+  $('google-personal').href = `https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=${/^https:/.test(location.protocol) ? 'web' : 'desktop'}&isAgent=true`;
+  const signed = mail.accounts.filter((account) => account.signedIn && account.problem !== 'old');
   $('mail-status').textContent = mail.connecting
-    ? 'Waiting for you to finish signing in, in your browser…'
-    : mail.signedIn
-      ? mail.problem === 'refused'
-        ? `Signed in${mail.email ? ` as ${mail.email}` : ''}, but Gmail is refusing to be read. In Google Cloud’s console, check the Gmail API is turned on for the project this file is from.`
-        : `Signed in${mail.email ? ` as ${mail.email}` : ''}. Watching for new mail.`
-      : mail.problem === 'signin'
-        ? 'Google has signed him out: it does that every seven days while the sign-in is in its “Testing” state. Sign in again to go on.'
-        : mail.problem === 'client'
-          ? 'Google no longer accepts this file’s sign-in client. Choose the file again, or a new one.'
-          : mail.client
-          ? 'Not signed in.'
-          : 'Not set up: choose Google’s file below first.';
-  // A state that only arrived (he finished signing in) leaves what was said of the last try as it is.
+    ? 'Signing in: finish it in the browser that opened.'
+    : signed.length
+      ? `Signed in as ${signed.map((account) => account.email || 'an account').join(' and ')}.`
+      : mail.accounts.length
+        ? 'Not signed in yet.'
+        : 'No Google account yet: add one below.';
+  // How the last sign-in went, once it's over (it goes on in the browser after the tap).
+  if (error === null && mail.last && !mail.connecting) error = mail.last.ok ? '' : mail.last.error || '';
   if (error !== null) $('mail-error').textContent = error;
-  aside('sum-mail', mail.signedIn ? mail.email || 'Signed in' : mail.problem === 'signin' ? 'Sign in again' : 'Off', mail.problem === 'signin' ? 'warn' : '');
+  const needs = mail.accounts.some((account) => account.problem);
+  aside('sum-mail', signed.length ? signed.map((account) => account.label).join(', ') : needs ? 'Sign in again' : 'Off', needs ? 'warn' : '');
 }
-const mailOp = async (op) => {
-  const reply = await chrome.runtime.sendMessage({ type: 'jester/mail', op }).catch(() => null);
+
+const mailOp = async (op, more = {}) => {
+  const reply = await chrome.runtime.sendMessage({ type: 'jester/google', op, ...more }).catch(() => null);
   drawMail(reply, { error: reply?.ok === false ? reply.error || '' : '' });
   return reply;
 };
-for (const [id, op] of [['mail-client', 'client'], ['mail-connect', 'connect'], ['mail-cancel', 'cancel'], ['mail-signout', 'signout'], ['mail-forget', 'forget']]) $(id).addEventListener('click', () => mailOp(op));
+
+/** Signing in begins where it's asked from: this page's address is how a web client's answer finds its way back. */
+const connectAccount = (account) => mailOp('connect', { account, origin: location.origin });
+
+// The file is read here, on the page, so the same button works on the Mac and on the website (a phone included).
+$('mail-client').addEventListener('click', () => $('mail-file').click());
+$('mail-file').addEventListener('change', async (event) => {
+  const file = event.target.files?.[0];
+  event.target.value = '';
+  if (!file) return;
+  if (file.size > 100_000) return drawMail(null, { error: 'That isn’t the file from Google: it’s far too big.' });
+  const reply = await mailOp('client', { text: await file.text() });
+  // A new file: signed in with at once where a window can be opened now (his own app, the Mac's window). In a
+  // phone's browser, only in a tap of its own: the account's Sign in button, drawn for it.
+  if (reply?.ok && reply.added && /\b(?:Electron|JesterPhone)\//.test(navigator.userAgent)) await connectAccount(reply.added);
+});
+$('mail-cancel').addEventListener('click', () => mailOp('cancel'));
 for (const id of ['mailWatch', 'mailJudge']) $(id).addEventListener('change', (event) => save({ [id]: event.target.checked }));
 mailOp('state');
 

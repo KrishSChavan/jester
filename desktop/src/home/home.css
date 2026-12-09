@@ -1416,6 +1416,79 @@ body.researching .screen > .top {
   max-width: 720px;
 }
 
+/* A person's email: the reply he wrote (Send, Edit, Undo), then its other steps, a button each. */
+.mail-offers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--edge);
+}
+
+.mail-reply {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mail-reply-head {
+  color: var(--dim);
+  font-size: 12.5px;
+}
+
+.mail-reply.done .mail-reply-head {
+  color: var(--ok);
+}
+
+.mail-reply-text {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--well, rgba(255, 255, 255, 0.04));
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.mail-reply.done .mail-reply-text,
+.mail-reply.declined .mail-reply-text,
+.mail-reply.expired .mail-reply-text {
+  opacity: 0.65;
+}
+
+.mail-reply-edit {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ring-fill);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.mail-offers .acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mail-step-done {
+  color: var(--dim);
+  font-size: 12.5px;
+  align-self: center;
+}
+
+.mail-step-done.ok {
+  color: var(--ok);
+}
+
 /* Work he's offered to do: a row each, with Yes, Not now and No. */
 .offer-card {
   align-items: flex-start;

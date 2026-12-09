@@ -129,8 +129,8 @@ export const ABILITIES = Object.freeze([
   {
     id: 'mail',
     on: (state) => !!state.mail,
-    can: () => 'Watch their Gmail and tell them when something that matters arrives: who it’s from and its subject. You see new mail as it comes, not the whole inbox or what a message says inside, and you can’t send, reply or delete: for any of that, the laptop opens Gmail with "do".',
-    off: 'Their email (Settings › Email): until it’s connected you can’t see it, so asked about their email, have the laptop open it and look, with "do".'
+    can: () => 'Their Google account: watch their Gmail and tell them when a person writes to them (never apps or newsletters), with what they want and a reply to send in their words, and through their Google connections search, read, answer and sort their email, and use their Calendar, Drive, Docs, Sheets, Slides, Tasks, Contacts and Chat. The user is asked first before anything is sent, shared or deleted.',
+    off: 'Their Google account (Settings › Google): until it’s signed in you can’t see their email, calendar or files there, so asked about their email, have the laptop open it and look, with "do".'
   },
   {
     id: 'messages',

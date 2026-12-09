@@ -172,6 +172,15 @@ const DEFINITIONS = Object.freeze([
     on: (state) => !!state.web
   },
   {
+    name: 'find_videos',
+    title: 'Find YouTube videos',
+    description:
+      'Find YouTube videos for what the user needs (a how-to, a lecture or a lesson, a recipe, a song’s video, a review), searched in the background without their YouTube account: titles, channels and links, shown to them on a card. Use it when they ask for videos or something to watch about a topic. Not for playing one: to play a video on their computer or TV, use use_browser (or their script for the TV) with the video’s link. Say in a sentence what you found. It takes a few seconds: write one short spoken sentence before you call it.',
+    input_schema: object({ query: text('What the videos should be about, in a few words, as you’d type it into YouTube.') }, ['query']),
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    on: (state) => !!state.web
+  },
+  {
     name: 'read_page',
     title: 'Read a web page',
     description:
@@ -346,7 +355,7 @@ export function outcomeText(outcome) {
  *   a page read in the background, anonymously (main.js readWeb's scrape)
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createTools({ run = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, search = null, read = null, ways = null, log = () => undefined } = {}) {
+export function createTools({ run = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, search = null, videos = null, read = null, ways = null, log = () => undefined } = {}) {
   const byName = new Map(DEFINITIONS.map((definition) => [definition.name, definition]));
   const lines = () => ways?.lines() || [];
   /**
@@ -460,6 +469,16 @@ export function createTools({ run = null, inquire = null, recall = null, note = 
       const sources = Array.isArray(found?.sources) ? found.sources : [];
       saw([...sources.map((source) => source?.url), ...addressesIn(found?.text)]);
       return { ok: found?.ok !== false, text: String(found?.text || 'The search didn’t say.').slice(0, 8000), ...(sources.length ? { sources } : {}), ...(found?.ok !== false ? { untrusted: true } : {}) };
+    },
+    async find_videos({ query }, ctx) {
+      const asked = clip(query, TOOL_LIMITS.query);
+      // His own search (web-search.js), with no one's YouTube account. With nothing to search with, the old way.
+      const found = videos ? await videos(asked, { signal: ctx.signal }) : { off: true };
+      if (found?.off) return task(`search YouTube for ${asked}`, '', ctx);
+      if (found?.stopped) return { ok: false, stopped: true, text: 'The search was stopped.' };
+      const sources = Array.isArray(found?.sources) ? found.sources : [];
+      saw(sources.map((source) => source?.url));
+      return { ok: found?.ok !== false, text: String(found?.text || 'The search didn’t say.').slice(0, 4000), ...(sources.length ? { sources } : {}), ...(found?.ok !== false ? { untrusted: true } : {}) };
     },
     async read_page({ url }, ctx) {
       if (!read) return { ok: false, text: 'Pages can’t be read from here.' };

@@ -15,6 +15,7 @@ import UserNotifications
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = Notifier.shared
+        Notifier.shared.buttons()
         Notifier.shared.launched()
         // His lock screen's Live Activities: their tokens, wanted whether the app opened or was woken for one.
         LiveActivities.shared.begin()
@@ -28,6 +29,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
         Notifier.shared.failed(error)
     }
+}
+
+/** iOS's "done with that notification", kept to call once the server's been told (it's iOS's, not ours to share). */
+final class Finished: @unchecked Sendable {
+    private let handler: () -> Void
+    init(_ handler: @escaping () -> Void) { self.handler = handler }
+    func call() { handler() }
 }
 
 /** A notification, as his page is told of it: {title, body, tag}. */
@@ -91,6 +99,32 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         case .denied: return "denied"
         default: return "notDetermined"
         }
+    }
+
+    // MARK: An email's buttons
+
+    /** A person's email with a reply he wrote: Send it, Reply with your own words, or Not now (main.js mailPush). */
+    static let mailCategory = "JESTER_MAIL"
+    /** One with nothing written yet: Reply with your own words, or Not now. */
+    static let askCategory = "JESTER_MAIL_ASK"
+    /** A reply on its way, for its few seconds: Undo. */
+    static let sendingCategory = "JESTER_SENDING"
+    private static let mailActions: Set<String> = ["send", "reply", "later", "undo"]
+
+    /**
+     * The buttons iOS shows on his notifications (and the watch, which shows the phone's): given once, as the app
+     * starts. Sending needs the phone unlocked; on the watch it's already the wearer's.
+     */
+    func buttons() {
+        let send = UNNotificationAction(identifier: "send", title: "Send reply", options: [.authenticationRequired])
+        let reply = UNTextInputNotificationAction(identifier: "reply", title: "Reply…", options: [.authenticationRequired], textInputButtonTitle: "Send", textInputPlaceholder: "Your reply")
+        let later = UNNotificationAction(identifier: "later", title: "Not now", options: [])
+        let undo = UNNotificationAction(identifier: "undo", title: "Undo", options: [])
+        UNUserNotificationCenter.current().setNotificationCategories([
+            UNNotificationCategory(identifier: Self.mailCategory, actions: [send, reply, later], intentIdentifiers: [], options: []),
+            UNNotificationCategory(identifier: Self.askCategory, actions: [reply, later], intentIdentifiers: [], options: []),
+            UNNotificationCategory(identifier: Self.sendingCategory, actions: [undo], intentIdentifiers: [], options: [])
+        ])
     }
 
     /** As the app opens: the token got again if notifications are on (it may have changed). */
@@ -174,8 +208,24 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /** One tapped: he's brought up, and his page told which. */
+    /**
+     * One tapped: he's brought up, and his page told which. Or one of an email's buttons: told to his server from here
+     * (LiveLink, POST /live, op "mail"), with what was typed for a Reply, and nothing opened.
+     */
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        let action = response.actionIdentifier
+        if Self.mailActions.contains(action), let offer = response.notification.request.content.userInfo["offer"] as? String, !offer.isEmpty {
+            var body: [String: Any] = ["op": "mail", "offer": offer, "action": action]
+            if let typed = (response as? UNTextInputNotificationResponse)?.userText.trimmingCharacters(in: .whitespacesAndNewlines), !typed.isEmpty {
+                body["text"] = String(typed.prefix(4000))
+            }
+            let finished = Finished(completionHandler)
+            Task {
+                await LiveLink.shared.post(body)
+                finished.call()
+            }
+            return
+        }
         let told = Told(response.notification.request.content)
         completionHandler()
         Task { @MainActor in

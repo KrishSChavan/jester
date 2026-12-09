@@ -192,8 +192,8 @@ function allSteps(state) {
     },
     {
       id: 'mail',
-      title: 'Your email',
-      why: state.mail ? 'He watches your Gmail and tells you what matters.' : 'Sign in with Google, to read only, and he tells you when something important arrives.',
+      title: 'Your Google account',
+      why: state.mail ? 'He tells you when someone emails you, with a reply to send, and uses your Calendar, Drive and Docs when you ask.' : 'Sign in with Google: he tells you when someone emails you (never apps), suggests a reply, and uses your Calendar, Drive and Docs.',
       done: !!state.mail,
       required: false,
       go: 'settings/mail'

@@ -2102,80 +2102,81 @@ locked and not said again on unlocking, and one held when the server fails: 8
 of 8. **No message has been sent to a real phone**: that needs the user's own
 subscription.
 
-## Their email
+## Their Google account and their email
 
-Step 11. He watches their Gmail and tells them when something that matters
-arrives (`mail.js`), signed in with Google to read and nothing else
-(`google.js`: the one scope asked for is `gmail.readonly`, so he can't send,
-answer, change or delete).
+2026-12-08 (the user: "Change email announcements to only from people … have him read the emails and suggest next
+steps even if the next steps are just a reply that I can click a button to have him send back in the background …
+have him have full access to all of my google services when I signin with google"). Their answers are in the memory
+note `mail-people-google-full`; what follows is what was built.
 
-**Signing in.** Google has each app sign people in through a client of its own,
-and Jester ships none: Settings › Email takes the file Google's console gives
-for a "Desktop app" client (Download JSON), reads it once, and keeps it sealed
-with the other keys. Sign in with Google then opens Google's own page in their
-browser, with PKCE and a state only this asking knows, and Google sends its
-answer to a port on 127.0.0.1 that's open only while it's waited for (five
-minutes). What that yields is sealed too. None of it is in the log (which has
-that a sign-in happened, and why one failed, in Google's own word for it), in
-what his pages can read, or in anything a model is shown.
+**Signing in** (`google.js`). One or more Google accounts, each with a client of its own made in Google's **Personal
+mode** (`console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true`): a
+client only its maker's account can sign in to, with no verification, no "unverified app" page, no user cap and none
+of the seven-day sign-outs of a client in Testing. The file it gives (Download JSON) is chosen in Settings › Google
+on the page itself (so the phone can do it too), read once and kept sealed. A **Web application** client lists where
+Google sends the browser back: on his server that's `https://<server>/google/back` (`web-gateway.js`, answered only
+for the sign-in waiting on its state), so a sign-in begun on the phone or the Mac finishes by itself; on a Mac alone
+it's `http://localhost:8771/google/back`, a port open only while it waits. A Desktop app's client still works (any
+port here; on a server, the landing address pasted, as before). One sign-in asks for everything Google's servers for
+AI assistants use (`SCOPES`: Gmail read, compose and modify; Calendar; Drive; Docs; Sheets; Slides; Tasks; Contacts;
+Chat) and who the account is (`openid`, email); what was ticked is kept, and only those services are used. A sign-in
+from before (reading mail only, the old Testing client) is shown as needing the new file and isn't used.
 
-A client in Google's **"Testing"** state signs its users out after seven days
-(Google's rule for any scope beyond name and email). He says so once ("Google
-has signed me out of your Gmail…"), Settings says why, and nothing's read until
-they've signed in again. Publishing the app in Google's console ("In
-production", unverified) ends the weekly sign-in, at the price of Google's "this
-app isn't verified" page when signing in: the user's choice, and not made for
-them.
+**Using it** (`google-mcp.js`). Everything of Google's goes through Google's own MCP servers
+(`https://{gmail,calendar,drive,docs,sheets,slides,tasks,chat}mcp.googleapis.com/mcp/v1`,
+`https://people.googleapis.com/mcp/v1`), because Google's terms for AI tools (`workspace.google.com/terms/ai-tools`,
+2026-11-24) say an AI agent reaches Workspace through a Google MCP. Each account's token is asked for afresh on every
+request (`mcp/client.js` takes `headers` as a function); a 401 renews it once. Each service of each account is one of
+his connections (the plug-in door: `use_connection "gmail"`, `"calendar"`, `"gmail-psu"` for a second account), its
+tools on offer from the start when their words plainly mean it ("email", "calendar", "doc"). **Asked first**, by the
+user's rule ("Others + deletes", `risk()`): anything that sends, shares, deletes, or changes what others see (a
+send, reply or forward; an event with guests, or answering one; deleting; sharing; Chat; a document that may be
+shared); their own drafts, labels, archive, private events, tasks and unshared documents freely. Google pauses some
+calls itself for an OK (MRTR's `input_required`, an elicitation form whose field takes `ALLOW_ONCE`): `mcp/client.js`
+says in every request's `_meta` it can answer, and answers with the OK the user already gave, or asks them then;
+never yes on their behalf. Google's Drive server writes only files it made (`drive.file`), and Contacts only reads.
 
-**Watching.** Every five minutes (a job on his clock) he asks Gmail what's been
-added to the inbox since his mark in its history; the first look only makes the
-mark, so nothing from before he was connected is ever told. Of each new message
-he fetches who it's from, its subject and the opening words Gmail shows in the
-inbox (`format=metadata`): never the body. Then:
+**Their mail** (`mail.js`). Only a person writing to them is told: to them alone or with others (a class, cc'd),
+someone at a company writing personally, an invitation or a shared document a person sent; never apps, newsletters,
+receipts, alerts or notices. Every five minutes Gmail is searched (`in:inbox newer_than:2d`); what was there before
+he started watching is never news. Then:
 
-1. *Gmail's own labels* (`important`): unread, in the inbox, and either marked
-   important by Gmail or not filed by it under Promotions, Social, Forums or
-   Updates.
-2. *Not shown to a model if it reads as written at him* (`steering`): "ignore
-   your previous instructions", "SYSTEM:". Such a message stands by Gmail's
-   marking alone, and is told like any other: never dropped for it, since a
-   professor writes "please ignore the previous instructions for HW5" too.
-3. *Worth an interruption* (`worth`), if Settings allows a model to see it: the
-   model he talks through is shown what's left, numbered, as data, and picks by
-   number. Measured (2026-11-15, `npm run talk-check -- --only self --match "new
-   mail"`, six made-up emails, 6 tries): Claude Haiku 5.5 picked the professor's
-   change, the roommate's ask and the hold on an account, and none of the
-   newsletter, the receipt or the one written to steer it, 6 of 6. qwen3.5:9b
-   picked the same and the steering one too, every time: hence rule 2, which
-   keeps what's written to steer a model away from the model.
+1. *What certainly isn't a person, by rules alone* (`bulkWhy`): a no-reply address, a bulk-mail service's domain or a
+   company's newsletter subdomain (`emcom.`, `e.`, `shared1.ccsend.com`), the invisible padding newsletters put after
+   their opening words, and Gmail's Promotions, Social or Forums unless they've written to that address themselves
+   (their Sent mail, asked once a month). Measured on two weeks of the user's real inbox (2026-12-08, through this
+   session's Gmail connector, nothing saved): about 1,150 threads, 7 written by people (all Penn State staff about
+   Pitch Fest, to them or a few of them); Gmail's Primary held 17 (the 7 and 10 from apps), and none of the people
+   were outside it, while newsletters came from personal-looking addresses (`dan@`, `jason@`). So rules alone can't
+   say "a person", and the rest is read.
+2. *Read* (`readOne`): the message's plain text, with what's quoted cut off and its links numbered, by a model the
+   user pays for or the one on their own computer, never a free one's servers (`accept` in `model-jobs.js`), with
+   their calendar's next seven days and how they write (learned from their Sent mail, at most a month old: `STYLE_MS`).
+   It says whether a person wrote it and, if so, what they're saying ("They're asking…"), a reply in their voice, and
+   up to three steps: an event, answering an invitation (its event from the invitation's own link), a reminder,
+   archiving, a link of the email's own to open, something to look up. Checked by rules after (`readingOf`): a reply
+   with a link, an address or a secret the email didn't have is dropped, a time that's gone is dropped, a link is one
+   of the email's by its number. With no model allowed, only Gmail's Primary with them on it is told, by name and
+   subject.
 
-What he says is who it's from and its subject, as they are ("New email from
-Sarah Lee: Lab report feedback."), never a model's account of it; three by name
-at most, then how many more. It's told like any line of his (`tell.js`): said
-when they're here, sent to their phone when they're away, with a card that
-opens the conversation in Gmail. Between ten at night and eight in the morning
-it's kept: the morning's brief has what he's found and not yet told, and marks
-it told; whatever the brief didn't take (it's off, or they sat down late) is
-told at the first look after eight. Asked about their mail, he's shown what's arrived lately, as data. A
-sender and a subject are other people's words: a line that holds them is marked
-so, and what's asked after it is asked carefully.
+He says who and what they want, and asks about the first thing: "Sam Lee emailed. They're asking if Thursday at 3
+still works. Want me to say yes?" A yes is to that alone. The card (his window, the website, the phone) shows the
+reply's words with **Send** and **Edit**, and a button for each step. **Sent after ten seconds** in which it can be
+called back: the card's Undo, saying "undo" or "don't send it", or the lock screen's Undo (`queueReply`,
+`undoReply`); quit in those seconds, it's waiting again, not sent. Away, it goes to the iPhone with **Send reply**,
+**Reply…** (type your own) and **Not now** on the notification and the Watch (`Notifier.swift`, POST /live op
+`mail`); between ten at night and eight it's written in his window quietly, for the morning brief to bring up.
 
-A second reading found twelve faults, each now a test. Mail could be lost four
-ways: the first `steering` dropped what it matched, and it matched "You must
-reply by Friday to keep your housing offer"; his mark in the inbox moved before
-the messages were fetched, so one failed fetch lost the batch; only the first
-page of Gmail's history was read; and the night's mail reached the user only if
-the morning brief happened to run. And a sign-in could be broken by any other
-request to its port, which now answers only the one carrying this asking's
-state; a Gmail that refused every call ("the Gmail API isn't turned on") looked
-like success, and now fails the sign-in and says what to turn on.
+**What's kept** (Google's rules for AI tools, the user's choice to follow them): what he reads is used for that and
+not kept, but a line about each email told (two days, for "any new mail?" and the brief), the offers about it (three
+days) and how they write (a month). Lines that held their Google data are marked (`google`): what he learns of them
+(`vaultMemory.ended`, recollections) is told only that there was one, and their chats let the words go after 30 days
+(`chatArchive.forgetGoogle`), and at once when an account signs out, with all else kept of it (`forgetGoogleData`).
+A fact from an email goes into his memory only when they tell him to remember it.
 
-`npm run live-check -- mail` runs it in the real app on a scratch profile
-against a pretend Google and a pretend browser: the file chosen, the sign-in,
-new mail told with its card and opened, the model shown only what could matter,
-"any new email?", and Google signing him out said once: 14 of 14. **Nothing has
-been signed in to or read at Google itself**: that needs the user's own client
-and their own Allow.
+**YouTube** (`web-search.js` `videos`, tool `find_videos`). Videos for what they need, with no one's YouTube
+account: SerpApi's YouTube search with their key, else Claude's web search kept to youtube.com, each video named by
+YouTube's own oEmbed. Shown as a card of results with their pictures; never YouTube's pages scraped.
 
 ## Their texts: Messages
 
@@ -3519,6 +3520,38 @@ live-check connections), never yet with a real Mac going away, a real correction
 91. **Another app's MCP server**: add one under Other apps (a web address with a token, or a program on his server),
     press Try it: "Connected. It has N tools: …". Ask him for something it's for: he opens it, asks before anything
     that changes something, and says what came back in his own words. Five minutes later its program has stopped.
+
+
+### His Google account and people's email (2026-12-08)
+
+Built and measured with pretend Google servers (unit tests; 2,258 pass), the people filter checked against two weeks
+of the real inbox's senders. Nothing has been signed in to Google's servers for AI assistants yet.
+
+92. **Sign in**: on the website or the Mac, Settings › Google › Choose the file… (the JSON from Google's Personal mode
+    page), then Sign in with Google. Google's page opens, asks for Gmail, Calendar, Drive and the rest; Allow. The tab
+    says "Signed in as …", and Settings lists what he can use.
+93. **A person writes**: have someone email you (or email yourself from another address). Within five minutes he says
+    who and what they want and asks; the card shows the reply with Send and Edit. Send: "Sending to … in a few
+    seconds…", then Sent; it's in Gmail's Sent, in the same conversation.
+94. **Undo**: Send again on another, then say "undo" (or tap Undo) within ten seconds: not sent, and the card is back
+    to Send and Edit.
+95. **Edit**: Edit, change the words, Save, Send: what's sent is your words.
+96. **Apps stay quiet**: a newsletter, a receipt, a sign-in code arrive: nothing is said or shown.
+97. **Next steps**: one that proposes a time shows Add to calendar (it's on your Google Calendar after), Archive (it
+    leaves the inbox), Open (the email's link), Remind me (on his list).
+98. **The lock screen** (after `npm run phone`): away from the Mac, a person's email arrives as a notification with
+    Send reply, Reply… and Not now (and on the Watch). Send: "Sending your reply…" then "was sent"; Reply…: your words
+    go instead.
+99. **The night**: one that comes after ten at night is in his window in the morning, its buttons on it, and the
+    morning brief says who wrote.
+100. **Everything else of Google's**: "what's on my Google calendar Friday?", "find Sam's email about the slides",
+    "add lunch with Sam Friday at noon" (done, no question: yours alone), "invite Sam to it" or "email Sam that I'm
+    late" (asked first, with exactly what goes).
+101. **Videos**: "find me videos on how to tie a tie": a card of YouTube videos with their pictures; tap one.
+102. **Your school account**: signed in to Google's console as it, make its own Personal mode file, choose it and sign
+    in. If Penn State's admins block outside apps, Google says so and Settings says why.
+103. **Google's rules**: sign one account out: his chats' lines from it become "Something from your Google account was
+    here…", and what was waiting about its mail goes.
 
 ## Things learned the hard way
 

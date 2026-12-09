@@ -129,7 +129,7 @@ export function createPush({ storage, fetchImpl = globalThis.fetch, allowed = pu
     const token = subs[device]?.apns;
     if (!token) return 'none';
     if (!apns) return 'unready';
-    const outcome = await apns.send(token, { title: payload.title, body: payload.body, tag: payload.tag, priority });
+    const outcome = await apns.send(token, { title: payload.title, body: payload.body, tag: payload.tag, priority, ...(payload.push ? { category: payload.push.category, offer: payload.push.offer } : {}) });
     if (outcome === 'gone' && subs[device]?.apns === token) {
       delete subs[device].apns;
       if (!subs[device].endpoint) delete subs[device];
@@ -258,7 +258,9 @@ export function createPush({ storage, fetchImpl = globalThis.fetch, allowed = pu
       const targets = (devices || Object.keys(subs)).filter((device) => subs[device] && (anyway || !lately.has(`${device}|${text}`)));
       if (!targets.length) return off;
       for (const device of targets) lately.set(`${device}|${text}`, at);
-      const payload = { title: String(message.title || 'Jester').slice(0, 80), body: text, tag: String(message.tag || '').slice(0, 60) };
+      // An email's buttons on his iPhone's notification (Notifier.swift): its category, and the offer they answer.
+      const buttons = message.push && /^[A-Z_]{3,40}$/.test(String(message.push.category || '')) ? { category: message.push.category, offer: String(message.push.offer || '').slice(0, 80) } : null;
+      const payload = { title: String(message.title || 'Jester').slice(0, 80), body: text, tag: String(message.tag || '').slice(0, 60), ...(buttons ? { push: buttons } : {}) };
       const outcomes = await Promise.all(targets.map((device) => postAll(device, payload, { priority: Number(message.priority) || 3 })));
       const sent = outcomes.filter((outcome) => outcome === 'sent').length;
       const problem = sent ? '' : outcomes.includes('late') ? 'the push service didn’t answer' : outcomes.includes('unreached') ? 'the push service couldn’t be reached' : outcomes.includes('gone') ? 'that device stopped taking notifications' : outcomes.includes('unready') ? 'Jester’s server has no Apple key for his iPhone app' : `the push service ${outcomes[0]}`;

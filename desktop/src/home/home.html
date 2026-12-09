@@ -239,7 +239,7 @@
             <button class="row go" type="button" data-go="settings/assistant"><span class="glyph"><svg class="icon-svg"><use href="#i-voice" /></svg></span><span class="label">Assistant and voice</span><span class="aside" id="sum-assistant"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/memory"><span class="glyph"><svg class="icon-svg"><use href="#i-book" /></svg></span><span class="label">Memory</span><span class="aside" id="sum-memory"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/day"><span class="glyph"><svg class="icon-svg"><use href="#i-calendar" /></svg></span><span class="label">Weather and calendars</span><span class="aside" id="sum-day"></span><svg class="chev"><use href="#i-forward" /></svg></button>
-            <button class="row go" type="button" data-go="settings/mail"><span class="glyph"><svg class="icon-svg"><use href="#i-mail" /></svg></span><span class="label">Email</span><span class="aside" id="sum-mail"></span><svg class="chev"><use href="#i-forward" /></svg></button>
+            <button class="row go" type="button" data-go="settings/mail"><span class="glyph"><svg class="icon-svg"><use href="#i-mail" /></svg></span><span class="label">Google</span><span class="aside" id="sum-mail"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/messages" id="go-messages" hidden><span class="glyph"><svg class="icon-svg"><use href="#i-chats" /></svg></span><span class="label">Messages</span><span class="aside" id="sum-messages"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/models"><span class="glyph"><svg class="icon-svg"><use href="#i-chip" /></svg></span><span class="label">Models</span><span class="aside" id="sum-models"></span><svg class="chev"><use href="#i-forward" /></svg></button>
             <button class="row go" type="button" data-go="settings/tools"><span class="glyph"><svg class="icon-svg"><use href="#i-hand" /></svg></span><span class="label">Tools and choices</span><span class="aside" id="sum-tools"></span><svg class="chev"><use href="#i-forward" /></svg></button>
@@ -567,36 +567,36 @@
       <section id="page-mail" class="screen page" data-screen="settings/mail" aria-labelledby="mail-heading" inert>
         <header class="top">
           <button class="icon" type="button" data-go="settings" aria-label="Back to Settings" title="Back to Settings"><svg class="icon-svg"><use href="#i-back" /></svg></button>
-          <h1 id="mail-heading">Email</h1>
+          <h1 id="mail-heading">Google</h1>
         </header>
         <div class="scroll">
           <div class="cards">
             <div class="row">
               <span>
-                <strong>Gmail</strong>
+                <strong>Your Google accounts</strong>
                 <small id="mail-status" aria-live="polite"></small>
-                <small>He signs in with Google to read your mail and nothing else: he can’t send, reply, change or delete. Of each new message he reads who it’s from, its subject and the opening words Gmail shows in the inbox, never the message itself. You can take his access away at any time here, or in your Google account under Security › Third-party access.</small>
+                <small>Signed in, he can use everything Google lets an assistant use: your Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, Contacts and Chat, through Google’s own servers for AI assistants. He asks you first before anything is sent, shared or deleted, or anything other people would see is changed. You can take his access away here, or in your Google account under Security › Third-party access.</small>
                 <small id="mail-error" class="error" role="alert"></small>
               </span>
-              <span class="buttons">
-                <button id="mail-connect" type="button" hidden>Sign in with Google</button>
-                <button id="mail-cancel" type="button" hidden>Cancel</button>
-                <button id="mail-signout" type="button" hidden>Sign out</button>
-              </span>
             </div>
+            <div id="google-accounts" class="google-accounts"></div>
             <div class="row">
-              <span><strong>Google’s file</strong><small id="mail-client-hint"></small></span>
+              <span>
+                <strong>Add a Google account</strong>
+                <small id="mail-client-hint">Each account needs a file from Google, made once by that account. Signed in to Google as that account, open Google’s <a id="google-personal" href="https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&amp;clientType=web&amp;isAgent=true" target="_blank" rel="noopener">Personal mode page</a>, add <code id="google-back"></code> under Authorized redirect URIs, tick the policy and Continue, then press Download JSON and choose that file here. It’s read once and kept sealed; only that account can ever sign in with it.</small>
+              </span>
               <span class="buttons">
                 <button id="mail-client" type="button">Choose the file…</button>
-                <button id="mail-forget" type="button" hidden>Forget it</button>
+                <button id="mail-cancel" type="button" hidden>Cancel the sign-in</button>
+                <input id="mail-file" type="file" accept=".json,application/json" hidden />
               </span>
             </div>
             <label class="row">
-              <span><strong>Tell me when something important arrives</strong><small>He looks every five minutes. What Gmail files under Promotions, Social, Forums or Updates is left alone unless Gmail itself marks it important. Said aloud when you’re here, sent to your phone when you’re away (who it’s from and the subject go through ntfy then), and between ten at night and eight in the morning kept for the morning brief.</small></span>
+              <span><strong>Tell me when someone emails me</strong><small>Only email a person wrote to you: to you alone or with others, someone at a company writing to you, an invitation or a document someone shared. Never apps, newsletters, receipts or alerts. He looks every five minutes, says who it’s from and what they want, and offers what he could do: a reply in your words to send with one tap, an event, a reminder, archiving it. Said aloud when you’re here, on your phone when you’re away, and between ten at night and eight in the morning written down quietly for the morning brief.</small></span>
               <input type="checkbox" id="mailWatch" />
             </label>
             <label class="row">
-              <span><strong>Let the model judge what’s worth telling</strong><small>Of the mail that gets that far, who it’s from, the subject and the opening words are shown to the model you talk through, which picks the ones worth interrupting you for. Off, he goes by Gmail’s own marking alone, and no model is shown your mail to judge it or to word the morning brief. What he’s told you of is part of your conversation with him, like anything he says.</small></span>
+              <span><strong>Let your model read the email</strong><small>To tell a person from an app, and to suggest a reply and next steps, the whole email goes to your paid model (or the one on your computer), never a free one. His replies sound like you: he reads some of your sent mail to learn how you write, and learns it again within 30 days. Nothing is sent without your OK, by a tap or by saying “send it”, and you get ten seconds to undo it. Off, no model reads your mail, and he tells you only of what Gmail puts in Primary, by name and subject.</small></span>
               <input type="checkbox" id="mailJudge" />
             </label>
           </div>

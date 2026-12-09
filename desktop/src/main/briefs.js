@@ -99,8 +99,8 @@ async function morningFacts({ whereabouts, weather, calendars, tasks, mail, unit
     weather: sky,
     // The weather's connected and didn't come (the network's not up yet, just after waking): worth another try.
     unready: !!whereabouts?.connected && !sky,
-    // Mail found worth telling and not told yet: what came in the night, kept for now. The newest three by name.
-    mail: (mail?.unsaid?.() || []).slice(-3).map(({ id, thread, from, subject, at, person }) => ({ id, thread, from: titled(from), subject: titled(subject), at, person: person === true })),
+    // What people wrote and he hasn't said yet: what came in the night, kept for now. The newest three by name.
+    mail: (mail?.unsaid?.() || []).slice(-3).map(({ id, thread, from, subject, gist, at }) => ({ id, thread, from: titled(from), subject: titled(subject), ...(gist ? { gist: titled(gist) } : {}), at })),
     mailMore: Math.max(0, (mail?.unsaid?.() || []).length - 3),
     mailIds: (mail?.unsaid?.() || []).map((message) => message.id),
     events: all.filter((event) => !event.allDay && event.start >= at - 5 * MIN).map(eventOf),
@@ -211,7 +211,7 @@ export function factLines(facts) {
     if (facts.tasks.overdue.length || facts.tasks.given.length) lines.push(`Overdue on their to-do list: ${[...facts.tasks.given, ...facts.tasks.overdue].map((task) => taskLine(task, facts.at)).join('; ')}.`);
     if (facts.tasks.today.length) lines.push(`On their to-do list for today: ${facts.tasks.today.map((task) => taskLine(task, facts.at)).join('; ')}.`);
     if (facts.tasks.loose) lines.push(`Also on their list, with no date: ${count(facts.tasks.loose, 'thing')}.`);
-    if (facts.mail?.length) lines.push(`New mail that looked worth telling, not yet told: ${facts.mail.map((message) => `from ${message.from}, “${message.subject || 'no subject'}”`).join('; ')}${facts.mailMore ? `; and ${some(facts.mailMore)} more` : ''}.`);
+    if (facts.mail?.length) lines.push(`Email from people, not yet told: ${facts.mail.map((message) => `from ${message.from}, “${message.subject || 'no subject'}”${message.gist ? ` (${message.gist.replace(/[.!?]+$/, '')})` : ''}`).join('; ')}${facts.mailMore ? `; and ${some(facts.mailMore)} more` : ''}. Its reply and next steps are on its card.`);
     return lines;
   }
   if (facts.done.length) lines.push(`Ticked off today: ${facts.done.map((task) => task.text).join('; ')}.`);
@@ -242,7 +242,7 @@ export function plain(facts) {
     if (late.length) out.push(`Overdue on your list: ${listed(late.slice(0, 3).map((task) => taskLine(task, facts.at)))}.`);
     if (facts.tasks.today.length) out.push(`On your list for today: ${listed(facts.tasks.today.slice(0, 4).map((task) => taskLine(task, facts.at)))}.`);
     if (facts.tasks.loose) out.push(`And ${count(facts.tasks.loose, 'thing')} with no date.`);
-    if (facts.mail?.length) out.push(`New in your mail: ${listed(facts.mail.map((message) => `${message.from} about ${message.subject || 'something with no subject'}`))}${facts.mailMore ? `, and ${some(facts.mailMore)} more` : ''}.`);
+    if (facts.mail?.length) out.push(`Email from ${listed(facts.mail.map((message) => `${message.from} about ${message.subject || 'something with no subject'}`))}${facts.mailMore ? `, and ${some(facts.mailMore)} more` : ''}.`);
     return out.length ? `${hello} ${out.join(' ')}` : '';
   }
   if (facts.done.length) out.push(`You ticked off ${count(facts.done.length, 'thing')} today: ${listed(facts.done.slice(0, 4).map((task) => task.text.replace(/^\w/, (letter) => letter.toLowerCase())))}.`);
@@ -506,7 +506,7 @@ export function createBriefs({ whereabouts = null, weather = null, calendars = n
       let mayWrite = false;
       let text = fallback;
       try {
-        // Their mail goes to a model only if they've let a model see it (Settings › Email): else, plainly.
+        // Their mail goes to a model only if they've let a model see it (Settings › Google): else, plainly.
         mayWrite = await writes();
         const maySeeMail = !mailIds.length || await mailToModel();
         check();

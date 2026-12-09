@@ -60,10 +60,12 @@ This is for **Jester Desktop**. The Chrome extension's policy is
 - **Calendars** are fetched from the links you paste, from whoever hosts them.
 - **Reminders sent to your phone** pass through [ntfy](https://ntfy.sh)'s
   server, to a topic only you know the name of.
-- **Email**, if you connect it, is read from Google by your computer. Who a
-  message is from, its subject and its first few words are shown to your model
-  to judge what's worth telling you, unless you turn that off in Settings ›
-  Email.
+- **Your Google account**, if you sign in (Settings › Google), is used through Google's own servers for
+  AI assistants. To tell a person from an app and suggest a reply, a new email's text goes to your paid
+  model (or the one on your computer), never a free one. Nothing is sent, shared or deleted without your
+  OK, and a reply waits ten seconds before it goes. What he reads isn't kept or learned from, but for a
+  line about each email (two days), its offers (three days) and how you write (a month); his chats let it
+  go after 30 days, and all of it goes when you sign out (Google's rules for AI tools).
 - **Web research** fetches the pages it reads, from the sites that host them,
   and its search terms go to the search engine.
 

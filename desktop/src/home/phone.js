@@ -163,6 +163,8 @@ export function answerCards(line) {
   if (!line?.unasked) return cards;
   return cards.flatMap((card) => {
     if (card?.kind === 'offers' || (card?.kind === 'brief' && card.offer === true)) return [card];
+    // A person's email waiting on them: its own card, the reply's words with Send and Edit (cards.js mailBlock).
+    if (card?.kind === 'mail' && Array.isArray(card.offerIds) && card.offerIds.length) return [card];
     const ids = Array.isArray(card?.offerIds) ? card.offerIds.filter((id) => typeof id === 'string' && id) : [];
     return ids.length ? [{ kind: 'offers', ids }] : [];
   });

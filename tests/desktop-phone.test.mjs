@@ -250,3 +250,26 @@ test('review: what was kept is used only if it’s what he’d have kept, and th
   assert.deepEqual(await nothing.phone.send({ text: 'Reminder: stretch.' }), { went: false, again: true, withheld: false });
   assert.deepEqual(nothing.logs, ['phone: a line didn’t go: the server answered nothing it should']);
 });
+
+test('a line for the quiet hours: written in his window with its buttons, not said, and not sent to the phone', async () => {
+  const shown = [];
+  const sent = [];
+  let said = 0;
+  let busy = true;
+  const teller = createTeller({ where: () => 'away', announce: () => ((said += 1), Promise.resolve(true)), release: async () => undefined, held: () => 0, phone: async (message) => (sent.push(message), true), show: (...args) => (shown.push(args), busy ? null : true) });
+  const job = { id: 'j1', payload: { text: 'Sam Lee emailed. They’re asking if Thursday works. Want me to say yes?', title: 'Email', untrusted: true, silent: true, shown: ['r1', 'r2'], card: { kind: 'mail' } } };
+  // Busy saying something else: tried again in a moment.
+  assert.ok((await teller.say(job))?.retryIn > 0);
+  busy = false;
+  assert.equal(await teller.say(job), undefined);
+  assert.equal(said, 0);
+  assert.deepEqual(sent, []);
+  assert.deepEqual(shown.at(-1)[3], { untrusted: true, quiet: true, shown: ['r1', 'r2'] });
+});
+
+test('an email’s line away: to the phone with its buttons (the category and the offer)', async () => {
+  const sent = [];
+  const teller = createTeller({ where: () => 'away', announce: () => Promise.resolve(true), release: async () => undefined, held: () => 0, phone: async (message) => (sent.push(message), true) });
+  await teller.say({ id: 'j2', payload: { text: 'Sam Lee emailed.', title: 'Email from Sam Lee', push: { category: 'JESTER_MAIL', offer: 'r1' } } });
+  assert.deepEqual(sent[0].push, { category: 'JESTER_MAIL', offer: 'r1' });
+});

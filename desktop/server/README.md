@@ -162,18 +162,21 @@ current one. **Sign out here** takes this browser's sign-in back.
   MacBook", "on the desktop"), else the one the chat is on, else the one you touched last; a task's question comes
   back to the chat that started it.
 
-### 7. Email (Gmail), optional
+### 7. Your Google account (Gmail, Calendar, Drive and the rest), optional
 
-Copy the Google client file you used on the Mac to the server, and name it in `~/jester.env`:
+Signed in to Google as the account you want him to use, open Google's Personal mode page:
+`https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true`.
+Leave "Use this client for an AI-powered agent" ticked, and under **Authorized redirect URIs** add your server's own
+address followed by `/google/back` (for example `https://jester.tail1234.ts.net/google/back`; it's shown in Settings ›
+Google). Tick the policy, **Continue**, and press **Download JSON** before closing the box (Google won't show the
+secret again).
 
-```sh
-scp ~/Downloads/client_secret_*.json ubuntu@<server IP>:~/google-client.json
-ssh ubuntu@<server IP> "sed -i 's|^# JESTER_GOOGLE_CLIENT=|JESTER_GOOGLE_CLIENT=|' ~/jester.env && sudo systemctl restart jester"
-```
+Then, on the website: **Settings › Google › Choose the file…**, pick that JSON, and **Sign in with Google**. Google's
+page opens, and comes back to your server by itself: the tab says "Signed in". Each account (a school account, say)
+needs its own file, made while signed in to Google as that account.
 
-Then, on the website: **Settings › Email**, choose the file (it uses that one), and **Sign in**. Google's page opens
-in a new tab, and ends on a page that "can't be reached", because it's trying to go back to the server. Copy that
-page's whole address from the address bar, paste it in the box on Jester's page, and **Finish signing in**.
+(A Desktop app's client from before still works: put it on the server as `~/google-client.json`, uncomment
+`JESTER_GOOGLE_CLIENT` in `~/jester.env`, and paste the address Google's page lands on, as this step used to say.)
 
 ## Bringing what's on your Mac along (optional)
 

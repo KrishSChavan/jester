@@ -42,6 +42,8 @@ import { askingOptions, askingQuestion, calendarAsked, mediaAsked, showsWork, ta
 
 /** How long he waits for more: after just his name, and after answering, with no need to say it again. */
 const OPEN_MS = 12000;
+/** A reply that's about to go, called back: the whole of what's said, give or take a "no" or a "wait". */
+export const UNDO_SEND = /^(?:(?:no|nope|wait|hold on|hang on|stop|oh|jester)\W+)*(?:undo(?: (?:that|it|the (?:reply|email|send)))?|un-?send(?: it)?|don'?t send(?: (?:it|that|the (?:reply|email)))?(?: yet)?|do not send(?: it)?|cancel(?: (?:it|that|the (?:reply|email|send)))?|stop(?: (?:it|that|sending))?|call it back|take it back|hold (?:it|on)|wait)\W*$/i;
 /** A call told what else could do its work (connections.js) asks about later if it comes again within this. */
 const INSTEAD_MS = 3 * 60_000;
 /** Another app's connection opened for a task (plugins.js) keeps its tools on offer this long after. */
@@ -58,7 +60,7 @@ const pluginDef = (tool) => ({ name: tool.name, description: tool.description, i
 const meansPlugin = (text, card) => {
   const said = requestWords(text);
   const named = [...requestWords(card.name)];
-  return (named.length > 0 && named.every((word) => said.has(word))) || card.useFor.some((line) => alike(text, line) >= 0.5);
+  return (named.length > 0 && named.every((word) => said.has(word))) || (card.words || []).some((word) => said.has(word)) || card.useFor.some((line) => alike(text, line) >= 0.5);
 };
 /** Their words put him right about the last task's connection (lessons.js) only this soon after it. */
 const CORRECT_MS = 3 * 60_000;
@@ -222,6 +224,7 @@ export function leadIn(call) {
   const who = String(input.to ?? '').replace(/\s+/g, ' ').trim();
   if (call?.name === 'send_message') return who && who.length <= 30 && !/[^\p{L}\p{N} .'’()+-]/u.test(who) ? `Starting a text to ${/^(?:mom|dad|mum|grandma|grandpa)$/i.test(who) ? who[0].toUpperCase() + who.slice(1).toLowerCase() : who}.` : 'Starting that text.';
   if (call?.name === 'search_web') return 'Let me look that up.';
+  if (call?.name === 'find_videos') return 'Let me find some videos.';
   if (call?.name === 'read_page') return 'Let me read that page.';
   if (call?.name === 'use_browser' || call?.name === 'use_computer') return 'Give me a moment with that.';
   return '';
@@ -1095,14 +1098,20 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       return;
     }
     if (!taken.length) return void (await answer('That’s already been dealt with.'));
-    const card = { kind: 'offers', ids: taken.map((offer) => offer.id) };
+    // A person's email's offers show how they're going on the email's own card: no second card for them here.
+    const card = taken.every((offer) => String(offer.group || '').startsWith('mail:')) ? null : { kind: 'offers', ids: taken.map((offer) => offer.id) };
     const untrusted = taken.some((offer) => offer.untrusted);
     const said = [];
     const commands = [];
     for (const offer of taken) {
       const done = await Promise.resolve(work.run(offer)).catch((err) => ({ ok: false, text: `That didn’t work: ${err.message}` }));
       if (done?.command) commands.push({ offer, command: done.command });
-      else {
+      else if (done?.after) {
+        // Begun, and finished later (a reply sent after the seconds it can be called back in): its card says how it
+        // went, and a call-back leaves it waiting on them again rather than finished.
+        said.push(done.text || 'On it.');
+        void Promise.resolve(done.after).then((outcome) => (outcome?.undone ? undefined : work.finish(offer.id, { ok: !!outcome?.ok, text: outcome?.text || '' }))).catch(() => undefined);
+      } else {
         said.push(done?.text || 'Done.');
         await work.finish(offer.id, { ok: !!done?.ok, text: done?.text || '' });
       }
@@ -1251,7 +1260,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * pill's copy cut short). `ok`: false shows it there as something that went wrong.
    * @returns {Promise<void>} once said
    */
-  function say(text, { written = false, ok = true, clock = null, card = null, cards = null, sources = null, untrusted = false, full = false, keepLine = '', unasked = false } = {}) {
+  function say(text, { written = false, ok = true, clock = null, card = null, cards = null, sources = null, untrusted = false, full = false, keepLine = '', unasked = false, google = false } = {}) {
     // `card`: what the line is about (a timer, a reminder, a note), for his window to show with it. `cards`: more
     // of them, for the phone's row (a tool card, the weather). `untrusted`: it
     // holds other people's words (a calendar's titles). `keepLine`: what the conversation keeps of it in place of the line
@@ -1264,7 +1273,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // A calendar's events held for this line: other people's words on it, as a calendar told is.
     if (kept.untrusted) untrusted = true;
     // `unasked`: a line of his own accord (announce), not an answer: the phone's row leaves its cards out.
-    const more = card || extra.length || sourceCards.length || untrusted || unasked ? [{ ...(card ? { card } : {}), ...(extra.length ? { cards: extra } : {}), ...(sourceCards.length ? { sources: sourceCards } : {}), ...(untrusted ? { untrusted: true } : {}), ...(unasked ? { unasked: true } : {}) }] : [];
+    // `google`: it holds what he read in their Google account (an email, a file): kept out of what he learns of them.
+    const more = card || extra.length || sourceCards.length || untrusted || unasked || google ? [{ ...(card ? { card } : {}), ...(extra.length ? { cards: extra } : {}), ...(sourceCards.length ? { sources: sourceCards } : {}), ...(untrusted ? { untrusted: true } : {}), ...(unasked ? { unasked: true } : {}), ...(google ? { google: true } : {}) }] : [];
     if (written) {
       const line = writtenLine(text);
       if (!line) return Promise.resolve();
@@ -1670,6 +1680,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         setting: commands.setting ? (request) => commands.setting(request) : null,
         // His own web search (web-search.js) and page reader: wherever he's thinking, his server included.
         search: commands.search ? (question, options) => commands.search(question, options) : null,
+        videos: commands.videos ? (query, options) => commands.videos(query, options) : null,
         read: commands.read ? (url, options) => commands.read(url, options) : null,
         ways,
         log
@@ -1755,6 +1766,13 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    */
   async function pluginCall(call, plugin, signal) {
     const args = call.input && typeof call.input === 'object' ? call.input : {};
+    // Their Google account (google-mcp.js): asked first by their rule, before anything that sends, shares, deletes or
+    // changes what others see; and a pause of Google's own for an OK is that same yes, or asked then.
+    if (plugin.google) {
+      const need = (await Promise.resolve(connections.plugins.needs?.(plugin.id, plugin.tool, args)).catch(() => null)) || { ask: true, line: `Use ${plugin.name} to ${plugin.tool.replace(/[_-]+/g, ' ')}` };
+      if (need.ask && !(await assistant.confirm(need.line))) return { ok: false, text: 'The user said no, so nothing was done. Say you won’t, in a few words.' };
+      return connections.plugins.call(plugin.id, plugin.tool, args, { signal, approved: need.ask, confirm: (line) => assistant.confirm(line) });
+    }
     if (plugin.ask === 'always' || !plugin.readOnly) {
       const shown = Object.entries(args).slice(0, 3).map(([key, value]) => `${key}: ${String(value && typeof value === 'object' ? JSON.stringify(value) : value).replace(/\s+/g, ' ').slice(0, 40)}`).join(', ');
       if (!(await assistant.confirm(`Use ${plugin.name} to ${plugin.tool.replace(/[_-]+/g, ' ')}${shown ? ` (${shown})` : ''}`))) return { ok: false, text: 'The user said no, so nothing was done. Say you won’t, in a few words.' };
@@ -1992,7 +2010,11 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * simply done and what came of them said; the ones that take a while (the computer, the browser, a search, a
    * question to the user) go back to the model, which says how it went in its own words, goes on, or asks.
    */
-  async function toolTurn(first, { text, history, lines, theirs, around, stale, typed, overheard, sayFirst, answer, keptCard, context }) {
+  async function toolTurn(first, { text, history, lines, theirs, around, stale, typed, overheard, sayFirst, answer: say, keptCard, context }) {
+    // A turn that used their Google account: every line of it after holds what was read there (an email, a file),
+    // kept out of what he learns of them (Google's rules for AI tools).
+    let googled = false;
+    const answer = (line, more = {}) => say(line, googled ? { ...more, google: true } : more);
     const { system, prompt, history: turnsSoFar, tools: offered, messages } = first.tooled;
     const lastHis = history.at(-1)?.who === 'jester' ? history.at(-1).text : '';
     /** Their words this turn, with what they've answered him since: what a model's claim is checked against. */
@@ -2110,6 +2132,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           const ended = workBegun(call.name, call.input || {});
           const plugin = connections?.plugins?.toolOf?.(call.name);
           const came = call.name === 'use_connection' ? await openPlugin(call.input, offered) : plugin ? await pluginCall(call, plugin) : await kit.call(call.name, call.input, { said, context, overheard: tainted, typed });
+          if (plugin?.google) googled = true;
           ended(came);
           noteRouted(call, came);
           const row = toolItem(call.name, call.input || {}, came);
@@ -2293,7 +2316,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     pace = paceFor(moodOf(text, memory.current(), now()));
     if (typed) typedTurn = mine;
     // Typed to, he writes back; spoken to, he speaks.
-    const answer = (line, { ok = true, card = null, cards = null, sources = null, untrusted = false, full = false } = {}) => say(line, { written: typed, ok, card, cards, sources, untrusted, full });
+    const answer = (line, { ok = true, card = null, cards = null, sources = null, untrusted = false, full = false, google = false } = {}) => say(line, { written: typed, ok, card, cards, sources, untrusted, full, google });
     /** What was kept this turn, as a card: the note he was asked to remember. */
     const keptCard = () => (lastKept?.turn === mine && lastKept.rel ? { kind: 'remembered', rel: lastKept.rel, title: lastKept.title } : null);
     // What came before is over, unless a task it asked for is still at work: then this is still that conversation
@@ -2400,6 +2423,14 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           if (!stale()) await act(goal, { overheard: false, stale, answer, typed, context });
           return;
         }
+      }
+      // A reply in its seconds before it goes, called back: "undo", "wait, don't send it", "cancel that".
+      if (work?.sending?.() && UNDO_SEND.test(String(text).trim())) {
+        begun?.controller.abort();
+        const undone = await Promise.resolve(work.undoSend?.()).catch(() => false);
+        if (stale()) return;
+        await answer(undone ? 'Okay, I didn’t send it. It’s still there to change or send.' : 'Too late: it’s already gone.');
+        return;
       }
       // A timer set, cancelled or asked after: the clock's, on their own words, with no model to wait for.
       // Asked for the day's brief or its wrap-up in so many words: the same one he gives unasked (briefs.js).
@@ -3071,14 +3102,19 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       }
       return kit.call(item.tool, item.input || {}, { said: String(item.said || '') });
     },
-    announce(text, { written = false, card = null, untrusted = false, offers = null, keepLine = '' } = {}) {
+    /**
+     * `asked`: the line already asks about the first of `offers` ("…Want me to say yes?"), so nothing's added to it, and
+     * a yes is to that one alone; `shown`: every offer its card has a button for (a person's email: the reply, then
+     * its steps).
+     */
+    announce(text, { written = false, card = null, untrusted = false, offers = null, keepLine = '', asked = false, shown: buttons = null, google = false } = {}) {
       // His name heard, with the rest still being said: unless it never came.
       const lookingUp = wokenEarly && now() - wokenAt < WOKEN_MS;
       if (answering || talking || acting || pending || lookingUp || assistant.asking || assistant.running || now() < openUntil || now() < quietUntil) return null;
       // Work he could do about it (offers.js: a reply to draft, a call to open), asked with it: "Want me to…?"
-      const asks = work && Array.isArray(offers) ? offers.filter((offer) => offer?.id && offer.ask).slice(0, 3)
+      const asks = work && Array.isArray(offers) ? offers.filter((offer) => offer?.id && offer.ask).slice(0, asked ? 1 : 3)
         .map(({ id, ask, label, kind, assure }) => ({ id, ask, label, kind, ...(assure ? { assure } : {}) })) : [];
-      const whole = asks.length ? `${String(text).trim()} ${offersLine(asks, { inline: true })}` : text;
+      const whole = asks.length && !asked ? `${String(text).trim()} ${offersLine(asks, { inline: true })}` : text;
       const line = written ? writtenLine(whole) : spokenLine(whole);
       if (!line) return Promise.resolve(true);
       // What came before, long enough ago, is over: this begins the next conversation, as their words would.
@@ -3094,8 +3130,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       briefingOffer = offer;
       workOffer = offered;
       // Its card shows what he offered, to be answered with a click as well.
-      const shown = offered ? (card ? { ...card, offerIds: asks.map((item) => item.id) } : { kind: 'offers', ids: asks.map((item) => item.id) }) : card;
-      const told = Promise.resolve(say(whole, { written, card: shown, untrusted, keepLine, unasked: true })).then(async () => {
+      const every = Array.isArray(buttons) && buttons.length ? buttons.map((item) => String(item?.id ?? item)).filter(Boolean).slice(0, 6) : asks.map((item) => item.id);
+      const shown = offered || (card && every.length && Array.isArray(buttons)) ? (card ? { ...card, offerIds: every } : { kind: 'offers', ids: every }) : card;
+      const told = Promise.resolve(say(whole, { written, card: shown, untrusted, keepLine, unasked: true, google })).then(async () => {
         if (offer && briefingOffer === offer) offer.answerBy = now() + ASKED_MS;
         if (offered && workOffer === offered) offered.answerBy = now() + ASKED_MS;
         if (reset !== resets && !written) return false;

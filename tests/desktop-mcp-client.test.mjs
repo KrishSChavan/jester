@@ -210,3 +210,55 @@ test('a result in words: its text, and a word for what isn’t', () => {
   assert.equal(resultText({ content: [{ type: 'text', text: 'One' }, { type: 'image', data: 'x' }, { type: 'resource', resource: { uri: 'file:///a', text: 'Two' } }] }), 'One\n(a picture)\nTwo');
   assert.equal(resultText({ content: [], structuredContent: { on: true } }), '{"on":true}');
 });
+
+// 2026-12-08: Google's Workspace servers pause a send or a delete for the user's OK (MRTR, revision 2026-07-28): the
+// client says it can answer (elicitation, in every request's _meta), answers through its caller, and sends the call
+// again, a new id, with the answers and the server's own state as it came. And a sign-in's token, asked each time.
+
+/** A pretend server that pauses `send_mail` once for an OK, then does it if it was given. */
+function pausing(t) {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => (body += chunk));
+    req.on('end', () => {
+      const message = JSON.parse(body || '{}');
+      seen.push({ headers: req.headers, message });
+      const json = (value) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(value));
+      };
+      if (message.method === 'server/discover') return json({ jsonrpc: '2.0', id: message.id, result: { resultType: 'complete', supportedVersions: [MODERN] } });
+      const can = message.params?._meta?.[`${META}clientCapabilities`]?.elicitation;
+      if (!can) return json({ jsonrpc: '2.0', id: message.id, error: { code: -32021, message: 'Missing required client capability: elicitation' } });
+      const answers = message.params.inputResponses;
+      if (!answers) return json({ jsonrpc: '2.0', id: message.id, result: { resultType: 'input_required', requestState: 'state-é-1', inputRequests: { ok: { method: 'elicitation/create', params: { mode: 'form', message: 'Send this email?', requestedSchema: { type: 'object', properties: { decision: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } } } } } } } });
+      const yes = answers.ok?.content?.decision === 'ALLOW_ONCE' && message.params.requestState === 'state-é-1';
+      return json({ jsonrpc: '2.0', id: message.id, result: { resultType: 'complete', content: [{ type: 'text', text: yes ? 'Sent.' : 'Not sent.' }], isError: !yes } });
+    });
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => {
+    t.after(() => server.close());
+    resolve({ url: `http://127.0.0.1:${server.address().port}/mcp`, seen });
+  }));
+}
+
+test('a call paused for the user’s OK: answered through the caller, and sent again with its state as it came', async (t) => {
+  const { url, seen } = await pausing(t);
+  let token = 0;
+  const client = createMcpClient({ server: { name: 'Gmail', kind: 'address', url, headers: async () => ({ Authorization: `Bearer t${(token += 1)}` }) }, capabilities: { elicitation: { form: {} } } });
+  const asked = [];
+  const done = await client.call('send_mail', { to: 'sam@x.edu' }, { onInput: async (requests, call) => (asked.push([Object.keys(requests), call.name]), { ok: { action: 'accept', content: { decision: 'ALLOW_ONCE' } } }) });
+  assert.deepEqual(done, { ok: true, text: 'Sent.' });
+  assert.equal(done.result.resultType, 'complete', 'the server’s own answer goes with it, unlisted');
+  assert.deepEqual(asked, [[['ok'], 'send_mail']]);
+  const [first, again] = seen.filter((one) => one.message.method === 'tools/call');
+  assert.notEqual(first.message.id, again.message.id, 'a new id');
+  assert.equal(again.message.params.requestState, 'state-é-1', 'its state byte for byte');
+  assert.deepEqual(again.message.params.arguments, { to: 'sam@x.edu' });
+  assert.deepEqual(first.message.params._meta[`${META}clientCapabilities`], { elicitation: { form: {} } });
+  assert.deepEqual(seen.map((one) => one.headers.authorization), ['Bearer t1', 'Bearer t2', 'Bearer t3'], 'the token asked for each request');
+  // No OK: nothing done, and said so. No one to ask: the old answer.
+  assert.deepEqual(await client.call('send_mail', {}, { onInput: async () => null }), { ok: false, text: 'It was asked for their OK, and didn’t have it, so nothing was done.', declined: true });
+  assert.deepEqual(await client.call('send_mail', {}), { ok: false, text: 'It needs more from them than it can be given here (it asked for input of its own).' });
+});

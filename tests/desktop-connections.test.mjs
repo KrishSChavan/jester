@@ -277,3 +277,16 @@ test('his tools for other apps (MCP) are untouched: no connections, no asking ab
   assert.equal(done.ok, true);
   await tick();
 });
+
+test('their Google accounts, in his list as connections of their own, apart from the apps they added', async () => {
+  const { googleLines, pluginLines } = await import('../desktop/src/main/connections.js');
+  const google = [{ id: 'gmail', name: 'Gmail', google: true, email: 'me@gmail.com', useFor: ['their email'], notFor: [], tools: [] }, { id: 'calendar', name: 'Google Calendar', google: true, email: 'me@gmail.com', useFor: ['their calendar'], notFor: [], tools: [] }];
+  const lines = googleLines(google);
+  assert.match(lines[0], /^Their Google account \(me@gmail\.com\), signed in by the user, through Google’s own servers/);
+  assert.match(lines[0], /don’t ask leave yourself first/);
+  assert.deepEqual(lines.slice(1), ['- Gmail (use_connection "gmail"): for their email.', '- Google Calendar (use_connection "calendar"): for their calendar.']);
+  const both = pluginLines([...google, { id: 'ha', name: 'Home Assistant', useFor: ['lights'], notFor: [], tools: [] }]);
+  assert.ok(both.some((line) => /^Other apps’ connections, which the user added/.test(line)));
+  assert.ok(both.some((line) => /Home Assistant \(use_connection "ha"\)/.test(line)));
+  assert.deepEqual(pluginLines(google), lines, 'no other apps: no line for them');
+});

@@ -171,6 +171,59 @@ export function draftOffer(message, now = Date.now()) {
   };
 }
 
+/** "2026-12-10T15:00:00", in their own time, as Google's Calendar takes it (no offset: it goes by theirs). */
+export const localIso = (ms) => {
+  const date = new Date(ms);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:00`;
+};
+
+/**
+ * What a person's email could have done about it (mail.js's reading), as offers: the reply first, then its steps.
+ * They're grouped under the email, so its card shows them together, and they last three days.
+ * @param {{accountId:string, id:string, thread:string, from:string, subject?:string, gist?:string, reply?:string, replyAll?:boolean, steps?:object[]}} item
+ */
+export function mailOffers(item, now = Date.now()) {
+  const from = tidy(item?.from, 60) || 'them';
+  const group = `mail:${item?.accountId}:${item?.id}`;
+  const base = { untrusted: true, group, expiresAt: now + 3 * 864e5 };
+  const about = tidy(item?.gist || item?.subject, 160);
+  const out = [];
+  if (item?.reply) {
+    out.push({ ...base, key: `reply:${item.accountId}:${item.id}`, kind: 'reply', label: item.replyAll ? 'Reply to everyone' : `Reply to ${from}`, ask: `send the reply to ${from}`, why: about,
+      action: { type: 'gmail-reply', account: item.accountId, messageId: item.id, thread: item.thread, body: item.reply, replyAll: item.replyAll === true, to: from } });
+  }
+  for (const step of Array.isArray(item?.steps) ? item.steps : []) {
+    if (step.kind === 'calendar') {
+      const when = step.allDay ? new Date(step.start).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : dueWords({ due: step.start }, now).replace(/^at /, 'today at ');
+      out.push({ ...base, key: `calendar:${item.accountId}:${item.id}:${step.start}`, kind: 'calendar', label: `Add ${named(step.title)} to your calendar`, ask: `add ${named(step.title)} to your calendar`, why: capital(when),
+        action: { type: 'calendar-add', account: item.accountId, title: step.title, start: step.start, end: step.end, allDay: step.allDay === true, where: step.where || '' } });
+    } else if (step.kind === 'respond') {
+      const word = { accepted: 'accept', declined: 'decline', tentative: 'say maybe to' }[step.response];
+      out.push({ ...base, key: `respond:${item.accountId}:${step.eventId}`, kind: 'respond', label: `${capital(word)} the invitation`, ask: `${word} the invitation`, why: about,
+        action: { type: 'calendar-respond', account: item.accountId, eventId: step.eventId, response: step.response } });
+    } else if (step.kind === 'remind') {
+      out.push({ ...base, key: `remind:${item.accountId}:${item.id}`, kind: 'remind', label: `Remind me ${dueWords({ due: step.at }, now)}`, ask: `remind you ${dueWords({ due: step.at }, now)} to ${lower(tidy(step.text, 100))}`, why: tidy(step.text, 160),
+        action: { type: 'add-reminder', text: step.text, due: step.at } });
+    } else if (step.kind === 'archive') {
+      out.push({ ...base, key: `tidy:${item.accountId}:${item.thread}`, kind: 'tidy', label: 'Archive it', ask: 'archive it', why: 'Out of your inbox, still in Gmail',
+        action: { type: 'gmail-tidy', account: item.accountId, thread: item.thread } });
+    } else if (step.kind === 'open') {
+      let site = '';
+      try {
+        site = new URL(step.url).hostname.replace(/^www\./, '');
+      } catch {
+        continue;
+      }
+      out.push({ ...base, key: `link:${item.id}:${hashed(step.url)}`, kind: 'open', label: `Open ${site}`, ask: `open the link from ${from}`, why: site, action: { type: 'open-link', url: step.url } });
+    } else if (step.kind === 'lookup') {
+      out.push({ ...base, key: `look:${item.id}:${hashed(step.query)}`, kind: 'research', label: `Look up ${named(step.query)}`, ask: `look up ${tidy(step.query, 100)}`, why: 'For your reply',
+        action: { type: 'command', command: `Look up ${tidy(step.query, 120)}`, research: true } });
+    }
+  }
+  return out;
+}
+
 /**
  * Before a call on the calendar: its link, opened. `event` is the calendar's, or a check-in's payload that says there
  * is a link (`call`) and how the event's known (`key`). @returns {object|null}
@@ -310,7 +363,7 @@ const AFFIRMS = new Set(['yes', 'yeah', 'yep', 'yup', 'yea', 'ya', 'sure', 'ok',
 /** Saying no to something, or something other than a yes: then it isn't an answer to sort out by guessing. */
 const NEGATION = /\b(?:not|no|nope|nah|don't|dont|never|without|except|but|skip|cancel|stop|neither|none|instead|rather)\b/;
 /** What each kind of offer does, said: "draft the reply", "open it", "move the dentist one". */
-const VERBS = { draft: ['draft', 'reply', 'write', 'answer', 'respond'], open: ['open', 'join'], move: ['move', 'push', 'put', 'shift', 'carry'], remind: ['remind', 'reminder', 'set'], research: ['look', 'search', 'find', 'research'] };
+const VERBS = { draft: ['draft', 'reply', 'write', 'answer', 'respond'], reply: ['send', 'reply', 'answer', 'respond', 'say', 'tell', 'write'], open: ['open', 'join'], move: ['move', 'push', 'put', 'shift', 'carry'], remind: ['remind', 'reminder', 'set'], research: ['look', 'search', 'find', 'research'], calendar: ['add', 'calendar', 'put', 'save', 'schedule', 'block'], respond: ['accept', 'decline', 'rsvp', 'answer', 'respond', 'invite', 'invitation'], tidy: ['archive', 'file', 'clear', 'tidy', 'done'] };
 const ORDINAL = { first: 0, '1st': 0, second: 1, '2nd': 1, third: 2, '3rd': 2 };
 const NUMBER = { one: 0, two: 1, three: 2 };
 const PLACES = /\b(?:(?:first|last) (?:two|three)|first|second|third|last|1st|2nd|3rd|number (?:one|two|three|1|2|3))\b/g;
@@ -432,7 +485,9 @@ export function offerReply(text, list) {
 // ——— The offers kept ———
 
 const STATES = new Set(['open', 'asked', 'later', 'declined', 'doing', 'done', 'failed', 'expired']);
-const ACTIONS = new Set(['open-event', 'move-tasks', 'add-reminder', 'command']);
+const ACTIONS = new Set(['open-event', 'move-tasks', 'add-reminder', 'command', 'gmail-reply', 'gmail-tidy', 'calendar-add', 'calendar-respond', 'open-link']);
+/** An account's id (google.js) and Gmail's ids, as they're kept. */
+const ID = /^[\w-]{1,80}$/;
 const WAITING = new Set(['open', 'asked', 'later']);
 
 /** An action as it's kept: only what its type needs, in the shape it needs. @returns {object|null} */
@@ -448,6 +503,22 @@ function actionOf(action) {
     return moves.length ? { type: 'move-tasks', moves } : null;
   }
   if (action.type === 'add-reminder') return tidy(action.text) && Number.isFinite(action.due) ? { type: 'add-reminder', text: tidy(action.text, 200), due: action.due } : null;
+  if (action.type === 'gmail-reply') {
+    // The reply's own words keep their lines: it's a letter.
+    const body = String(action.body ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, 4000);
+    return ID.test(action.account ?? '') && ID.test(action.messageId ?? '') && body && !secretIn(body)
+      ? { type: 'gmail-reply', account: action.account, messageId: action.messageId, thread: ID.test(action.thread ?? '') ? action.thread : '', body, replyAll: action.replyAll === true, to: tidy(action.to, 80) } : null;
+  }
+  if (action.type === 'gmail-tidy') return ID.test(action.account ?? '') && ID.test(action.thread ?? '') ? { type: 'gmail-tidy', account: action.account, thread: action.thread } : null;
+  if (action.type === 'calendar-add') {
+    return ID.test(action.account ?? '') && tidy(action.title) && Number.isFinite(action.start) && Number.isFinite(action.end) && action.end > action.start
+      ? { type: 'calendar-add', account: action.account, title: tidy(action.title, 80), start: action.start, end: action.end, ...(action.allDay ? { allDay: true } : {}), ...(tidy(action.where) ? { where: tidy(action.where, 120) } : {}) } : null;
+  }
+  if (action.type === 'calendar-respond') return ID.test(action.account ?? '') && /^[\w]{5,1024}$/.test(action.eventId ?? '') && ['accepted', 'declined', 'tentative'].includes(action.response) ? { type: 'calendar-respond', account: action.account, eventId: action.eventId, response: action.response } : null;
+  if (action.type === 'open-link') {
+    const url = sourceAddress(action.url);
+    return url ? { type: 'open-link', url: url.href } : null;
+  }
   const command = tidy(action.command, 600);
   return command && !secretIn(command) ? { type: 'command', command, ...(action.research ? { research: true } : {}) } : null;
 }
@@ -483,6 +554,8 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
     writes = writes.catch(() => undefined).then(() => storage.set({ [OFFERS_KEY]: { version: 1, records: snapshot } }));
     return writes.catch((err) => log('offers: couldn’t keep them:', err.message));
   }
+  /** A reply called back-able still when he stopped: it hadn't gone. */
+  const unsent = (record) => record?.action?.type === 'gmail-reply' && Number.isFinite(record.undoUntil) && now() < record.undoUntil + 5_000;
   function sound(record) {
     const action = actionOf(record?.action);
     if (!record || typeof record !== 'object' || !action || !tidy(record.id) || !tidy(record.key) || !tidy(record.ask)) return null;
@@ -490,17 +563,25 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
     return {
       id: tidy(record.id, 80), key: tidy(record.key, 200), kind: tidy(record.kind, 20) || 'do', label: tidy(record.label, 160) || capital(tidy(record.ask, 160)),
       ask: tidy(record.ask, 200), why: tidy(record.why, 200), ...(tidy(record.assure, 80) ? { assure: tidy(record.assure, 80) } : {}),
-      action, untrusted: record.untrusted === true, ...(record.idea ? { idea: true } : {}), source: tidy(record.source, 20),
-      // Begun and never finished (he was quit, or crashed): it isn't still going.
-      status: record.status === 'doing' ? 'failed' : STATES.has(record.status) ? record.status : 'open',
-      ...(tidy(record.result, 300) ? { result: tidy(record.result, 300) } : record.status === 'doing' ? { result: 'It was stopped before it finished.' } : {}),
+      action, untrusted: record.untrusted === true, ...(record.idea ? { idea: true } : {}), source: tidy(record.source, 20), ...(tidy(record.group, 120) ? { group: tidy(record.group, 120) } : {}),
+      ...(Number.isFinite(record.undoUntil) && record.status === 'doing' ? { undoUntil: record.undoUntil } : {}),
+      // Begun and never finished (he was quit, or crashed): it isn't still going. A reply quit in its seconds before
+      // it went never went: it's waiting on them again.
+      status: record.status === 'doing' ? (unsent(record) ? 'open' : 'failed') : STATES.has(record.status) ? record.status : 'open',
+      ...(tidy(record.result, 300) ? { result: tidy(record.result, 300) } : record.status === 'doing' && !unsent(record) ? { result: action.type === 'gmail-reply' ? 'It may not have gone: look in Gmail’s Sent.' : 'It was stopped before it finished.' } : {}),
       asks: Number.isInteger(record.asks) ? record.asks : 0, createdAt, updatedAt: Number.isFinite(record.updatedAt) ? record.updatedAt : createdAt,
       expiresAt: Number.isFinite(record.expiresAt) ? record.expiresAt : createdAt + 12 * HOUR
     };
   }
-  /** What the window and the conversation are given: no command, no link. */
+  /**
+   * What the window and the conversation are given: no command, and of a link only where it goes. A reply's words are
+   * shown (they're the user's to read before sending, and to change), with whom it's to.
+   */
   const view = (record) => record && { id: record.id, kind: record.kind, label: record.label, ask: record.ask, why: record.why, status: record.status,
-    ...(record.assure ? { assure: record.assure } : {}), ...(record.result ? { result: record.result } : {}), untrusted: record.untrusted, expiresAt: record.expiresAt };
+    ...(record.assure ? { assure: record.assure } : {}), ...(record.result ? { result: record.result } : {}), untrusted: record.untrusted, expiresAt: record.expiresAt,
+    ...(record.group ? { group: record.group } : {}), ...(record.undoUntil && record.status === 'doing' ? { undoUntil: record.undoUntil } : {}),
+    ...(record.action?.type === 'gmail-reply' ? { text: record.action.body, to: record.action.to, replyAll: record.action.replyAll } : {}),
+    ...(record.action?.type === 'open-link' ? { site: (() => { try { return new URL(record.action.url).hostname.replace(/^www\./, ''); } catch { return ''; } })() } : {}) };
 
   async function start() {
     starting ||= Promise.resolve(storage.get(OFFERS_KEY)).then((stored) => {
@@ -526,13 +607,13 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
      * often before, kept and handed back to be asked. One offered before with the same key is the same offer.
      * @returns {Promise<object[]>} views, in order, at most MOST_AT_ONCE
      */
-    async propose(candidates, { source = '' } = {}) {
+    async propose(candidates, { source = '', most = MOST_AT_ONCE } = {}) {
       await start();
       const at = now();
       tidyUp();
       const out = [];
       for (const candidate of Array.isArray(candidates) ? candidates : []) {
-        if (out.length >= MOST_AT_ONCE) break;
+        if (out.length >= most) break;
         const fresh = sound({ ...candidate, id: newId(), source, status: 'open', asks: 0, createdAt: at, updatedAt: at });
         if (!fresh || fresh.expiresAt <= at) continue;
         const old = records.find((record) => record.key === fresh.key);
@@ -596,9 +677,47 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
       const record = find(id);
       if (!record || record.status !== 'doing') return;
       Object.assign(record, { status: ok ? 'done' : 'failed', result: tidy(text, 300), updatedAt: now() });
+      delete record.undoUntil;
       await persist();
       notify();
       log(`offers: one ${ok ? 'done' : 'not done'}`);
+    },
+    /**
+     * A reply's words, changed by the user before it's sent (its card's Edit). Only while it's still waiting on them.
+     * @returns {Promise<boolean>}
+     */
+    async edit(id, text) {
+      await start();
+      const record = find(id);
+      if (!record || !WAITING.has(record.status) || record.action?.type !== 'gmail-reply') return false;
+      const action = actionOf({ ...record.action, body: String(text ?? '') });
+      if (!action) return false;
+      record.action = action;
+      record.updatedAt = now();
+      await persist();
+      notify();
+      return true;
+    },
+    /** Being sent, and until when it can still be called back (Undo). */
+    async sending(id, until) {
+      await start();
+      const record = find(id);
+      if (!record || record.status !== 'doing') return;
+      record.undoUntil = until;
+      await persist();
+      notify();
+    },
+    /** Called back before it went (Undo): waiting on them again, as it was, to change or send. */
+    async reopen(id) {
+      await start();
+      const record = find(id);
+      if (!record || record.status !== 'doing') return false;
+      Object.assign(record, { status: 'open', updatedAt: now() });
+      delete record.undoUntil;
+      await persist();
+      notify();
+      log('offers: one called back');
+      return true;
     },
     /** One, with its action: for doing it. */
     take: (id) => {
@@ -622,6 +741,15 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
       return records.filter((record) => record.updatedAt >= since || WAITING.has(record.status))
         .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 40).map((record) => clone(view(record)));
     },
+    /** An account's Google data gone (signed out): its offers too, a reply's words with them. */
+    async forgetAccount(account) {
+      await start();
+      const before = records.length;
+      records = records.filter((record) => record.action?.account !== account);
+      if (records.length === before) return;
+      await persist();
+      notify();
+    },
     async forgetAll() {
       records = [];
       writes = writes.catch(() => undefined).then(() => (typeof storage.remove === 'function' ? storage.remove(OFFERS_KEY) : storage.set({ [OFFERS_KEY]: { version: 1, records: [] } })));
@@ -637,11 +765,34 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
  * @param {{tasks:object, calendars?:object, openExternal:(url:string) => Promise<void>, now?:Function}} deps
  * @returns {(offer:object) => Promise<{ok:boolean, text:string}|{command:string, research:boolean}>}
  */
-export function createOfferRunner({ tasks, calendars = null, openExternal, now = Date.now }) {
+export function createOfferRunner({ tasks, calendars = null, openExternal, google = null, reply = null, now = Date.now }) {
+  /** One of Google's tools, already agreed to: their tap or their yes is Google's OK too. */
+  const googled = async (account, service, tool, args, done) => {
+    if (!google) return { ok: false, text: 'Google isn’t connected here.' };
+    const out = await google.call(account, service, tool, args, { approved: true });
+    return out.ok ? { ok: true, text: done } : { ok: false, text: String(out.text || 'Google said no.').slice(0, 200) };
+  };
   return async function run(offer) {
     const action = offer?.action;
     if (!action) return { ok: false, text: 'That isn’t something I can do any more.' };
     if (action.type === 'command') return { command: action.command, research: action.research === true };
+    // Sent after a few seconds in which it can be called back: `after` is how it went (main.js's outbox).
+    if (action.type === 'gmail-reply') return reply ? reply(offer) : { ok: false, text: 'I can’t send email from here.' };
+    if (action.type === 'gmail-tidy') return googled(action.account, 'gmail', 'unlabel_thread', { threadId: action.thread, labelIds: ['INBOX', 'UNREAD'] }, 'Archived.');
+    if (action.type === 'calendar-add') {
+      const start = action.allDay ? new Date(action.start).setHours(0, 0, 0, 0) : action.start;
+      const end = action.allDay ? Math.max(new Date(action.end).setHours(0, 0, 0, 0), start + 864e5) : action.end;
+      return googled(action.account, 'calendar', 'create_event', { summary: action.title, startTime: localIso(start), endTime: localIso(end), ...(action.allDay ? { allDay: true } : {}), ...(action.where ? { location: action.where } : {}) }, `Added ${named(action.title)} to your calendar.`);
+    }
+    if (action.type === 'calendar-respond') return googled(action.account, 'calendar', 'respond_to_event', { eventId: action.eventId, responseStatus: action.response }, action.response === 'accepted' ? 'Accepted.' : action.response === 'declined' ? 'Declined.' : 'Answered maybe.');
+    if (action.type === 'open-link') {
+      try {
+        await openExternal(action.url);
+      } catch {
+        return { ok: false, text: 'Your browser wouldn’t open it.' };
+      }
+      return { ok: true, text: 'It’s open.' };
+    }
     if (action.type === 'open-event') {
       const { event } = action;
       // Looked up afresh: moved, renamed or gone since, and it isn't opened on an old word.

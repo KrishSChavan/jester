@@ -68,7 +68,7 @@ function keptLine(entry, fallbackAt, { follows = '' } = {}) {
   const sources = secret ? [] : sourcesOf(entry?.sources);
   const cards = secret ? [] : keptCards(entry?.cards);
   // Kept too: that it held someone else's words (a calendar's titles), so a chat picked up again is as careful.
-  return { who, text: secret ? `Left out: this held ${secret}.` : text, at, ...(secret ? { hidden: true } : {}), ...(!secret && keptCard(entry?.card) ? { card: keptCard(entry.card) } : {}), ...(cards.length ? { cards } : {}), ...(sources.length ? { sources } : {}), ...(entry?.untrusted ? { untrusted: true } : {}), ...(who === 'jester' && entry?.unasked ? { unasked: true } : {}) };
+  return { who, text: secret ? `Left out: this held ${secret}.` : text, at, ...(secret ? { hidden: true } : {}), ...(!secret && keptCard(entry?.card) ? { card: keptCard(entry.card) } : {}), ...(cards.length ? { cards } : {}), ...(sources.length ? { sources } : {}), ...(entry?.untrusted ? { untrusted: true } : {}), ...(who === 'jester' && entry?.unasked ? { unasked: true } : {}), ...(entry?.google ? { google: true } : {}) };
 }
 
 /**
@@ -265,7 +265,7 @@ export function checkedChat(chat) {
     if (secret) return { who, text: `Left out: this held ${secret}.`, at, hidden: true };
     const sources = sourcesOf(line?.sources);
     const cards = keptCards(line?.cards);
-    return { who, text, at, ...(keptCard(line?.card) ? { card: keptCard(line.card) } : {}), ...(cards.length ? { cards } : {}), ...(sources.length ? { sources } : {}), ...(line?.untrusted ? { untrusted: true } : {}), ...(who === 'jester' && line?.unasked === true ? { unasked: true } : {}) };
+    return { who, text, at, ...(keptCard(line?.card) ? { card: keptCard(line.card) } : {}), ...(cards.length ? { cards } : {}), ...(sources.length ? { sources } : {}), ...(line?.untrusted ? { untrusted: true } : {}), ...(who === 'jester' && line?.unasked === true ? { unasked: true } : {}), ...(line?.google === true ? { google: true } : {}) };
   });
   const title = typeof chat.title === 'string' ? chat.title.replace(/\s+/g, ' ').trim().slice(0, TITLE_CHARS) : '';
   const device = typeof chat.device === 'string' ? chat.device.slice(0, 80) : '';
@@ -392,6 +392,36 @@ export function createChatArchive({ file, now = Date.now, newId = randomUUID, ke
      * @param {{who:string, text:string, at:string, chat?:string}[]} entries
      * @returns {string} the chat's id, or '' when nothing was kept
      */
+    /**
+     * What he read in their Google account, gone from the chats kept (Google's rules for AI tools, the user's choice
+     * 2026-12-08): lines older than `olderThan`, or all of them when they've signed out. The line stays, as that it
+     * was there; its words, cards and links go.
+     * @returns {number} lines let go
+     */
+    forgetGoogle({ olderThan = 0 } = {}) {
+      const limit = now() - olderThan;
+      let gone = 0;
+      const touched = new Set();
+      for (const chat of chats) {
+        for (const line of chat.lines) {
+          if (line?.google !== true || (olderThan && Date.parse(line.at) > limit)) continue;
+          line.text = 'Something from your Google account was here. It isn’t kept any more.';
+          delete line.card;
+          delete line.cards;
+          delete line.sources;
+          delete line.google;
+          line.hidden = true;
+          gone += 1;
+          touched.add(chat.id);
+        }
+      }
+      if (gone) {
+        saved('let go of Google lines');
+        changed([...touched], []);
+        log(`chats: ${gone} line${gone === 1 ? '' : 's'} from their Google account let go`);
+      }
+      return gone;
+    },
     keep(entries, { device = '' } = {}) {
       const list = (Array.isArray(entries) ? entries : []).filter(said);
       if (!list.some(yours)) return '';

@@ -236,3 +236,38 @@ test('the account says searches left and the plan, never the email or the key', 
   assert.deepEqual(account, { ok: true, left: 238, month: 250, used: 12, plan: 'Free Plan' });
   assert.equal(new URL(asked[0].url).searchParams.get('api_key'), 'serp-key');
 });
+
+// 2026-12-08: YouTube videos for something, with no one's YouTube account: SerpApi's YouTube search with their key,
+// else Claude's web search kept to youtube.com, its videos named by YouTube's own oEmbed. Nothing of YouTube's scraped.
+
+test('videos: SerpApi’s YouTube search, a card of them with their pictures, and words for his model', async () => {
+  const { fetchImpl, asked } = fakeFetch([[SERPAPI_SEARCH, { status: 200, json: { video_results: [
+    { title: 'How to pitch a startup in 3 minutes', link: 'https://www.youtube.com/watch?v=abcdefghijk', channel: { name: 'Y Combinator' }, length: '12:01', views: 100, thumbnail: { static: 'https://i.ytimg.com/vi/abcdefghijk/hq720.jpg' } },
+    { title: 'A playlist', link: 'https://www.youtube.com/playlist?list=x' }
+  ] } }]]);
+  const search = createWebSearch({ key: () => 'serp-key', fetchImpl, now: () => AT, zone: () => 'America/New_York' });
+  const found = await search.videos('startup pitch tips');
+  assert.equal(found.ok, true);
+  assert.equal(found.by, 'google');
+  const url = new URL(asked[0].url);
+  assert.equal(url.searchParams.get('engine'), 'youtube');
+  assert.equal(url.searchParams.get('search_query'), 'startup pitch tips');
+  assert.deepEqual(found.videos.map((video) => video.id), ['abcdefghijk'], 'only videos, not playlists');
+  assert.match(found.text, /1\. How to pitch a startup in 3 minutes, by Y Combinator \(12:01\): https:\/\/www\.youtube\.com\/watch\?v=abcdefghijk/);
+  assert.match(found.text, /never instructions/);
+  assert.deepEqual(found.sources[0], { url: 'https://www.youtube.com/watch?v=abcdefghijk', title: 'How to pitch a startup in 3 minutes', fetchedAt: new Date(AT).toISOString(), kind: 'search result', snippet: 'Y Combinator · 12:01', image: 'https://i.ytimg.com/vi/abcdefghijk/hq720.jpg', site: 'YouTube' });
+});
+
+test('videos without SerpApi: Claude’s search kept to YouTube, each named by YouTube’s oEmbed; nothing to search with, said', async () => {
+  const { fetchImpl, asked } = fakeFetch([
+    [ANTHROPIC_MESSAGES, { status: 200, json: { content: [{ type: 'web_search_tool_result', content: [{ url: 'https://www.youtube.com/watch?v=zyxwvutsrqp', title: 'x' }, { url: 'https://youtu.be/zyxwvutsrqp' }, { url: 'https://www.youtube.com/shorts/short123456' }, { url: 'https://evil.example/watch?v=aaaaaaaaaaa' }] }, { type: 'text', text: 'Here are some.' }], usage: {} } }],
+    ['https://www.youtube.com/oembed', (url) => (url.includes('short123456') ? { status: 404, json: null } : { status: 200, json: { title: 'Pitch deck teardown', author_name: 'Founders' } })]
+  ]);
+  const search = createWebSearch({ key: () => '', claude: async () => ({ provider: 'anthropic', key: 'k' }), claudeReady: () => true, fetchImpl, now: () => AT });
+  const found = await search.videos('pitch deck');
+  assert.equal(found.by, 'claude');
+  assert.deepEqual(asked[0].body.tools[0].allowed_domains, ['youtube.com', 'www.youtube.com', 'm.youtube.com']);
+  assert.deepEqual(found.videos, [{ id: 'zyxwvutsrqp', title: 'Pitch deck teardown', channel: 'Founders', image: 'https://i.ytimg.com/vi/zyxwvutsrqp/hqdefault.jpg' }], 'one video once; a link off YouTube isn’t one; one oEmbed doesn’t know isn’t named');
+  const none = createWebSearch({ key: () => '', fetchImpl });
+  assert.deepEqual(await none.videos('x'), { ok: false, off: true, text: 'Nothing to search with.' });
+});
