@@ -1643,7 +1643,7 @@ const googleBack = () => (/^https:/.test(location.protocol) ? `${location.origin
 /** How one account stands, in words. */
 function accountWords(account, connecting) {
   if (connecting) return 'Waiting for you to finish signing in, in the browser that opened.';
-  if (account.problem === 'old') return 'Signed in before Jester could do more than read mail: choose the new file from Google’s Personal mode page and sign in again.';
+  if (account.problem === 'old') return 'Your sign-in from before, which can only read mail. Choose the new file below (from Google’s Personal mode page) and sign in with it: this one goes by itself then, or Remove it now.';
   if (account.problem === 'signin') return 'Google signed him out (a changed password, or access taken away). Sign in again to go on.';
   if (account.problem === 'client') return 'Google no longer takes this file’s sign-in. Choose a new file.';
   if (!account.signedIn) return account.email ? 'Signed out.' : 'Its file is kept: sign in with the account that made it.';
@@ -1674,7 +1674,9 @@ function drawMail(mail, { error = null } = {}) {
       one.addEventListener('click', () => (op === 'connect' ? connectAccount(account.id) : mailOp(op, { account: account.id })));
       return one;
     };
-    if (!account.signedIn || account.problem) buttons.append(button(account.email ? 'Sign in again' : 'Sign in with Google', 'connect'));
+    // A sign-in from before (reading mail only) can't be made more of: its file is the old one. Only Remove, and the
+    // new file chosen below.
+    if (account.problem !== 'old' && (!account.signedIn || account.problem)) buttons.append(button(account.email ? 'Sign in again' : 'Sign in with Google', 'connect'));
     if (account.signedIn) buttons.append(button('Sign out', 'signout', 'Google is told to forget his access; what he kept of this account goes too'));
     buttons.append(button('Remove', 'forget', 'Signs out and forgets this account’s file'));
     row.append(words, buttons);

@@ -3847,7 +3847,9 @@ function listenToPages() {
             mailBusy = true;
             const signing = google.connect(account, { origin, open: (url, how) => {
               known(url);
-              if (SERVER && how?.landing) return openInBrowser(url);
+              // Only on the page that asked, and only once: a page that opened its own tab in the tap (`opens`) is
+              // only shown where to paste the address Google's page ends on, for a Desktop app's client.
+              if (SERVER && how?.landing) return openInBrowser(url, sender, { opened: message.opens === true });
               return message.opens === true ? undefined : openFor(sender, url, {});
             } }).then(async (signed) => {
               if (signed.ok) {
@@ -4613,9 +4615,13 @@ async function openFor(sender, url, message = {}) {
   return { ok: true };
 }
 
-function openInBrowser(url) {
+/**
+ * A Desktop app's sign-in begun on his website: Google's page opened on the page that asked (or, with `opened`, already
+ * open in its own tab), and that page shown where to paste the address it ends on (signInReturned).
+ */
+function openInBrowser(url, sender = null, { opened = false } = {}) {
   signInPage = url;
-  postRemote({ type: 'jester/open-url', url, landing: true });
+  postRemote({ type: 'jester/open-url', url, landing: true, ...(opened ? { opened: true } : {}) }, sender?.remote ? (remote) => remote === sender.remote : undefined);
 }
 
 /**

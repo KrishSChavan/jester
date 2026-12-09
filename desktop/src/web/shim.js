@@ -923,8 +923,10 @@
     document.body.append(box);
   }
 
-  function openUrl({ url, landing }) {
+  function openUrl({ url, landing, opened }) {
     if (!/^https:\/\//.test(String(url))) return;
+    // Opened already, in the tap that asked for it (openAsked): only where to paste the address it ends on.
+    if (opened) return void (landing && askForLanding(url, false));
     const tab = window.open(url, '_blank', 'noopener');
     if (landing) askForLanding(url, !tab);
   }
