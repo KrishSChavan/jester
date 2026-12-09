@@ -412,12 +412,13 @@ export function createGoogle({ storage, open, server = false, listen = loopback,
           revoke(twin.refresh);
           accounts = accounts.filter((one) => one !== twin);
         }
+        const replaced = twin ? { replaced: twin.id } : {};
         const old = account.refresh;
         Object.assign(account, { refresh: json.refresh_token, access: json.access_token, expiresAt: now() + Number(json.expires_in || 3600) * 1000, email, scopes, signedInAt: now(), problem: '' });
         await save();
         if (old && old !== json.refresh_token) revoke(old);
         log(`google: signed in (${labelOf(email)}; ${services.join(', ')})`);
-        return done({ ok: true, email, account: account.id, services });
+        return done({ ok: true, email, account: account.id, services, ...replaced });
       } catch (err) {
         log('google: the sign-in failed:', err.code || 'error');
         return done({ ok: false, error: err.code ? err.message || 'Google didn’t sign you in.' : 'Google didn’t sign you in.' });

@@ -464,21 +464,24 @@ test('a reply changed before it’s sent; begun with its seconds to undo; called
   await offers.propose(mailOffers({ accountId: 'g1', id: 'm1abcdef', thread: 'm1abcdef', from: 'Sam', reply: 'Yes.' }, now), { most: 4 });
   assert.equal(await offers.edit('r1', 'Yes, see you at 3.\nKrish'), true);
   assert.equal(offers.get('r1').text, 'Yes, see you at 3.\nKrish');
-  assert.equal(await offers.edit('r1', 'card 4111 1111 1111 1111'), false, 'nothing like a secret is kept as a reply');
+  assert.equal(await offers.edit('r1', ''), false, 'an empty reply isn’t one');
+  assert.equal(offers.get('r1').text, 'Yes, see you at 3.\nKrish');
   await offers.answer(['r1'], 'yes');
   await offers.sending('r1', now + 10_000);
   assert.equal(offers.get('r1').undoUntil, now + 10_000);
   assert.equal(await offers.edit('r1', 'too late'), false, 'not while it’s on its way');
-  // Quit in its ten seconds: it never went, so it's waiting on them again.
-  const reread = createOffers({ storage, now: () => now + 3000 });
+  // Quit before it was handed to Gmail, however long ago: it never went, so it's waiting on them again.
+  const reread = createOffers({ storage, now: () => now + 600_000 });
   await reread.start();
   assert.equal(reread.get('r1').status, 'open');
   assert.equal(await offers.reopen('r1'), true);
   assert.equal(offers.get('r1').status, 'open');
   await offers.answer(['r1'], 'yes');
   await offers.sending('r1', now + 10_000);
-  now += 60_000;
-  const later = createOffers({ storage, now: () => now });
+  // Handed to Gmail, then quit: it may have gone, and it isn't offered as unsent.
+  now += 10_000;
+  await offers.started('r1');
+  const later = createOffers({ storage, now: () => now + 60_000 });
   await later.start();
   assert.equal(later.get('r1').status, 'failed');
   assert.equal(later.get('r1').result, 'It may not have gone: look in Gmail’s Sent.');

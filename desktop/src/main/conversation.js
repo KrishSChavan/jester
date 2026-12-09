@@ -1488,7 +1488,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       }
       if (found?.summary) log('knew:', found.summary);
       const block = typeof found?.block === 'string' ? found.block.trim() : '';
-      return { block, untrusted: !!block && found.untrusted === true };
+      return { block, untrusted: !!block && found.untrusted === true, ...(block && found.google ? { google: true } : {}) };
     } catch (err) {
       log('couldn’t tell where or when:', err.message);
       return { block: '', untrusted: false };
@@ -2316,7 +2316,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     pace = paceFor(moodOf(text, memory.current(), now()));
     if (typed) typedTurn = mine;
     // Typed to, he writes back; spoken to, he speaks.
-    const answer = (line, { ok = true, card = null, cards = null, sources = null, untrusted = false, full = false, google = false } = {}) => say(line, { written: typed, ok, card, cards, sources, untrusted, full, google });
+    // A turn that holds their Google data (what people wrote, in what he was shown; a line of it earlier in this
+    // conversation, which an answer may repeat): every line of it is marked so, kept out of what he learns of them.
+    let turnGoogle = false;
+    const answer = (line, { ok = true, card = null, cards = null, sources = null, untrusted = false, full = false, google = false } = {}) => say(line, { written: typed, ok, card, cards, sources, untrusted, full, google: google || turnGoogle });
     /** What was kept this turn, as a card: the note he was asked to remember. */
     const keptCard = () => (lastKept?.turn === mine && lastKept.rel ? { kind: 'remembered', rel: lastKept.rel, title: lastKept.title } : null);
     // What came before is over, unless a task it asked for is still at work: then this is still that conversation
@@ -2325,6 +2328,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     let ended = !acting && memory.idleFor() >= NEW_AFTER_MS ? memory.startNew() : [];
     if (ended.length) archive(ended);
     const history = memory.current(HISTORY);
+    turnGoogle = history.some((entry) => entry.google);
     const researchContext = JSON.stringify(history.slice(-12).map(({ who, text: line }) => ({ who, text: String(line || '').slice(0, 1200) }))).slice(-12000);
     memory.add('you', text);
     // Asked about the weather (their words, not his model's guess): the phone's weather card goes with his answer,
@@ -2373,7 +2377,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         try {
           const empty = (request?.kind ?? request) === 'evening' ? 'Nothing to wrap up: nothing was on your list or your calendar today.'
             : 'Nothing to brief you on: your calendar and your list are empty.';
-          await answer(made.text || empty, { card: made.card, untrusted: made.untrusted, full: true });
+          // A brief that told of people's email holds their Google data (Google's rules for AI tools).
+          await answer(made.text || empty, { card: made.card, untrusted: made.untrusted, full: true, google: made.mailIds?.length > 0 });
           completed = !stale() && atHush === hushes && atReset === resets;
           if (completed && made.text) await Promise.resolve(briefs?.given?.(request, made));
         } finally {
@@ -2512,6 +2517,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       clock.tell();
       if (!got || stale()) return;
       const { reply, theirs, around, notes, lines } = got;
+      if (around?.google) turnGoogle = true;
       // Said without his name, and his model read it as someone else's: he lets it be, and it isn't his conversation.
       // The moment his last line left for an answer is still there for one.
       if (unnamed && quietReply(reply)) {
@@ -2764,6 +2770,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         if (!cutIn) listenInstead({ startedAt, verified: sure });
         if (assistant.asking) assistant.answer(false);
         else if (assistant.running) assistant.cancel();
+        // Said over "Sending your reply…": the reply's called back too, in its seconds, and he says so.
+        if (work?.sending?.()) {
+          return Promise.resolve(work.undoSend?.()).catch(() => false).then((undone) => (undone ? say('Okay, I didn’t send it. It’s still there to change or send.') : undefined));
+        }
         return Promise.resolve();
       }
       if (!cutIn) {

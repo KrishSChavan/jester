@@ -267,10 +267,13 @@ export function createSituation({ whereabouts, weather, calendars, units, comput
         summary.push('their list');
       }
       let untrusted = false;
+      // What people wrote (mail.js): their Google data, so what's said from it is too (Google's rules for AI tools).
+      let google = false;
       if (mail?.wanted(text)) {
         lines.push(mail.lines());
         summary.push('their mail');
         untrusted = true;
+        google = true;
       }
       if (calendars.connected) {
         const part = calendarPart(asked, text, at);
@@ -278,7 +281,7 @@ export function createSituation({ whereabouts, weather, calendars, units, comput
         untrusted ||= part.told;
         summary.push(`${part.count} events`);
       }
-      return { block: lines.join('\n'), untrusted, summary: summary.join(', ') };
+      return { block: lines.join('\n'), untrusted, summary: summary.join(', '), ...(google ? { google: true } : {}) };
     }
   };
 }

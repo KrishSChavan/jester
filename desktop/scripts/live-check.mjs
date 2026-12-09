@@ -653,7 +653,7 @@ if (process.argv[2] === 'serve') {
         if (/how one person writes email/.test(system)) return { guide: 'Short. Starts with Hi, signs off K.' };
         if (!/You read one email for the user/.test(system)) return { say: 'Hello from paid.', do: '', new: false };
         read.push(request.messages.at(-1).content);
-        return { person: true, gist: 'They’re asking you to look at their lab report before Thursday.', needs: 'reply', reply: 'Hi Sarah,\nSure, I’ll look tonight.\nK', replyAll: false, ask: 'Want me to say you’ll look tonight?', steps: [step('archive')] };
+        return { person: true, gist: 'They’re asking you to look at their lab report before Thursday.', needs: 'reply', reply: 'Hi Sarah,\nSure, I’ll look tonight.\nK', replyAll: false, ask: 'Want me to say you’ll look tonight?', askAbout: 'reply', steps: [step('archive')] };
       };
       const beforeMail = entries().length;
       await inPage(`await chrome.runtime.sendMessage({ type: 'jester/mail', op: 'check' });`);

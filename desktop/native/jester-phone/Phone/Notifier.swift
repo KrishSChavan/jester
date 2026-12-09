@@ -220,8 +220,16 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 body["text"] = String(typed.prefix(4000))
             }
             let finished = Finished(completionHandler)
+            let title = response.notification.request.content.title
             Task {
-                await LiveLink.shared.post(body)
+                let answer = await LiveLink.shared.post(body)
+                // Not taken (over already, nothing typed, no server): said, rather than a tap that did nothing.
+                if action != "later", answer?["ok"] as? Bool != true {
+                    let said = UNMutableNotificationContent()
+                    said.title = title.isEmpty ? "Jester" : title
+                    said.body = (answer?["error"] as? String).map { "That didn’t go: \($0) Open Jester to send it from there." } ?? "That didn’t reach Jester. Open Jester to send it from there."
+                    try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "mail-failed-\(offer)", content: said, trigger: nil))
+                }
                 finished.call()
             }
             return

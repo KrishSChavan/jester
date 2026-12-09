@@ -78,7 +78,8 @@ export function createTeller({ where, announce, release, held, phone = async () 
       const tardy = String(job.payload.late ?? '').trim().slice(0, MOST_CHARS);
       const line = late >= LATE_MS ? tardy || lateLine(text, meant, now()) : text;
       // What goes to a phone: `payload.phone` false keeps a line off it (the morning's brief is for sitting down to).
-      const message = { title: String(job.payload.title || 'Jester').slice(0, 80), text: line, priority: Number(job.payload.priority) || 3, ...(job.payload.push && typeof job.payload.push === 'object' ? { push: job.payload.push } : {}) };
+      // `phoneText`: what the phone shows in place of the line, when it needs more to act on (a reply's own words).
+      const message = { title: String(job.payload.title || 'Jester').slice(0, 80), text: late >= LATE_MS || !job.payload.phoneText ? line : String(job.payload.phoneText).slice(0, MOST_CHARS), priority: Number(job.payload.priority) || 3, ...(job.payload.push && typeof job.payload.push === 'object' ? { push: job.payload.push } : {}) };
       // Written in his window and nothing more: no voice, no phone (a person's email in the night, to find there in
       // the morning, its buttons on it).
       if (job.payload.silent === true) {

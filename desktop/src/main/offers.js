@@ -506,7 +506,9 @@ function actionOf(action) {
   if (action.type === 'gmail-reply') {
     // The reply's own words keep their lines: it's a letter.
     const body = String(action.body ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, 4000);
-    return ID.test(action.account ?? '') && ID.test(action.messageId ?? '') && body && !secretIn(body)
+    // Not held to secretIn: a model's reply is checked when it's read (mail.js readingOf), and words the user typed
+    // themselves are theirs to send (a shared doc's long link reads like a key to it).
+    return ID.test(action.account ?? '') && ID.test(action.messageId ?? '') && body
       ? { type: 'gmail-reply', account: action.account, messageId: action.messageId, thread: ID.test(action.thread ?? '') ? action.thread : '', body, replyAll: action.replyAll === true, to: tidy(action.to, 80) } : null;
   }
   if (action.type === 'gmail-tidy') return ID.test(action.account ?? '') && ID.test(action.thread ?? '') ? { type: 'gmail-tidy', account: action.account, thread: action.thread } : null;
@@ -554,8 +556,8 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
     writes = writes.catch(() => undefined).then(() => storage.set({ [OFFERS_KEY]: { version: 1, records: snapshot } }));
     return writes.catch((err) => log('offers: couldn’t keep them:', err.message));
   }
-  /** A reply called back-able still when he stopped: it hadn't gone. */
-  const unsent = (record) => record?.action?.type === 'gmail-reply' && Number.isFinite(record.undoUntil) && now() < record.undoUntil + 5_000;
+  /** A reply on its way when he stopped, never handed to Gmail: it hadn't gone, so it's waiting on them again. */
+  const unsent = (record) => record?.action?.type === 'gmail-reply' && Number.isFinite(record.undoUntil) && !record.started;
   function sound(record) {
     const action = actionOf(record?.action);
     if (!record || typeof record !== 'object' || !action || !tidy(record.id) || !tidy(record.key) || !tidy(record.ask)) return null;
@@ -564,7 +566,8 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
       id: tidy(record.id, 80), key: tidy(record.key, 200), kind: tidy(record.kind, 20) || 'do', label: tidy(record.label, 160) || capital(tidy(record.ask, 160)),
       ask: tidy(record.ask, 200), why: tidy(record.why, 200), ...(tidy(record.assure, 80) ? { assure: tidy(record.assure, 80) } : {}),
       action, untrusted: record.untrusted === true, ...(record.idea ? { idea: true } : {}), source: tidy(record.source, 20), ...(tidy(record.group, 120) ? { group: tidy(record.group, 120) } : {}),
-      ...(Number.isFinite(record.undoUntil) && record.status === 'doing' ? { undoUntil: record.undoUntil } : {}),
+      ...(Number.isFinite(record.undoUntil) && record.status === 'doing' && !unsent(record) ? { undoUntil: record.undoUntil } : {}),
+      ...(Number.isFinite(record.started) && record.status === 'doing' && !unsent(record) ? { started: record.started } : {}),
       // Begun and never finished (he was quit, or crashed): it isn't still going. A reply quit in its seconds before
       // it went never went: it's waiting on them again.
       status: record.status === 'doing' ? (unsent(record) ? 'open' : 'failed') : STATES.has(record.status) ? record.status : 'open',
@@ -678,6 +681,7 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
       if (!record || record.status !== 'doing') return;
       Object.assign(record, { status: ok ? 'done' : 'failed', result: tidy(text, 300), updatedAt: now() });
       delete record.undoUntil;
+      delete record.started;
       await persist();
       notify();
       log(`offers: one ${ok ? 'done' : 'not done'}`);
@@ -707,6 +711,14 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
       await persist();
       notify();
     },
+    /** Handed to Gmail (its seconds are over): from here, quitting can't say it never went. */
+    async started(id) {
+      await start();
+      const record = find(id);
+      if (!record || record.status !== 'doing') return;
+      record.started = now();
+      await persist();
+    },
     /** Called back before it went (Undo): waiting on them again, as it was, to change or send. */
     async reopen(id) {
       await start();
@@ -714,6 +726,7 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
       if (!record || record.status !== 'doing') return false;
       Object.assign(record, { status: 'open', updatedAt: now() });
       delete record.undoUntil;
+      delete record.started;
       await persist();
       notify();
       log('offers: one called back');

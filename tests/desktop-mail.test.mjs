@@ -53,7 +53,7 @@ test('an email as it’s read: the body without what’s quoted, its own links, 
 
 test('what the model made of it, checked: a reply with a link or an address the email didn’t have is dropped', () => {
   const email = { links: ['https://docs.google.com/d/1'], addresses: ['sam@school.edu', 'me@gmail.com'], now: NOW };
-  const base = { person: true, gist: 'They’re asking if Thursday at 3 still works.', needs: 'reply', reply: 'Hi Sam,\nThursday at 3 works.\nKrish', replyAll: false, ask: 'Want me to say Thursday works?', steps: [] };
+  const base = { person: true, gist: 'They’re asking if Thursday at 3 still works.', needs: 'reply', reply: 'Hi Sam,\nThursday at 3 works.\nKrish', replyAll: false, ask: 'Want me to say Thursday works?', askAbout: 'reply', steps: [] };
   const fine = readingOf(base, email);
   assert.equal(fine.reply, 'Hi Sam,\nThursday at 3 works.\nKrish', 'its lines kept: it’s a letter');
   assert.equal(fine.ask, 'Want me to say Thursday works?');
@@ -66,7 +66,33 @@ test('what the model made of it, checked: a reply with a link or an address the 
   // The question was about the reply, and the reply's gone: asked about what's left instead, or nothing.
   const left = readingOf({ ...base, reply: 'See https://evil.example', steps: [{ kind: 'archive' }] }, email);
   assert.equal(left.ask, '');
+  assert.equal(left.askAbout, 'none');
   assert.equal(readingOf({ ...base, person: false }, email).gist, '');
+  // A site written without its https, or a number to call, that the email didn't have: dropped too.
+  assert.equal(readingOf({ ...base, reply: 'Sure, sign in at www.evil.example/login first.' }, { ...email, body: 'Hi' }).reply, '');
+  assert.equal(readingOf({ ...base, reply: 'Call me on 555-201-3344.' }, { ...email, body: 'Hi' }).reply, '');
+  assert.equal(readingOf({ ...base, reply: 'I’ll call 555-201-3344 then.' }, { ...email, body: 'Call me at 555-201-3344' }).reply, 'I’ll call 555-201-3344 then.');
+  // A shared doc's long link, the email's own, isn't a secret.
+  const doc = 'https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdEF/edit';
+  assert.equal(readingOf({ ...base, reply: `Looked at ${doc}, looks good.` }, { ...email, links: [doc] }).reply, `Looked at ${doc}, looks good.`);
+  // To everyone only with anyone else on it.
+  assert.equal(readingOf({ ...base, replyAll: true }, email).replyAll, false);
+  assert.equal(readingOf({ ...base, replyAll: true }, { ...email, others: 2 }).replyAll, true);
+});
+
+test('a yes is to what the question is about, and only that: never the reply under a question about something else', () => {
+  const step = (kind, more = {}) => ({ kind, title: '', start: '', end: '', allDay: false, where: '', response: '', text: '', at: '', link: 0, query: '', ...more });
+  const email = { links: ['https://x.example/a'], addresses: [], now: NOW };
+  const both = { person: true, gist: 'g', needs: 'reply', reply: 'Sure, see you then.', replyAll: false, steps: [step('calendar', { title: 'Lunch', start: '2026-12-10T12:00' })] };
+  // The model asks about the calendar with a reply there too: the question stands, and a yes is to the calendar.
+  assert.deepEqual([readingOf({ ...both, ask: 'Want me to add it to your calendar?', askAbout: 'calendar' }, email)].map((one) => [one.ask, one.askAbout]), [['Want me to add it to your calendar?', 'calendar']]);
+  // It says it's about the reply but asks about the calendar's words: taken as about the reply, as it says.
+  assert.equal(readingOf({ ...both, ask: 'Want me to say yes?', askAbout: 'reply' }, email).askAbout, 'reply');
+  // About a step that was dropped (a time with seconds): his own question, about what's there.
+  const dropped = readingOf({ ...both, reply: '', ask: 'Want me to add it to your calendar?', askAbout: 'calendar', steps: [step('calendar', { title: 'Lunch', start: '2026-12-10T12:00:00' }), step('open', { link: 1 })] }, email);
+  assert.deepEqual([dropped.ask, dropped.askAbout], ['', 'none'], 'never a yes that opens the link under a question about the calendar');
+  // Nothing said of what it's about: his own question, about the reply.
+  assert.deepEqual([readingOf({ ...both, ask: 'Shall I?', askAbout: 'none' }, email)].map((one) => [one.ask, one.askAbout]), [['Want me to send a reply?', 'reply']]);
 });
 
 test('its steps, checked: times ahead, an invitation only when it is one, a link of its own by number', () => {
@@ -86,7 +112,7 @@ test('its steps, checked: times ahead, an invitation only when it is one, a link
   assert.ok(out.dropped.includes('an answer to an invitation it isn’t'));
   assert.ok(out.dropped.includes('a reminder with nothing to say or a time that isn’t ahead'));
   assert.equal(out.ask, 'Want me to add it to your calendar?');
-  const invite = readingOf({ person: true, gist: 'g', needs: 'act', reply: '', replyAll: false, ask: 'Want me to accept it?', steps: [step('respond', { response: 'accepted' }), step('open', { link: 7 }), step('lookup', { query: 'buy a ticket' })] }, { ...email, eventId: 'evt12345' });
+  const invite = readingOf({ person: true, gist: 'g', needs: 'act', reply: '', replyAll: false, ask: 'Want me to accept it?', askAbout: 'respond', steps: [step('respond', { response: 'accepted' }), step('open', { link: 7 }), step('lookup', { query: 'buy a ticket' })] }, { ...email, eventId: 'evt12345' });
   assert.deepEqual(invite.steps, [{ kind: 'respond', response: 'accepted', eventId: 'evt12345' }]);
   assert.equal(invite.ask, 'Want me to accept it?');
 });
@@ -97,7 +123,7 @@ test('what he says, and its card: who, what they want, and his question; a few a
   assert.equal(mailLine([{ from: 'Sam Lee', subject: 'Thursday?' }]), 'New email from Sam Lee: Thursday?.'.replace('?.', '.'));
   assert.equal(mailLine([sam, { from: 'Jo Park' }, { from: 'Ana Ruiz' }]), 'Sam Lee emailed. They’re asking if Thursday at 3 still works. Want me to say yes? There’s also 2 from Jo Park and Ana Ruiz.');
   assert.equal(mailLine([{ ...sam, label: 'psu' }], { accounts: 2 }), 'Sam Lee emailed your psu email. They’re asking if Thursday at 3 still works. Want me to say yes?');
-  assert.deepEqual(mailCard(sam), { kind: 'mail', title: 'From Sam Lee', subject: 'Thursday?', gist: sam.gist, account: 'personal', reply: 'Yes!', lines: ['Thursday?', sam.gist], id: '1a23cf9bea63b969', accountId: 'g1' });
+  assert.deepEqual(mailCard(sam), { kind: 'mail', title: 'From Sam Lee', subject: 'Thursday?', gist: sam.gist, account: 'personal', lines: ['Thursday?', sam.gist], id: '1a23cf9bea63b969', accountId: 'g1' }, 'the reply’s words are the offer’s, never kept on his clock with the card');
   assert.equal(cardView(mailCard(sam), {}).label, 'Email · personal');
   assert.deepEqual(cardView(mailCard(sam), {}).actions, ['mail']);
 });
@@ -139,7 +165,7 @@ function watching({ judge = null, sent = [] } = {}) {
   return w;
 }
 
-const PERSON = { person: true, gist: 'They’re asking if Thursday at 3 still works.', needs: 'reply', reply: 'Hi Sam,\nThursday at 3 works.\nKrish', replyAll: false, ask: 'Want me to say Thursday works?', steps: [{ kind: 'archive', title: '', start: '', end: '', allDay: false, where: '', response: '', text: '', at: '', link: 0, query: '' }] };
+const PERSON = { person: true, gist: 'They’re asking if Thursday at 3 still works.', needs: 'reply', reply: 'Hi Sam,\nThursday at 3 works.\nKrish', replyAll: false, ask: 'Want me to say Thursday works?', askAbout: 'reply', steps: [{ kind: 'archive', title: '', start: '', end: '', allDay: false, where: '', response: '', text: '', at: '', link: 0, query: '' }] };
 
 test('watching: the first look only marks what’s there; after it, only a person’s mail is read, and told', async () => {
   const w = watching({ judge: async () => PERSON });
@@ -152,7 +178,7 @@ test('watching: the first look only marks what’s there; after it, only a perso
   w.arrive('m3', 'sam@school.edu', 'Lee, Sam', 'Thursday?');
   const found = await w.mail.check();
   assert.equal(found.length, 1);
-  assert.deepEqual({ ...found[0] }, { accountId: 'g1', label: 'personal', id: 'm3', thread: 'tm3', from: 'Sam Lee', address: 'sam@school.edu', subject: 'Thursday?', at: w.time, gist: PERSON.gist, needs: 'reply', reply: PERSON.reply, replyAll: false, ask: PERSON.ask, steps: [{ kind: 'archive' }] });
+  assert.deepEqual({ ...found[0] }, { accountId: 'g1', label: 'personal', id: 'm3', thread: 'tm3', from: 'Sam Lee', address: 'sam@school.edu', subject: 'Thursday?', at: w.time, gist: PERSON.gist, needs: 'reply', reply: PERSON.reply, replyAll: false, ask: PERSON.ask, askAbout: 'reply', steps: [{ kind: 'archive' }] });
   // Only the person's was opened: the newsletter and the sale weren't read at all.
   assert.deepEqual(w.asked.filter((one) => one.tool === 'get_thread').map((one) => one.args.threadId), ['tm3']);
   assert.ok(w.logs.some((line) => /2 new on personal; not people: 1 newsletter padding, 1 a bulk-mail domain/.test(line) || /3 new on personal/.test(line)));
@@ -212,11 +238,11 @@ test('a personal address Gmail filed as Promotions: read when they’ve written 
   assert.equal(w.asked.filter((one) => one.args?.query === 'in:sent to:jo@studio.example').length, 1);
 });
 
-test('signed out by Google: the look says so; and an account reset starts over from now', async () => {
+test('signed out by Google: the look says which account; and an account reset starts over from now', async () => {
   const w = watching({ judge: async () => PERSON });
   await w.mail.check();
   w.signin = true;
-  await assert.rejects(w.mail.check(), (err) => err.code === 'signin');
+  assert.deepEqual((await w.mail.check()).signedOut, ['g1']);
   w.signin = false;
   await w.mail.reset('g1');
   w.arrive('m1', 'sam@school.edu', 'Sam Lee', 'Thursday?');

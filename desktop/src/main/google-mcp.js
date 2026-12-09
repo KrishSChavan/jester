@@ -46,6 +46,15 @@ const quote = (text, most = 70) => {
   const words = clip(text, 400);
   return words.length > most ? `“${words.slice(0, most - 1)}…”` : `“${words}”`;
 };
+/**
+ * An email's words, as they're asked about before it goes: the whole of it up to a long paragraph, and how much more
+ * there is past that, so nothing below what's shown goes unseen.
+ */
+const letter = (text) => {
+  const words = String(text ?? '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!words) return '(no words)';
+  return words.length > 600 ? `“${words.slice(0, 600)}…” (and ${words.length - 600} more characters)` : `“${words}”`;
+};
 const people = (list) => {
   const all = (Array.isArray(list) ? list : []).map((one) => clip(typeof one === 'string' ? one : one?.email || one?.displayName, 60)).filter(Boolean);
   return all.length <= 2 ? all.join(' and ') : `${all.slice(0, 2).join(', ')} and ${all.length - 2} more`;
@@ -68,9 +77,15 @@ export function risk(service, tool, args = {}, { annotations = null, shared = nu
   const a = args && typeof args === 'object' ? args : {};
   if (reads(name, annotations)) return { ask: false, line: '' };
   if (service === 'gmail') {
-    if (name === 'send_message') return { ask: true, line: `Send an email to ${people(a.to) || 'someone'}${a.subject ? ` about ${quote(a.subject, 50)}` : ''}: ${quote(a.body || a.htmlBody)}` };
-    if (name === 'reply') return { ask: true, line: `${a.replyAll ? 'Reply to everyone on the email' : 'Send a reply'}${a.to?.length ? ` to ${people(a.to)}` : ''}: ${quote(a.body || a.htmlBody)}` };
-    if (name === 'forward') return { ask: true, line: `Forward the email to ${people(a.to) || 'someone'}` };
+    // Everyone it goes to, what it carries, and every word: what an email the model read could slip in below a
+    // first line, or into a bcc, is all in the question.
+    const everyone = (list) => (Array.isArray(list) ? list : list ? [list] : []).map((one) => clip(typeof one === 'string' ? one : one?.email, 80)).filter(Boolean);
+    const extra = [everyone(a.cc).length ? `cc ${everyone(a.cc).join(', ')}` : '', everyone(a.bcc).length ? `bcc ${everyone(a.bcc).join(', ')}` : '', Array.isArray(a.attachments) && a.attachments.length ? `${a.attachments.length} attachment${a.attachments.length === 1 ? '' : 's'}${a.attachments.some((one) => one?.filename) ? ` (${a.attachments.map((one) => clip(one?.filename, 40)).filter(Boolean).join(', ')})` : ''}` : ''].filter(Boolean);
+    const also = extra.length ? `, ${extra.join(', ')}` : '';
+    if (a.draftId && /^(?:send_message|send_draft)$/.test(name)) return { ask: true, line: `Send your saved draft${a.draft ? `: ${a.draft}` : ' (its words couldn’t be read to show you here)'}` };
+    if (name === 'send_message') return { ask: true, line: `Send an email to ${everyone(a.to).join(', ') || 'someone'}${also}${a.subject ? `, about ${quote(a.subject, 80)}` : ''}: ${letter(a.body || a.htmlBody)}` };
+    if (name === 'reply') return { ask: true, line: `${a.replyAll ? 'Reply to everyone on the email' : 'Send a reply'}${everyone(a.to).length ? ` to ${everyone(a.to).join(', ')}` : ''}${also}: ${letter(a.body || a.htmlBody)}` };
+    if (name === 'forward') return { ask: true, line: `Forward the email to ${everyone(a.to).join(', ') || 'someone'}${also}${a.body || a.htmlBody ? `, with: ${letter(a.body || a.htmlBody)}` : ''}` };
     if (/^trash_|^delete_|spam/.test(name)) return { ask: true, line: name.startsWith('trash_') ? 'Move it to the trash in Gmail' : name.includes('spam') ? 'Mark it as spam in Gmail' : `Delete ${name.replace(/^delete_/, 'the ').replace(/_/g, ' ')} in Gmail` };
     if (name === 'create_filter') return { ask: true, line: 'Add a filter to your Gmail settings' };
     // Drafts, labels and what's read or archived: theirs alone.
@@ -267,6 +282,19 @@ export function createGoogleMcp({ google, version = '0.0.0', makeClient = create
     async needs(id, tool, args) {
       const where = connectionOf(id);
       if (!where) return { ask: true, line: 'Use Google' };
+      // A saved draft sent: what it says and who it's to, read from Gmail first, so the question shows them.
+      if (where.service === 'gmail' && args?.draftId && !reads(tool)) {
+        const got = await invoke(where.account, 'gmail', 'get_draft', { draftId: String(args.draftId) }, { answer: async () => false }).catch(() => null);
+        let draft = '';
+        try {
+          const data = got?.ok ? got.result?.structuredContent || JSON.parse(got.text || '{}') : null;
+          const message = data?.message || data;
+          if (message) draft = `to ${[message.toRecipients, message.ccRecipients, message.bccRecipients].flat().filter(Boolean).join(', ') || 'no one yet'}${message.subject ? `, about ${quote(message.subject, 80)}` : ''}: ${letter(message.plaintextBody || message.body || message.snippet)}`;
+        } catch {
+          draft = '';
+        }
+        args = { ...args, draft };
+      }
       const shared = ['docs', 'sheets', 'slides'].includes(where.service) && !reads(tool) ? await sharedOf(where.account, args) : null;
       const annotations = known.get(`${where.account}/${where.service}`)?.tools.find((one) => one.name === tool)?.annotations || null;
       const found = risk(where.service, tool, args, { annotations, shared });
