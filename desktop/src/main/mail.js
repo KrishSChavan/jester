@@ -385,6 +385,8 @@ export function createMail({ gmail, google, storage, read = null, calendar = () 
   let styles = {};
   let checking = null;
   let resets = 0;
+  /** Whether the log has been told what Google's search gives of a message. */
+  let fieldsTold = false;
 
   const save = () => storage.set({ mail: { version: 3, watched, told, known } }).catch(() => undefined);
   const fresh = () => {
@@ -525,11 +527,18 @@ export function createMail({ gmail, google, storage, read = null, calendar = () 
       const data = await call(account.id, 'search_threads', { query: 'in:inbox newer_than:2d', pageSize: 25, view: 'THREAD_VIEW_MINIMAL' });
       if (over()) return;
       const messages = messagesIn(data);
-      // The first look only makes his mark: what's there already is theirs, not news.
-      if (!kept) {
-        watched[account.id] = { since: now(), seen: Object.fromEntries(messages.map((message) => [message.id, now()])) };
+      // What Google's search gives of a message, by name only, once: the rules above go by its labels and opening.
+      if (!fieldsTold && Array.isArray(data?.threads?.[0]?.messages) && data.threads[0].messages[0]) {
+        fieldsTold = true;
+        log(`mail: Gmail’s search gives ${Object.keys(data.threads[0].messages[0]).sort().join(', ')}`);
+      }
+      // The first look only makes his mark: what's there already is theirs, not news. One that found nothing at all
+      // (Gmail refusing it, or an empty inbox) isn't one: the next that finds anything makes it instead.
+      if (!kept || !kept.based) {
+        watched[account.id] = { since: kept?.since || now(), seen: { ...(kept?.seen || {}), ...Object.fromEntries(messages.map((message) => [message.id, now()])) }, based: messages.length > 0 };
         await save();
-        log(`mail: watching ${account.label} from now`);
+        if (!kept) log(`mail: watching ${account.label} from now`);
+        else if (messages.length) log(`mail: ${account.label}’s inbox marked: what comes from here on is news`);
         return;
       }
       const fresh = messages.filter((message) => !kept.seen[message.id] && (!message.at || message.at >= kept.since - 60_000));

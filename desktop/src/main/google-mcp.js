@@ -309,9 +309,14 @@ export function createGoogleMcp({ google, version = '0.0.0', makeClient = create
      */
     async call(account, service, tool, args = {}, { signal, approved = false, confirm = null } = {}) {
       if (!google.has(account, service)) return { ok: false, text: `${SERVICES[service]?.name || 'That'} isn’t signed in for that account. Sign in again in Settings › Google.`, untrusted: true };
-      const answer = async (message) => {
-        log(`google: ${service} asked for an OK (${approved ? 'already given' : confirm ? 'asking' : 'nobody to ask'})`);
-        if (approved) return true;
+      // By the user's rule, what only reads, or changes what's theirs alone, needs no asking: Google's own pause for
+      // it (it asks even before a search) is answered yes for that one call. Anything else: the yes already given, or
+      // asked of them now, or no.
+      const free = !risk(service, tool, args).ask;
+      const answer = async (message, params) => {
+        const choices = Object.values(params?.requestedSchema?.properties || {}).flatMap((field) => [...(Array.isArray(field?.enum) ? field.enum : []), ...(Array.isArray(field?.oneOf) ? field.oneOf.map((one) => one?.const) : [])]).filter((one) => typeof one === 'string').slice(0, 8);
+        log(`google: ${service} ${String(tool).slice(0, 40)} paused for an OK (${approved ? 'already given' : free ? 'theirs alone: yes' : confirm ? 'asking' : 'nobody to ask'}; ${choices.join('/') || 'no choices'})`);
+        if (approved || free) return true;
         return confirm ? !!(await confirm(message || `Let Google ${String(tool).replace(/_/g, ' ')}`)) : false;
       };
       try {

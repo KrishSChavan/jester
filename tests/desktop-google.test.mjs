@@ -324,3 +324,14 @@ test('as his connections: a card per service, named for their first account and 
   await w.mcp.callAs('gmail-psu', 'search_threads', { query: 'x' });
   assert.equal(w.calls.at(-1).url, 'https://gmailmcp.googleapis.com/mcp/v1');
 });
+
+test('Google pausing even a search for an OK: answered yes for what only reads or is theirs alone, by their rule', async () => {
+  const w = servers((url, tool, args, round) => (round === 0 ? PAUSE : { text: '{"threads":[]}' }));
+  const done = await w.mcp.call('g1', 'gmail', 'search_threads', { query: 'in:inbox' });
+  assert.equal(done.ok, true);
+  assert.deepEqual(w.calls.at(-1).extra.inputResponses, { approve: { action: 'accept', content: { decision: 'ALLOW_ONCE' } } });
+  await w.mcp.call('g1', 'calendar', 'create_event', { summary: 'Study', startTime: '2026-12-10T15:00:00', endTime: '2026-12-10T16:00:00' });
+  assert.equal(w.calls.at(-1).extra.inputResponses.approve.content.decision, 'ALLOW_ONCE', 'an event of their own, with no one invited');
+  await w.mcp.call('g1', 'calendar', 'create_event', { summary: 'Lunch', attendees: [{ email: 'sam@x.edu' }] });
+  assert.equal(w.calls.at(-1).extra.inputResponses.approve.content.decision, 'DENY_ONCE', 'one with guests isn’t, with nobody to ask');
+});

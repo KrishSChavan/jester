@@ -622,6 +622,8 @@ if (process.argv[2] === 'serve') {
       const before = await until('the Google page', () => inPage(`return document.getElementById('mail-status').textContent;`));
       check('Settings › Google starts with no account', /^No Google account yet/.test(before), before);
       const file = JSON.stringify({ web: { client_id: '1234-pretend.apps.googleusercontent.com', client_secret: 'pretend-client-secret', redirect_uris: ['https://jester.example.ts.net/google/back', 'http://localhost:8771/google/back'] } });
+      // An inbox with something in it already: what his first look marks.
+      gmailMcp.inbox.push({ id: 'old0', threadId: '18f3a2b4old0', sender: 'friend@psu.example', addressDisplayNames: [{ displayName: 'Old Friend', emailAddress: 'friend@psu.example' }], subject: 'From before', snippet: 'Hi', labelIds: ['INBOX', 'CATEGORY_PERSONAL'], toRecipients: ['you@example.com'], date: new Date(Date.now() - 3600_000).toISOString(), body: 'Hi' });
       const added = await inPage(`return chrome.runtime.sendMessage({ type: 'jester/google', op: 'client', text: ${JSON.stringify(file)} });`);
       check('the file from Google’s Personal mode page is kept, an account to sign in', added?.ok === true && !!added.added && added.accounts?.length === 1, JSON.stringify(added).slice(0, 200));
       const began = await inPage(`return chrome.runtime.sendMessage({ type: 'jester/google', op: 'connect', account: ${JSON.stringify(added.added)}, origin: location.origin });`);
@@ -659,7 +661,7 @@ if (process.argv[2] === 'serve') {
       await inPage(`await chrome.runtime.sendMessage({ type: 'jester/mail', op: 'check' });`);
       const told = await until('the mail told', () => entries().slice(beforeMail).find((entry) => /emailed/.test(entry.text)), 15000).catch((err) => ({ text: err.message }));
       check('a person’s email is told: who, what they want, and his question; marked as theirs and as Google’s', told.text === 'Sarah Lee emailed. They’re asking you to look at their lab report before Thursday. Want me to say you’ll look tonight?' && told.untrusted === true && told.google === true, JSON.stringify(told).slice(0, 300));
-      check('only the person’s was read: never the newsletter, the sale or the notice', read.length === 1 && /From: Sarah Lee <sarah@psu\.example>/.test(read[0]) && gmailMcp.calls.filter((call) => call.name === 'get_thread').length === 1, `${read.length} read`);
+      check('only the person’s was read: never the newsletter, the sale, the notice or what was there before', read.length === 1 && /From: Sarah Lee <sarah@psu\.example>/.test(read[0]) && gmailMcp.calls.filter((call) => call.name === 'get_thread').length === 1, `${read.length} read`);
       check('every call to Google’s server carries a token of its own, asked for afresh', gmailMcp.calls.every((call) => /^Bearer pretend-access-\d+$/.test(call.auth)), gmailMcp.calls.map((call) => call.auth).join(','));
       const ids = told.card?.offerIds || [];
       check('its card: who, what and the buttons (the reply, archive)', told.card?.kind === 'mail' && told.card.title === 'From Sarah Lee' && ids.length === 2, JSON.stringify(told.card));

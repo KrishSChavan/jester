@@ -162,6 +162,8 @@ function watching({ judge = null, sent = [] } = {}) {
   w.arrive = (id, sender, name, subject, { labels = ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL', 'IMPORTANT'], snippet = 'Hi', body = 'Hi Krish,\nDoes Thursday at 3 still work?\nSam', to = ['me@gmail.com'], cc = [] } = {}) => {
     w.inbox.push({ id, threadId: `t${id}`, sender, addressDisplayNames: [{ displayName: name, emailAddress: sender }], subject, snippet, labelIds: labels, toRecipients: to, ccRecipients: cc, date: new Date(w.time).toISOString(), body });
   };
+  // An inbox is never empty: what's in it when he starts watching is what his first look marks.
+  w.arrive('old0', 'friend@school.edu', 'Old Friend', 'From before');
   return w;
 }
 
@@ -274,4 +276,17 @@ test('asked about their mail, he’s shown who wrote and what they wanted; the m
 test('what he can do says what Google gives him, and that he asks before sending', () => {
   assert.match(abilitiesPart({ mail: true }), /tell them when a person writes to them \(never apps or newsletters\)[^\n]*asked first before anything is sent, shared or deleted/);
   assert.match(abilitiesPart({}), /Their Google account \(Settings › Google\)/);
+});
+
+test('a first look that found nothing (Gmail refusing, an empty inbox) isn’t his mark: the next one that finds anything is', async () => {
+  const w = watching({ judge: async () => PERSON });
+  w.inbox.length = 0;
+  assert.deepEqual(await w.mail.check(), []);
+  w.arrive('m1', 'sam@school.edu', 'Sam Lee', 'Thursday?');
+  assert.deepEqual(await w.mail.check(), [], 'marked, not told: it may have been there all along');
+  assert.ok(w.logs.includes('mail: personal’s inbox marked: what comes from here on is news'));
+  w.time += 60_000;
+  w.arrive('m2', 'jo@school.edu', 'Jo', 'Notes');
+  assert.deepEqual((await w.mail.check()).map((one) => one.id), ['m2']);
+  assert.ok(w.logs.some((line) => /^mail: Gmail’s search gives /.test(line)), 'what the search gives, by name');
 });
