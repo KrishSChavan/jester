@@ -120,6 +120,13 @@ export const ABILITIES = Object.freeze([
     can: () => 'Keep their to-do list, remind them of something at a time or on a day, and run timers. A reminder is said aloud when it’s due, or as soon as they’re back at the computer. It stays on the list until they say it’s done: only they tick things off. Reminders are one-off: none repeats yet.'
   },
   {
+    id: 'jobs',
+    // Hermes, where it's set up beside his brain (hermes.js, server/README.md), and only with his tools: big_job.
+    // Said whenever it's set up, up or not: asked for while it's down, the tool says so (his prompt stays the same).
+    on: (state) => state.jobs !== undefined && !!state.tooled,
+    can: () => 'Hand a long or hard job to Hermes, your helper for big jobs (big_job): research that ends in a write-up, a job of many steps, a project, or something to keep doing on a schedule. It works in the background for minutes, with your own tools, while you go on talking; they’re told how it went when it’s done, and can ask how it’s going, add to it or stop it. It needs their Mac only for the parts that are on the Mac.'
+  },
+  {
     id: 'scripts',
     on: (state) => !!state.scripts,
     // scripts.js: run from their words at once, by "run", or later with a task (tasks.js); scenes; Controls' blocks.

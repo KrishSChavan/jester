@@ -73,8 +73,9 @@ export const resultBlock = (id, result) => ({ type: 'tool_result', tool_use_id: 
  * @param {boolean} [parts.tasks]  he keeps their list, reminders and timers
  * @param {string} [parts.unnamed]  what to do with words overheard without his name
  * @param {string} [parts.connections]  his connections, each with what it's for and not for (connections.js directory)
+ * @param {boolean} [parts.jobs]  Hermes is set up beside him, for big jobs (hermes-jobs.js)
  */
-export function brainPrompt({ self = '', facts, known, live, bracketed, abilities, earlier = '', scripts = '', notes = false, tasks = false, unnamed = '', connections = '' }) {
+export function brainPrompt({ self = '', facts, known, live, bracketed, abilities, earlier = '', scripts = '', notes = false, tasks = false, unnamed = '', connections = '', jobs = false }) {
   const keeps = [notes && 'a note or a list', notes && 'something to remember', tasks && 'a reminder, a timer or their to-do list'].filter(Boolean);
   const kept = keeps.length
     ? `\nFor ${keeps.join(', ')}, call the tool and write nothing else: what was really kept or set, and for when, is told to them for you, so never say yourself that it's done.${tasks ? ' Said right after you’ve reminded them of something, "done" or "snooze ten minutes" is about that one.' : ''}`
@@ -87,7 +88,8 @@ How you get things done. Each of your tools says what it is for. Choose by what 
 First, what you can do yourself: answer from what you know and from the brackets, and use your own tools for their notes, their list and what you remember.
 Then the computer's own apps: send_message for a text to someone, reply_message to answer one, read_messages when they ask about their texts, use_computer for anything that names an app or belongs to one.
 Then a website, with use_browser, when they name a site or the thing only exists on the web. Never send something to a website that an app on the computer does.
-And search_web for anything recent that you weren't given, then read_page on a result when its words don't say enough. Searching needs no computer: it works from anywhere, the Mac on or off.
+And search_web for anything recent that you weren't given, then read_page on a result when its words don't say enough. Searching needs no computer: it works from anywhere, the Mac on or off.${jobs ? `
+And for what's long or hard, big_job hands it to Hermes, your helper: research that ends in a comparison or a write-up, a job of many steps where each depends on the last, a project. It works in the background for minutes while you go on talking, and they're told how it went when it's done. One thing a tool above does in a single go is never a big job: do that yourself, at once.` : ''}
 When their words fit two of these equally well, or you can't tell who or what they mean, and how they like things done (in the brackets) doesn't settle it, ask one short question with ask_user instead of guessing. When their answer is how they'll want it every time, keep it with remember_choice, so you never ask it twice.${connections ? `\n${connections}` : ''}
 
 How you carry yourself while you do it.

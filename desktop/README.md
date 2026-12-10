@@ -3559,7 +3559,78 @@ of the real inbox's senders. Nothing has been signed in to Google's servers for 
     in. If Penn State's admins block outside apps, Google says so and Settings says why.
 103. **Google's rules**: sign one account out: his chats' lines from it become "Something from your Google account was
     here…", and what was waiting about its mail goes.
+104. **Hermes is there** (after `bash ~/jester/desktop/server/hermes-setup.sh` on the server): Settings › Models has
+    a **Big jobs** section saying Hermes is running and what it thinks with; Settings › Connections has "Hermes, for
+    big jobs", ready. `systemctl status jester-hermes` says active.
+105. **A first job**: "research the three best-rated ramen places near me and write up which to try first". He says
+    he's started, in a sentence, and that he'll tell you. The pill and the phone show a card for the job with its
+    step changing ("Searching the web", "Reading a page"). In a few minutes he says how it came out in two or three
+    sentences, and the whole write-up is in the chat.
+106. **Meanwhile**: while it works, ask him the time, or to play something: he answers at once. "How's that going?"
+    says what the job is doing; "also check which are open late" is taken in; "stop that job" stops it, and he says
+    what it had found.
+107. **Your Mac, through a job**: "go through my Downloads folder, find every PDF from this month, and tell me what
+    each is": the job works the Mac a step at a time (its card says so), and a text, a purchase or a deletion still
+    asks you first.
+108. **Away**: start a job from the phone with the Mac shut: what needs only the web still gets done, and how it
+    ended comes as a notification.
+109. **A risky step**: ask for something that makes it delete in its own folder ("make a scratch folder with three
+    files, then delete the folder"): he asks "Let the job go ahead with this: recursive delete…?"; no leaves it
+    undone and the job says so.
+110. **The day's limit**: set Settings › Models › Big jobs to $0.05 and start a job: it stops part-way, he says it
+    reached today's limit, and the section says what was used. Put it back.
+111. **A schedule**: "every morning at eight, check the weather and my calendar and tell me if I need an umbrella":
+    Hermes keeps it (`sudo -u hermes -H /home/hermes/.local/bin/hermes cron list`), and at eight he tells you.
+112. **A skill**: after a job that worked, ask for one like it a day later: it's quicker, and
+    `sudo ls /home/hermes/.hermes/skills` has one it wrote.
 
+
+### Hermes, for big jobs (2026-12-10)
+
+"I want to integrate hermes agent into jester to make him better at performing all tasks." Hermes Agent is Nous
+Research's open-source agent (MIT, github.com/NousResearch/hermes-agent; v1.0.0 read from its source that day): a
+program of its own that plans, works through many steps, hands parts to helpers, and writes itself a skill when
+something works. Asked how it should fit, the user chose: **his helper for big jobs** (Jester stays who you talk to),
+**on the server**, thinking with **their own Claude key**, **asking before risky steps**, with **Jester's memory as
+the one memory**, and with its self-taught skills, helpers and schedule on.
+
+```
+you ── talk ──► Jester (his own fast model, as ever)
+                  │  big_job: "this is a big one"
+                  ▼
+               Hermes (its own user on the server)  ── Claude, through Jester's door (model-door.js)
+                  │  Jester's tools over MCP (hermes-tools.js): the Mac, Chrome, the web, texts, notes
+                  ▼
+               Jester tells you how it went (hermes-jobs.js): said if you're there, on your phone if not
+```
+
+- **The tool** (`big_job` in `mcp/tools.js`; its card in `connections.js`): start, status, add, stop. Starting a job
+  tells his model only that it started; the job runs behind the conversation, its steps on the pill, the phone's card
+  and the lock screen (with a Stop), and its end is told like a reminder. What's said is a few sentences; the whole
+  report is written in the chat, where his model has it for what you ask next. Two jobs at once at most.
+- **Hermes's hands are Jester's** (`hermes-tools.js`, over the MCP server in `mcp/`, on a socket only Hermes's user
+  can open). It gets what a job is done with and nothing that starts another job, reads a code out, or changes how
+  you like things done. Every call is made as an overheard one, since a job reads pages and notes: what could do
+  harm asks you first whatever the job says. Only one thing works the Mac at a time: Hermes's calls wait behind each
+  other and behind what you have Jester doing, and what you ask for directly still comes first.
+- **Your Claude key stays Jester's** (`model-door.js`). Hermes's "Anthropic" is a door on the same machine, with a
+  token of its own for a key; Jester puts your key on each request, counts every reply into his ledger, and past the
+  day's limit for big jobs (Settings › Models › Big jobs, $3 unless you change it) stops answering, which ends the
+  job with the reason.
+- **Hermes is boxed in** (`server/hermes-setup.sh`). It runs as a user of its own with no password and no sudo, can
+  write only in its own home, can't see yours (the vault, Jester's keys), and can reach nothing off the machine.
+  The web is Jester's `search_web` and `read_page`; a site is your own Chrome through `use_browser`. A command it
+  counts as dangerous (its own list: deleting folders, stopping services and the like) pauses for your yes, asked by
+  Jester; no answer is a no. Its own memory of you is off; its skills are its own files.
+- **Where there's no Hermes, there's none of this**: with `JESTER_HERMES_URL` unset his prompt, tools, connections
+  and Settings are as they were.
+
+Checked here: `tests/desktop-hermes.test.mjs` (the API as its source speaks it, jobs, the door, the tools, the
+bridge staying up across a restart of Jester) and `npm run live-check -- hermes` (the real app against a stand-in for
+Hermes, `tests/fixtures/fake-hermes.mjs`). **Never run against the real Hermes**: the stand-in was written from its
+source and documentation, not from watching it. What to look at first if a real job fails is in the checks above
+(104–112), and in `journalctl -u jester-hermes`: whether it takes Claude through the door (`ANTHROPIC_BASE_URL`),
+finds Jester's tools (`mcp_servers.jester`), and names an approval the way `hermes.js` answers it.
 
 ### The projector's Hulu stays the projector's (2026-12-08)
 

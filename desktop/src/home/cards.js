@@ -291,10 +291,11 @@ export function macTaskView(card) {
   // '' for no Stop at all (a task that can't be called off from here); 'stopping' once it's asked, till it's over.
   const stop = card.stoppable === true ? (card.stop === 'stopping' ? 'stopping' : 'ready') : '';
   return {
-    label: `On ${mac}`,
+    // A big job is Hermes's, on his server: no Mac to name (phone.js macTaskCard `job`).
+    label: card.job === true ? 'A big job, in the background' : `On ${mac}`,
     title: plain(card.task, 160) || 'Working on it',
     detail: '',
-    icon: 'i-laptop',
+    icon: card.job === true ? 'i-chip' : 'i-laptop',
     tick: null,
     tone: 'doing',
     actions: [],

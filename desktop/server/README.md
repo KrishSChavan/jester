@@ -178,6 +178,33 @@ needs its own file, made while signed in to Google as that account.
 (A Desktop app's client from before still works: put it on the server as `~/google-client.json`, uncomment
 `JESTER_GOOGLE_CLIENT` in `~/jester.env`, and paste the address Google's page lands on, as this step used to say.)
 
+### 8. Hermes, for big jobs (optional)
+
+Hermes Agent (Nous Research's open-source agent) beside him, as his helper for what's long or hard: research that
+ends in a write-up, jobs of many steps, things to keep doing on a schedule. Jester stays who you talk to; he hands
+Hermes the job, goes on talking, and tells you when it's done. On the server, after the setup above:
+
+```sh
+bash ~/jester/desktop/server/hermes-setup.sh
+```
+
+It takes a few minutes. It makes a user of its own for Hermes (no password, no sudo), installs Hermes for that user
+with Hermes's own installer, and runs it as a service (`jester-hermes`) that can write only in its own home, can't
+see yours, and can reach nothing off the server. Then it tells Jester where Hermes is and restarts him.
+
+- **Your Claude key stays with Jester.** Hermes asks Claude through a door Jester opens on the server; Jester puts
+  your key on each request and counts what's spent. So there must be a Claude model saved in Settings › Models.
+- **A limit on what jobs spend**: Settings › Models › Big jobs, $3 a day unless you change it. Each job is also
+  capped at 80 turns and 45 minutes (the top of `hermes-setup.sh`).
+- **What Hermes can touch**: its own folder on the server, and Jester's tools (your Mac, your Chrome, the web, your
+  texts and notes), which ask you before anything is sent, bought or deleted, as ever. A command of its own that it
+  counts as dangerous waits for your yes, asked by Jester.
+- **Its own commands have no internet.** That's the two `IPAddress` lines in
+  `/etc/systemd/system/jester-hermes.service`; the comment there says what taking them out means.
+
+Update Hermes: `sudo -u hermes -H /home/hermes/.local/bin/hermes update`, then `sudo systemctl restart jester-hermes`.
+Take it away: the top of `hermes-setup.sh` says how.
+
 ## Bringing what's on your Mac along (optional)
 
 Tasks, reminders and the past week's chats are files in `~/Library/Application Support/Jester/` on the Mac:
@@ -197,6 +224,8 @@ ssh ubuntu@<server IP> sudo systemctl restart jester
 | Why didn't he start? | `journalctl -u jester -n 80` |
 | Update him | run the setup line again: it pulls the latest and restarts him |
 | A new key (everyone signs in again) | `rm ~/.config/Jester/web-key && sudo systemctl restart jester` |
+| Is Hermes running? (if set up) | `systemctl status jester-hermes` |
+| What's Hermes doing? | `journalctl -u jester-hermes -f`, and Jester's side: `grep -i hermes ~/.config/Jester/logs/dev.log \| tail` |
 
 ## Searching the web
 

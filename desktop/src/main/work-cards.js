@@ -50,7 +50,8 @@ export const COMPUTER_TOOLS = new Set(['use_computer', 'use_browser']);
  * kept or forgotten (the spec's four), and those he does in an instant (a note, a reminder, remembering).
  */
 export function showsWork(name) {
-  return !QUIET_TOOLS.has(name) && !['set_task', 'write_note', 'remember', 'forget'].includes(name);
+  // A big job's own card is put up by the job itself, for as long as it works (main.js jobStep): not by the call that starts it.
+  return !QUIET_TOOLS.has(name) && !['set_task', 'write_note', 'remember', 'forget', 'big_job'].includes(name);
 }
 
 /**
@@ -76,6 +77,8 @@ export function workLabel(name, input = {}, { scriptLabel = '', computer = 'Mac'
     case 'search_notes': return 'Looking through your notes';
     case 'say_code': return 'Reading out a code';
     case 'write_note': return 'Writing a note';
+    case 'remember': return 'Remembering that';
+    case 'big_job': return taskWords(input) || 'Working on a big job';
     default: return 'Working on it';
   }
 }
@@ -88,6 +91,8 @@ export function workLabel(name, input = {}, { scriptLabel = '', computer = 'Mac'
 export function toolItem(name, input = {}, done = {}, { scriptLabel = '', computer = 'Mac' } = {}) {
   if (NOT_ON_CARD.has(name) || !/^[a-z][a-z_]{0,39}$/.test(String(name || ''))) return null;
   const ok = done?.ok !== false;
+  // A big job (hermes-jobs.js): a row for one begun, "Started"; asking after one, adding to it or stopping it has none.
+  if (name === 'big_job') return input?.op === 'start' && !(ok && !done?.started) ? { tool: name, label: cut(`Job: ${taskWords(input) || 'a big one'}`, LABEL_CHARS), ok, text: ok ? 'Started' : 'Didn’t start' } : null;
   let label;
   switch (name) {
     case 'run_scripts': label = scriptLabel || 'Your scripts'; break;

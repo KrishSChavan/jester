@@ -30,7 +30,7 @@
  * between things; it is never leave.
  */
 
-/** @typedef {{computer?:boolean, mac?:boolean, chrome?:boolean, web?:boolean, read?:boolean, notes?:boolean, tasks?:boolean, scripts?:boolean, files?:boolean, unnamed?:boolean, messages?:boolean}} ToolState */
+/** @typedef {{computer?:boolean, mac?:boolean, chrome?:boolean, web?:boolean, read?:boolean, notes?:boolean, tasks?:boolean, scripts?:boolean, files?:boolean, unnamed?:boolean, messages?:boolean, jobs?:boolean}} ToolState */
 
 import { SETTING_NAMES } from '../system-settings.js';
 import { timedWords } from '../timed-words.js';
@@ -38,7 +38,7 @@ import { timedWords } from '../timed-words.js';
 const text = (description) => ({ type: 'string', description });
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 
-export const TOOL_LIMITS = Object.freeze({ task: 600, question: 200, option: 80, options: 4, note: 4000, query: 300, page: 7000, links: 25 });
+export const TOOL_LIMITS = Object.freeze({ task: 600, question: 200, option: 80, options: 4, note: 4000, query: 300, page: 7000, links: 25, job: 4000 });
 
 /**
  * An address as it's compared: what a page or the user said, and what's asked to be read, are the same page whatever
@@ -252,6 +252,21 @@ const DEFINITIONS = Object.freeze([
     on: (state) => !!state.scripts
   },
   {
+    name: 'big_job',
+    title: 'Hand a long or hard job to Hermes',
+    description:
+      'Hand a long or hard job to Hermes, your helper for big jobs, which works on it in the background for minutes, with your own tools (the user’s Mac, their Chrome, the web, their notes), while you go on talking. Use it for: research across several sources that ends in a comparison or a write-up; a job of many steps, or across more than one app or site, where each step depends on the last (plan a trip, sort out a folder, fill in several forms, gather things into a document); anything they call a project, or ask you to work on, figure out or put together; and anything to keep doing on a schedule ("every morning, check…"), with the schedule said in the task. Do NOT use it for one thing a tool of yours does in a single go (a text, a setting, one search, opening or playing something, a note, a reminder), nor for a question you can answer yourself: those are quicker done by you. op "start": give the whole job in a few plain sentences, with every name and detail they gave, in their words, and what they want back at the end. You are told only that it has started, never how it went: when it ends, they are told for you. op "status": how the jobs stand, when they ask how it’s going or what you’re working on. op "add": more for a job at work ("also check Sunday"), in "text". op "stop": stop one. "which" says which job, in a few of its words, when there may be more than one.',
+    input_schema: object({
+      op: { type: 'string', enum: ['start', 'status', 'add', 'stop'] },
+      task: text('For "start": the whole job, in a few plain sentences.'),
+      text: text('For "add": what to add, in their words.'),
+      which: text('Which job, in a few of its words. Leave out for the one at work.')
+    }, ['op']),
+    quick: true,
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    on: (state) => !!state.jobs
+  },
+  {
     name: 'remember_choice',
     title: 'Remember how they like something done',
     description:
@@ -356,9 +371,11 @@ export function outcomeText(outcome) {
  *   as a task, the old way
  * @param {(url:string, options:{signal?:AbortSignal}) => Promise<{ok:boolean, url?:string, title?:string, text?:string, links?:object[], fetchedAt?:string, detail?:string}>} [deps.read]
  *   a page read in the background, anonymously (main.js readWeb's scrape)
+ * @param {{start:(asked:{task:string, said:string}) => Promise<object>, status:(which:string) => {ok:boolean, text:string}, add:(which:string, text:string) => Promise<object>, stop:(which:string) => Promise<object>}} [deps.jobs]
+ *   big jobs, handed to Hermes and followed in the background (hermes-jobs.js, by way of main.js jobsFor)
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createTools({ run = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, search = null, videos = null, read = null, ways = null, log = () => undefined } = {}) {
+export function createTools({ run = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, search = null, videos = null, read = null, ways = null, jobs = null, log = () => undefined } = {}) {
   const byName = new Map(DEFINITIONS.map((definition) => [definition.name, definition]));
   const lines = () => ways?.lines() || [];
   /**
@@ -520,6 +537,42 @@ export function createTools({ run = null, inquire = null, recall = null, note = 
       if (!remember) return { ok: false, text: 'There is nowhere to keep it: no vault is open.' };
       const kept = await remember({ text: String(words ?? '').trim().slice(0, TOOL_LIMITS.note) });
       return kept?.ok ? { ok: true, text: 'Kept.' } : { ok: false, text: String(kept?.why || 'It couldn’t be kept.') };
+    },
+    async big_job({ op, task: job = '', text: more = '', which = '' }, ctx) {
+      if (!jobs) return { ok: false, text: 'Big jobs can’t be handed on from here. Do what you can of it with your other tools, one step at a time.' };
+      const named = clip(which, 200);
+      if (op === 'start') {
+        const what = String(job ?? '').replace(/[ \t]+/g, ' ').trim().slice(0, TOOL_LIMITS.job);
+        if (!what) return { ok: false, text: '"task" is needed to start a job.' };
+        const begun = await jobs.start({ task: what, said: ctx.said || '' });
+        if (!begun?.ok) {
+          return begun?.busy
+            ? { ok: false, text: `It wasn’t started: ${begun.why}. Tell them so, and ask whether to stop one of those or wait.` }
+            : { ok: false, text: `It couldn’t be started: ${clip(begun?.why || 'Hermes didn’t answer', 200)}. Tell them so in plain words. If part of it is something one of your other tools does in a single go, offer that.` };
+        }
+        if (begun.already) return { ok: true, phrase: true, started: true, text: 'That job is already at work from before; nothing new was started. Tell them it’s still going, and that you’ll tell them when it’s done.' };
+        return { ok: true, phrase: true, started: true, text: 'It has started, and is at work in the background: it will take minutes, maybe many. It isn’t done, and you don’t know yet how it will go. In one short sentence of your own, say you’ve started on it and will tell them when it’s done (if you’ve just said you’re starting, only add that you’ll tell them). They’ll be told how it went the moment it ends, and they can ask how it’s going, add to it or stop it meanwhile.' };
+      }
+      if (op === 'status') {
+        const stands = jobs.status(named);
+        // How a job came out may hold a page's words: information, as a search's is.
+        return { ok: stands?.ok !== false, phrase: true, untrusted: true, text: `${clip(stands?.text || 'There are no jobs.', 3000)} Answer what they asked from that, in a sentence or two of your own.` };
+      }
+      if (op === 'add') {
+        const words = clip(more, 1200);
+        if (!words) return { ok: false, text: '"text" is needed: what to add to the job.' };
+        const added = await jobs.add(named, words);
+        return added?.ok
+          ? { ok: true, phrase: true, text: 'The job was told, and takes it in at its next step. Say so in a few words.' }
+          : { ok: false, text: `It wasn’t added: ${clip(added?.why || 'there’s no job at work', 200)}. Tell them so; if the job is over, offer to start another with it.` };
+      }
+      if (op === 'stop') {
+        const stopped = await jobs.stop(named);
+        return stopped?.ok
+          ? { ok: true, phrase: true, text: 'The job is stopping. Say so in a few words; they’ll be told what it had done so far.' }
+          : { ok: false, text: `Nothing was stopped: ${clip(stopped?.why || 'there’s no job at work', 200)}. Tell them so.` };
+      }
+      return { ok: false, text: '"op" must be one of: start, status, add, stop.' };
     },
     async remember_choice({ about, choice }) {
       if (!ways) return { ok: false, text: 'Choices can’t be kept here.' };

@@ -26,7 +26,7 @@
 import { abilitiesPart } from './abilities.js';
 import { brainPrompt, firstProse, MAX_ROUNDS, resultBlock } from './brain.js';
 import { createTools } from './mcp/tools.js';
-import { connectionById, connectionOf, directory, gistOf, insteadLine, inSentence, standing, standingLine } from './connections.js';
+import { cardsFor, connectionById, connectionOf, directory, gistOf, insteadLine, inSentence, standing, standingLine } from './connections.js';
 import { alike, CORRECTION, wordsOf as requestWords } from './lessons.js';
 import { moodLine, moodOf, paceFor } from './mood.js';
 import { spokenLine, writtenLine } from './speaker.js';
@@ -544,6 +544,7 @@ export function toolPrompt(date, earlier = [], { notes = true, live = {}, can = 
     // What he can do names "do", the other prompt's way of handing things on: here that's a tool.
     abilities: abilitiesPart({ ...can, notes, tasks, where: !!live.where, calendars: !!live.calendars, tooled: true }).replaceAll('"do"', 'use_computer'),
     connections,
+    jobs: can.jobs !== undefined,
     earlier: earlierPart(earlier, date),
     scripts: scripts?.catalog || '',
     notes,
@@ -1690,6 +1691,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         search: commands.search ? (question, options) => commands.search(question, options) : null,
         videos: commands.videos ? (query, options) => commands.videos(query, options) : null,
         read: commands.read ? (url, options) => commands.read(url, options) : null,
+        // Big jobs, handed to Hermes where it's set up beside him (hermes-jobs.js): this chat's.
+        jobs: commands.jobs || null,
         ways,
         log
       })
@@ -1989,7 +1992,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     stands = connections ? standing({ ...can, notes, tasks: keepsTasks }, { now: now() }) : null;
     const gone = !!connections && can.computer === false && !!can.macAway;
     const had = gone ? can.macAway.abilities || {} : can;
-    const offered = kit.defs({ computer: can.computer !== false || gone, mac: (had.computer ?? 'Mac') === 'Mac', chrome: !!can.chrome, web: !!can.web, read: !!can.read && !!commands.read, notes, tasks: keepsTasks, scripts: !!scripted?.catalog, files: !!commands.find, messages: !!(can.messages || (gone && had.messages)) && !!commands.messages, unnamed: true }, { internal: true })
+    const offered = kit.defs({ computer: can.computer !== false || gone, mac: (had.computer ?? 'Mac') === 'Mac', chrome: !!can.chrome, web: !!can.web, read: !!can.read && !!commands.read, notes, tasks: keepsTasks, scripts: !!scripted?.catalog, files: !!commands.find, messages: !!(can.messages || (gone && had.messages)) && !!commands.messages, jobs: can.jobs !== undefined && !!commands.jobs, unnamed: true }, { internal: true })
       .map(({ name, description, input_schema: input }) => ({ name, description, input_schema: input }));
     // Other apps' connections (plugins.js): their cards in his list, use_connection to open one, and the tools of one
     // opened lately, or that their words plainly mean, on offer from the start (no step spent opening it).
@@ -2000,7 +2003,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         if ((now() - (pluginsOpen.get(card.id) || 0) < PLUGIN_OPEN_MS || meansPlugin(text, card)) && card.tools.length) offered.push(...card.tools.map(pluginDef));
       }
     }
-    const lines = connections ? directory({ theirs: connections.theirs?.() || {}, learned: connections.learned?.() || {}, plugins: extras }) : '';
+    const lines = connections ? directory({ theirs: connections.theirs?.() || {}, learned: connections.learned?.() || {}, plugins: extras, cards: cardsFor(can) }) : '';
     const system = toolPrompt(date, earlier, { notes, live, can, tasks: keepsTasks, scripts: scripted, connections: lines });
     const how = ways?.lines() || [];
     // What he's learned of where things like this belong (lessons.js): before their words, and checked before a call.
@@ -2921,6 +2924,37 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   }
 
   return {
+    /**
+     * What this chat's tools are made of, for a second set of them: Hermes's, at work on a big job of this chat's
+     * (main.js hermesKit). The same hands, asked the same way: a task that could do harm is asked about first, a
+     * question is put to the user in this conversation, and only one thing works their computer at a time (`busy`).
+     */
+    get hands() {
+      return {
+        // Called off by whoever asked (the job was stopped): the task it began is stopped with it, and only that one:
+        // once it's over, a stop that comes late touches nothing the user has him doing since.
+        run: async (command, more = {}) => {
+          const stop = () => void Promise.resolve(assistant.cancel?.()).catch(() => undefined);
+          more.signal?.addEventListener('abort', stop, { once: true });
+          try {
+            return await handOn(command, more);
+          } finally {
+            more.signal?.removeEventListener('abort', stop);
+          }
+        },
+        inquire: assistant.inquire ? (asked) => assistant.inquire(asked) : null,
+        confirm: (line) => assistant.confirm(line),
+        find: commands.find || null,
+        messages: commands.messages || null,
+        setting: commands.setting || null,
+        search: commands.search || null,
+        videos: commands.videos || null,
+        read: commands.read || null,
+        get busy() {
+          return !!assistant.running || !!assistant.asking;
+        }
+      };
+    },
     /** A finished utterance from the always-on mic, for him or not; `unsure` as for overheard(). `lag`: how long after the last word it got here, for the log. */
     heard(text, { unsure = false, lag = NaN, startedAt } = {}) {
       const early = wokenEarly;

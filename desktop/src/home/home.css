@@ -1929,7 +1929,8 @@ select:disabled {
 
 .page input[type='text'],
 .page input[type='password'],
-.page input[type='url'] {
+.page input[type='url'],
+.page input[type='number'] {
   min-height: 32px;
   padding: 5px 10px;
   border: 1px solid var(--edge-hi);
@@ -1937,6 +1938,21 @@ select:disabled {
   background: var(--field);
   color: var(--text);
   user-select: text;
+}
+
+/* Big jobs (Settings › Models): the day's limit, in dollars, with its sign beside it. */
+#hermes-jobs .controls {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+  align-items: center;
+  color: var(--faint);
+}
+
+#hermesDayUsd {
+  width: 84px;
+  font: inherit;
+  color-scheme: dark;
 }
 
 .page input::placeholder {

@@ -107,10 +107,12 @@ const toolState = (state) => (state === 'done' ? 'ok' : state === 'failed' ? 'fa
  * @param {boolean} stopping  Stop's been tapped, and it isn't over yet
  */
 export function macTaskCard(one, stopping = false) {
+  // A big job (hermes-jobs.js) is the same card, with a Stop, but it's Hermes's on his server, not a Mac's: `job`.
+  const job = one.tool === 'big_job';
   const mac = one.mac && typeof one.mac === 'object' ? { id: String(one.mac.id || ''), name: String(one.mac.name || '') } : { id: '', name: '' };
   if (toolState(one.state) === 'doing')
-    return { kind: 'tool', id: `mac-${one.id}`, live: true, work: String(one.id), mac, task: String(one.label || ''), step: String(one.text || ''), stoppable: one.stoppable === true, ...(stopping ? { stop: 'stopping' } : {}) };
-  return { kind: 'tool', id: `mac-${one.id}`, mac, items: [{ tool: String(one.tool || ''), label: String(one.label || ''), state: toolState(one.state), text: String(one.text || '') }] };
+    return { kind: 'tool', id: `mac-${one.id}`, live: true, work: String(one.id), ...(job ? { job: true } : { mac }), task: String(one.label || ''), step: String(one.text || ''), stoppable: one.stoppable === true, ...(stopping ? { stop: 'stopping' } : {}) };
+  return { kind: 'tool', id: `mac-${one.id}`, ...(job ? {} : { mac }), items: [{ tool: String(one.tool || ''), label: String(one.label || ''), state: toolState(one.state), text: String(one.text || '') }] };
 }
 
 /**

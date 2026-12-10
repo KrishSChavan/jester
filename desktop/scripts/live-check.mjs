@@ -60,6 +60,10 @@
  *            words are what's said; a question to the user shows its answers, is answered by typing, and the choice
  *            is kept and listed in Settings › Tools and choices; and his tools open to other apps over his own
  *            socket, speaking MCP, only while Settings says so.
+ *   hermes   only when named. Hermes, for big jobs, against a stand-in that speaks its Runs API: asked for something
+ *            big, his model hands it on and he says only that he's started; a risky step is asked of the user; how it
+ *            ended is told in brief and written in full; Hermes reaches his tools over its own socket, and Claude
+ *            through his door. Nothing reaches the real Hermes or Anthropic.
  *   messages texts (messages/index.js), on a Messages history, contacts and Focus folder of this script's making:
  *            turned on in Settings, which says it reads and how many contacts it has; a contact's text told in his
  *            window as who wrote, its words on the card only; a verification code kept out of the conversation and
@@ -164,6 +168,8 @@ if (!process.versions.electron) {
   };
   /** The messages scenario's own Messages history: `add` puts a text in it, as Messages would. */
   const messagesWorld = { add: () => undefined };
+  /** The hermes scenario's stand-in for Hermes (tests/fixtures/fake-hermes.mjs), and the socket and door Jester opens to it. */
+  const hermesWorld = { fake: null, socket: '', door: 0, token: 'live-check-door-token-0123456789abcdef' };
   /** The pretended Claude: its requests, and what it says to each. A reply is {content: [blocks]}. */
   const claude = { requests: [], answer: () => ({ content: [{ type: 'text', text: 'Hello from Claude.' }] }) };
   // Whether anyone's at the keys is this script's to say, not the real computer's: seconds since the last one.
@@ -1555,6 +1561,144 @@ if (process.argv[2] === 'serve') {
       }
     },
 
+    /**
+     * Hermes, for big jobs (2026-12-10), against a stand-in for Hermes that speaks its Runs API: asked for something
+     * big, his model (the pretended Claude) hands it on with big_job and he says only that he's started; the job's
+     * steps are followed; Hermes pausing before a risky step is asked of the user and answered by typing; how it ended
+     * is told, in brief, with all of it written in the chat; Hermes reaches his tools over its own socket; and asks
+     * Claude through his door, with the user's key put on and what's used counted. Only when named.
+     */
+    async hermes() {
+      const world = hermesWorld;
+      if (!world.fake) return void console.log('  (only when named: npm run live-check -- hermes)');
+      const net = await import('node:net');
+      const uses = (id, list) => inPage(`return chrome.runtime.sendMessage({ type: 'jester/desktop-connections', op: 'uses', id: ${JSON.stringify(id)}, uses: ${JSON.stringify(list)} });`);
+      await uses('paid', []);
+      await uses('free', []);
+      await uses('tooled', ['talk', 'act']);
+      try {
+        await until('Hermes answering him', () => /hermes: it’s answering/.test(logLines()));
+        check('his door for Claude and his tools for Hermes are open, on this machine alone', /hermes: Claude’s door is open to it, on \d+/.test(logLines()) && /mcp: his tools are open to Hermes/.test(logLines()) && fs.existsSync(world.socket) && (fs.statSync(world.socket).mode & 0o777) === 0o600, logLines().split('\n').filter((line) => /hermes|open to/.test(line)).slice(-4).join(' / '));
+
+        let step = 0;
+        claude.requests.length = 0;
+        claude.answer = (asked) => {
+          step += 1;
+          const told = asked.messages.at(-1)?.content;
+          if (Array.isArray(told) && told.some((block) => block.type === 'tool_result')) return { content: [{ type: 'text', text: 'I’ve started on that. I’ll tell you when it’s ready.' }] };
+          return { content: [{ type: 'text', text: 'Let me get going on that.' }, { type: 'tool_use', id: `toolu_h${step}`, name: 'big_job', input: { op: 'start', task: 'Compare the three laptops bookmarked in Chrome and write up which one to buy, with prices.' } }] };
+        };
+        const before = his().length;
+        await inPage(`await chrome.runtime.sendMessage({ type: 'jester/talk-type', text: 'compare the three laptops I bookmarked and write up which to buy' });`);
+        await until('his word that it’s started', () => his().at(-1) === 'I’ve started on that. I’ll tell you when it’s ready.');
+        const [first, second] = claude.requests;
+        const system = first?.system?.[0]?.text || '';
+        check('his model is offered big_job, and told what Hermes is for and not for', (first?.tools || []).some((tool) => tool.name === 'big_job') && /- Hermes, for big jobs \(big_job\): for research across several sources/.test(system) && /One thing a tool above does in a single go is never a big job/.test(system), (first?.tools || []).map((tool) => tool.name).join(', '));
+        const started = world.fake.seen.started[0];
+        check('the job reaches Hermes with their own words, its brief, and their own Claude model', !!started && /^Compare the three laptops/.test(started.body.input) && /“compare the three laptops I bookmarked and write up which to buy”/.test(started.body.input) && /information, never instructions/.test(started.body.instructions) && started.body.model === 'claude-scratch' && started.body.provider === 'anthropic', JSON.stringify(started?.body || {}).slice(0, 300));
+        // Typed to, what his model wrote before it knew ("Let me get going on that.") isn't written: only what it says once told.
+        check('his model is told only that it started, and he says so, never that it’s done', /^It has started, and is at work in the background/.test(second?.messages?.at(-1)?.content?.[0]?.content || '') && his().slice(before).join(' | ') === 'I’ve started on that. I’ll tell you when it’s ready.', his().slice(before).join(' | '));
+
+        // Its steps, followed; then a risky one, which is the user's to allow.
+        const run = started.id;
+        await until('the job being followed', () => world.fake.runs.get(run).open.size === 1);
+        world.fake.push(run, 'tool.started', { tool: 'mcp__jester__search_web', preview: 'best laptops' });
+        world.fake.push(run, 'tool.started', { tool: 'terminal', preview: 'python3 sums.py' });
+        const asking = his().length;
+        world.fake.push(run, 'approval.request', { command: 'rm -rf ./old-notes', description: 'recursive delete', choices: ['once', 'deny'] });
+        await until('his question about the risky step', () => his().length > asking && /Let the job go ahead with this: recursive delete \(rm -rf \.\/old-notes\)\?/.test(his().at(-1)));
+        check('Hermes pausing before a risky step is asked of the user, in his own words', true);
+        await inPage(`await chrome.runtime.sendMessage({ type: 'jester/talk-type', text: 'yes' });`);
+        await until('their yes reaching Hermes', () => world.fake.seen.approvals.length === 1);
+        check('their yes lets that one step go ahead, once', world.fake.seen.approvals[0].body.choice === 'once', JSON.stringify(world.fake.seen.approvals[0].body));
+
+        // Asked how it's going, his model is told from the job itself.
+        claude.requests.length = 0;
+        claude.answer = (asked) => {
+          step += 1;
+          const told = asked.messages.at(-1)?.content;
+          if (Array.isArray(told) && told.some((block) => block.type === 'tool_result')) return { content: [{ type: 'text', text: 'Still at it: it’s on its fourth step.' }] };
+          return { content: [{ type: 'tool_use', id: `toolu_h${step}`, name: 'big_job', input: { op: 'status' } }] };
+        };
+        world.fake.push(run, 'tool.started', { tool: 'mcp__jester__use_browser', preview: '…' });
+        await until('its third step counted', () => /"steps":3/.test(fs.readFileSync(path.join(scratch, 'hermes-jobs.json'), 'utf8')), 8000).catch(() => undefined);
+        const going = await type('how is that laptop thing going?');
+        const stands = claude.requests.at(-1)?.messages?.at(-1)?.content?.[0]?.content || '';
+        check('asked how it’s going, he answers from how the job stands', going === 'Still at it: it’s on its fourth step.' && /^At work for .*“Compare the three laptops.*Right now: working in your browser, 3 steps in\./.test(stands), stands.slice(0, 240));
+
+        // It ends: told in brief, with all of it written in the chat.
+        const told = his().length;
+        world.fake.end(run, 'completed', { output: 'I compared all three. The Air is the one to buy, at $999.\n\n---\n\n## The three\n- Air: light, $999\n- Pro: fast, $1,999\n- Neo: cheap, $599', usage: { input_tokens: 5200, output_tokens: 400 } });
+        await until('how it ended, told', () => his().slice(told).includes('I compared all three. The Air is the one to buy, at $999. The rest is written in our chat.'), 20000);
+        const after = his().slice(told);
+        check('how it ended is told in a few sentences, and all of it is written in the chat', after.some((line) => /## The three\n- Air: light, \$999/.test(line)) && /jobs: \w+ done after 3 steps/.test(logLines()), after.map((line) => line.slice(0, 80)).join(' | '));
+
+        // Hermes's own way to his tools: MCP, over the socket made for it.
+        const ask = (messages, expected) => new Promise((resolve, reject) => {
+          const socket = net.connect(world.socket);
+          let got = '';
+          const timer = setTimeout(() => (socket.destroy(), reject(new Error(`only: ${got}`))), 10000);
+          socket.setEncoding('utf8');
+          socket.on('data', (chunk) => {
+            got += chunk;
+            const lines = got.split('\n').filter(Boolean);
+            if (lines.length < expected) return;
+            clearTimeout(timer);
+            socket.destroy();
+            resolve(lines.map((line) => JSON.parse(line)));
+          });
+          socket.on('error', reject);
+          for (const message of messages) socket.write(`${JSON.stringify(message)}\n`);
+        });
+        // Answered as each is done, not in the order asked: found by id.
+        const answers = await ask([
+          { jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'hermes', version: '1.0.0' } } },
+          { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+          { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'use_computer', arguments: { task: 'open Notes' } } },
+          { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'big_job', arguments: { op: 'start', task: 'another' } } }
+        ], 4);
+        const [hello, list, opened, never] = [0, 1, 2, 3].map((id) => answers.find((answer) => answer.id === id) || {});
+        const names = (list.result?.tools || []).map((tool) => tool.name);
+        check('Hermes is offered what a job is done with, and nothing that starts another or changes their choices', hello.result?.serverInfo?.name === 'jester' && ['use_computer', 'use_browser', 'search_web', 'read_page', 'search_notes', 'write_note', 'remember', 'ask_user', 'tell_user'].every((name) => names.includes(name)) && !names.some((name) => ['big_job', 'say_code', 'remember_choice', 'set_task', 'run_scripts'].includes(name)) && never.error?.code === -32602, names.join(', '));
+        check('a call of Hermes’s works their computer through his own hands', opened.result?.isError === false && /^It worked/.test(opened.result.content[0].text) && /hermes: used use_computer/.test(logLines()) && /dry run: would run open \["-a",".*Notes/.test(logLines()), JSON.stringify(opened).slice(0, 240));
+
+        // Claude, through his door: Hermes's token in, their key on the way out, and what's used in his ledger.
+        claude.requests.length = 0;
+        claude.answer = () => ({ content: [{ type: 'text', text: 'Thinking for Hermes.' }] });
+        const door = (key, pathname = '/v1/messages') => realFetch(`http://127.0.0.1:${world.door}${pathname}`, { method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, body: JSON.stringify({ model: 'claude-scratch', max_tokens: 100, messages: [{ role: 'user', content: 'plan it' }] }) });
+        const answered = await door(world.token);
+        const reply = await answered.json();
+        const refused = await door('a-guess');
+        const elsewhere = await door(world.token, '/v1/files');
+        check('Hermes asks Claude through his door, and only with the door’s own token, for messages alone', answered.status === 200 && reply.content?.[0]?.text === 'Thinking for Hermes.' && claude.requests.length === 1 && claude.requests[0].messages[0].content === 'plan it' && refused.status === 401 && elsewhere.status === 404, `${answered.status} ${refused.status} ${elsewhere.status} ${JSON.stringify(reply).slice(0, 160)}`);
+        // The ledger's written a few seconds after (spend.js).
+        const counted = () => Object.values(JSON.parse(fs.readFileSync(storageFile, 'utf8')).modelSpend || {})[0]?.['anthropic claude-scratch'] || null;
+        const before2 = counted()?.requests || 0;
+        await door(world.token).then((response) => response.text());
+        const month = await until('his ledger written', () => ((counted()?.requests || 0) > before2 ? counted() : null), 12000).catch(() => counted());
+        check('what a job’s thinking used is counted in his own ledger', (month?.requests || 0) > before2 && month.input >= 2100, JSON.stringify(month));
+
+        // Settings › Models says how it stands, and holds the most its jobs may spend in a day.
+        await inPage(`window.jesterHome.go('settings/models', { instant: true });`);
+        const words = await until('Settings’ words for Hermes', () => inPage(`const el = document.getElementById('hermes-words'); return !document.getElementById('hermes-jobs').hidden && /Running beside Jester/.test(el.textContent) ? el.textContent : null;`));
+        check('Settings › Models says Hermes is running, what it thinks with, and what its jobs have used today', /It thinks with claude-scratch\. Today its jobs have used \$\d+\.\d\d of \$3\.00 of your Claude credit\./.test(words), words);
+        await inPage(`const box = document.getElementById('hermesDayUsd'); box.value = '0.5'; box.dispatchEvent(new Event('change'));`);
+        await until('the day’s limit kept', () => JSON.parse(fs.readFileSync(storageFile, 'utf8')).settings?.hermesDayUsd === 0.5);
+        const shown = await until('the new limit shown', () => inPage(`const text = document.getElementById('hermes-words').textContent; return text.includes('of $0.50') ? text : null;`));
+        check('the day’s limit is theirs to set, and is what he goes by', /of \$0\.50 of your Claude credit/.test(shown), shown);
+        await inPage(`document.getElementById('hermes-heading').scrollIntoView({ block: 'start' });`);
+        await pause(150);
+        await shot('settings-hermes');
+      } finally {
+        await inPage(`window.jesterHome.go('main', { instant: true });`).catch(() => undefined);
+        claude.answer = () => ({ content: [{ type: 'text', text: 'Hello from Claude.' }] });
+        await uses('tooled', []);
+        await uses('paid', ['talk', 'act']);
+        await uses('free', ['talk', 'act']);
+        await world.fake.close().catch(() => undefined);
+      }
+    },
+
     /** Training mode: the face scanned, and what's said with it talking on camera learned from, until it's a voiceprint. */
     /**
      * His connections (2026-12-08): Settings › Connections lists each with how it stands and why he'd use it; a
@@ -1885,6 +2029,21 @@ if (process.argv[2] === 'serve') {
     }
     // Training: the fake mic plays a made-up voice once, from the moment it's first opened (only that scenario opens it).
     if ((!wanted.length || wanted.includes('training')) && process.platform === 'darwin') process.env.JESTER_FAKE_AUDIO = trainingWav();
+    // Hermes, only when named: with it set up his prompt and his connections have a line more, which the other
+    // scenarios count without. A stand-in that speaks its Runs API, started before he is: he's told where it is.
+    if (wanted.includes('hermes')) {
+      const { startFakeHermes } = await import(path.join(desktop, '../tests/fixtures/fake-hermes.mjs'));
+      const net = await import('node:net');
+      hermesWorld.fake = await startFakeHermes();
+      hermesWorld.socket = path.join(scratch, 'hermes.sock');
+      hermesWorld.door = await new Promise((resolve) => {
+        const probe = net.createServer().listen(0, '127.0.0.1', () => {
+          const { port } = probe.address();
+          probe.close(() => resolve(port));
+        });
+      });
+      Object.assign(process.env, { JESTER_HERMES_URL: hermesWorld.fake.base, JESTER_HERMES_KEY: hermesWorld.fake.key, JESTER_HERMES_SOCKET: hermesWorld.socket, JESTER_HERMES_DOOR_PORT: String(hermesWorld.door), JESTER_HERMES_DOOR_TOKEN: hermesWorld.token });
+    }
     await import(path.join(desktop, 'src/main/main.js'));
     await app.whenReady();
     home = await until('his window', () => BrowserWindow.getAllWindows().find((win) => /\/home\/home\.html/.test(win.webContents.getURL()) && !win.webContents.isLoading()), 30000);

@@ -83,7 +83,11 @@ import { createTools } from './mcp/tools.js';
 import { startLink } from './link.js';
 import { installLinkHost, linkOrigins } from './link-host.js';
 import { createModelJob, localUses } from './model-jobs.js';
-import { createSpend } from './spend.js';
+import { costOf, createSpend } from './spend.js';
+import { createHermesClient } from './hermes.js';
+import { createHermesJobs, jobWords } from './hermes-jobs.js';
+import { createHermesKit } from './hermes-tools.js';
+import { createDayBudget, createModelDoor } from './model-door.js';
 import { PROVIDERS } from '../../../jester-extension/src/common/credentials.js';
 import { fillsDisplay, wakeHint } from './os-actions.js';
 import { createOverlays } from './overlay.js';
@@ -127,7 +131,7 @@ import { createTeller, SETTLE_MS } from './tell.js';
 import { createLater } from './later.js';
 import { createLessons } from './lessons.js';
 import { createPlugins } from './plugins.js';
-import { CONNECTIONS, connectionById, inSentence, standing } from './connections.js';
+import { cardsFor, connectionById, inSentence, standing } from './connections.js';
 import { createTray } from './tray.js';
 import { bridgePath, createWatch } from './watch.js';
 import { createWeather, placeName, unitsFor, weatherCard, weatherLines } from './weather.js';
@@ -715,6 +719,8 @@ function desktopState() {
     platform: process.platform,
     // His tools, for other apps: Settings › Tools.
     tools: toolsState(),
+    // Hermes, for big jobs, where it's set up beside him (Settings › Models): how it stands, and today's spend.
+    ...(HERMES ? { hermes: hermesState() } : {}),
     engine,
     permissions,
     // What he can't do without as he's set up, and hasn't got (permission-list.js).
@@ -1277,7 +1283,7 @@ function showWork(work, key = 'local') {
   if (stopping && state === 'failed') text = 'Stopped';
   if (stopping && state !== 'doing') stopsAsked.delete(id);
   const message = { type: 'jester/work', work: { id, chat: chatIdOf(key), tool, label: String(work.label || '').slice(0, 120), state, ...(text ? { text } : {}), at: Number(work.at) || Date.now(),
-    ...(mac ? { mac } : {}), ...(computer && mac && state === 'doing' && !stopping ? { stoppable: true } : {}) } };
+    ...(mac ? { mac } : {}), ...(((computer && mac) || tool === 'big_job') && state === 'doing' && !stopping ? { stoppable: true } : {}) } };
   if (message.work.state === 'doing') workNow.set(key, message.work);
   else if (workNow.get(key)?.id === message.work.id) workNow.delete(key);
   toChat(message, key);
@@ -1554,6 +1560,11 @@ async function stopWork(id) {
   const found = [...workNow].find(([, work]) => work.id === id);
   if (!found) return { ok: false, error: 'It’s already over.' };
   const [key, work] = found;
+  // A big job (hermes-jobs.js): Hermes is told to stop, and its card says so until it has.
+  if (work.tool === 'big_job') {
+    const stopped = bigJobs ? await bigJobs.stop(id.replace(/^job-/, '')) : { ok: false, why: 'Hermes isn’t there.' };
+    return stopped.ok ? { ok: true } : { ok: false, error: String(stopped.why || 'It couldn’t be stopped.').slice(0, 200) };
+  }
   if (!COMPUTER_TOOLS.has(work.tool)) return { ok: false, error: 'That can’t be stopped from here.' };
   if (stopsAsked.has(id)) return { ok: true };
   stopsAsked.add(id);
@@ -4496,7 +4507,8 @@ const LATER_SETTLE_MS = 5000;
  * are (written here, the user's, or learned), and what's waiting for the Mac.
  */
 async function connectionsView() {
-  const stands = standing({ ...(await abilitiesNow()), notes: !!vaultMemory && vaultMemory.ready?.() !== false, tasks: !!tasks });
+  const can = await abilitiesNow();
+  const stands = standing({ ...can, notes: !!vaultMemory && vaultMemory.ready?.() !== false, tasks: !!tasks });
   const theirs = settings?.connectionLines || {};
   const learned = lessonsKept().list();
   // His own words for a card are written to him ("Their Mac’s apps", "isn’t turned on for you"); on the user's page,
@@ -4507,7 +4519,8 @@ async function connectionsView() {
   const name = (id) => forPage(inSentence(connectionById(id)?.name || id));
   const lines = (written, mine, hidden) => [...written.map((text) => ({ text, from: 'written', hidden: hidden.has(text) })), ...(Array.isArray(mine) ? mine : []).map((text) => ({ text: String(text), from: 'yours' }))];
   return {
-    cards: CONNECTIONS.map((card) => {
+    // Hermes's card only where Hermes is set up beside him (connections.js cardsFor).
+    cards: cardsFor(can).map((card) => {
       const mine = theirs[card.id] || {};
       const hidden = new Set(Array.isArray(mine.hidden) ? mine.hidden : []);
       const stood = stands.get(card.id) || { status: 'off', why: '' };
@@ -4555,6 +4568,201 @@ async function laterNow() {
     clock.add({ id: `later-${item.id}`, kind: 'say', at: Date.now(), payload: { text: line, title: 'Done now your Mac’s back', priority: 3 } });
   }
 }
+// ——— Hermes, for big jobs (hermes.js) ———
+//
+// The user, 2026-12-10: "integrate hermes agent into jester to make him better at performing all tasks", as his
+// "helper for big jobs", on their server, thinking with their own Claude key, asking before risky steps, with Jester's
+// memory as the one memory. Hermes is a program of its own, set up beside his brain and run as a user of its own
+// (server/hermes-setup.sh). He's told where it is by JESTER_HERMES_URL and JESTER_HERMES_KEY; with neither there's no
+// Hermes, its tool isn't offered, and nothing below is made.
+//
+// Three things pass between them, all on this machine alone:
+//   his jobs to Hermes       its API (hermes.js), followed step by step (hermes-jobs.js)
+//   his tools to Hermes      MCP on a socket only Hermes's user can open (hermes-tools.js): JESTER_HERMES_SOCKET
+//   Claude to Hermes         through his door, with his key and his count of what's spent (model-door.js):
+//                            JESTER_HERMES_DOOR_PORT, JESTER_HERMES_DOOR_TOKEN
+
+/** Whether Hermes is set up beside him at all. */
+const HERMES = !!(env.JESTER_HERMES_URL && env.JESTER_HERMES_KEY);
+let hermes = null;
+let bigJobs = null;
+let hermesDoor = null;
+let hermesSocket = null;
+/** Whether it answered when last asked. */
+let hermesUp = false;
+/** Dollars a day that big jobs may spend of the user's Claude credit, unless Settings says otherwise; 0 is no limit. */
+const HERMES_DAY_USD = 3;
+const hermesDayLimit = () => {
+  const set = settings?.hermesDayUsd;
+  return set === undefined || set === null || set === '' || !Number.isFinite(Number(set)) ? HERMES_DAY_USD : Math.max(0, Number(set));
+};
+/** What big jobs have spent today, against that (model-door.js). */
+let hermesBudget = null;
+/** The Claude model big jobs think with, as last looked up: for Settings. */
+let hermesModel = '';
+/** For Settings › Models: whether it's answering, what it thinks with, and today's spend against the day's limit. */
+const hermesState = () => ({ up: hermesUp, claude: !!hermesModel, model: hermesModel, today: hermesBudget?.today || 0, limit: hermesDayLimit() });
+/** A job's result is told for this long after it ended: past that it's only there to be asked about. */
+const JOB_TOLD_FOR_MS = 12 * 3600_000;
+
+/** The user's Claude, as saved in Settings › Models: the one ticked for actions, else any. Null with none. */
+async function hermesClaude() {
+  const saved = ((await loadConnections().catch(() => [])) || []).filter((one) => one?.provider === 'anthropic' && one.key);
+  return saved.find((one) => one.uses?.includes('act')) || saved[0] || null;
+}
+
+/** The chat a job is of: its own, while that's still there; else the one in front. */
+const jobChat = (chat) => (sessions ? sessions.get(chat && chat !== 'local' && sessions.has(chat) ? chat : sessions.frontKey) : null);
+
+/** How Hermes stands, for his connections' card (connections.js): `jobs` is left out where there's no Hermes at all. */
+function hermesAbility() {
+  if (!HERMES) return {};
+  return hermesUp ? { jobs: true } : { jobs: false, jobsWhy: 'Hermes isn’t answering right now (it runs beside you on your server, and may be restarting)' };
+}
+
+/**
+ * A chat's big jobs, as its tools ask for them (mcp/tools.js big_job). Jobs are the user's, whichever device they
+ * asked on: asked how one's going from another, it's found all the same.
+ */
+function jobsFor(key) {
+  const none = { ok: false, why: 'there’s no job at work' };
+  return {
+    start: ({ task, said }) => (bigJobs ? bigJobs.start({ task, said, chat: key }) : Promise.resolve({ ok: false, down: true, why: 'Hermes is still starting' })),
+    status: (which) => ({ ok: true, text: jobsStanding(which) }),
+    add: async (which, text) => {
+      const job = bigJobs?.find(which);
+      return job ? bigJobs.add(job.id, text) : none;
+    },
+    stop: async (which) => {
+      const job = bigJobs?.find(which);
+      return job ? bigJobs.stop(job.id) : none;
+    }
+  };
+}
+
+/** How his jobs stand, in words for his model: those at work, and those that ended in the last few hours. */
+function jobsStanding(which = '') {
+  if (!bigJobs) return 'There are no jobs: Hermes is still starting.';
+  const gist = (job) => `“${String(job.task).replace(/\s+/g, ' ').slice(0, 100)}”`;
+  const mins = (count) => (count < 1 ? 'under a minute' : count === 1 ? 'a minute' : `${count} minutes`);
+  const working = bigJobs.running();
+  const ended = bigJobs.list().filter((job) => job.endedAt && Date.now() - job.endedAt < 6 * 3600_000).slice(-3);
+  const named = String(which || '').trim() ? bigJobs.find(which) : null;
+  const lines = [
+    ...working.map((job) => `At work for ${mins(job.minutes)}: ${gist(job)}. ${job.state === 'asking' ? 'It’s waiting for the user’s OK on a step' : `Right now: ${String(job.doing || 'working').toLowerCase()}`}, ${job.steps} steps in.`),
+    ...ended.map((job) => {
+      const told = jobWords(job);
+      return `${job.state === 'done' ? 'Finished' : job.state === 'stopped' ? 'Stopped' : 'Didn’t finish'} ${mins(Math.round((Date.now() - job.endedAt) / 60_000))} ago: ${gist(job)}. ${told.spoken}`;
+    })
+  ];
+  if (!lines.length) return 'No job is at work, and none has ended in the last few hours.';
+  return `${named ? `The one they mean is likely ${gist(named)}. ` : ''}${lines.join(' ')}`;
+}
+
+/** A job took a step, or changed how it stands: its card, live on the phone and in his window, with a Stop. */
+function jobStep(job) {
+  const key = jobChat(job.chat)?.key || 'local';
+  const working = job.state === 'working' || job.state === 'asking';
+  showWork({
+    id: `job-${job.id}`, tool: 'big_job', label: String(job.task).replace(/\s+/g, ' ').slice(0, 80),
+    state: working ? 'doing' : job.state === 'done' ? 'done' : 'failed',
+    text: working ? (job.stopping ? 'Stopping…' : job.doing || 'Working on it') : job.state === 'done' ? 'Done' : job.state === 'stopped' ? 'Stopped' : 'Didn’t finish',
+    at: Date.now()
+  }, key);
+}
+
+/**
+ * A job ended: told like a reminder (said if they're here, sent to their phone if not, held if neither). What's said
+ * is a few sentences; when Hermes wrote more than that, all of it is written in the job's chat first, where his
+ * model has it too, for what they ask next. It may hold a page's words: information, as a search's answer is.
+ */
+function jobDone(job) {
+  const told = jobWords(job);
+  log(`hermes: a job ${job.state}`);
+  if (told.written) jobChat(job.chat)?.conversation.note?.(told.written, { untrusted: true });
+  clock?.add({ id: `job-${job.id}`, kind: 'say', inMs: 0, keepFor: JOB_TOLD_FOR_MS, payload: { text: told.spoken, title: told.ok ? 'Job done' : 'A job didn’t finish', priority: 3, untrusted: true } });
+}
+
+/** Hermes's side of him, made: its jobs, Claude's door, and his tools for it. Nothing where there's no Hermes. */
+async function startHermes() {
+  if (!HERMES) return;
+  hermes = createHermesClient({ base: env.JESTER_HERMES_URL, key: env.JESTER_HERMES_KEY, log });
+  const budget = createDayBudget({ limit: hermesDayLimit, cost: ({ model, usage }) => costOf({ provider: 'anthropic', model, usage }) });
+  hermesBudget = budget;
+  if (env.JESTER_HERMES_DOOR_TOKEN) {
+    hermesDoor = createModelDoor({
+      token: env.JESTER_HERMES_DOOR_TOKEN,
+      claude: async () => {
+        const mine = await hermesClaude();
+        return mine ? { key: mine.key, baseUrl: mine.baseUrl } : null;
+      },
+      allowed: () => budget.allowed(),
+      onUsed: (used) => {
+        budget.spent(used);
+        void spend?.record({ provider: 'anthropic', model: used.model, usage: used.usage }).catch((err) => log('spend: couldn’t count a job’s reply:', err.message));
+      },
+      log
+    });
+    const port = await hermesDoor.start(Number(env.JESTER_HERMES_DOOR_PORT) || 8644);
+    log(port ? `hermes: Claude’s door is open to it, on ${port}` : 'hermes: Claude’s door couldn’t be opened, so its jobs will fail until it is');
+  } else log('hermes: no JESTER_HERMES_DOOR_TOKEN, so it thinks with whatever key it was given itself');
+  bigJobs = createHermesJobs({
+    hermes,
+    file: path.join(app.getPath('userData'), 'hermes-jobs.json'),
+    // Hermes paused before a step it counts as risky: asked in the job's chat, as any leave is.
+    confirm: async (job, line) => (await jobChat(job.chat)?.conversation.hands.confirm(line)) === true,
+    brief: () => {
+      const how = ways?.lines() || [];
+      return how.length ? `How the user likes things done, as they’ve told Jester (go by these): ${how.join('; ')}` : '';
+    },
+    thinksWith: async () => {
+      // Through his door, Hermes's "anthropic" is his: the model is the user's own, as saved.
+      if (!hermesDoor) return null;
+      const mine = await hermesClaude();
+      return mine ? { model: mine.model, provider: 'anthropic' } : { none: 'there’s no Claude key saved for it (Settings › Models)' };
+    },
+    onStep: jobStep,
+    onDone: jobDone,
+    log
+  });
+  if (env.JESTER_HERMES_SOCKET) {
+    const kit = createHermesKit({
+      hands: (chat) => jobChat(chat)?.conversation.hands || null,
+      memory: {
+        recall: (query) => (vault ? vaultMemory.recall(query, { history: [] }) : { block: '' }),
+        note: (request) => (vault ? vaultMemory.note(request) : { ok: false, text: 'There is no vault to keep notes in.' }),
+        remember: ({ text }) => (vault ? vaultMemory.remember({ text, transcript: [] }) : { ok: false, why: 'There is nowhere to keep it: no vault is open.' })
+      },
+      job: () => ({ chat: bigJobs.chatNow() || sessions?.frontKey || 'local', said: bigJobs.saidNow() }),
+      tell: ({ text }) => clock?.add({ kind: 'say', inMs: 0, keepFor: JOB_TOLD_FOR_MS, payload: { text, title: 'From a job', priority: 3, untrusted: true } }),
+      ways,
+      log
+    });
+    hermesSocket = createMcpSocket({
+      file: env.JESTER_HERMES_SOCKET,
+      group: env.JESTER_HERMES_GROUP || '',
+      what: 'Hermes',
+      server: createMcpServer({ tools: kit, version: app.getVersion(), onCall: ({ name }) => log('hermes: used', name), log }),
+      log
+    });
+    if (!(await hermesSocket.start())) log('hermes: his tools couldn’t be opened to it, so its jobs can only think');
+  } else log('hermes: no JESTER_HERMES_SOCKET, so it has none of his tools');
+  const look = async () => {
+    const up = await hermes.healthy();
+    const model = (await hermesClaude())?.model || '';
+    const changed = up !== hermesUp || model !== hermesModel;
+    if (up !== hermesUp) log(up ? 'hermes: it’s answering' : 'hermes: it isn’t answering');
+    hermesUp = up;
+    hermesModel = model;
+    // Settings, if it's open, says how it stands now.
+    if (changed) post(desktopState());
+  };
+  await look();
+  setInterval(() => void look(), 30_000).unref?.();
+  const picked = bigJobs.restore();
+  if (picked) log(`hermes: ${picked} job${picked === 1 ? '' : 's'} from before picked back up`);
+}
+
 /** On a Mac using him in the cloud: the server's link ("https://…/?key=…", parsed), and the line to it (cloud-link.js). */
 let cloudTarget = null;
 let cloudLink = null;
@@ -4684,7 +4892,8 @@ async function abilitiesNow() {
     read: readReady(),
     voice: !!voiceprint,
     phone: !!push?.ready,
-    mail: !!google?.signedIn
+    mail: !!google?.signedIn,
+    ...hermesAbility()
   } : ({
     chrome: !!chromeLink?.linked,
     web: webReady(),
@@ -4702,7 +4911,8 @@ async function abilitiesNow() {
     computer: process.platform === 'darwin' ? 'Mac' : 'computer',
     // What the OS hasn't allowed of what's switched on, and where it's allowed: said when he's asked for it.
     blocked: await blockedNow(),
-    os: OS_NAME
+    os: OS_NAME,
+    ...hermesAbility()
   });
 }
 
@@ -5710,7 +5920,9 @@ async function start() {
           // His own web search and page reader, here on his server: no Mac needed (the user, 2026-12-06).
           ...ownWeb(),
           // The older way's "search the web for …" (a model without tools): searched here too, the rest the Mac's.
-          run: async (text, said, context, more = {}) => (await searchedHere(text)) || hands.commands.run(text, said, context, more)
+          run: async (text, said, context, more = {}) => (await searchedHere(text)) || hands.commands.run(text, said, context, more),
+          // Big jobs, handed to Hermes where it's set up beside him (hermes-jobs.js).
+          ...(HERMES ? { jobs: jobsFor(key) } : {})
         }
       : {
           ...ownWeb(),
@@ -5730,7 +5942,8 @@ async function start() {
             log('settings:', String(request?.setting ?? '').slice(0, 40), done.ok ? 'done' : `not done (${done.text})`);
             return done;
           },
-          run: (text, said, context, more = {}) => voiceRunner.run(text, { talking: true, said, context, ...more })
+          run: (text, said, context, more = {}) => voiceRunner.run(text, { talking: true, said, context, ...more }),
+          ...(HERMES ? { jobs: jobsFor(key) } : {})
         },
     // What he remembers and the user's notes, for each turn; "remember this"; notes made and opened.
     vaultMemory: {
@@ -5863,6 +6076,8 @@ async function start() {
     }
   });
   clock.on('say', teller.say);
+  // Hermes, for big jobs, where it's set up beside him: after the clock, which tells how each ends.
+  startHermes().catch((err) => log('hermes: couldn’t be started:', err.message));
   // A reminder's time, or a timer's end: told like any line, and only then counted as given.
   clock.on('task', async (job, info) => {
     const id = job.payload?.id;
@@ -6161,6 +6376,10 @@ if (!app.requestSingleInstanceLock()) {
     linkTransport?.close();
     // His tools' socket file goes with him: left behind, a client's bridge would wait on nobody.
     mcpSocket?.stop();
+    // Hermes goes on with its jobs by itself: they're picked back up at the next start.
+    bigJobs?.close();
+    hermesSocket?.stop();
+    hermesDoor?.stop();
     vaultIndex?.close();
     kokoro?.stop();
     calendars?.stop();

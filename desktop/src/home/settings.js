@@ -1143,6 +1143,7 @@ chrome.runtime.onMessage.addListener((message) => {
     case 'jester/desktop-state':
       desktop = message;
       drawMail(message.mail);
+      drawJobs();
       render();
       break;
     // A choice of theirs was kept or forgotten while Settings was open (main.js ways).
@@ -1529,6 +1530,33 @@ async function searchOp(op, more = {}) {
   return reply;
 }
 
+/**
+ * Big jobs (Settings › Models): only where Hermes is set up beside him (main.js desktopState `hermes`). How it stands,
+ * what jobs have used today, and the most they may use in a day.
+ */
+function drawJobs() {
+  const state = desktop?.hermes || null;
+  $('hermes-heading').hidden = !state;
+  $('hermes-jobs').hidden = !state;
+  if (!state) return;
+  const money = (usd) => `$${(Number(usd) || 0).toFixed(2)}`;
+  const limit = Number(state.limit) || 0;
+  const today = `Today its jobs have used ${money(state.today)}${limit > 0 ? ` of ${money(limit)}` : ''} of your Claude credit.`;
+  $('hermes-words').textContent = !state.up
+    ? 'Set up beside Jester, but not answering right now. Until it is, he does what he can himself.'
+    : !state.claude
+      ? 'Running beside Jester, but it has no model to think with: save a Claude model above.'
+      : `Running beside Jester. He hands it what’s long or hard (research with a write-up, jobs of many steps), it works in the background with his own tools, and he tells you when it’s done. It thinks with ${state.model || 'your Claude model'}. ${today}`;
+  if (document.activeElement !== $('hermesDayUsd')) $('hermesDayUsd').value = String(limit);
+}
+$('hermesDayUsd').addEventListener('change', async (event) => {
+  const value = Math.max(0, Math.min(500, Number(event.target.value)));
+  if (!Number.isFinite(value)) return drawJobs();
+  await save({ hermesDayUsd: value });
+  desktop = await chrome.runtime.sendMessage({ type: 'jester/desktop-state' });
+  drawJobs();
+});
+
 function searchError(text = '') {
   $('search-error').textContent = text;
   $('search-error').hidden = !text;
@@ -1810,6 +1838,7 @@ export async function startSettings() {
   buildConnectionForm();
   pluginForm();
   render();
+  drawJobs();
   connections('list');
   renderChatModels();
   renderCalibration();

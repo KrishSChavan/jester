@@ -100,6 +100,19 @@ export const CONNECTIONS = Object.freeze([
     instead: ['web']
   },
   {
+    // Hermes Agent, beside his brain (hermes.js): only where it's set up, so only then on his map (cardsFor).
+    id: 'jobs',
+    name: 'Hermes, for big jobs',
+    place: 'brain',
+    tools: ['big_job'],
+    useFor: [
+      'research across several sources that ends in a comparison or a write-up',
+      'a job of many steps, or across more than one app or site, where each step depends on the last',
+      'a project to work on in the background while you go on talking, and anything to keep doing on a schedule'
+    ],
+    notFor: ['one thing a single tool of yours does in one go: a text, a setting, one search, opening or playing something, a note, a reminder', 'a question you can answer yourself']
+  },
+  {
     id: 'scripts',
     name: 'Their scripts',
     place: 'mac',
@@ -118,6 +131,13 @@ const byId = new Map(CONNECTIONS.map((card) => [card.id, card]));
 /** The card a tool belongs to, or null for one of his own (ask_user, stay_quiet). */
 export const connectionOf = (tool) => byTool.get(String(tool)) || null;
 export const connectionById = (id) => byId.get(String(id)) || null;
+
+/**
+ * His cards, for where he's running: Hermes's only where Hermes is set up beside him (`can.jobs` true or false, not
+ * left out). A Jester without it is told nothing of it.
+ * @param {object} can  abilities.js's state
+ */
+export const cardsFor = (can = {}) => (can.jobs === undefined ? CONNECTIONS.filter((card) => card.id !== 'jobs') : CONNECTIONS);
 
 /**
  * What's known of the user's Mac, from where his brain is. On the Mac itself, it's there. On his server: the one
@@ -162,6 +182,8 @@ export function standing(can = {}, { now = Date.now() } = {}) {
     ? { status: 'ready', why: '' }
     : { status: 'limited', why: `your Chrome extension isn’t linked, so a site is worked by hand on ${theMac}’s screen, which is slower` }));
   onMac('scripts', !!mac.abilities.scripts, () => (can.scripts ? { status: 'ready', why: '' } : { status: 'off', why: 'none are added yet (Controls: +)' }));
+  // Hermes: only where it's set up at all. Off, it's that its program isn't answering, or there's no Claude key for it.
+  if (can.jobs !== undefined) out.set('jobs', can.jobs ? { status: 'ready', why: '' } : { status: 'off', why: String(can.jobsWhy || 'Hermes isn’t answering right now') });
   return out;
 }
 
@@ -306,6 +328,8 @@ export function gistOf(tool, input = {}) {
       return `find “${clip(input.name, 40)}”`;
     case 'run_scripts':
       return 'run your scripts';
+    case 'big_job':
+      return first(input.task) || 'start that job';
     case 'use_computer':
     case 'use_browser':
       return first(input.task) || 'do that';

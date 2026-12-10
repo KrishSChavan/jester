@@ -11,6 +11,11 @@
  *   { "mcpServers": { "jester": { "command": "node", "args": ["/path/to/jester-mcp.mjs"] } } }
  *
  * JESTER_MCP_SOCKET names the socket, when it isn't the usual one.
+ *
+ * JESTER_MCP_STAY=1 keeps the bridge up when Jester goes: it looks for him again every couple of seconds, and
+ * meanwhile answers each request itself, saying he's away. For a client that's a program of its own running for
+ * days (Hermes, hermes-tools.js), which would otherwise find its server gone each time Jester restarts, and give up
+ * on it for longer and longer.
  */
 
 import net from 'node:net';
@@ -24,7 +29,11 @@ function socketPath() {
   return path.join(data, 'mcp.sock');
 }
 
-const WHY = 'Jester isn’t reachable. Open Jester, and turn on “Let other apps use Jester’s tools” in his Settings › Tools.';
+const STAY = process.env.JESTER_MCP_STAY === '1';
+const WHY = STAY
+  ? 'Jester isn’t answering right now (he may be restarting). Wait a little and try again.'
+  : 'Jester isn’t reachable. Open Jester, and turn on “Let other apps use Jester’s tools” in his Settings › Tools.';
+const AGAIN_MS = 2000;
 let socket = null;
 let up = false;
 let waiting = '';
@@ -47,14 +56,6 @@ function pass(line) {
   else refuse(line);
 }
 
-socket = net.connect(socketPath());
-socket.setEncoding('utf8');
-socket.on('connect', () => {
-  up = true;
-  if (waiting) socket.write(waiting);
-  waiting = '';
-});
-socket.on('data', (chunk) => process.stdout.write(chunk));
 const lost = () => {
   const queued = waiting;
   up = false;
@@ -62,13 +63,30 @@ const lost = () => {
   waiting = '';
   for (const line of queued.split('\n')) if (line.trim()) refuse(line);
 };
-socket.on('error', lost);
-socket.on('close', () => {
-  const was = up;
-  lost();
-  // Jester quit, or closed his tools: the client starts this again when it wants them.
-  if (was) process.exit(0);
-});
+
+function reach() {
+  const made = net.connect(socketPath());
+  socket = made;
+  made.setEncoding('utf8');
+  made.on('connect', () => {
+    up = true;
+    if (waiting) made.write(waiting);
+    waiting = '';
+  });
+  made.on('data', (chunk) => process.stdout.write(chunk));
+  // An error is followed by a close: what's here is done once, there.
+  made.on('error', () => undefined);
+  made.on('close', () => {
+    if (socket !== made) return;
+    const was = up;
+    lost();
+    // Staying: he's looked for again, for as long as the client keeps this running.
+    if (STAY) return void setTimeout(reach, AGAIN_MS);
+    // Jester quit, or closed his tools: the client starts this again when it wants them.
+    if (was) process.exit(0);
+  });
+}
+reach();
 
 let pending = '';
 process.stdin.setEncoding('utf8');

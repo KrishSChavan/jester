@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CONNECTIONS, connectionOf, directory, gistOf, insteadLine, reasonsOf, standing, standingLine } from '../desktop/src/main/connections.js';
+import { cardsFor, CONNECTIONS, connectionOf, directory, gistOf, insteadLine, reasonsOf, standing, standingLine } from '../desktop/src/main/connections.js';
 import { createConversation, toolPrompt } from '../desktop/src/main/conversation.js';
 import { createLater, LATER_KEEP_MS } from '../desktop/src/main/later.js';
 import { createWays } from '../desktop/src/main/ways.js';
@@ -32,7 +32,8 @@ test('every tool but asking and keeping quiet is one card’s, and each card say
 
 test('on the Mac itself its connections are there; what’s missing is limited or off, with where it’s turned on', () => {
   const all = standing(MAC, { now: NOW });
-  assert.deepEqual([...all.values()].map((one) => one.status), CONNECTIONS.map(() => 'ready'));
+  // Hermes's card is only where Hermes is set up (cardsFor): on a Mac of its own there's none to stand.
+  assert.deepEqual([...all.values()].map((one) => one.status), cardsFor(MAC).map(() => 'ready'));
   const less = standing({ computer: 'Mac', web: false, notes: true, chrome: false, messagesOff: 'no-access', scripts: false, blocked: { accessibility: 'System Settings › Privacy & Security › Accessibility' } }, { now: NOW });
   assert.equal(less.get('chrome').status, 'limited');
   assert.match(less.get('chrome').why, /worked by hand/);

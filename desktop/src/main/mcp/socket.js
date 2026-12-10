@@ -12,6 +12,9 @@
  * his pill and still asks before anything is sent, bought or deleted.
  *
  * On Windows the same thing is a named pipe.
+ *
+ * One more door is made the same way, for Hermes alone (hermes-tools.js): Hermes runs as a user of its own, so that
+ * door's socket is opened to that user's group as well (`group`), and to nobody else.
  */
 
 import fs from 'node:fs';
@@ -25,12 +28,29 @@ export function mcpSocketPath(dataDir, { platform = process.platform, user = '' 
 }
 
 /**
+ * A group's number, by its name, as /etc/group has it: what chown takes. Null when there's no such group here.
+ * @param {string} name
+ * @param {{readFileSync:Function}} [files]
+ */
+export function groupId(name, files = fs) {
+  try {
+    const line = String(files.readFileSync('/etc/group', 'utf8')).split('\n').find((one) => one.split(':')[0] === String(name));
+    const id = line ? Number(line.split(':')[2]) : NaN;
+    return Number.isInteger(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * @param {object} deps
  * @param {string} deps.file  mcpSocketPath's
  * @param {{connect:(send:(line:string) => void) => {receive:Function, close:Function}}} deps.server  server.js
+ * @param {string} [deps.group]  a group whose members may open it too (Hermes's own user's): else only the user's own programs
+ * @param {string} [deps.what]  whose tools these are to, for the log
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createMcpSocket({ file, server, log = () => undefined }) {
+export function createMcpSocket({ file, server, group = '', what = 'other apps on this computer', log = () => undefined }) {
   let listening = null;
   const open = new Set();
 
@@ -89,16 +109,25 @@ export function createMcpSocket({ file, server, log = () => undefined }) {
           });
         });
         const ready = () => {
-          // Only the user's own programs.
+          // Only the user's own programs; with `group`, that group's too (and then it must be: left open to
+          // nobody else, or not opened at all).
           if (process.platform !== 'win32') {
             try {
-              fs.chmodSync(file, 0o600);
+              const gid = group ? groupId(group) : null;
+              if (group && gid === null) throw new Error(`there’s no group “${group}” here`);
+              if (gid !== null) fs.chownSync(file, -1, gid);
+              fs.chmodSync(file, gid !== null ? 0o660 : 0o600);
             } catch (err) {
               log('mcp: couldn’t close the socket to other users:', err.message);
+              if (group) {
+                made.close();
+                fs.rmSync(file, { force: true });
+                return resolve(false);
+              }
             }
           }
           listening = made;
-          log('mcp: his tools are open to other apps on this computer');
+          log(`mcp: his tools are open to ${what}`);
           resolve(true);
         };
         made.listen(file, ready);
