@@ -3627,10 +3627,24 @@ you ── talk ──► Jester (his own fast model, as ever)
 
 Checked here: `tests/desktop-hermes.test.mjs` (the API as its source speaks it, jobs, the door, the tools, the
 bridge staying up across a restart of Jester) and `npm run live-check -- hermes` (the real app against a stand-in for
-Hermes, `tests/fixtures/fake-hermes.mjs`). **Never run against the real Hermes**: the stand-in was written from its
-source and documentation, not from watching it. What to look at first if a real job fails is in the checks above
-(108–116), and in `journalctl -u jester-hermes`: whether it takes Claude through the door (`ANTHROPIC_BASE_URL`),
-finds Jester's tools (`mcp_servers.jester`), and names an approval the way `hermes.js` answers it.
+Hermes, `tests/fixtures/fake-hermes.mjs`, written from its source and documentation).
+
+Checked against the real Hermes 1.0.0 on the user's server that night, with runs sent straight to its API (never
+through Jester's own conversation, which would have spoken to the user):
+
+- its setup, as its own user, and its service, boxed in;
+- its client finding Jester's sixteen tools over the socket (`hermes mcp test jester`). The first try failed, and was
+  Jester's fault: today's MCP revision requires `ttlMs` and `cacheScope` on every list, his server left them out,
+  and Hermes's client checks (fixed in `mcp/server.js`);
+- a run answered by Claude through Jester's door, counted in his ledger, its prompt read from Anthropic's cache on
+  the second run. The first try failed here too: Hermes fetches its Claude library on first use, and inside its box
+  it can fetch nothing (the setup installs it beforehand now);
+- a run calling `search_notes`, named `mcp__jester__search_notes` as `stepWords` expects;
+- a request for an OK: it carries `prompt_id` and `execution_generation`, a bare choice is refused with 400, and
+  answered with them a no leaves the command unrun and the job saying so. As `hermes.js` answers it.
+
+**Not yet done for real**: a job begun by asking Jester (the checks above, 108–116): his model choosing `big_job`,
+the job's card and Stop, a step on the Mac through a job, a job's own schedule, and a skill it writes.
 
 ### The projector's Hulu stays the projector's (2026-12-08)
 

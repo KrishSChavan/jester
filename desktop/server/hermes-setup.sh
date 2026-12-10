@@ -79,6 +79,9 @@ else
   echo "Already installed: $(as_hermes "$H_BIN" --version 2>/dev/null | head -1 || echo "$H_BIN"). To update it: sudo -u $WHO -H $H_BIN update"
 fi
 as_hermes test -x "$H_BIN" || { echo "Hermes's installer didn't leave $H_BIN. See $H_DATA/logs/install.log (sudo -u $WHO cat it)" >&2; exit 1; }
+# Its library for talking to Claude, now: Hermes fetches such things the first time they're needed, and where it
+# runs (below) it can fetch nothing. Found out on 2026-12-10, when its first job failed for want of it.
+as_hermes "$H_BIN" pm install --extra anthropic
 as_hermes mkdir -p "$H_WORK" "$H_DATA"
 
 say "Keys between the two (made here, kept in ~/jester.env and ~hermes/.hermes/.env)"
