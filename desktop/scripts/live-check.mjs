@@ -94,7 +94,7 @@ if (!process.versions.electron) {
   const child = spawn(electron, [here, ...process.argv.slice(2)], { stdio: 'inherit', env });
   child.on('exit', (code) => process.exit(code ?? 1));
 } else {
-  const { app, BrowserWindow, dialog, ipcMain, powerMonitor, safeStorage, shell } = await import('electron');
+  const { app, BrowserWindow, dialog, ipcMain, powerMonitor, safeStorage, screen, shell } = await import('electron');
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'jester-live-'));
   // Presence looks every quarter second, and what's held is told half a second after they're back.
   Object.assign(process.env, { JESTER_DATA_DIR: scratch, JESTER_FAKE_MEDIA: '1', JESTER_DRIVER_DRY: '1', JESTER_LOG: '1', JESTER_NO_LINK: '1', JESTER_OPEN_SETTINGS: '1', JESTER_TICK_MS: '250', JESTER_RING_MS: '3000', JESTER_SETTLE_MS: '500', JESTER_MORNING_ENDS: '24', JESTER_ANY_HOUR: '1' });
@@ -558,7 +558,7 @@ if (process.argv[2] === 'serve') {
     async setup() {
       const state = await inPage(`return chrome.runtime.sendMessage({ type: 'jester/setup' });`);
       const by = Object.fromEntries((state.steps || []).map((step) => [step.id, step]));
-      check('Getting started lists what’s needed and what can be added, each with where it’s done', state.ok && state.steps.length === 12 && by.model.required && !by.listening.required && by.model.go === 'settings/models' && !by.mail.required && by.mail.go === 'settings/mail', JSON.stringify(state.steps?.map((step) => [step.id, step.done])));
+      check('Getting started lists what’s needed and what can be added, each with where it’s done', state.ok && state.steps.length === 13 && by.model.required && !by.listening.required && by.model.go === 'settings/models' && !by.face.required && by.face.go === 'settings/assistant' && !by.mail.required && by.mail.go === 'settings/mail', JSON.stringify(state.steps?.map((step) => [step.id, step.done])));
       check('it knows what’s there already: a model, and a vault', by.model.done === true && by.vault.done === true && by.mail.done === false && by.phone.done === false, JSON.stringify([by.model.done, by.vault.done, by.mail.done, by.phone.done]));
       await inPage(`window.jesterHome.go('setup', { instant: true });`);
       const rows = await until('the Getting started screen', () => inPage(`const rows = [...document.querySelectorAll('#setup-list > *')].map((el) => el.tagName === 'H2' ? '# ' + el.textContent : (el.classList.contains('done') ? '[x] ' : '[ ] ') + el.querySelector('.title').textContent + ' > ' + el.querySelector('button').dataset.go); return rows.length > 12 ? rows : null;`));
@@ -577,7 +577,7 @@ if (process.argv[2] === 'serve') {
      * which also has macOS's question and System Settings logged rather than opened), and then allowed again.
      */
     async permissions({ paid }) {
-      const refusal = /^I can’t click, type or read what’s on the screen: macOS hasn’t allowed it\. Switch \w+ on in System Settings › Privacy & Security › Accessibility, then ask me again\.$/;
+      const refusal = /^I can’t click, type or read what’s on the screen: macOS hasn’t allowed it\. Switch “\w+” on in System Settings › Privacy & Security › Accessibility, then ask me again\.$/;
       process.env.JESTER_PRETEND_REFUSED = 'accessibility';
       try {
         const from = logLines().length;
@@ -823,10 +823,14 @@ if (process.argv[2] === 'serve') {
       await until('the persisted snooze job', () => jobs()?.some((job) => job.id === `brief-later-${briefId}`), 3000).catch(() => undefined);
       check('Later schedules one reminder and does not read the content', jobs()?.filter((job) => job.id === `brief-later-${briefId}`).length === 1 && !entries().slice(beforeBrief).some((entry) => /^Morning\./.test(entry.text)), JSON.stringify(jobs()?.filter((job) => job.kind === 'brief')));
       await home.webContents.reload();
-      await until('the reloaded briefing shelf', () => inPage(`return !!document.querySelector('#briefing-shelf .card .acts button');`));
+      // Put off, it isn't asking anything: it's off the shelf until he offers it again (since 2026-11-22; this looked
+      // for it there until 2026-12-10, and failed), and stays on the line he offered it on, where it can still be read.
+      const onLine = `[...document.querySelectorAll('#live-lines .card')].filter((el) => el.querySelector('.label')?.textContent === 'Briefing').at(-1)`;
+      const kept = await until('the briefing on his line once the window’s reloaded', () => inPage(`const card = ${onLine}; return card ? { buttons: [...card.querySelectorAll('.acts button')].map((button) => button.textContent.trim()), shelf: document.getElementById('briefing-shelf').hidden, text: card.textContent } : null;`));
       await inPage(`window.jesterHome.go('main', { instant: true });`);
+      check('put off, it’s off the shelf and still on his line', kept.shelf === true && kept.buttons.includes('Read') && /ask again in 10 minutes/.test(kept.text), JSON.stringify(kept));
       check('a snoozed briefing remains available after the window reloads', (await listBriefings()).cards?.some((card) => card.id === briefId && card.status === 'later') && jobs()?.some((job) => job.id === `brief-later-${briefId}`));
-      const readButton = await inPage(`const read = [...document.querySelectorAll('#briefing-shelf .card .acts button')].find(button => button.textContent.trim() === 'Read'); const result = {found:!!read,disabled:read?.disabled,text:document.getElementById('briefing-shelf').textContent}; read?.click(); return result;`);
+      const readButton = await inPage(`const read = [...(${onLine})?.querySelectorAll('.acts button') || []].find(button => button.textContent.trim() === 'Read'); const result = {found:!!read,disabled:read?.disabled}; read?.click(); return result;`);
       check('the pending briefing still has an enabled Read button', readButton.found && !readButton.disabled, JSON.stringify(readButton));
       const brief = await until('the accepted briefing', () => entries().slice(beforeBrief).find((entry) => /^Morning\./.test(entry.text)), 10000).catch((err) => ({ text: err.message }));
       await until('the read state', async () => (await listBriefings()).cards?.some((card) => card.id === briefId && card.status === 'read'));
@@ -940,12 +944,15 @@ if (process.argv[2] === 'serve') {
       const state = await listOffers();
       const remind = state.offers?.find((offer) => offer.kind === 'remind');
       check('the one not picked is put off, still waiting', remind?.status === 'later' && state.offers.find((offer) => offer.kind === 'open' && offer.label === 'Open Homework 6')?.status === 'done', JSON.stringify(state.offers?.map((offer) => [offer.kind, offer.status])));
-      const left = await until('only the put-off one on the shelf', () => inPage(`const el = document.getElementById('offer-shelf'); const rows = [...el.querySelectorAll('.offer-rows li, .card')]; return !el.hidden && /Remind you/.test(el.textContent) && !/Open Homework 6/.test(el.textContent) ? el.textContent : null;`)).catch((err) => err.message);
-      check('the shelf keeps only what still waits', /Remind you/.test(left), left);
+      // Put off, it isn't asking anything: it's off the shelf (since 2026-11-22; this looked for it there until
+      // 2026-12-10, and failed), and stays on the line he offered it on, with its Yes.
+      const onLine = `[...document.querySelectorAll('#live-lines .card')].filter((el) => el.querySelector('.offer-rows')).at(-1)`;
+      const left = await until('the put-off one off the shelf, and on his line', () => inPage(`const shelf = document.getElementById('offer-shelf'); const card = ${onLine}; const row = card && [...card.querySelectorAll('.offer-rows li')].find((li) => /^Remind you/.test(li.querySelector('strong')?.textContent || '')); return shelf.hidden && row && [...row.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Yes') ? row.textContent : null;`)).catch((err) => err.message);
+      check('the shelf keeps only what still waits: put off, it’s on his line alone, with its Yes', /Remind you/.test(left), left);
       // A click on its Yes: done as if said, and said.
       const beforeClick = entries().length;
-      // Its own Yes: the row's, among others still waiting, or the card's when it's the only one.
-      await inPage(`const shelf = document.getElementById('offer-shelf'); const row = [...shelf.querySelectorAll('.offer-rows li')].find((li) => /^Remind you/.test(li.querySelector('strong')?.textContent || '')); const scope = row || shelf.querySelector('.card'); const yes = [...scope.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Yes'); yes?.click(); return !!yes;`);
+      // Its own Yes, on the row of the card on his line.
+      await inPage(`const row = [...(${onLine})?.querySelectorAll('.offer-rows li') || []].find((li) => /^Remind you/.test(li.querySelector('strong')?.textContent || '')); const yes = row && [...row.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Yes'); yes?.click(); return !!yes;`);
       const set = await until('the reminder set by a click', () => entries().slice(beforeClick).find((entry) => /remind you/.test(entry.text)), 10000).catch((err) => ({ text: err.message }));
       check('Yes on its card sets the reminder, and he says so', /^Okay, I’ll remind you (?:tomorrow )?at \d+:\d\d [AP]M: start Homework 6\.$/.test(set.text) && taskFile().some((task) => task.text === 'Start Homework 6' && Number.isFinite(task.due)), set.text);
       const gone = () => inPage(`const el = document.getElementById('offer-shelf'); return el.hidden || !/Homework 6/.test(el.textContent);`);
@@ -1157,6 +1164,20 @@ if (process.argv[2] === 'serve') {
       const requests = () => fs.existsSync(researchRequests) ? fs.readFileSync(researchRequests, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
       const progress = () => inPage(`const el = document.getElementById('research-progress'); return el && { active: !el.hidden, busy: el.getAttribute('aria-busy'), text: el.textContent, stop: !!el.querySelector('.research-stop') };`);
       const stopPill = () => BrowserWindow.getAllWindows().some((win) => !win.isDestroyed() && win.webContents.getURL().includes('/overlay/stop.html'));
+      // The × comes only while the pointer is on the pill (since the bead, 2026-12-05; until 2026-12-10 this waited
+      // for it with the pointer wherever it happened to be, and never saw it). The real pointer is left alone:
+      // Electron is asked where it is (stop-button.js), and here it's told the middle of the pill that's up.
+      const realPointer = screen.getCursorScreenPoint;
+      const pointAtPill = async () => {
+        for (const win of BrowserWindow.getAllWindows().filter((each) => !each.isDestroyed() && each.webContents.getURL().includes('/overlay/overlay.html'))) {
+          const middle = await win.webContents.executeJavaScript(`(() => { const pill = document.getElementById('voice'); if (!pill || pill.hidden) return null; const box = pill.getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()`).catch(() => null);
+          if (!middle) continue;
+          const at = { x: Math.round(win.getBounds().x + middle.x), y: Math.round(win.getBounds().y + middle.y) };
+          screen.getCursorScreenPoint = () => at;
+          return true;
+        }
+        return false;
+      };
       const pillVisible = async () => {
         const overlays = BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed() && win.webContents.getURL().includes('/overlay/overlay.html'));
         const showing = await Promise.all(overlays.map((win) => win.webContents.executeJavaScript(`document.getElementById('voice')?.hidden === false`).catch(() => false)));
@@ -1192,6 +1213,11 @@ if (process.argv[2] === 'serve') {
         for (const win of BrowserWindow.getAllWindows().filter((win) => win.webContents.getURL().includes('/overlay/overlay.html'))) {
           await win.webContents.executeJavaScript(`window.researchFrames = []; chrome.runtime.onMessage.addListener((message) => { if (['jester/overlay-active', 'jester/voice'].includes(message.type)) window.researchFrames.push(message); });`);
         }
+        // His window here is faint and behind whatever's on this Mac's screen. Covered entirely, macOS says it's out of
+        // view (Electron's 'hide'), and a search then goes to the pill, rightly (research-presentation.js). What
+        // follows is about a window that's in view, so that's said, as macOS would say it: until 2026-12-10 these
+        // checks passed or failed by what happened to be in front.
+        home.emit('show');
         const clarify = await type('Search something');
         check('a search without a target asks what to search before fetching anything', /what.*search/i.test(clarify) && requests().length === 0 && opened.length === 0, clarify);
         hold();
@@ -1203,20 +1229,22 @@ if (process.argv[2] === 'serve') {
         const active = await until('research progress in his window', async () => (await progress())?.active && progress());
         check('a background search shows Searching the internet and Stop in his window', active.busy === 'true' && active.stop && /Searching the internet/.test(active.text), JSON.stringify(active));
         check('the model scores the clarified request and the app shows scraping confidence', /92\/100/.test(active.text), JSON.stringify(active));
-        check('a visible, unfocused desktop window keeps both floating pills hidden', home.isVisible() && !home.isFocused() && !(await pillVisible()) && !stopPill(), `visible ${home.isVisible()}, focused ${home.isFocused()}, pill ${await pillVisible()}, stop ${stopPill()}`);
+        // What's on a pill that shouldn't be up, and the frames that put it there, are said with the failure.
+        const onPill = async () => JSON.stringify((await feedbackState()).overlays.filter((overlay) => overlay.page.hidden === false).map(({ page }) => ({ face: page.face, task: page.task, step: page.step, frames: (page.frames || []).filter((frame) => frame.type === 'jester/voice').slice(-6).map((frame) => frame.voice) })));
+        check('a visible, unfocused desktop window keeps both floating pills hidden', home.isVisible() && !home.isFocused() && !(await pillVisible()) && !stopPill(), `visible ${home.isVisible()}, focused ${home.isFocused()}, pill ${await pillVisible()}, stop ${stopPill()}: ${await onPill()}`);
         check('research opens no browser by itself', opened.length === 0, JSON.stringify(opened));
         await inPage(`window.jesterHome.go('settings', { instant: true });`);
         const inSettings = await progress();
         check('research progress stays in the desktop app on its Settings screen', inSettings.active && !(await pillVisible()) && !stopPill(), JSON.stringify(inSettings));
         await shot('research-progress');
         home.hide();
-        await until('research feedback while his window is hidden', async () => !home.isVisible() && (await pillVisible()) && stopPill()).catch(async (error) => { throw new Error(`${error.message}: ${JSON.stringify(await feedbackState())}`); });
-        check('hiding the desktop app moves active research feedback to the pill', await pillVisible() && stopPill());
+        await until('research feedback while his window is hidden', async () => !home.isVisible() && (await pillVisible()) && (await pointAtPill()) && stopPill()).catch(async (error) => { throw new Error(`${error.message}: ${JSON.stringify(await feedbackState())}`); });
+        check('hiding the desktop app moves active research feedback to the pill, with its × once the pointer’s on it', await pillVisible() && stopPill());
         home.show();
         await until('research feedback back in his window', async () => home.isVisible() && !(await pillVisible()) && !stopPill());
         check('showing the desktop app removes the research pill immediately', (await progress()).active && !(await pillVisible()) && !stopPill());
         home.minimize();
-        await until('research feedback while his window is minimized', async () => home.isMinimized() && (await pillVisible()) && stopPill());
+        await until('research feedback while his window is minimized', async () => home.isMinimized() && (await pillVisible()) && (await pointAtPill()) && stopPill());
         check('minimizing the desktop app keeps research feedback available on the pill', await pillVisible() && stopPill());
         home.restore();
         home.show();
@@ -1295,6 +1323,7 @@ if (process.argv[2] === 'serve') {
         if (home.isMinimized()) home.restore();
         if (!home.isVisible()) home.show();
         shell.openExternal = previousOpen;
+        screen.getCursorScreenPoint = realPointer;
         for (const event of ['show', 'hide', 'minimize', 'restore']) home.removeListener(event, noteHomeEvent);
         paid.answer = () => ({ say: 'Hello from paid.', do: '', new: false });
       }
@@ -1385,7 +1414,10 @@ if (process.argv[2] === 'serve') {
       await inControls(`const c = document.querySelector('.block[data-id="lamps"]'); [...c.querySelectorAll('.aim .chip')].find((b) => b.textContent === 'Bedside').click(); [...c.querySelectorAll('.act')].find((b) => b.textContent === 'On').click();`);
       await until('Bedside on', () => commands().at(-1) === 'on Bedside');
       check('a chip aims the buttons', commands().at(-1) === 'on Bedside');
-      await inControls(`const s = document.querySelector('.block[data-id="lamps"] input.brightness'); for (const v of [20, 35, 50]) { s.value = v; s.dispatchEvent(new Event('input')); await new Promise((r) => setTimeout(r, 60)); } s.value = 70; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change'));`);
+      // One after another with no wait between: the first goes at once, the rest are within its 140 ms and only the
+      // last is kept. (They were 60 ms apart by a timer until 2026-12-10: on a busy Mac each came 140 ms after the
+      // last, every one was sent, and this failed.)
+      await inControls(`const s = document.querySelector('.block[data-id="lamps"] input.brightness'); for (const v of [20, 35, 50]) { s.value = v; s.dispatchEvent(new Event('input')); } s.value = 70; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change'));`);
       await until('the slider’s last value', () => commands().at(-1) === 'brightness 70 Bedside');
       const dragged = commands().filter((line) => line.startsWith('brightness'));
       check('a slider dragged sends quick values on the way and its last when let go', dragged.some((line) => line.includes('--quick')) && dragged.at(-1) === 'brightness 70 Bedside' && dragged.length < 5, dragged.join(', '));

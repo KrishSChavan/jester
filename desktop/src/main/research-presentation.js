@@ -6,7 +6,15 @@
  */
 import { MSG } from '../../../jester-extension/src/common/constants.js';
 
-/** Open: shown and not minimized. Unfocused, or on Settings, it's still open: the user's word was "open". */
+/**
+ * Open: shown and not minimized. Unfocused, or on Settings, it's still open: the user's word was "open".
+ *
+ * Covered entirely by other windows, or on another desktop, it isn't in view, and macOS says so: Electron's 'hide'
+ * comes for that too, and 'show' when any of it can be seen again, with these flags unchanged all the while. The
+ * event is what's gone by (`told`, below), so a search goes to the pill while his window can't be seen, which is the
+ * rule they gave for the pill on 2026-11-22 ("not open/in view"). Found 2026-12-10, when a check of this failed only
+ * on a screen with other apps' windows over his.
+ */
 export function homeVisible(win) {
   return !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized();
 }
@@ -33,7 +41,10 @@ export function createResearchPresentation({ home, post, postTo, postRemote = ()
   let latest = null;
   /** Where it's shown now: 'home', 'pill', or null with no search at work. */
   let shown = null;
-  /** A show or hide event, believed over the window's own flags until they agree: they can lag it. */
+  /**
+   * A show or hide event, believed over the window's own flags until they agree: they can lag it, and for a window
+   * that's only covered they never change at all (homeVisible).
+   */
   let told = null;
 
   function open() {
