@@ -148,7 +148,7 @@ test('a Mac’s pill clicked reaches his server as a tap on his orb, for that co
 test('main.js: every orb goes through orbTapped, the pill’s through the server when in the cloud', () => {
   const main = fs.readFileSync(new URL('../desktop/src/main/main.js', import.meta.url), 'utf8');
   assert.match(main, /case 'jester\/talk-now':\s*return orbTapped\(sender\);/);
-  assert.match(main, /createStopButton\(\{ onStop: stopAutomation, onHide: hidePill, onOrb: pillTapped \}\)/);
+  assert.match(main, /createStopButton\(\{ onStop: stopAutomation, onHide: hidePill, onOrb: pillTapped, onAim: pillAimed \}\)/);
   assert.match(main, /function pillTapped\(\) \{\s*if \(cloudTarget\) \{[^}]*cloudLink\?\.send\(\{ t: 'orb-tap' \}\)/);
   assert.match(main, /if \(!cloudTarget && session\?\.conversation\?\.listening\) return stopTalking\(session\);/);
   assert.match(main, /if \(saying\) speech\?\.cut\(\);/);

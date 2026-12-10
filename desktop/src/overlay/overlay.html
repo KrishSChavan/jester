@@ -26,15 +26,19 @@
         <span id="toast-detail" class="detail"></span>
       </div>
     </div>
+    <!-- The pill is made the size of its body (overlay.js fitPill), which lies as its words need whatever size the
+         pill is on its way to. -->
     <div id="voice" class="voice" role="status" aria-live="polite" hidden>
-      <canvas id="voice-orb" class="orb" aria-hidden="true"></canvas>
-      <span id="voice-heard" class="heard"></span>
-      <span id="voice-label" class="label"></span>
-      <span class="work">
-        <span id="voice-task" class="task"></span>
-        <span id="voice-step" class="step"></span>
-      </span>
-      <span id="voice-say" class="say"></span>
+      <div id="voice-body" class="body">
+        <canvas id="voice-orb" class="orb" aria-hidden="true"></canvas>
+        <span id="voice-heard" class="heard"></span>
+        <span id="voice-label" class="label"></span>
+        <span id="voice-work" class="work">
+          <span id="voice-task" class="task"></span>
+          <span id="voice-step" class="step"></span>
+        </span>
+        <span id="voice-say" class="say"></span>
+      </div>
     </div>
     <script type="module" src="overlay.js"></script>
   </body>

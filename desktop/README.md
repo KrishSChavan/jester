@@ -100,6 +100,7 @@ front window fills its display.
 | `src/main/spend.js` | What the saved models' replies have cost this month, as near as their token counts say. |
 | `scripts/live-check.mjs` | `npm run live-check`: the real app on a scratch profile with scripted model servers, typed to and read back. |
 | `scripts/task-check.mjs` | `npm run task-check`: real tasks on this computer, typed to the real app one after another, with the real driver, the saved models and the linked Chrome. Acts for real. |
+| `scripts/pill-check.mjs` | `npm run pill-check`: the voice pill drawn for real in a window nobody sees, given a task's steps, what's heard, answers, him speaking and the pointer at its ×, and measured against the words in it after each. |
 | `scripts/hear-check.mjs` | `npm run hear-check`: his own speech service on audio from files: a made-up voice learned from use, or (`kept`) what he wasn't sure of, scored against the real voiceprint. |
 | `src/main/abilities.js` | What he can do, for his prompt: one entry per ability, a connector's listed as his when it's on and as not connected (with where in Settings) when it's off. |
 | `src/main/scripts.js`, `script-manifest.js`, `script-runner.js`, `script-words.js`, `script-draft.js` | The user's own scripts: folders added in Controls, each with a `jester.json` saying what its block holds; run one command at a time, plainly or served; matched from their words with no model; a folder without one drafted by the talking model. |
@@ -1459,7 +1460,26 @@ asks first, Hide or Stop task; hidden, the task carries on out of sight, and it
 carries on until Stop task, which cuts off a model call in flight, lets a step already being done
 finish and closes a mic opened for a spoken yes. Like the question, the × has a
 small window of its own, since the overlay lets every click through. The pill
-says where it ends, and only grows during a task, so the × stays put to aim at.
+says where it ends, and is the size of the words in it at every moment (the
+user, 2026-12-10: "the pill should adjust to the text in it not just stay one
+size throughout"): wider for a long step, narrower again for a short one, his
+orb alone a bead, each change a glide of a fifth of a second. Until then it
+only grew during a task, "so the × stays put to aim at", and one long step
+left every step after it, and his orb alone, in a pill 500 px wide. The × is
+still something to aim at: while it's up the pointer is on its way to it, so
+the main process tells the pill (`jester/pill-aim`), which gets no smaller
+until the pointer has gone, and grows at once rather than gliding, with the ×
+and never under it. A × that moved from under a click would let it fall on the
+app below.
+
+A step and its task share one line while the pill has room for both (520 px,
+or four fifths of a narrow display). When it hasn't, the task makes way and
+the step takes a second line before any of it is cut, so a plan held up to be
+read ("Plan: Open Spotify → Search for … → …") can be. An answer of several
+lines is set in lines of a like length and the pill drawn round the longest,
+not a full line and three words in a 520 px slab. `overlay.js` does it
+(`fitPill`, `layWords`, `hug`) with the size rule in `pill-math.js`, where it's
+tested; `npm run pill-check` draws the real page and measures it.
 
 While it works, the pill shows the task in a few words ("Texting Trisha
 hello", the model's caption from its first reply; until then, what you said,
@@ -3583,6 +3603,13 @@ of the real inbox's senders. Nothing has been signed in to Google's servers for 
     Hermes keeps it (`sudo -u hermes -H /home/hermes/.local/bin/hermes cron list`), and at eight he tells you.
 116. **A skill**: after a job that worked, ask for one like it a day later: it's quicker, and
     `sudo ls /home/hermes/.hermes/skills` has one it wrote.
+117. **The pill fits its words** (2026-12-10; drawn and measured by `npm run pill-check`, 297 of 297, in a window
+    nobody sees: never seen over your apps). Give him a task with a few steps ("play Gunna on Spotify"): the pill
+    should be as wide as each step as it comes, narrower again for a short one after a long one, and a bead when
+    it's his orb alone, changing size in a glide. A step too long for one line should take two, not end in "…".
+118. **The × holds it still.** During a task, put the pointer on the pill and keep it there through a few steps: the
+    pill may get wider but not narrower, and the × shouldn't move away from the pointer. Take the pointer away: the
+    × goes, and the pill shrinks to its words.
 
 
 ### Hermes, for big jobs (2026-12-10)

@@ -35,28 +35,39 @@ body {
   transition: bottom 180ms ease;
 }
 
+/* Above the voice pill, however tall its words have made it (overlay.js fitPill): 24 px under it, 12 between. */
 .voice-up .dock {
-  bottom: calc(var(--inset-bottom, 0px) + 70px);
+  bottom: calc(var(--inset-bottom, 0px) + var(--voice-height, 34px) + 36px);
 }
 
 /* The voice pill, a bead: his orb alone while he listens, thinks and speaks,
    and wider only when there are words to read: what's been heard so far, the
    step of a task, what a command did. Until 2026-12-05 it was 46 px tall with
    a white outline and a word beside the orb at every moment (the user: "better
-   and cleaner and more minimalistic"; picked from the Pill Studio artifact). */
+   and cleaner and more minimalistic"; picked from the Pill Studio artifact).
+
+   It's the size of what's in it at every moment (the user, 2026-12-10: "the
+   pill should adjust to the text in it not just stay one size throughout").
+   Until then it only ever grew during a task, so one long step left the short
+   ones after it, and his orb alone, in a pill 500 px wide; and a step was cut
+   at 300 px however much room there was. Its width and height are set to its
+   body's (overlay.js fitPill), so a change is a glide and not a jump: the body
+   lies as its words need at once, and the pill opens or closes over it. */
 .voice {
+  /* As wide as it gets: past this its words take another line. */
+  --voice-max: min(520px, 80vw);
   position: fixed;
   left: 50%;
   bottom: calc(var(--inset-bottom, 0px) + 24px);
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
+  /* From his orb: the words after it are let out as it widens, and the orb is never out of sight. */
+  justify-content: flex-start;
   box-sizing: border-box;
   min-width: 34px;
-  max-width: min(520px, 80vw);
+  max-width: var(--voice-max);
   min-height: 34px;
-  padding: 0 4px;
+  overflow: hidden;
   /* Half its height: round with one line, a soft box with several. */
   border-radius: 17px;
   background: rgba(14, 11, 20, 0.88);
@@ -66,13 +77,34 @@ body {
   color: #e8ecf2;
   font-size: 13px;
   transform: translateX(-50%);
-  transition: opacity 180ms ease, translate 180ms cubic-bezier(0.2, 0.8, 0.3, 1);
+  transition: opacity 180ms ease, translate 180ms cubic-bezier(0.2, 0.8, 0.3, 1), width 220ms cubic-bezier(0.2, 0.8, 0.3, 1), height 220ms cubic-bezier(0.2, 0.8, 0.3, 1);
 }
 
 .voice[hidden] {
   display: flex;
   opacity: 0;
   translate: 0 10px;
+}
+
+/* The pointer's on it, or on the × beside it (overlay.js `aimed`): it changes size at once, with the × and never
+   under it, and doesn't get smaller until the pointer's gone. */
+.voice.aimed {
+  transition: opacity 180ms ease, translate 180ms cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+/* What's in the pill, lying as its words need: never squeezed by a pill that's still on its way to that size. */
+.voice .body {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 34px;
+  max-width: var(--voice-max);
+  min-height: 34px;
+  padding: 0 4px;
 }
 
 /* Words beside the orb: room after them, as the orb has before it. */
@@ -98,9 +130,13 @@ body {
 .voice.answer .say {
   display: block;
   padding: 8px 10px;
-  line-height: 1.4;
+  /* With its padding, one line is the bead's 34 px: the pill is the same height whichever face it has. */
+  line-height: 18px;
   text-align: center;
   margin: 0 auto;
+  /* Lines of a like length, and the pill as wide as the longest (overlay.js hug): not a full line and three words. */
+  text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 
 .voice.answer.bad {
@@ -123,28 +159,23 @@ body {
 
 .voice.thinking .work:has(> :not(:empty)) {
   display: flex;
-  flex-direction: row-reverse;
-  justify-content: flex-end;
   align-items: baseline;
   gap: 6px;
+  /* Narrower than its words when they're more than the pill has room for: overlay.js sees that, and makes it `tight`. */
   min-width: 0;
+  overflow: hidden;
 }
 
 .voice.thinking .task,
 .voice.thinking .step {
+  flex: none;
+  color: #f5f7fa;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.voice.thinking .step {
-  max-width: 300px;
-  color: #f5f7fa;
-}
-
+/* The step first: the task is written before it, for a screen reader to say what he's doing and then how far he is. */
 .voice.thinking .task {
-  max-width: 180px;
-  color: #f5f7fa;
+  order: 1;
 }
 
 .voice.thinking .task:has(~ .step:not(:empty)) {
@@ -156,13 +187,37 @@ body {
   content: '· ';
 }
 
+/* More words than one line of the pill holds: the task makes way for the step, which takes a second line before any
+   of it is cut (a plan is held up to be read: "Plan: Open Spotify → Search for Gunna → …"). */
+.voice.thinking.tight .work:has(> :not(:empty)) {
+  display: block;
+  padding: 7px 0;
+}
+
+.voice.thinking.tight .task:has(~ .step:not(:empty)) {
+  display: none;
+}
+
+.voice.thinking.tight .task:not(:empty),
+.voice.thinking.tight .step:not(:empty) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  line-height: 18px;
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
 .voice.thinking .task:empty,
 .voice.thinking .step:empty {
   display: none;
 }
 
 /* His orb (src/home/orb.js), as in his window. It's drawn on a canvas of a
-   fixed size, so the bead keeps its size and the x beside it stays put. The
+   fixed size, so the bead is the same bead in each of his moods. The
    word for what he's doing ("Listening…") is still there for a screen reader,
    and no longer drawn: the orb says it. */
 .voice .orb {

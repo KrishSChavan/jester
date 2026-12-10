@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
-import { besidePill, nearPill, PILL_GAP, PILL_NEAR } from '../desktop/src/main/pill-math.js';
+import { besidePill, nearPill, PILL_GAP, PILL_NEAR, pillEnd, pillSizeFor } from '../desktop/src/main/pill-math.js';
 
 const AREA = { x: 0, y: 34, width: 1512, height: 900 };
 const BUTTON = { width: 30, height: 30 };
@@ -18,6 +18,47 @@ test('on a small screen its choices stay inside the usable area', () => {
   const left = { x: -1440, y: 0, width: 1440, height: 900 };
   assert.equal(besidePill({ x: -600, y: 800 }, BUTTON, left).x, -600 + PILL_GAP);
   assert.equal(besidePill({ x: -2000, y: 800 }, BUTTON, left).x, -1440);
+});
+
+// The user, 2026-12-10: "the pill should adjust to the text in it not just stay one size throughout". Until then it
+// only ever grew during a task: after one long step, a short one (and his orb alone) sat in a pill 500 px wide.
+test('the pill is the size of what’s in it, wider or narrower than it was', () => {
+  const was = { width: 516, height: 34 };
+  assert.deepEqual(pillSizeFor({ width: 285.6, height: 34 }, was), { width: 286, height: 34 }, 'a short step after a long one');
+  assert.deepEqual(pillSizeFor({ width: 34, height: 34 }, was), { width: 34, height: 34 }, 'his orb alone');
+  assert.deepEqual(pillSizeFor({ width: 379.2, height: 70 }, { width: 34, height: 34 }), { width: 380, height: 70 }, 'three lines of an answer');
+  assert.deepEqual(pillSizeFor({ width: 201.9, height: 34 }), { width: 202, height: 34 }, 'coming up, with no size yet');
+});
+
+test('its size is whole pixels and an even width, and a hair over a pixel is that pixel', () => {
+  // Centred by half its width: an odd one would put its words on half a pixel.
+  assert.equal(pillSizeFor({ width: 74.9, height: 34 }).width, 76);
+  assert.equal(pillSizeFor({ width: 75, height: 34 }).width, 76);
+  assert.equal(pillSizeFor({ width: 76, height: 34 }).width, 76);
+  // Measured through its slide into place, 34 comes back a hair over: not 35, which made it a pixel taller for a moment.
+  assert.deepEqual(pillSizeFor({ width: 34.00000000000003, height: 34.00000000000003 }), { width: 34, height: 34 });
+  assert.equal(pillSizeFor({ width: 100, height: 34.2 }).height, 35);
+});
+
+test('with the pointer at it the pill gets no smaller, so the × stays under a click on its way there; it still grows', () => {
+  const was = { width: 436, height: 34 };
+  assert.deepEqual(pillSizeFor({ width: 285.6, height: 34 }, was, true), was, 'a shorter step');
+  assert.deepEqual(pillSizeFor({ width: 34, height: 34 }, was, true), was, 'his orb alone');
+  assert.deepEqual(pillSizeFor({ width: 491.3, height: 50 }, was, true), { width: 492, height: 50 }, 'more words: none is cut to keep it still');
+  assert.deepEqual(pillSizeFor({ width: 300, height: 50 }, was, true), { width: 436, height: 50 }, 'narrower but taller: each as big as either');
+  // Only a pill that's up is held: one coming up as the pointer waits is its own size.
+  assert.deepEqual(pillSizeFor({ width: 34, height: 34 }, null, true), { width: 34, height: 34 });
+  // The pointer gone, it fits its words again.
+  assert.deepEqual(pillSizeFor({ width: 285.6, height: 34 }, was, false), { width: 286, height: 34 });
+});
+
+test('where the pill ends is told from the size it’s on its way to: its right end, at its middle', () => {
+  // Centred on the display's middle and standing 24 px off its foot, as overlay.css has it.
+  assert.deepEqual(pillEnd({ left: 550, bottom: 276 }, { width: 34, height: 34 }), { x: 567, y: 259, width: 34, height: 34 });
+  assert.deepEqual(pillEnd({ left: 550, bottom: 276 }, { width: 380, height: 70 }), { x: 740, y: 241, width: 380, height: 70 });
+  // The × goes beside exactly that.
+  const end = pillEnd({ left: 756, bottom: 910 }, { width: 286, height: 34 });
+  assert.deepEqual(besidePill(end, BUTTON, AREA), { width: 30, height: 30, x: 756 + 143 + PILL_GAP, y: 893 - 15 });
 });
 
 test('the × comes for a pointer on the pill, on the × itself or just outside either, and for nothing further off', () => {

@@ -15,6 +15,10 @@
  * The pill itself is clicked through a window of its own over it, made and shown with the × (the user, 2026-12-08:
  * clicking the orb toggles listening, the pill's too): it draws nothing but a faint ring on hover, and a click on it
  * goes to `onOrb`. Only with an `onOrb` to go to.
+ *
+ * The pill is the size of its words, and they change as he works (overlay.js fitPill). While the × is up the pointer
+ * is on its way to it, so `onAim` says when it comes and goes, and the pill gets no smaller meanwhile: a × that moved
+ * from under a click would let it fall on the app below.
  */
 
 import { BrowserWindow, screen } from 'electron';
@@ -41,9 +45,10 @@ const CHOICE_AWAY_MS = 3000;
  * @param {() => void} deps.onStop  Stop task, clicked
  * @param {() => void} deps.onHide  the pill is to be hidden until he's next called
  * @param {(() => void)|null} [deps.onOrb]  the pill itself, clicked: listening goes on or off (main.js orbTapped)
+ * @param {((on:boolean) => void)|null} [deps.onAim]  the × has come (true) or gone (false): the pointer is at the pill, or has left
  * @param {() => {x:number, y:number}} [deps.pointer]  where the pointer is on the screen
  */
-export function createStopButton({ onStop, onHide, onOrb = null, pointer = () => screen.getCursorScreenPoint(), now = Date.now }) {
+export function createStopButton({ onStop, onHide, onOrb = null, onAim = null, pointer = () => screen.getCursorScreenPoint(), now = Date.now }) {
   let win = null;
   /** The window over the pill, for clicking the pill itself: made with the ×, when there's an `onOrb`. */
   let bead = null;
@@ -106,6 +111,7 @@ export function createStopButton({ onStop, onHide, onOrb = null, pointer = () =>
     if (beadUp()) bead.destroy();
     win = null;
     bead = null;
+    if (shown) onAim?.(false);
     shown = false;
     asking = false;
     awaySince = 0;
@@ -114,6 +120,7 @@ export function createStopButton({ onStop, onHide, onOrb = null, pointer = () =>
   function reveal() {
     if (shown) return;
     shown = true;
+    onAim?.(true);
     if (onOrb) {
       if (beadUp()) {
         bead.setBounds(overPill());
@@ -140,6 +147,7 @@ export function createStopButton({ onStop, onHide, onOrb = null, pointer = () =>
   function conceal() {
     if (!shown) return;
     shown = false;
+    onAim?.(false);
     awaySince = 0;
     if (asking) ask(false);
     if (up()) win.hide();

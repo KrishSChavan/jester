@@ -180,3 +180,52 @@ test('without an onOrb, only the × is made, as before', () => {
   assert.deepEqual(j.did, []);
   j.button.anchor(null);
 });
+
+// The pill is the size of its words, which change as he works (the user, 2026-12-10). While the × is up the pointer is
+// on its way to it: the pill is told, and gets no smaller until it's told the pointer's gone (overlay.js fitPill).
+test('the pill is told when the pointer comes to it and when it goes, once each', () => {
+  windows.length = 0;
+  const aims = [];
+  let at = OFF;
+  let time = 1000;
+  const button = createStopButton({ onStop: () => undefined, onHide: () => undefined, onAim: (on) => aims.push(on), pointer: () => at, now: () => time });
+  button.anchor(PILL);
+  button.look();
+  assert.deepEqual(aims, [], 'the pointer is elsewhere');
+  at = ON;
+  button.look();
+  button.look();
+  assert.deepEqual(aims, [true], 'come, and said once however often it’s looked for');
+  // The pill changes size under the pointer: still aimed at, nothing new to say.
+  button.anchor({ ...PILL, x: 800, width: 120 });
+  assert.deepEqual(aims, [true]);
+  at = OFF;
+  button.look();
+  assert.deepEqual(aims, [true], 'not yet: the × waits a moment for a pointer on its way to it');
+  time += 700;
+  button.look();
+  assert.deepEqual(aims, [true, false], 'gone with the ×');
+  button.look();
+  assert.deepEqual(aims, [true, false]);
+  button.anchor(null);
+  assert.deepEqual(aims, [true, false], 'the pill going says nothing more: nobody was aiming');
+});
+
+test('a pill that goes, or is hidden or stopped with its ×, is no longer aimed at', () => {
+  for (const end of ['gone', 'x', 'stop']) {
+    windows.length = 0;
+    const aims = [];
+    const button = createStopButton({ onStop: () => undefined, onHide: () => undefined, onAim: (on) => aims.push(on), pointer: () => ON, now: () => 1000 });
+    if (end === 'stop') button.show();
+    button.anchor(PILL);
+    button.look();
+    windows.at(-1).webContents.emit('did-finish-load');
+    assert.deepEqual(aims, [true]);
+    if (end === 'gone') button.anchor(null);
+    else {
+      button.clicked('x');
+      if (end === 'stop') button.clicked('stop');
+    }
+    assert.deepEqual(aims, [true, false], end);
+  }
+});

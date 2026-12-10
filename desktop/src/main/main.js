@@ -3332,6 +3332,14 @@ function pillTapped() {
   if (done && !done.ok) overlays.toast(String(done.error || 'He can’t listen right now.'), { tone: 'warn' });
 }
 
+/**
+ * The pointer's come to the pill, where the × comes up beside it, or left (stop-button.js): told to the pill, which
+ * is the size of its words but gets no smaller while it's being aimed at (overlay.js fitPill).
+ */
+function pillAimed(on) {
+  for (const win of overlays?.windows() || []) postTo(win.webContents, { type: 'jester/pill-aim', on: on === true });
+}
+
 /** Stop task, clicked beside the pill. */
 async function stopAutomation() {
   if (!assistant.running) return;
@@ -5514,7 +5522,7 @@ async function start() {
   modelFetcher = createModelFetcher({ dir: MODELS_DIR, log, onChange: modelsChanged, ...(env.JESTER_MODELS_URL ? { models: modelsAt(env.JESTER_MODELS_URL) } : {}) });
   // A dry run describes `open`, `osascript` and `shortcuts` too, rather than running them.
   const runTool = env.JESTER_DRIVER_DRY ? async (file, args) => (log('dry run: would run', file, JSON.stringify(args)), '') : runFile;
-  stopButton = createStopButton({ onStop: stopAutomation, onHide: hidePill, onOrb: pillTapped });
+  stopButton = createStopButton({ onStop: stopAutomation, onHide: hidePill, onOrb: pillTapped, onAim: pillAimed });
   spend = createSpend({ storage: storage.local, log });
   assistant = createAssistant({
     driver: input,

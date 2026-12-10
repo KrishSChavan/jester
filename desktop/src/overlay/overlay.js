@@ -5,6 +5,7 @@
 
 import { GESTURES, MSG } from '../ext/src/common/constants.js';
 import { createOrb, ORB_STATES } from '../home/orb.js';
+import { pillEnd, pillSizeFor } from '../main/pill-math.js';
 
 const display = Number(new URLSearchParams(location.search).get('display'));
 const $ = (id) => document.getElementById(id);
@@ -37,6 +38,13 @@ let voiceTimer = null;
 let afterSpeech = null;
 /** The last place reportPill said the pill ends. */
 let pillSaid = '';
+/** The size the pill's been given while it's up (fitPill); null while it's down, when it's whatever its words left it. */
+let pillSize = null;
+/**
+ * The pointer's on the pill, or on the × beside it (src/main/stop-button.js says so): until it leaves, the pill gets
+ * no smaller, so the × is never taken from under a click on its way to it. That click would land on the app below.
+ */
+let aimed = false;
 /**
  * Hidden with its × (src/main/stop-button.js), and staying so until he's next called: by his name, the shortcut or a
  * gesture. What he says and does meanwhile is heard and done, and not shown here.
@@ -58,6 +66,8 @@ const orb = createOrb($('voice-orb'), {
 function fitToScreen() {
   const hidden = window.screenY + window.innerHeight - (screen.availTop + screen.availHeight);
   document.documentElement.style.setProperty('--inset-bottom', `${Math.max(0, hidden)}px`);
+  // A pill that's up has moved with it: so must the × beside it.
+  reportPill();
 }
 
 function hideHud() {
@@ -117,17 +127,73 @@ function drawOutline(message) {
 /**
  * Says where the pill ends, for the × beside it (src/main/stop-button.js), which
  * has a window of its own: this one lets every click through. Where it's laid
- * out, so before it has slid into place too.
+ * out, so before it has slid into place too; and at the size it's on its way to
+ * (fitPill), not each size it passes through, so the × is told once where to be.
  */
 function reportPill() {
   const pill = $('voice');
-  if (pill.hidden) return;
-  // With its size: the × comes when the pointer's on the pill, or near it.
-  const end = { x: pill.offsetLeft + pill.offsetWidth / 2, y: pill.offsetTop + pill.offsetHeight / 2, width: pill.offsetWidth, height: pill.offsetHeight };
+  if (pill.hidden || !pillSize) return;
+  // Centred on `left`, and standing on `bottom`, whatever size it is this moment. With its size: the × comes when
+  // the pointer's on the pill, or near it.
+  const end = pillEnd({ left: pill.offsetLeft, bottom: window.innerHeight - parseFloat(getComputedStyle(pill).bottom) }, pillSize);
   const said = JSON.stringify(end);
   if (said === pillSaid) return;
   pillSaid = said;
   chrome.runtime.sendMessage({ type: 'jester/pill', display, end });
+}
+
+/**
+ * A block of words on more than one line, made as wide as its longest line. Laid out, it's as wide as the room it
+ * was given, and the pill around it would be too: its words in the middle of it, with nothing either side.
+ */
+function hug(block) {
+  const range = document.createRange();
+  range.selectNodeContents(block);
+  // Each line's left and right, by where its top is: a line may come back in pieces.
+  const lines = new Map();
+  for (const piece of range.getClientRects()) {
+    if (!piece.width) continue;
+    const line = lines.get(Math.round(piece.top));
+    lines.set(Math.round(piece.top), { left: Math.min(piece.left, line?.left ?? piece.left), right: Math.max(piece.right, line?.right ?? piece.right) });
+  }
+  if (lines.size < 2) return;
+  // A pixel over: a width that's the longest line's to the last fraction may break it a word sooner.
+  block.style.width = `${Math.ceil(Math.max(...[...lines.values()].map((line) => line.right - line.left))) + 1}px`;
+}
+
+/**
+ * The pill's words, laid out for the face it has: a long answer's lines hugged; the assistant's step and task on one
+ * line while the pill has room for both, and `tight` (overlay.css) when it hasn't.
+ */
+function layWords() {
+  const pill = $('voice');
+  const [say, step, task, work] = ['voice-say', 'voice-step', 'voice-task', 'voice-work'].map($);
+  pill.classList.remove('tight');
+  for (const block of [say, step, task]) block.style.width = '';
+  if (pill.classList.contains('answer')) return hug(say);
+  if (!pill.classList.contains('thinking') || work.scrollWidth <= work.clientWidth) return;
+  pill.classList.add('tight');
+  hug(step.textContent ? step : task);
+}
+
+/**
+ * Makes the pill the size of what's in it (the user, 2026-12-10: "the pill should adjust to the text in it not just
+ * stay one size throughout"). Coming up, it's that size at once; already up, it glides there (overlay.css), wider or
+ * narrower. Until then it only ever grew during a task ("the × beside it is something to aim at"), so after one long
+ * step a short one sat in the middle of a pill 500 px wide, and so did his orb alone. The × is still something to aim
+ * at: while the pointer's there (`aimed`) the pill gets no smaller.
+ */
+function fitPill() {
+  const pill = $('voice');
+  if (pill.hidden) return;
+  const size = pillSizeFor($('voice-body').getBoundingClientRect(), pillSize, aimed);
+  if (pillSize?.width === size.width && pillSize.height === size.height) return;
+  pillSize = size;
+  pill.style.width = `${size.width}px`;
+  pill.style.height = `${size.height}px`;
+  // The hold bar and the toast sit above it, however tall it is.
+  document.documentElement.style.setProperty('--voice-height', `${size.height}px`);
+  reportPill();
 }
 
 function hideVoice() {
@@ -135,7 +201,10 @@ function hideVoice() {
   afterSpeech = null;
   orb.show(null);
   $('voice').hidden = true;
-  $('voice').style.minWidth = '';
+  // Down, it's the size its words left it, and next comes up at the size of its new ones rather than gliding to it.
+  $('voice').style.width = $('voice').style.height = '';
+  pillSize = null;
+  aimed = false;
   // Gone: so is the × beside it.
   if (pillSaid) chrome.runtime.sendMessage({ type: 'jester/pill', display, end: null });
   pillSaid = '';
@@ -152,17 +221,17 @@ const calls = (voice) => voice.called === true || (voice.start === true && voice
  */
 function showVoice(face, ms, { held = false } = {}) {
   if ($('voice').hidden) fitToScreen();
-  $('voice').className = `voice ${face}${held ? ' held' : ''}`;
+  $('voice').className = `voice ${face}${held ? ' held' : ''}${aimed ? ' aimed' : ''}`;
   const mood = face;
   orb.show(ORB_STATES[mood] || null);
   const working = mood === 'thinking' && !!($('voice-task').textContent || $('voice-step').textContent);
   $('voice-label').textContent = working ? '' : LABELS[mood] || '';
-  if (face !== 'thinking' && face !== 'speaking') $('voice').style.minWidth = '';
+  layWords();
   $('voice').hidden = false;
   document.body.classList.add('voice-up');
   clearTimeout(voiceTimer);
   voiceTimer = setTimeout(hideVoice, ms);
-  reportPill();
+  fitPill();
 }
 
 function answer(text, ok) {
@@ -220,10 +289,7 @@ function drawVoice(voice) {
   if (voice.phase === 'thinking') {
     $('voice-task').textContent = voice.task || '';
     $('voice-step').textContent = voice.step || '';
-    showVoice('thinking', VOICE_THINKING_MS);
-    // It only grows during a task: the × beside it is something to aim at.
-    $('voice').style.minWidth = `${$('voice').offsetWidth}px`;
-    return;
+    return showVoice('thinking', VOICE_THINKING_MS);
   }
   if (voice.transcript?.text) {
     const text = voice.transcript.text;
@@ -249,7 +315,15 @@ function ripple(message) {
   ring.classList.add('go');
 }
 
-new ResizeObserver(reportPill).observe($('voice'));
+// What's in the pill changed size without a face being shown (more of what's been heard): the pill follows.
+new ResizeObserver(fitPill).observe($('voice-body'));
+// The display changed: the pill may have more room for its words, or less, and stands somewhere else.
+window.addEventListener('resize', () => {
+  if ($('voice').hidden) return;
+  layWords();
+  fitPill();
+  reportPill();
+});
 
 chrome.runtime.onMessage.addListener((message) => {
   switch (message?.type) {
@@ -285,6 +359,12 @@ chrome.runtime.onMessage.addListener((message) => {
     case 'jester/pill-hide':
       hiddenUntilCalled = true;
       hideVoice();
+      break;
+    // The pointer's come to the pill or the × beside it, or left them (stop-button.js): left, the pill fits its words again.
+    case 'jester/pill-aim':
+      aimed = message.on === true && !$('voice').hidden;
+      $('voice').classList.toggle('aimed', aimed);
+      if (!aimed) fitPill();
       break;
     // The tone of the voice (src/voice/tone.js), for the orb while he listens or speaks.
     case 'jester/tone':
