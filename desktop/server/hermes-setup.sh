@@ -71,13 +71,14 @@ say "What Hermes needs"
 sudo apt-get -o DPkg::Lock::Timeout=600 install -y git curl ca-certificates libatomic1
 
 say "Hermes itself"
-if [ ! -x "$H_BIN" ]; then
+# Asked as Hermes's own user: its home is closed to everyone else, this one included.
+if ! as_hermes test -x "$H_BIN"; then
   # Its own installer, as its own user: the code under ~hermes/.hermes/hermes-agent, the launcher in ~hermes/.local/bin.
   as_hermes bash -c 'curl -fsSL https://hermesagent.com/install.sh | bash -s -- --non-interactive --no-gateway-service --skip-browser --skip-computer-use'
 else
   echo "Already installed: $(as_hermes "$H_BIN" --version 2>/dev/null | head -1 || echo "$H_BIN"). To update it: sudo -u $WHO -H $H_BIN update"
 fi
-[ -x "$H_BIN" ] || { echo "Hermes's installer didn't leave $H_BIN. See $H_DATA/logs/install.log" >&2; exit 1; }
+as_hermes test -x "$H_BIN" || { echo "Hermes's installer didn't leave $H_BIN. See $H_DATA/logs/install.log (sudo -u $WHO cat it)" >&2; exit 1; }
 as_hermes mkdir -p "$H_WORK" "$H_DATA"
 
 say "Keys between the two (made here, kept in ~/jester.env and ~hermes/.hermes/.env)"
