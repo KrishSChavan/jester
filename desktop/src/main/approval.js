@@ -22,7 +22,7 @@ const WIDTH = 600;
 const HEIGHT = 64;
 /** With a row of answers under the question. */
 const HEIGHT_OPTIONS = 112;
-/** Its bottom edge above the usable area's: clear of the voice pill (24 + 46 px) and a gap. */
+/** Its bottom edge above the usable area's: clear of the voice pill (24 px up and 34 tall, 50 with a step on two lines) and a gap. */
 const ABOVE = 84;
 
 export function createApprovalPrompt() {

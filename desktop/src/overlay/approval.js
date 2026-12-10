@@ -8,11 +8,13 @@
 const $ = (id) => document.getElementById(id);
 const answer = (reply) => chrome.runtime.sendMessage({ type: 'jester/approval-answer', ...reply });
 
-function button(label, reply, kind = '') {
+function button(label, reply, kind = '', id = '') {
   const made = document.createElement('button');
   made.type = 'button';
   made.textContent = label;
   if (kind) made.className = kind;
+  // Allow and Don't keep the names the page gave them: the self-test finds Allow by it (main.js selfTest).
+  if (id) made.id = id;
   made.addEventListener('click', () => answer(reply));
   return made;
 }
@@ -28,7 +30,7 @@ function show({ text, options = [], open = false }) {
   answers.replaceChildren(
     ...(which
       ? [...options.map((option) => button(option, { choice: option })), button('Leave it', { choice: null }, 'quiet')]
-      : [button('Allow', { approved: true }, 'primary'), button('Don’t', { approved: false })])
+      : [button('Allow', { approved: true }, 'primary', 'allow'), button('Don’t', { approved: false }, '', 'deny')])
   );
 }
 

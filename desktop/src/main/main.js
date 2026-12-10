@@ -4302,7 +4302,8 @@ function selfTest(capture) {
         setTimeout(() => resolve('no answer'), 2000);
         setTimeout(() => (assistant.answer = answer), 2100);
       });
-      // No Allow on the page (found so 2026-12-05, cause not looked for): said, and the checks after this one still run.
+      // No Allow on the page: said, and the checks after this one still run. (From 2026-11-21 to 2026-12-10 there
+      // was none to find: the page built its buttons anew for each question, and the built ones had lost the name.)
       const at = await asking.webContents.executeJavaScript(`(() => { const box = document.getElementById('allow')?.getBoundingClientRect(); return box ? { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) } : null; })()`);
       if (!at) log('selftest: question window — no Allow button on its page');
       else {

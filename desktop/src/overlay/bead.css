@@ -16,7 +16,8 @@ body {
   margin: 0;
   padding: 0;
   border: 0;
-  border-radius: 999px;
+  /* The pill's own corners (overlay.css): round as a bead, a soft box round two lines or more. */
+  border-radius: 17px;
   /* Not quite nothing: a window's fully clear pixels may let a click through to the app below. */
   background: rgba(14, 11, 20, 0.01);
   cursor: pointer;
