@@ -821,3 +821,32 @@ test('on the phone a big job is a live card with its step and a Stop, said to be
   const over = toolView(macTaskCard({ ...work, state: 'done', text: 'Done', stoppable: false }));
   assert.equal(over.label, 'Done', 'and over, no Mac is named either');
 });
+
+test('a client of today is told how long it may keep what he lists, as the protocol requires; one of before isn’t', async () => {
+  const META = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'hermes', version: '1.0.0' }, 'io.modelcontextprotocol/clientCapabilities': {} };
+  const talk = (server) => {
+    const got = [];
+    const client = server.connect((line) => got.push(JSON.parse(line)));
+    return async (message) => {
+      await client.receive(JSON.stringify({ jsonrpc: '2.0', ...message }));
+      await new Promise((resolve) => setImmediate(resolve));
+      return got.at(-1);
+    };
+  };
+  const tools = kitRig().kit;
+  // Hermes's client checks what it's sent: without both, it refused the list (2026-12-10, on the server).
+  const ask = talk(createMcpServer({ tools, ttlMs: 300_000 }));
+  for (const method of ['server/discover', 'tools/list', 'resources/list', 'resources/templates/list', 'prompts/list']) {
+    const { result } = await ask({ id: method, method, params: { _meta: META } });
+    assert.deepEqual([result.resultType, result.ttlMs, result.cacheScope], ['complete', 300_000, 'private'], method);
+  }
+  const called = await ask({ id: 'c', method: 'tools/call', params: { name: 'search_notes', arguments: { query: 'food' }, _meta: META } });
+  assert.equal('ttlMs' in called.result, false, 'what a tool did is nobody’s to keep');
+  // Unless told otherwise, a list is to be asked for again each time: what's offered follows what's connected.
+  const plain = talk(createMcpServer({ tools }));
+  assert.equal((await plain({ id: 1, method: 'tools/list', params: { _meta: META } })).result.ttlMs, 0);
+  // A client from before these: answered as it always was.
+  await plain({ id: 2, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'old', version: '1' } } });
+  const old = await plain({ id: 3, method: 'tools/list' });
+  assert.deepEqual(Object.keys(old.result), ['tools']);
+});

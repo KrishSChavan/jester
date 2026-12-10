@@ -151,7 +151,6 @@ mcp_servers:
       JESTER_MCP_STAY: "1"
     # A task on the user's computer takes minutes, and may wait on their yes.
     timeout: 900
-    connect_timeout: 30
     # Jester lines up what works the user's computer himself.
     supports_parallel_tool_calls: true
     tools:

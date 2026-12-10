@@ -4742,7 +4742,8 @@ async function startHermes() {
       file: env.JESTER_HERMES_SOCKET,
       group: env.JESTER_HERMES_GROUP || '',
       what: 'Hermes',
-      server: createMcpServer({ tools: kit, version: app.getVersion(), onCall: ({ name }) => log('hermes: used', name), log }),
+      // What Hermes is offered is the same whatever's connected: its list is good for a while.
+      server: createMcpServer({ tools: kit, version: app.getVersion(), ttlMs: 5 * 60_000, onCall: ({ name }) => log('hermes: used', name), log }),
       log
     });
     if (!(await hermesSocket.start())) log('hermes: his tools couldn’t be opened to it, so its jobs can only think');

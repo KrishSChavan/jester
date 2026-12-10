@@ -43,11 +43,21 @@ export const INSTRUCTIONS =
  * @param {() => import('./tools.js').ToolState} [deps.state]  what's connected right now: which tools are offered
  * @param {string} [deps.version]  Jester's
  * @param {(call:{name:string, client:string}) => void} [deps.onCall]  a tool was called from outside: for the log
+ * @param {number} [deps.ttlMs]  how long a client may go on using a list it was given (the modern era's caching hint).
+ *   0, the default, is "ask again whenever you need it": what's offered follows what's connected, and no notice is
+ *   sent when that changes
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createMcpServer({ tools, state = () => ({}), version = '0.0.0', onCall = () => undefined, log = () => undefined }) {
+export function createMcpServer({ tools, state = () => ({}), version = '0.0.0', onCall = () => undefined, ttlMs = 0, log = () => undefined }) {
   const serverInfo = { name: 'jester', title: 'Jester', version };
   const capabilities = { tools: { listChanged: false } };
+  /**
+   * The modern era's caching hints, which a server MUST put on what it lists and on server/discover
+   * (modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching, read 2026-12-10: left out until then,
+   * and Hermes's client, which checks what it's sent, refused his list for it: "ListToolsResult: cacheScope, ttlMs
+   * Field required"). Private: what's here is one person's own.
+   */
+  const hints = Object.freeze({ ttlMs: Number.isInteger(ttlMs) && ttlMs > 0 ? ttlMs : 0, cacheScope: 'private' });
   const listed = () => tools.defs(state()).map(({ name, title, description, input_schema: inputSchema, annotations }) => ({ name, ...(title ? { title } : {}), description, inputSchema, ...(annotations ? { annotations } : {}) }));
 
   /** One client, for as long as its pipe is open. `send` is given each line to write back. */
@@ -92,10 +102,12 @@ export function createMcpServer({ tools, state = () => ({}), version = '0.0.0', 
         client = String(meta[`${META}clientInfo`]?.name || client || '').slice(0, 80);
       }
       const done = (result) => write({ jsonrpc: '2.0', id, result: modern ? { resultType: 'complete', ...result, _meta: { [`${META}serverInfo`]: serverInfo } } : result });
+      /** A result a client may keep (a list, or what's here): with the modern era's caching hints. */
+      const kept = (result) => done(modern ? { ...result, ...hints } : result);
       switch (method) {
         case 'server/discover':
           if (!modern) return fail(id, ERRORS.params, 'Invalid params: _meta is missing io.modelcontextprotocol/protocolVersion');
-          return done({ supportedVersions: [...MODERN_VERSIONS, ...LEGACY_VERSIONS], capabilities, instructions: INSTRUCTIONS });
+          return kept({ supportedVersions: [...MODERN_VERSIONS, ...LEGACY_VERSIONS], capabilities, instructions: INSTRUCTIONS });
         case 'initialize': {
           // The handshake of the revisions before 2026-07-28: theirs if it's one spoken here, else the newest that is.
           const wanted = typeof params?.protocolVersion === 'string' ? params.protocolVersion : '';
@@ -107,7 +119,7 @@ export function createMcpServer({ tools, state = () => ({}), version = '0.0.0', 
         case 'ping':
           return done({});
         case 'tools/list':
-          return done({ tools: listed() });
+          return kept({ tools: listed() });
         case 'tools/call': {
           const stop = new AbortController();
           running.set(id, stop);
@@ -124,11 +136,11 @@ export function createMcpServer({ tools, state = () => ({}), version = '0.0.0', 
         }
         // Asked by clients of every era, and nothing here: empty lists, not errors.
         case 'resources/list':
-          return done({ resources: [] });
+          return kept({ resources: [] });
         case 'resources/templates/list':
-          return done({ resourceTemplates: [] });
+          return kept({ resourceTemplates: [] });
         case 'prompts/list':
-          return done({ prompts: [] });
+          return kept({ prompts: [] });
         default:
           return fail(id, ERRORS.method, `Method not found: ${String(method).slice(0, 80)}`);
       }
