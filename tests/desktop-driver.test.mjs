@@ -121,8 +121,12 @@ test('bad requests fail with a reason and leave the driver running', { skip }, (
 test('choosing a menu command, placing a window and acting are described in a dry run, not done', { skip }, () =>
   withDriver(async (driver) => {
     assert.deepEqual((await driver.call('menu', { pid: 1, path: ['File', 'New Note'], press: true, exact: true })).events, [{ event: 'menu', pid: 1, path: ['File', 'New Note'], exact: true }]);
+    // `title`: which of the app's windows, by words from its title; none asked for, the one in front (2026-12-07).
     assert.deepEqual((await driver.call('placeWindow', { pid: 1, x: 0, y: 25, w: 756, h: 957, maximize: true })).events, [
-      { event: 'placeWindow', pid: 1, frame: { x: 0, y: 25, w: 756, h: 957 }, maximize: true, fullscreen: false }
+      { event: 'placeWindow', pid: 1, frame: { x: 0, y: 25, w: 756, h: 957 }, maximize: true, fullscreen: false, title: null }
+    ]);
+    assert.deepEqual((await driver.call('placeWindow', { pid: 1, x: 0, y: 25, w: 756, h: 957, title: 'Lecture notes' })).events, [
+      { event: 'placeWindow', pid: 1, frame: { x: 0, y: 25, w: 756, h: 957 }, maximize: false, fullscreen: false, title: 'Lecture notes' }
     ]);
     // A window's own scrolling needs no element.
     assert.deepEqual((await driver.call('act', { snapshot: 3, action: 'scrollPage', value: 'down' })).events, [{ event: 'act', snapshot: 3, element: null, action: 'scrollPage', value: 'down' }]);

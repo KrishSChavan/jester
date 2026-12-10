@@ -11,6 +11,18 @@ const NOW = new Date(2026, 10, 10, 13, 30).getTime();
 const SECRET = 'I don’t keep passwords or card numbers in your notes: they’re plain text files.';
 const NO_VAULT = 'I can’t get to your Obsidian vault. Choose it, or let me into it, in my Settings › Memory.';
 
+/**
+ * How long `work` kept this process's processor busy, in ms. Not how long it took by the clock: with every other test
+ * file running beside this one, 20 ms of matching has taken 350, and failed a check that's only there to catch a
+ * pattern that takes seconds on a long line.
+ */
+function busyFor(work) {
+  const from = process.cpuUsage();
+  work();
+  const spent = process.cpuUsage(from);
+  return (spent.user + spent.system) / 1000;
+}
+
 /** vault.js's shape (Module A), in memory: `notes` by path, `facts` as [section, fact]. */
 function fakeVault({ facts = [], notes = {}, fail = {} } = {}) {
   const calls = { conversations: [], aboutMe: [], remembered: [], added: [] };
@@ -206,10 +218,11 @@ test('a password or PIN set off by a comma, a dash, a bracket or a question mark
     assert.equal(secretIn(text), '', text);
   }
   // However long the line, it's quick: what sets a secret off is looked for only straight after its name.
-  const started = performance.now();
-  for (const text of ['password, '.repeat(5000), `${'card '.repeat(5000)}1 2 3`, '4 '.repeat(20000), `PIN ${'- '.repeat(10000)}`, `${'my password '.repeat(6000)}(${'x '.repeat(5000)}`,
-    'password — '.repeat(5000)]) secretIn(text);
-  assert.ok(performance.now() - started < 250, `${Math.round(performance.now() - started)} ms`);
+  const busy = busyFor(() => {
+    for (const text of ['password, '.repeat(5000), `${'card '.repeat(5000)}1 2 3`, '4 '.repeat(20000), `PIN ${'- '.repeat(10000)}`, `${'my password '.repeat(6000)}(${'x '.repeat(5000)}`,
+      'password — '.repeat(5000)]) secretIn(text);
+  });
+  assert.ok(busy < 250, `${Math.round(busy)} ms`);
 });
 
 test('a card’s number after its name is one however it’s grouped; groups not named join on one line, never across lines', () => {
@@ -257,9 +270,10 @@ test('"remember that …", "… remember that" and "don’t forget …": what’
   assert.equal(kept('my mom’s flight is UA 455, I want you to remember that, Jester.'), 'my mom’s flight is UA 455');
   assert.equal(kept('Remember: the spare key is under the blue pot', ''), 'the spare key is under the blue pot');
   // However long the line, it's quick: the asking at its end is looked for only there.
-  const started = performance.now();
-  for (const text of [`${'- '.repeat(10000)}z`, 'hey jester please '.repeat(1200), `remember that a${', okay'.repeat(3300)} z`, `${'so and ok '.repeat(2000)}remember that`]) kept(text);
-  assert.ok(performance.now() - started < 250, `${Math.round(performance.now() - started)} ms`);
+  const busy = busyFor(() => {
+    for (const text of [`${'- '.repeat(10000)}z`, 'hey jester please '.repeat(1200), `remember that a${', okay'.repeat(3300)} z`, `${'so and ok '.repeat(2000)}remember that`]) kept(text);
+  });
+  assert.ok(busy < 250, `${Math.round(busy)} ms`);
 });
 
 test('a bare "remember this" keeps the line before it, past his own "Got it."; a paraphrase keeps nothing', () => {
@@ -319,9 +333,10 @@ test('"no, just remember that", "keep that in mind" and "memorize this" ask him 
   assert.equal(alone('my locker is 214, memorise that'), 'my locker is 214');
   assert.equal(alone('how do I memorize the periodic table'), '');
   // Quick however long: one way to read "no thanks".
-  const started = performance.now();
-  for (const text of [`${'no thanks '.repeat(3000)}x`, `${'no, '.repeat(5000)}remember that`, `${'not now '.repeat(3000)}x`]) alone(text);
-  assert.ok(performance.now() - started < 250, `${Math.round(performance.now() - started)} ms`);
+  const busy = busyFor(() => {
+    for (const text of [`${'no thanks '.repeat(3000)}x`, `${'no, '.repeat(5000)}remember that`, `${'not now '.repeat(3000)}x`]) alone(text);
+  });
+  assert.ok(busy < 250, `${Math.round(busy)} ms`);
 });
 
 test('"yes, remember that" after his offer keeps what the user said before it, never their "yes" or his offer', () => {
