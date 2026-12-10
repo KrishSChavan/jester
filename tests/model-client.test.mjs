@@ -553,3 +553,33 @@ test('a conversation’s earlier turns reach every provider, alternating and sta
   assert.equal(JSON.parse(buildModelRequest(config({ provider: 'openai' }), { system: 'JSON', prompt: 'Task' }).init.body).input, 'Task');
   assert.equal(JSON.parse(buildModelRequest(config({ provider: 'anthropic', model: 'claude-haiku-5-5' }), { system: 'JSON', prompt: 'Task' }).init.body).messages.length, 1);
 });
+
+// 2026-12-10, from the user's own log: "actions: anthropic claude-sonnet-5-5 failed (The model did not return valid
+// JSON.)", four times in one task, and nothing to say what the reply had been. Its shape is logged now, never its words.
+test('a reply that isn’t JSON is described by its shape, with none of its words', async () => {
+  const { parseModelJson, replyShape } = await import('../jester-extension/src/background/model-client.js');
+  const shapeOf = (raw) => {
+    try {
+      parseModelJson(raw);
+      return 'parsed';
+    } catch (error) {
+      assert.equal(error.code, 'invalid_json');
+      assert.equal(error.message, 'The model did not return valid JSON.', 'what’s said of it is as it was');
+      return error.shape;
+    }
+  };
+  assert.equal(shapeOf('I will click the first result.\n{"action":{"type":"click","id":4}}'), '65 characters, 31 characters of words before the object');
+  assert.equal(shapeOf('{"action":{"type":"click","id":4}}\n{"done":true}'), '48 characters, 2 objects, one after another');
+  assert.equal(shapeOf('{"a":"x"} Done.'), '15 characters, 6 characters of words after it');
+  assert.equal(shapeOf('{"a":1,}'), '8 characters, one object, written wrongly');
+  assert.equal(shapeOf('Sorry, I can’t do that.'), '23 characters, no object in it');
+  // Brackets inside a string are the string's: this one stops mid-way through its second level.
+  assert.equal(shapeOf('{"action":{"type":"type","text":"a } b { c"'), '43 characters, its object cut short, 2 deep');
+  assert.equal(shapeOf('{"a":"he said \\"{\\" ok"} so'), '27 characters, 3 characters of words after it');
+  // What reads as JSON is read, fenced or not, as before.
+  assert.equal(shapeOf('```json\n{"a":1}\n```'), 'parsed');
+  // Nothing of what was written is in it: a reply may quote the screen.
+  const shape = replyShape('My password is hunter2 {"note":"hunter2"} hunter2');
+  assert.doesNotMatch(shape, /hunter2|password|note/);
+  assert.match(shape, /^\d+ characters, \d+ characters of words before the object, \d+ characters of words after it$/);
+});

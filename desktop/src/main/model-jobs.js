@@ -128,7 +128,8 @@ export function createModelJob({ job, local, keepAlive, saved = loadConnections,
         if (kind) resting.set(err.connectionId, now() + REST_MS[kind]);
         const after = mine.find((connection) => !skip.has(connection.id));
         const next = after ? `${after.provider} ${after.model}` : (await localFits()) ? 'this computer' : '';
-        log(`${what}: ${err.provider} ${err.model} failed (${err.message})${next ? `, so ${next === 'this computer' ? 'this computer’s' : next} takes it` : ''}`);
+        // `shape`: what a reply that wasn't JSON looked like, with none of its words (model-client.js replyShape).
+        log(`${what}: ${err.provider} ${err.model} failed (${err.message}${err.shape ? ` ${err.shape}` : ''})${next ? `, so ${next === 'this computer' ? 'this computer’s' : next} takes it` : ''}`);
         try {
           onFailed({ id: err.connectionId, provider: err.provider, model: err.model, kind, message: err.message, next });
         } catch (hookErr) {

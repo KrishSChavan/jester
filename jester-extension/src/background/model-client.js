@@ -554,12 +554,54 @@ export class ModelReplyError extends Error {
   }
 }
 
+/**
+ * What a reply that wasn't JSON looked like, with none of its words: how long it was, whether there were words before
+ * or after an object, how many objects, whether the last was cut short. For the log, beside "did not return valid
+ * JSON", which alone says nothing to mend it by. (2026-12-10, the user's own log: Claude Sonnet 5.5, which is too
+ * big a schema to be held to for the desktop agent, 4 such replies in one task's 40, each a call wasted.)
+ */
+export function replyShape(raw) {
+  const text = String(raw ?? '').trim();
+  const said = [`${text.length} characters`];
+  /** Where each outermost object or list starts and ends, strings read as strings. */
+  const objects = [];
+  let depth = 0;
+  let quoted = false;
+  let from = -1;
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at];
+    if (quoted) {
+      if (char === '\\') at += 1;
+      else if (char === '"') quoted = false;
+    } else if (char === '"' && depth > 0) quoted = true;
+    else if (char === '{' || char === '[') {
+      if (depth === 0) from = at;
+      depth += 1;
+    } else if ((char === '}' || char === ']') && depth > 0) {
+      depth -= 1;
+      if (depth === 0) objects.push([from, at]);
+    }
+  }
+  if (depth > 0) said.push(`${objects.length ? 'its last object' : 'its object'} cut short, ${depth} deep`);
+  if (!objects.length && depth === 0) said.push('no object in it');
+  if (objects.length > 1) said.push(`${objects.length} objects, one after another`);
+  const first = objects[0]?.[0] ?? (depth > 0 ? from : -1);
+  if (first > 0) said.push(`${first} characters of words before ${objects.length > 1 ? 'the first' : 'the object'}`);
+  const last = objects.at(-1)?.[1] ?? -1;
+  if (depth === 0 && last >= 0 && last < text.length - 1) said.push(`${text.length - 1 - last} characters of words after ${objects.length > 1 ? 'the last' : 'it'}`);
+  if (objects.length === 1 && depth === 0 && first === 0 && last === text.length - 1) said.push('one object, written wrongly');
+  return said.join(', ');
+}
+
 export function parseModelJson(raw) {
   if (typeof raw !== 'string' || !raw.trim()) throw new ModelReplyError('The model returned no text.');
   // A fenced block, or a fence left on one side of it ("{…}\n```": Claude Sonnet 5.5, 2026-12-01). Never an object
   // fished out of words around it.
   const text = raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1').replace(/^```(?:json)?\s*(?=[{[])/i, '').replace(/(?<=[}\]])\s*```$/, '');
-  try { return JSON.parse(text); } catch { throw new ModelReplyError(); }
+  try { return JSON.parse(text); } catch {
+    // Its shape goes with it for whoever logs the failure: never its words, which may be the screen's.
+    throw Object.assign(new ModelReplyError(), { shape: replyShape(text) });
+  }
 }
 
 /** Whether the provider stopped the reply at its output limit, leaving it incomplete. */
