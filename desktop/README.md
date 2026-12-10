@@ -3646,6 +3646,22 @@ through Jester's own conversation, which would have spoken to the user):
 **Not yet done for real**: a job begun by asking Jester (the checks above, 108–116): his model choosing `big_job`,
 the job's card and Stop, a step on the Mac through a job, a job's own schedule, and a skill it writes.
 
+**The first real try never reached Hermes** (2026-12-10, 07:18 UTC, check 109's own sentence): "research the three
+best-rated ramen places near me and write up which to try first". The server's log has no job and Hermes's has no
+run. The words begin "research", so the Mac's matcher took them (`voice-runner.js` `knows` → `canResearch`) before
+his model was asked: it read nothing in the background in three seconds, asked "Want me to do it by hand in your
+browser instead?", and on a yes the Mac's own assistant did it by hand and wrote it up in TextEdit, 34 seconds later.
+Now, where Hermes is set up and his model takes tools, a search or a piece of research is his model's to place
+(`conversation.js`, before `commands.knows`): a quick look-up is `search_web`'s, research with a write-up is a big
+job's. Asked of the user's own Claude Haiku 5.5 (`npm run brain-check -- --match "big job"`): that sentence starts a
+job when where they are is known, and asks where when it isn't; a score, a text, one app, a plain question and
+"search the web for…" start none.
+
+They also saw it "stuck on 2 of 5". That is the Mac assistant's own count of its plan (`agent/plan.js` `stepLine`),
+which stays on a step for as long as his model is working inside it. Whether steps 3 to 5 ran too fast to show, or
+his model finished the whole task inside step 2, isn't known: the Mac's Jester keeps a log only when it's started
+with one (`JESTER_LOG`), and wasn't.
+
 ### The projector's Hulu stays the projector's (2026-12-08)
 
 That night "turn on the projector, open up Hulu and go to Modern Family" turned it on and opened Hulu, and dropped

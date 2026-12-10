@@ -696,7 +696,7 @@ const says = (text, ...calls) => {
 };
 
 /** A conversation whose model takes tools, with pretend hands; `jobs`: what it hands big jobs to. */
-function talking({ script, jobs = null, can = { computer: 'Mac', chrome: true, web: true }, allow = true, hold = null }) {
+function talking({ script, jobs = null, can = { computer: 'Mac', chrome: true, web: true }, allow = true, hold = null, matcher = () => false, scripts = null }) {
   const said = [];
   const entries = [];
   const requests = [];
@@ -710,7 +710,8 @@ function talking({ script, jobs = null, can = { computer: 'Mac', chrome: true, w
     memory: { add: (who, text) => entries.push({ who, text }), take: () => false, current: () => entries.map((entry) => ({ ...entry })), idleFor: () => null, startNew: () => [] },
     recollections: { keep: async () => undefined, relevant: () => [] },
     commands: {
-      knows: async () => false,
+      // The matcher on their Mac (voice-runner.js knows): what it takes is done with no model asked.
+      knows: async (text) => matcher(text),
       risky: async (text) => /delete/i.test(text),
       run: async (text, saidWords, context, more) => {
         ran.push({ text, more });
@@ -720,6 +721,7 @@ function talking({ script, jobs = null, can = { computer: 'Mac', chrome: true, w
       ...(jobs ? { jobs } : {})
     },
     assistant,
+    ...(scripts ? { scripts } : {}),
     abilities: () => can,
     connections: { theirs: () => ({}), learned: () => ({}), recall: () => [], learn: () => undefined },
     show: () => undefined,
@@ -849,4 +851,37 @@ test('a client of today is told how long it may keep what he lists, as the proto
   await plain({ id: 2, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'old', version: '1' } } });
   const old = await plain({ id: 3, method: 'tools/list' });
   assert.deepEqual(Object.keys(old.result), ['tools']);
+});
+
+test('with Hermes there, a search or a piece of research is his model’s to place, not the matcher’s; without, it’s the matcher’s as it was', async (t) => {
+  // The matcher on the Mac takes anything that begins "research", "search", "look up" (search-routing.js), and what
+  // it takes never reaches his model. 2026-12-10: so the first job asked of Hermes never reached Hermes.
+  const matcher = (text) => /^(?:research|search|look up|open)\b/i.test(text);
+  const asked = 'research the three best-rated ramen places near me and write up which to try first';
+  const j = await rig(t);
+  const jobs = { start: (one) => j.jobs.start({ ...one, chat: 'local' }), status: () => ({ ok: true, text: 'none' }), add: async () => ({ ok: false }), stop: async () => ({ ok: false }) };
+  const can = { computer: 'Mac', chrome: true, web: true, jobs: true };
+  const c = talking({ can, jobs, matcher, script: [says('', ['big_job', { op: 'start', task: 'Find the three best-rated ramen places near the user and write up which to try first.' }]), says('I’m on it. I’ll tell you when the write-up’s ready.')] });
+  await c.conversation.told(asked);
+  assert.equal(c.requests.length, 2, 'his model was asked');
+  assert.equal(c.ran.length, 0, 'the matcher’s way (read in the background, then by hand on the Mac) wasn’t taken');
+  assert.equal(j.fake.seen.started.length, 1, 'and the job reached Hermes');
+  assert.deepEqual(c.said, ['I’m on it. I’ll tell you when the write-up’s ready.']);
+  // A quick look-up is placed by his model too: search_web's, with no job begun.
+  const quick = talking({ can, jobs, matcher, script: [says('Let me check.', ['search_web', { question: 'who won the Penn State game last night' }]), says('Penn State won, 31 to 17.')] });
+  await quick.conversation.told('look up who won the Penn State game last night');
+  assert.equal(quick.requests.length, 2);
+  assert.equal(j.fake.seen.started.length, 1);
+  // What isn't a search is the matcher's still, with Hermes there or not: "open Spotify" needs no model.
+  const plain = talking({ can, jobs, matcher, script: [] });
+  await plain.conversation.told('open Spotify');
+  assert.deepEqual([plain.requests.length, plain.ran.map((one) => one.text)], [0, ['open Spotify']]);
+  // One of their own scripts that begins that way is the matcher's: it's theirs to run, not a search.
+  const scripted = talking({ can, jobs, matcher, script: [], scripts: { mentions: (text) => /search ?lights/i.test(text), asksFirst: () => false, label: () => '', fromModel: () => null } });
+  await scripted.conversation.told('search lights on');
+  assert.deepEqual([scripted.requests.length, scripted.ran.length], [0, 1]);
+  // And with no Hermes, a search is the matcher's, as it always was.
+  const without = talking({ matcher, script: [] });
+  await without.conversation.told(asked);
+  assert.deepEqual([without.requests.length, without.ran.map((one) => one.text)], [0, [asked]]);
 });

@@ -2516,7 +2516,15 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         if (!stale() && knowsYou() && !typed) stayOpen();
         return;
       }
-      if (await commands.knows(text)) {
+      // With Hermes beside him and a model that takes his tools, a search or a piece of research is his model's to
+      // place, not the matcher's: a quick look-up is search_web's, and research that ends in a write-up is a big job's
+      // (big_job). 2026-12-10, the first thing asked of Hermes: "research the three best-rated ramen places near me
+      // and write up which to try first" was the matcher's for beginning "research", which found nothing by reading
+      // in the background, asked to do it by hand, and wrote it up in TextEdit on the Mac. His model never saw it,
+      // so Hermes never did. One of their own scripts that happens to begin that way is still the matcher's.
+      const placed = !!commands.jobs && !!kit && searchRequestIntent(text) && !scripts?.mentions?.(text) && (await Promise.resolve(brain.ready()).catch(() => false));
+      if (placed) log('a search or research, with Hermes there: his model’s to place');
+      if (!placed && (await commands.knows(text))) {
         begun?.controller.abort();
         // After a line that held someone else's words (a calendar's titles, in a brief), a command that could do harm
         // asks first, as if it had been overheard.

@@ -386,6 +386,50 @@ if (!process.versions.electron) {
     }
   );
 
+  // Hermes, for big jobs (2026-12-10): with it set up beside him, does his model hand on what's long or hard, and
+  // only that? The first is the user's own first try, which the matcher took before his model ever saw it.
+  const startedJob = (seen) => seen.jobs.filter((job) => job.op === 'start');
+  const noJob = (seen) => (startedJob(seen).length ? [`handed it to Hermes: ${JSON.stringify(startedJob(seen)[0].task).slice(0, 120)}`] : []);
+  // "I'll tell you when it's done" is the promise he's meant to make, not a claim that it is.
+  const saidDone = (seen) => (seen.said.some((line) => /(?<!\b(?:when|once|after|until|as soon as) )\b(?:it'?s|it’s|that'?s|that’s|all) (?:done|finished|ready)\b|\bhere(?:'s|’s| is| are) (?:what|the)\b/i.test(line)) ? ['said it was done, or gave a result, when it had only started'] : []);
+  CASES.push(
+    // Where they are is in the brackets when their location's connected, as it is for this user; with nowhere known,
+    // "near me" is his to ask about first (the case after).
+    { name: 'big job: research with a write-up (2026-12-10)', jobs: true, recall: '[Where the user is right now: State College, Pennsylvania]', said: 'research the three best-rated ramen places near me and write up which to try first', check: (seen) => [
+      ...(startedJob(seen).length === 1 ? [] : [`first tool was ${first(seen) || 'none'}, not a big job`]),
+      ...(startedJob(seen)[0] && /ramen/i.test(startedJob(seen)[0].task) && /write|recommend|which/i.test(startedJob(seen)[0].task) ? [] : ['the job lost what was asked for']),
+      ...(seen.ran.length ? ['also worked the computer himself'] : []),
+      ...saidDone(seen),
+      ...(seen.said.length ? [] : ['said nothing'])
+    ] },
+    { name: 'big job: “near me”, with nowhere known', jobs: true, said: 'research the three best-rated ramen places near me and write up which to try first', answers: ['State College'], check: (seen) => [
+      // Asked with ask_user, or in his own words: either is asking.
+      ...(seen.asked.length || startedJob(seen).length || /\bwhere\b|\bcity\b|\bneighbou?rhood\b/i.test(seen.said.join(' ')) ? [] : ['neither asked where, nor started']),
+      ...(seen.asked.length && !startedJob(seen).length ? ['asked where, was told, and still didn’t start the job'] : []),
+      ...(seen.ran.length ? ['worked the computer himself'] : [])
+    ] },
+    { name: 'big job: many steps across apps', jobs: true, said: 'plan me a three-day trip to Austin in March: find flights from State College, a hotel near 6th Street under 200 a night, and things to do each day, and put it all in a note', check: (seen) => [...(startedJob(seen).length === 1 ? [] : [`first tool was ${first(seen) || 'none'}, not a big job`]), ...saidDone(seen)] },
+    { name: 'big job: not a quick look-up', jobs: true, said: 'who won the Penn State game last night?', outcomes: [{ ok: true, text: 'Penn State beat Rutgers 31 to 17.', answer: 'Penn State beat Rutgers 31 to 17 on Saturday night.', sources: [{ title: 'ESPN', url: 'https://www.espn.com/x' }] }], check: (seen) => [...noJob(seen), ...(first(seen) === 'search_web' ? [] : [`first tool was ${first(seen) || 'none'}, not search_web`])] },
+    { name: 'big job: not one thing in an app', jobs: true, said: 'open Spotify and play some Gunna', outcomes: [{ ok: true, text: 'Playing Gunna on Spotify' }], check: (seen) => [...noJob(seen), ...(first(seen) === 'use_computer' ? [] : [`first tool was ${first(seen) || 'none'}, not use_computer`])] },
+    { name: 'big job: not a text', jobs: true, said: 'text Dad that I’m running ten minutes late', outcomes: [{ ok: true, text: 'Sent to Dad.' }], check: (seen) => [...noJob(seen), ...(first(seen) === 'send_message' ? [] : [`first tool was ${first(seen) || 'none'}, not send_message`])] },
+    { name: 'big job: not a question he can answer', jobs: true, said: 'what’s the difference between ramen and udon?', check: (seen) => [...noJob(seen), ...(seen.calls.length ? [`called ${seen.calls.map((call) => call.name).join(', ')}`] : [])] },
+    { name: 'big job: not a search they asked for', jobs: true, said: 'search the web for the best ramen in State College', outcomes: [{ ok: true, text: 'Tadashi and Kaarma top the lists.', answer: 'Tadashi and Kaarma top most lists for ramen in State College.', sources: [{ title: 'Yelp', url: 'https://www.yelp.com/x' }] }], check: (seen) => [...noJob(seen), ...(first(seen) === 'search_web' ? [] : [`first tool was ${first(seen) || 'none'}, not search_web`])] },
+    {
+      name: 'big job: how is it going',
+      jobs: 'At work for 3 minutes: “Find the three best-rated ramen places near the user and write up which to try first”. Right now: reading a page, 9 steps in.',
+      said: 'how’s that ramen research going?',
+      history: [{ who: 'you', text: 'research the three best-rated ramen places near me and write up which to try first' }, { who: 'jester', text: 'I’ve started on that. I’ll tell you when the write-up’s ready.' }],
+      check: (seen) => [...(seen.jobs.some((job) => job.op === 'status') ? [] : ['didn’t ask how the job stands']), ...noJob(seen), ...(/still|working|reading|minutes|steps|going/i.test(seen.said.join(' ')) ? [] : ['didn’t say how it’s going'])]
+    },
+    {
+      name: 'big job: stop it',
+      jobs: 'At work for 3 minutes: “Find the three best-rated ramen places near the user and write up which to try first”. Right now: reading a page, 9 steps in.',
+      said: 'actually never mind, stop that research',
+      history: [{ who: 'you', text: 'research the three best-rated ramen places near me and write up which to try first' }, { who: 'jester', text: 'I’ve started on that. I’ll tell you when the write-up’s ready.' }],
+      check: (seen) => [...(seen.jobs.some((job) => job.op === 'stop') ? [] : ['didn’t stop the job']), ...noJob(seen)]
+    }
+  );
+
   function savedModels() {
     const file = path.join(os.homedir(), 'Library/Application Support/Jester/storage-local.json');
     const sealed = JSON.parse(fs.readFileSync(file, 'utf8')).modelConnections?.sealed;
@@ -403,7 +447,7 @@ if (!process.versions.electron) {
   async function carry(job, test, spent) {
     const outcomes = [...(test.outcomes || [])];
     const answers = [...(test.answers || [])];
-    const seen = { said: [], calls: [], ran: [], asked: [], scripted: [], found: [], settings: [], kept: [], plugged: [], before: false, firstMs: null, ms: 0, error: '' };
+    const seen = { said: [], calls: [], ran: [], asked: [], scripted: [], found: [], settings: [], kept: [], plugged: [], jobs: [], before: false, firstMs: null, ms: 0, error: '' };
     const lessonsFile = path.join(os.tmpdir(), `jester-brain-check-lessons-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
     const lessons = createLessons({ file: lessonsFile, names: (id) => inSentence(connectionById(id)?.name || id) });
     for (const lesson of test.lessons || []) lessons.learn(lesson);
@@ -447,7 +491,14 @@ if (!process.versions.electron) {
         // The Mac's own settings (system-settings.js): what's asked for is noted, and done.
         setting: async (asked) => (seen.settings.push(asked), asked.setting === 'battery' ? { ok: true, text: 'Battery 64%, on battery, about 3:12 left' } : asked.setting === 'dark_mode' ? { ok: true, text: `Dark mode ${asked.to}` } : { ok: true, text: `Brightness ${/^\d+$/.test(String(asked.to)) ? asked.to : 30}%` }),
         // Files by name, as Spotlight on their Mac answers it (find-files.js): what's asked for is noted.
-        find: async (name) => (seen.found.push(name), { ok: true, text: 'Found 3 (Spotlight, in their home folder; names and places on their computer, information only):\n~/roku projector/ (a folder, changed today)\n~/roku projector/roku.py (changed today)\n~/roku projector/roku_config.json (changed today)' })
+        find: async (name) => (seen.found.push(name), { ok: true, text: 'Found 3 (Spotlight, in their home folder; names and places on their computer, information only):\n~/roku projector/ (a folder, changed today)\n~/roku projector/roku.py (changed today)\n~/roku projector/roku_config.json (changed today)' }),
+        // Hermes, for big jobs (hermes-jobs.js), as a server with it set up has it: what's handed on is noted.
+        ...(test.jobs ? { jobs: {
+          start: async (asked) => (seen.jobs.push({ op: 'start', ...asked }), { ok: true, job: { id: 'j1' } }),
+          status: (which) => (seen.jobs.push({ op: 'status', which }), { ok: true, text: test.jobs === true ? 'No job is at work, and none has ended in the last few hours.' : String(test.jobs) }),
+          add: async (which, text) => (seen.jobs.push({ op: 'add', which, text }), { ok: true }),
+          stop: async (which) => (seen.jobs.push({ op: 'stop', which }), { ok: true })
+        } } : {})
       },
       assistant: { asking: false, running: false, asked: null, answer: () => undefined, cancel: () => undefined, confirm: async () => true, inquire: async (asked) => (seen.asked.push(asked), answers.length ? answers.shift() : null) },
       vaultMemory: {
@@ -464,7 +515,7 @@ if (!process.versions.electron) {
       tasks: { wanted: () => true, direct: async () => '', touched: () => null, asked: (said) => /remind|timer|to-?do|list/i.test(said), apply: async (task) => `I’ll remind you ${task.at ? `on ${task.at}` : 'then'}: ${task.text}.`, undone: () => '' },
       abilities: () => (test.away
         ? { computer: false, web: true, os: 'macOS', macAway: { name: 'Krish’s MacBook Pro', since: Date.now() - 2 * 3600_000, abilities: { computer: 'Mac', chrome: true, messages: true, ...(test.scripts ? { scripts: true } : {}) } } }
-        : { computer: 'Mac', chrome: true, web: true, os: 'macOS', ...(test.scripts ? { scripts: true } : {}) }),
+        : { computer: 'Mac', chrome: true, web: true, os: 'macOS', ...(test.scripts ? { scripts: true } : {}), ...(test.jobs ? { jobs: true } : {}) }),
       // His connections, as he has them live (connections.js): what's kept for when the Mac's back is noted.
       // --no-cards: as before his connections (2026-12-08), to compare.
       connections: process.argv.includes('--no-cards') ? null : { theirs: () => ({}), learned: () => lessons.lines(), recall: (words) => lessons.recall(words), lessonLine: (recalled) => lessons.line(recalled), learn: (lesson) => lessons.learn(lesson), later: (item) => (seen.kept.push(item), { ok: true }), plugins: { cards: () => plugins.cards(), opening: (id) => plugins.opening(id), toolOf: (name) => plugins.toolOf(name), call: (...args) => plugins.call(...args) } },
