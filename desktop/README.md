@@ -3559,29 +3559,29 @@ of the real inbox's senders. Nothing has been signed in to Google's servers for 
     in. If Penn State's admins block outside apps, Google says so and Settings says why.
 103. **Google's rules**: sign one account out: his chats' lines from it become "Something from your Google account was
     here…", and what was waiting about its mail goes.
-104. **Hermes is there** (after `bash ~/jester/desktop/server/hermes-setup.sh` on the server): Settings › Models has
+108. **Hermes is there** (after `bash ~/jester/desktop/server/hermes-setup.sh` on the server): Settings › Models has
     a **Big jobs** section saying Hermes is running and what it thinks with; Settings › Connections has "Hermes, for
     big jobs", ready. `systemctl status jester-hermes` says active.
-105. **A first job**: "research the three best-rated ramen places near me and write up which to try first". He says
+109. **A first job**: "research the three best-rated ramen places near me and write up which to try first". He says
     he's started, in a sentence, and that he'll tell you. The pill and the phone show a card for the job with its
     step changing ("Searching the web", "Reading a page"). In a few minutes he says how it came out in two or three
     sentences, and the whole write-up is in the chat.
-106. **Meanwhile**: while it works, ask him the time, or to play something: he answers at once. "How's that going?"
+110. **Meanwhile**: while it works, ask him the time, or to play something: he answers at once. "How's that going?"
     says what the job is doing; "also check which are open late" is taken in; "stop that job" stops it, and he says
     what it had found.
-107. **Your Mac, through a job**: "go through my Downloads folder, find every PDF from this month, and tell me what
+111. **Your Mac, through a job**: "go through my Downloads folder, find every PDF from this month, and tell me what
     each is": the job works the Mac a step at a time (its card says so), and a text, a purchase or a deletion still
     asks you first.
-108. **Away**: start a job from the phone with the Mac shut: what needs only the web still gets done, and how it
+112. **Away**: start a job from the phone with the Mac shut: what needs only the web still gets done, and how it
     ended comes as a notification.
-109. **A risky step**: ask for something that makes it delete in its own folder ("make a scratch folder with three
+113. **A risky step**: ask for something that makes it delete in its own folder ("make a scratch folder with three
     files, then delete the folder"): he asks "Let the job go ahead with this: recursive delete…?"; no leaves it
     undone and the job says so.
-110. **The day's limit**: set Settings › Models › Big jobs to $0.05 and start a job: it stops part-way, he says it
+114. **The day's limit**: set Settings › Models › Big jobs to $0.05 and start a job: it stops part-way, he says it
     reached today's limit, and the section says what was used. Put it back.
-111. **A schedule**: "every morning at eight, check the weather and my calendar and tell me if I need an umbrella":
+115. **A schedule**: "every morning at eight, check the weather and my calendar and tell me if I need an umbrella":
     Hermes keeps it (`sudo -u hermes -H /home/hermes/.local/bin/hermes cron list`), and at eight he tells you.
-112. **A skill**: after a job that worked, ask for one like it a day later: it's quicker, and
+116. **A skill**: after a job that worked, ask for one like it a day later: it's quicker, and
     `sudo ls /home/hermes/.hermes/skills` has one it wrote.
 
 
@@ -3629,7 +3629,7 @@ Checked here: `tests/desktop-hermes.test.mjs` (the API as its source speaks it, 
 bridge staying up across a restart of Jester) and `npm run live-check -- hermes` (the real app against a stand-in for
 Hermes, `tests/fixtures/fake-hermes.mjs`). **Never run against the real Hermes**: the stand-in was written from its
 source and documentation, not from watching it. What to look at first if a real job fails is in the checks above
-(104–112), and in `journalctl -u jester-hermes`: whether it takes Claude through the door (`ANTHROPIC_BASE_URL`),
+(108–116), and in `journalctl -u jester-hermes`: whether it takes Claude through the door (`ANTHROPIC_BASE_URL`),
 finds Jester's tools (`mcp_servers.jester`), and names an approval the way `hermes.js` answers it.
 
 ### The projector's Hulu stays the projector's (2026-12-08)
