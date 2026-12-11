@@ -3646,6 +3646,11 @@ you ── talk ──► Jester (his own fast model, as ever)
   job with the reason.
 - **Hermes is boxed in** (`server/hermes-setup.sh`). It runs as a user of its own with no password and no sudo, can
   write only in its own home, can't see yours (the vault, Jester's keys), and can reach nothing off the machine.
+  **Not closed yet** (found 2026-12-10): what's *on* the machine it can reach, all of it, and two of those programs
+  reach the internet themselves with no password asked: Ollama (port 11434) and Syncthing's own page (8384). A job
+  steered by a page it read could send things out through either. The mend is a firewall rule for Hermes's user on
+  the server (new loopback connections to anything but Jester's door refused) and a password on Syncthing's page;
+  it has to be made and tried on the server itself.
   The web is Jester's `search_web` and `read_page`; a site is your own Chrome through `use_browser`. A command it
   counts as dangerous (its own list: deleting folders, stopping services and the like) pauses for your yes, asked by
   Jester; no answer is a no. Its own memory of you is off; its skills are its own files.

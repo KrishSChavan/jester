@@ -192,6 +192,10 @@ It takes a few minutes. It makes a user of its own for Hermes (no password, no s
 with Hermes's own installer, and runs it as a service (`jester-hermes`) that can write only in its own home, can't
 see yours, and can reach nothing off the server. Then it tells Jester where Hermes is and restarts him.
 
+One gap in that box, not yet closed (2026-12-10): Hermes can reach every program listening on the server itself,
+and two of them can reach the internet with no password asked, Ollama (11434) and Syncthing's own page (8384).
+Until a firewall rule for Hermes's user closes it, give Syncthing's page a password (its Settings › GUI).
+
 - **Your Claude key stays with Jester.** Hermes asks Claude through a door Jester opens on the server; Jester puts
   your key on each request and counts what's spent. So there must be a Claude model saved in Settings › Models.
 - **A limit on what jobs spend**: Settings › Models › Big jobs, $3 a day unless you change it. Each job is also

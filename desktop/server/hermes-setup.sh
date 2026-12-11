@@ -225,6 +225,13 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # Nothing off this machine: Claude is Jester's door, and the web is Jester's tools. To let its own commands reach
 # the internet (to install a package, say), take these two lines out; know that what it reads there can then
 # tell it to send things out.
+#
+# What this does NOT close (found 2026-12-10, not yet mended): "localhost" is every program listening on this
+# machine, not only Jester's door. setup.sh puts two there that can reach the internet themselves and ask for no
+# password: Ollama (11434: asked to pull a model from any address, it connects out) and Syncthing's own page
+# (8384: it can share a folder with another device). A job steered by something it read could use either. Closing
+# it takes a rule by user in the machine's firewall, which systemd can't say: for the user Hermes runs as, new
+# connections on the loopback to anything but Jester's door refused; and a password on Syncthing's page.
 IPAddressDeny=any
 IPAddressAllow=localhost
 # Jester's voice and ears come first.
