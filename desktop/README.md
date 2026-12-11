@@ -1207,8 +1207,10 @@ timer going off a bright flush, a question a little lift, short orders brisk. Wi
 for a spoken command moves the orb by the engine's five mic levels; speaking with no voice page (his website, the
 computer's own voice) gets a gentle made-up pulse.
 
-The pill shows the same orb at 32 px with a word beside it: "Listening…" (or what's been heard so far), "Thinking…",
-and "Speaking…"; a task shows its caption beside the thinking orb, where the spinner was. Until 2026-12-04 listening
+The pill shows the same orb, drawn at 32 px and seen at 26, alone in a bead since 2026-12-05: the word for what he's
+doing ("Listening…", "Thinking…", "Speaking…") is there for a screen reader and no longer drawn. Words come beside it
+only when there are some to read: what's been heard so far, or a task's step and caption beside the thinking orb,
+where the spinner was; and the pill is the size of them (2026-12-10, below). Until 2026-12-04 listening
 for a spoken command showed five level bars there. To update thinking-orbs, copy the new package's `dist/index-*.js`
 chunk over `engine.js`; `orb.js` imports its short export names.
 

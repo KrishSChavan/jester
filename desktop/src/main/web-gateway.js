@@ -626,20 +626,24 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
   }
 
   const beat = setInterval(() => {
-    for (const client of clients) {
-      if (!client.alive) {
-        log('web: gone quiet, so dropped:', `${client.role} #${client.id}`);
-        // Its 'close' follows, as for any that goes: whoever kept things for it, and whoever's told it's gone.
-        client.ws.terminate();
-        continue;
+    // After what's waiting to be read has been: had he been held up for longer than a beat, the answers to the last
+    // asking are sitting unread, and a timer comes round before they do. Nobody's dropped for his own lateness.
+    setImmediate(() => {
+      for (const client of clients) {
+        if (!client.alive) {
+          log('web: gone quiet, so dropped:', `${client.role} #${client.id}`);
+          // Its 'close' follows, as for any that goes: whoever kept things for it, and whoever's told it's gone.
+          client.ws.terminate();
+          continue;
+        }
+        client.alive = false;
+        try {
+          if (client.ws.readyState === 1) client.ws.ping();
+        } catch {
+          // On its way out already.
+        }
       }
-      client.alive = false;
-      try {
-        if (client.ws.readyState === 1) client.ws.ping();
-      } catch {
-        // On its way out already.
-      }
-    }
+    });
   }, beatMs);
   beat.unref?.();
 
