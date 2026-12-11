@@ -15,6 +15,12 @@ import { createWebLogin } from '../desktop/src/main/web-login.js';
 import { createPush } from '../desktop/src/main/push.js';
 import { createTeller, PHONE_RETRY_MS } from '../desktop/src/main/tell.js';
 import { createHermesKit } from '../desktop/src/main/hermes-tools.js';
+import os from 'node:os';
+import path from 'node:path';
+import { startLink } from '../desktop/src/main/link.js';
+import { createChromeLink } from '../desktop/src/main/chrome-link.js';
+import { EventEmitter } from 'node:events';
+import { createCloudLink, parseCloudLink } from '../desktop/src/main/cloud-link.js';
 
 const KEY = 'review-test-key-0123456789abcdef';
 const memoryStorage = () => {
@@ -229,6 +235,137 @@ test('Hermes’s pause for an OK takes the same turn: asked once the computer’
   assert.deepEqual(l.did.map(([what]) => what), ['run', 'leave asked']);
 });
 
+test('a second copy of the extension taking the link ends the task at work through the first', async (t) => {
+  if (process.platform === 'win32') return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jester-link-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const socketPath = path.join(dir, 'link.sock');
+  let transport = null;
+  const chromeLink = createChromeLink({ send: (message) => transport.send(message), version: '0.1.0' });
+  // Wired as main.js wires them.
+  transport = startLink({
+    socketPath,
+    onConnect: (origin, hello) => {
+      chromeLink.disconnected();
+      chromeLink.connected(origin, hello);
+    },
+    onMessage: (message) => chromeLink.message(message),
+    onDisconnect: () => chromeLink.disconnected()
+  });
+  t.after(() => transport.close());
+  await transport.ready;
+  const relay = (origin) => {
+    const socket = net.connect(socketPath);
+    socket.on('error', () => undefined);
+    socket.write(`${JSON.stringify({ type: 'jester/relay-hello', origin })}\n${JSON.stringify({ type: 'hello', version: '0.4.2', settings: {} })}\n`);
+    t.after(() => socket.destroy());
+    return socket;
+  };
+  relay('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/');
+  await until(() => chromeLink.linked, 'the first copy linking');
+  let outcome = null;
+  chromeLink.task('add the red kettle to my cart').then((result) => (outcome = result));
+  await until(() => chromeLink.running, 'its task beginning');
+  // Its own retry comes round in another browser: until 2026-12-10 the task above was never told, and he stayed
+  // "working" on it until the next task or a stop.
+  relay('chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/');
+  await until(() => outcome, 'the first copy’s task being ended');
+  assert.deepEqual(outcome, { ok: false, text: 'The link to Chrome closed before that was done.' });
+  assert.equal(chromeLink.running, false);
+  await until(() => chromeLink.linked, 'the second copy linked in its place');
+});
+
+test('a device that’s gone quiet is dropped, and one that answers stays: a Mac with its lid closed isn’t “there” for good', async (t) => {
+  const gone = [];
+  const gateway = createWebGateway({ key: KEY, port: 0, beatMs: 40, onMessage: async () => null, onStorage: async () => null, onClose: (client) => gone.push(client.id) });
+  t.after(() => gateway.close());
+  const port = await gateway.ready;
+  const open = async (options = {}) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/socket`, { headers: { Authorization: `Bearer ${KEY}` }, ...options });
+    t.after(() => ws.terminate());
+    ws.on('error', () => undefined);
+    await new Promise((resolve, reject) => (ws.once('open', resolve), ws.once('error', reject)));
+    return ws;
+  };
+  // One that answers when asked whether it's there, as every browser and his own link do; and one that never does.
+  const awake = await open();
+  const asleep = await open({ autoPong: false });
+  const closed = new Promise((resolve) => asleep.once('close', resolve));
+  await closed;
+  assert.equal(gone.length, 1, 'whoever kept things for it is told, as for any that goes');
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(awake.readyState, 1, 'asked five times since, and still here');
+  assert.equal(gone.length, 1);
+});
+
+test('his line opened with nobody at the Mac doesn’t take him from the phone they’re talking through; back at it, it does', async (t) => {
+  const gateway = createWebGateway({ key: KEY, port: 0, onMessage: async () => null, onStorage: async () => null });
+  t.after(() => gateway.close());
+  const port = await gateway.ready;
+  let at = false;
+  const link = createCloudLink({
+    link: parseCloudLink(`http://127.0.0.1:${port}/?key=${KEY}`),
+    device: { id: 'mac-device-00001', name: 'Test Mac' },
+    onVoice: () => undefined, onPlay: () => undefined, onHands: async () => null,
+    handsState: () => ({ running: false, asking: false, abilities: {} }), idleSeconds: () => 600,
+    claims: () => at
+  });
+  t.after(() => link.close());
+  await until(() => link.connected, 'the Mac’s line');
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(gateway.voiceClient, null, 'opened (or opened again, after his server restarted) with them away: nobody’s taken');
+  // They sit down at it (main.js: presence says here).
+  at = true;
+  link.claim();
+  await until(() => gateway.voiceClient?.role === 'mac', 'the Mac being the one talked to');
+});
+
+test('a server that’s stopped asking whether the Mac is there has gone: the line is closed here and tried afresh', async () => {
+  const made = [];
+  class Line extends EventEmitter {
+    constructor() {
+      super();
+      this.readyState = 0;
+      this.terminated = false;
+      made.push(this);
+      setImmediate(() => {
+        this.readyState = 1;
+        this.emit('open');
+      });
+    }
+    send() {}
+    close() {
+      this.terminate();
+    }
+    terminate() {
+      if (this.terminated) return;
+      this.terminated = true;
+      this.readyState = 3;
+      setImmediate(() => this.emit('close'));
+    }
+  }
+  const logged = [];
+  const link = createCloudLink({
+    link: parseCloudLink(`http://127.0.0.1:1/?key=${KEY}`),
+    onVoice: () => undefined, onPlay: () => undefined, onHands: async () => null,
+    handsState: () => ({ running: false, asking: false, abilities: {} }), idleSeconds: () => 0,
+    WebSocketImpl: Line, quietMs: 60, presenceMs: 15, log: (...parts) => logged.push(parts.join(' '))
+  });
+  try {
+    await until(() => link.connected, 'the line');
+    // A server that never asks (an older one) is never held to it.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(made[0].terminated, false);
+    // It asks once, and then nothing more comes.
+    made[0].emit('ping');
+    await until(() => made[0].terminated, 'the quiet line being closed');
+    assert.match(logged.join('\n'), /the server has gone quiet/);
+    await until(() => made.length > 1, 'another try', 6000);
+  } finally {
+    link.close();
+  }
+});
+
 test('main.js: what’s typed in a linked Mac’s window, and what that Mac notes, go to the chat it’s in', () => {
   const main = fs.readFileSync(new URL('../desktop/src/main/main.js', import.meta.url), 'utf8');
   // With one chat across devices that's 'local', not a chat of the computer's own id that nobody is in.
@@ -236,6 +373,8 @@ test('main.js: what’s typed in a linked Mac’s window, and what that Mac note
   assert.match(main, /sessions\?\.used\(macChat\(computer\)\)\.conversation\.told\(text, \{ typed: true \}\)/);
   assert.match(main, /onNote: \(text, computer\) => sessions\?\.get\(macChat\(computer\)\)\.conversation\.note\?\.\(text, \{ untrusted: true \}\)/);
   assert.doesNotMatch(main, /sessions\?\.(?:used|get)\(computer\?\.id \|\| 'local'\)/);
+  // A copy of the extension that takes the link from another ends the first one's.
+  assert.match(main, /onConnect: \(origin, hello\) => \{\n\s+chromeLink\.disconnected\(\);\n\s+chromeLink\.connected\(origin, hello\);/);
   // Hermes's pause for an OK goes through its turn at the computer.
   assert.match(main, /confirm: \(job, line\) => hermesKit\.confirm\(job\.chat, line\)/);
   // On a server an error nobody caught ends him, to be started again: left to Electron it waits on a box nobody sees.

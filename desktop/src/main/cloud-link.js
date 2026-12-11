@@ -31,6 +31,13 @@ const RETRY_MS = [1000, 2000, 5000, 10000, 30000];
 /** How often what the hands are up to is looked at, and the user's idle time sent. */
 const STATE_MS = 200;
 const PRESENCE_MS = 10000;
+/**
+ * His server asks each device whether it's still there every 25 s (web-gateway.js BEAT_MS). Once it has asked this
+ * Mac, going this long without being asked again means the line is dead though nothing has said so (the server's
+ * machine frozen, a network that drops what's sent without a word): it's closed here and tried afresh. An older
+ * server never asks, and is never held to this.
+ */
+const SERVER_QUIET_MS = 70_000;
 /** A piece of his voice made here and never played (a line cut short) is let go after this long, or past this many. */
 const KEEP_MS = 2 * 60 * 1000;
 const KEEP_MOST = 32;
@@ -93,6 +100,7 @@ export async function cloudKeyFor(server, password, { fetchImpl = globalThis.fet
  * @param {(text:string, options:{signal:AbortSignal, tight?:boolean, speed?:number, voice?:string}) => Promise<{bytes:Uint8Array, type:string, seconds?:number}|null>} [deps.makeVoice]
  *   his voice made here (kokoro.js sound): null when it can't be
  * @param {() => string} [deps.voiceState]   kokoro.js state: 'missing' means the server makes it
+ * @param {() => boolean} [deps.claims]   whether the user is at this Mac as its line opens: only then is it the one talked to
  * @param {() => boolean} [deps.voiceLoaded]   whether it's loaded here: until it is, the server makes his voice
  * @param {(voice?:string) => void} [deps.onWarm]   someone's started talking to him: his voice loads meanwhile
  * @param {(request:object) => Promise<any>} deps.onHands   do what the server asks; the result goes back
@@ -104,7 +112,7 @@ export async function cloudKeyFor(server, password, { fetchImpl = globalThis.fet
  * @param {() => void} [deps.onRefused]   the server turned its key away: the user has to sign in again
  * @param {(connected:boolean) => void} [deps.onChange]
  */
-export function createCloudLink({ link: given, device = null, onVoice, onPlay, onHands, handsState, idleSeconds, makeVoice = null, voiceState = () => 'missing', voiceLoaded = () => true, onWarm = () => undefined, onChange = () => undefined, onFrame = () => undefined, onRefused = () => undefined, scripts = () => null, log = () => undefined, now = Date.now, WebSocketImpl = WebSocket }) {
+export function createCloudLink({ link: given, device = null, onVoice, onPlay, onHands, handsState, idleSeconds, makeVoice = null, voiceState = () => 'missing', voiceLoaded = () => true, onWarm = () => undefined, onChange = () => undefined, onFrame = () => undefined, onRefused = () => undefined, scripts = () => null, log = () => undefined, now = Date.now, WebSocketImpl = WebSocket, claims = () => true, quietMs = SERVER_QUIET_MS, presenceMs = PRESENCE_MS }) {
   /** Where it connects, and with what key: changed when the user signs in again (`use`). */
   let link = given;
   /** The server said the key isn't its own (it was replaced): told once, and tried again more slowly. */
@@ -114,6 +122,8 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
   let closed = false;
   let tries = 0;
   let retry = null;
+  /** When his server last asked whether this Mac's still there (0: not on this line yet, or it's a server that doesn't). */
+  let askedAt = 0;
   let lastState = '';
   let wantsClaim = true;
   /** Pieces of his voice the server asked for, being made here: id → its AbortController. */
@@ -198,6 +208,10 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
     if (socket && (socket.readyState === 0 || socket.readyState === 1)) return;
     const mine = new WebSocketImpl(link.socket, { headers: { Authorization: `Bearer ${link.key}` }, handshakeTimeout: 10000 });
     socket = mine;
+    askedAt = 0;
+    socket.on('ping', () => {
+      if (socket === mine) askedAt = Date.now();
+    });
     socket.on('open', () => {
       connected = true;
       refused = false;
@@ -205,7 +219,11 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
       lastState = '';
       log('cloud: connected to', link.origin);
       send({ t: 'hello', role: 'mac', device, zone: zoneName(), ...(makesVoice() ? { makesVoice: true } : {}) });
-      if (wantsClaim) send({ t: 'voice-claim' });
+      // The one being talked to, when it's this Mac's to say so (`claims`: they're at it). Not on every line opened:
+      // until 2026-12-10 a Mac that came back after the server restarted, or after a blip in its Wi-Fi, took him
+      // from the phone they were talking through, which went deaf until its page was tapped. Back at the Mac, it's
+      // claimed then (main.js, presence).
+      if (wantsClaim && claims()) send({ t: 'voice-claim' });
       send({ t: 'presence', idleSeconds: idleSeconds() });
       pushState();
       // What its scripts are, for his brain there: Controls on his website reads them anyway when a Mac comes.
@@ -287,7 +305,16 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
   }
 
   const stateTimer = setInterval(() => connected && pushState(), STATE_MS);
-  const presenceTimer = setInterval(() => connected && send({ t: 'presence', idleSeconds: idleSeconds() }), PRESENCE_MS);
+  const presenceTimer = setInterval(() => {
+    if (!connected) return;
+    if (askedAt && Date.now() - askedAt > quietMs) {
+      log('cloud: the server has gone quiet: this line is closed, and tried afresh');
+      askedAt = 0;
+      // Its 'close' follows, and the next try with it.
+      return void socket?.terminate?.();
+    }
+    send({ t: 'presence', idleSeconds: idleSeconds() });
+  }, presenceMs);
   stateTimer.unref?.();
   presenceTimer.unref?.();
   connect();

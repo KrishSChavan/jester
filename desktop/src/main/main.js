@@ -2238,7 +2238,13 @@ function startChromeLink() {
   linkTransport = startLink({
     ...(env.JESTER_LINK_SOCKET ? { socketPath: env.JESTER_LINK_SOCKET } : {}),
     allowedOrigins: linkOrigins(),
-    onConnect: (origin, hello) => chromeLink.connected(origin, hello),
+    // Another copy of the extension taking the link (a second browser or profile, an unpacked copy beside the
+    // Store's) is the first one's link ended, which link.js doesn't say of a socket it replaces: until 2026-12-10
+    // a task at work through the first was never told, and he stayed "working" on it until the next task or a stop.
+    onConnect: (origin, hello) => {
+      chromeLink.disconnected();
+      chromeLink.connected(origin, hello);
+    },
     onMessage: (message) => chromeLink.message(message),
     onDisconnect: () => chromeLink.disconnected()
   });
@@ -5201,6 +5207,8 @@ function startCloudLink() {
   let voiceOpen = false;
   cloudLink = createCloudLink({
     link: cloudTarget,
+    // The one he's talked to as its line opens only with them at it: away, a phone they're talking through keeps him.
+    claims: () => presence?.where !== 'away',
     // Which of the user's computers this is, for where he's open (devices.js).
     device: thisDevice,
     // This Mac's scripts, for his brain on the server to know and run here (scripts.js snapshot).

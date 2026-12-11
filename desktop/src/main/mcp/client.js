@@ -302,7 +302,7 @@ export function createMcpClient({ server, version = '0.0.0', spawn = nodeSpawn, 
     return response;
   }
 
-  async function sendAddress(method, params, { ms = REQUEST_MS, signal, tool = null } = {}) {
+  async function sendAddress(method, params, { ms = REQUEST_MS, signal, tool = null, again = false } = {}) {
     const id = ++serial;
     const timeout = AbortSignal.timeout(ms);
     const both = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -323,13 +323,15 @@ export function createMcpClient({ server, version = '0.0.0', spawn = nodeSpawn, 
     }
     const headers = { 'MCP-Protocol-Version': era, ...(session ? { 'Mcp-Session-Id': session } : {}) };
     const response = await post({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) }, headers, both);
-    // The session it handed out has ended: begun again, once.
-    if (response.status === 404 && session) {
+    // The session it handed out has ended: begun again, once. Once: a server that says so of the session it has
+    // only just handed out (two of it behind one address that don't share theirs, say) says so every time, and
+    // until 2026-12-10 that was a new hello and the same request, round and round, for as long as he ran.
+    if (response.status === 404 && session && !again) {
       session = '';
       era = '';
       opened = null;
       await open();
-      return sendAddress(method, params, { ms, signal, tool });
+      return sendAddress(method, params, { ms, signal, tool, again: true });
     }
     const answer = await readAnswer(response, id).catch(() => null);
     if (!response.ok && !answer?.error) throw Object.assign(new Error(`it answered ${response.status}`), { status: response.status });

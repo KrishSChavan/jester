@@ -192,6 +192,27 @@ test('a legacy address: the modern request refused without a modern error, so in
   assert.equal(seen.filter((one) => one.message.method === 'tools/call')[0].message.params._meta, undefined, 'no _meta in the legacy era');
 });
 
+// 2026-12-10: "begun again, once" had nothing counting the once. A server that says 404 of the session it has only
+// just handed out (two of it behind one address, not sharing theirs) was greeted and asked again for as long as he ran.
+test('a legacy address that turns away the session it has just given is begun again once, and then says so', async () => {
+  let hellos = 0;
+  let asked = 0;
+  const json = (status, value, headers = {}) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json', ...headers } });
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === 'server/discover') return json(400, { jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Method not found' } });
+    if (body.method === 'initialize') return json(200, { jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'x', version: '1' } } }, { 'mcp-session-id': `s${(hellos += 1)}` });
+    if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+    asked += 1;
+    if (asked > 20) throw new Error('asked over and over');
+    return json(404, { jsonrpc: '2.0', id: body.id, error: { code: -32001, message: 'Session not found' } });
+  };
+  const client = createMcpClient({ server: { name: 'notes', kind: 'address', url: 'https://mcp.example/mcp' }, fetchImpl });
+  await assert.rejects(client.tools(), /Session not found/);
+  assert.equal(hellos, 2, 'greeted, turned away, greeted once more');
+  assert.equal(asked, 2, 'and asked twice in all');
+});
+
 test('headers as the spec has them sent, and the x-mcp-header rules', () => {
   assert.equal(headerValue('us-west1'), 'us-west1');
   assert.equal(headerValue('Hello, 世界'), '=?base64?SGVsbG8sIOS4lueVjA==?=');

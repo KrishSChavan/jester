@@ -30,6 +30,14 @@ const YEAR_S = 365 * 24 * 3600;
 /** A message bigger than this is no page's: a script's folder or a voice's take is far smaller. */
 const MAX_FRAME = 8 * 1024 * 1024;
 /**
+ * How often each device on a socket is asked whether it's still there; one that hasn't answered the asking before is
+ * dropped. A Mac whose lid is closed says nothing as it goes, and nor does a phone out of signal: the line just
+ * stops, and until 2026-12-10 that device was "there" until the network gave up on it, minutes or hours on. A task
+ * for a sleeping Mac waited its ten minutes to be told "the Mac didn't answer in time", where a Mac known to be away
+ * is offered for when it's back. A browser answers these itself, with nothing for the page to do.
+ */
+const BEAT_MS = 25_000;
+/**
  * How long a Mac is given to make a piece of his voice (createRemoteVoice) before the server makes it instead. Its
  * M4 Pro makes one in well under half a second, and loading Kokoro there first is about half a second more.
  */
@@ -252,7 +260,7 @@ export function landingAddress(pasted, page) {
  * @param {(client:object, message:object) => void} [options.onOther]   anything else a client sends (the Mac's hands)
  * @param {(client:object) => void} [options.onVoiceClient]   the client being talked to changed
  */
-export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessage, onStorage, onConnect = () => undefined, onClose = () => undefined, onAudio = () => undefined, onVoiceStatus = () => undefined, onOther = () => undefined, onVoiceClient = () => undefined, onSeen = () => undefined, onZone = () => undefined, onLive = null, onGoogleBack = null, login = null, log = () => undefined }) {
+export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessage, onStorage, onConnect = () => undefined, onClose = () => undefined, onAudio = () => undefined, onVoiceStatus = () => undefined, onOther = () => undefined, onVoiceClient = () => undefined, onSeen = () => undefined, onZone = () => undefined, onLive = null, onGoogleBack = null, login = null, log = () => undefined, beatMs = BEAT_MS }) {
   if (!key || key.length < 16) throw new Error('The web gateway needs a key of at least 16 characters');
   const clients = new Set();
   /** The client being talked to: the mic is theirs, and so is his voice. */
@@ -527,6 +535,9 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
     // itself. With nobody listening it was an error nobody caught, and one signed-in device sending 9 MB (a Mac's
     // first move-in has no limit of its own) took the server down with it.
     ws.on('error', (err) => log(`web: ${client.role} #${client.id}’s socket failed:`, err.message));
+    // Still there, as of now; and each time it answers the asking (BEAT_MS).
+    client.alive = true;
+    ws.on('pong', () => (client.alive = true));
     ws.on('message', async (data, binary) => {
       if (binary) {
         // The mic: only the client being talked to's, and only while it should be open.
@@ -613,6 +624,24 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
       }
     });
   }
+
+  const beat = setInterval(() => {
+    for (const client of clients) {
+      if (!client.alive) {
+        log('web: gone quiet, so dropped:', `${client.role} #${client.id}`);
+        // Its 'close' follows, as for any that goes: whoever kept things for it, and whoever's told it's gone.
+        client.ws.terminate();
+        continue;
+      }
+      client.alive = false;
+      try {
+        if (client.ws.readyState === 1) client.ws.ping();
+      } catch {
+        // On its way out already.
+      }
+    }
+  }, beatMs);
+  beat.unref?.();
 
   const ready = new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -723,6 +752,7 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
       for (const client of clients) if (!role || client.role === role) send(client, frame);
     },
     close() {
+      clearInterval(beat);
       for (const client of clients) client.ws.terminate();
       sockets.close();
       server.close();

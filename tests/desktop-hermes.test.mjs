@@ -605,6 +605,55 @@ test('over MCP, on a socket of its own, through a bridge that stays: Hermes list
   assert.equal(child.exitCode, null, 'it never left');
 });
 
+// 2026-12-10: only what hadn't reached him yet was answered by the bridge when he went. A call he was in the middle of
+// got no answer at all, and Hermes waits a quarter of an hour for one.
+test('a call he was in the middle of when he restarted is answered by the bridge: it may or may not have been done', async (t) => {
+  const dir = scratch(t);
+  const file = path.join(dir, 'hermes.sock');
+  let begun = 0;
+  // A task on the user's computer, which takes as long as it takes.
+  const tools = {
+    defs: () => [{ name: 'use_computer', description: 'x', input_schema: { type: 'object', properties: {} } }],
+    call: () => new Promise(() => void (begun += 1))
+  };
+  const open = () => createMcpSocket({ file, what: 'Hermes', server: createMcpServer({ tools, version: '0.1.0' }) });
+  let socket = open();
+  assert.equal(await socket.start(), true);
+  const child = spawn(process.execPath, [BRIDGE], { env: { ...process.env, JESTER_MCP_SOCKET: file, JESTER_MCP_STAY: '1' }, stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => child.kill());
+  const got = [];
+  let pending = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    pending += chunk;
+    const lines = pending.split('\n');
+    pending = lines.pop();
+    for (const line of lines) if (line.trim()) got.push(JSON.parse(line));
+  });
+  const send = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+  send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'hermes', version: '1.0.0' } } });
+  await until(() => got.find((one) => one.id === 1), 'his hello');
+  send({ id: 7, method: 'tools/call', params: { name: 'use_computer', arguments: { task: 'sort the folder' } } });
+  await until(() => begun === 1, 'the call reaching him');
+  assert.equal(got.find((one) => one.id === 7), undefined, 'still at work');
+  await socket.stop();
+  const lost = await until(() => got.find((one) => one.id === 7), 'an answer to the call he was in the middle of');
+  assert.equal(lost.error.code, -32603);
+  assert.match(lost.error.message, /while this was under way.*may or may not have been done/);
+  assert.equal(got.filter((one) => one.id === 7).length, 1, 'answered once');
+  assert.equal(got.filter((one) => one.id === 1).length, 1, 'what he’d answered himself isn’t answered again');
+  // He's back: the next call is his to answer, as before.
+  socket = open();
+  assert.equal(await socket.start(), true);
+  t.after(() => socket.stop());
+  await until(async () => {
+    const id = `p${Date.now()}`;
+    send({ id, method: 'ping' });
+    await pause(250);
+    return got.find((one) => one.id === id && one.result);
+  }, 'the bridge finding him again', 8000);
+});
+
 test('a socket opened to a group that isn’t there isn’t opened at all', async (t) => {
   if (process.platform === 'win32') return;
   const file = path.join(scratch(t), 'hermes.sock');
