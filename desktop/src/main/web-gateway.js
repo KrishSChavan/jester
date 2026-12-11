@@ -154,7 +154,13 @@ function sameKey(given, key) {
 function cookieOf(request) {
   for (const part of String(request.headers.cookie || '').split(';')) {
     const [name, ...rest] = part.trim().split('=');
-    if (name === COOKIE) return decodeURIComponent(rest.join('='));
+    if (name !== COOKIE) continue;
+    // One that doesn't decode is no key at all: `jester_key=%` threw here, out of whoever asked (below).
+    try {
+      return decodeURIComponent(rest.join('='));
+    } catch {
+      return '';
+    }
   }
   return '';
 }
@@ -436,7 +442,23 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
   server.requestTimeout = 30_000;
   const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME });
 
+  /**
+   * A browser (or a Mac) asking for the socket. Nothing a stranger sends may get out of here uncaught: this runs for
+   * anyone who can reach the address, before any key is checked, and an error thrown from it has nobody to catch it
+   * but the process. Until 2026-12-10 one request with a cookie that wouldn't decode took the whole server down.
+   */
   server.on('upgrade', (request, socket, head) => {
+    try {
+      upgrade(request, socket, head);
+    } catch (err) {
+      log('web: a request for the socket failed:', err.message);
+      socket.on('error', () => undefined);
+      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+    }
+  });
+
+  function upgrade(request, socket, head) {
     const url = new URL(request.url, 'http://jester');
     // A page on another site can't use a browser's cookie to reach him: its Origin isn't this one.
     // Behind `tailscale serve`, the host the browser asked for may come as X-Forwarded-Host.
@@ -454,7 +476,7 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
       return;
     }
     sockets.handleUpgrade(request, socket, head, (ws) => accept(ws, request));
-  });
+  }
 
   function send(client, frame) {
     if (client.ws.readyState === 1) client.ws.send(JSON.stringify(frame));
@@ -501,6 +523,10 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
     clients.add(client);
     log('web: connected', `#${client.id}`);
 
+    // A frame past what's taken (MAX_FRAME), or one that isn't a frame: `ws` says so here and closes the socket
+    // itself. With nobody listening it was an error nobody caught, and one signed-in device sending 9 MB (a Mac's
+    // first move-in has no limit of its own) took the server down with it.
+    ws.on('error', (err) => log(`web: ${client.role} #${client.id}’s socket failed:`, err.message));
     ws.on('message', async (data, binary) => {
       if (binary) {
         // The mic: only the client being talked to's, and only while it should be open.

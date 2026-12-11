@@ -27,8 +27,18 @@ export const HERMES_TOOLS = Object.freeze([
   'search_notes', 'write_note', 'remember',
   'send_message', 'reply_message', 'read_messages', 'find_contact'
 ]);
-/** Those that work the user's computer: one at a time. */
-const HANDS = new Set(['use_computer', 'use_browser', 'send_message', 'reply_message', 'computer_settings']);
+/**
+ * Those that work the user's computer, or ask the user something: one at a time. A question is asked by the same
+ * assistant that does the tasks (assistant.js), which begins anything by ending what's running: until 2026-12-10
+ * ask_user went straight to it, so a job's question called off whatever the user had Jester doing on their Mac
+ * (and the job's own task there, when a helper asked meanwhile), and took its place.
+ */
+const HANDS = new Set(['use_computer', 'use_browser', 'send_message', 'reply_message', 'computer_settings', 'ask_user']);
+/**
+ * How long Hermes's pause for an OK waits for the user's computer to be free before it's taken as a no. With the
+ * minute the question itself waits (assistant.js), under the four minutes Hermes waits for an answer (hermes-setup.sh).
+ */
+const APPROVAL_FREE_MS = 150_000;
 /** Everything's offered, whatever's connected this minute: a tool whose place is away says so when it's called. */
 const EVERYTHING = Object.freeze({ computer: true, mac: true, chrome: true, web: true, read: true, notes: true, files: true, messages: true });
 
@@ -87,8 +97,8 @@ export function createHermesKit({ hands, memory = {}, job, tell, ways = null, bu
   }
 
   /** Waits for the user's computer to be free of anything they have Jester doing themselves. False when it never was. */
-  async function free(chat, signal) {
-    const until = now() + busyMs;
+  async function free(chat, signal, most = busyMs) {
+    const until = now() + most;
     while (hands(chat)?.busy) {
       if (signal?.aborted || now() >= until) return false;
       await wait(1500);
@@ -124,17 +134,44 @@ export function createHermesKit({ hands, memory = {}, job, tell, ways = null, bu
       // overheard: other people's words are in play, always (see the top of this file).
       const context = { said, context: '', overheard: true, typed: false, ...(ctx.signal ? { signal: ctx.signal } : {}) };
       if (!HANDS.has(name)) return kit.call(name, input, context);
-      const mine = turn.then(async () => {
-        if (ctx.signal?.aborted) return { ok: false, stopped: true, text: 'It was stopped.' };
-        if (!(await free(chat, ctx.signal))) {
-          log(`hermes: a ${name} gave way to what the user was doing`);
-          return { ok: false, text: 'The user has their computer busy with something else right now, so nothing was done. Go on with whatever doesn’t need their computer; try this once more later, and if it’s still busy, say so in your reply.' };
+      return inTurn(chat, ctx.signal, () => kit.call(name, input, context), {
+        stopped: { ok: false, stopped: true, text: 'It was stopped.' },
+        busy: () => {
+          log(`hermes: its ${name} gave way to what the user was doing`);
+          return name === 'ask_user'
+            ? { ok: false, text: 'The user has Jester busy with something else right now, so they weren’t asked. Go on with whatever doesn’t need their answer; ask once more later, and if they’re still busy, say what you needed to know in your reply.' }
+            : { ok: false, text: 'The user has their computer busy with something else right now, so nothing was done. Go on with whatever doesn’t need their computer; try this once more later, and if it’s still busy, say so in your reply.' };
         }
-        return kit.call(name, input, context);
       });
-      // The next waits for this one, however it ends.
-      turn = mine.then(() => undefined, () => undefined);
-      return mine;
+    },
+    /**
+     * Hermes has paused before a step it counts as risky (hermes-jobs.js): the user is asked, in the job's chat, in
+     * the same turn as its calls to their computer and behind what they have Jester doing themselves. Asked at
+     * once, as it was until 2026-12-10, it called that off. With their computer busy for too long, it's a no.
+     * @returns {Promise<boolean>} whether they said yes
+     */
+    async confirm(chat, line, { signal } = {}) {
+      const asked = await inTurn(chat || 'local', signal, async () => (await hands(chat || 'local')?.confirm?.(line)) === true, {
+        most: APPROVAL_FREE_MS,
+        stopped: false,
+        busy: () => {
+          log('hermes: its pause for an OK gave way to what the user was doing: taken as a no');
+          return false;
+        }
+      });
+      return asked === true;
     }
   };
+
+  /** `work`, when its turn at the user's computer comes and they've nothing of their own going on it; else what `busy` gives. */
+  function inTurn(chat, signal, work, { most = busyMs, stopped, busy }) {
+    const mine = turn.then(async () => {
+      if (signal?.aborted) return stopped;
+      if (!(await free(chat, signal, most))) return signal?.aborted ? stopped : busy();
+      return work();
+    });
+    // The next waits for this one, however it ends.
+    turn = mine.then(() => undefined, () => undefined);
+    return mine;
+  }
 }

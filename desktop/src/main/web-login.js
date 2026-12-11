@@ -85,6 +85,24 @@ export function createWebLogin({ storage, now = Date.now, log = () => undefined 
     return hash.length === mine.length && crypto.timingSafeEqual(hash, mine);
   }
 
+  /** The tries waiting their turn: each is checked once the one before it has been counted (check, below). */
+  let line = Promise.resolve();
+
+  /** One try, in its turn. */
+  async function checkNow(password, source) {
+    const wait = waitFor(source);
+    if (wait) return { ok: false, wait, error: `Too many wrong tries. Try again in ${Math.ceil(wait / 60000)} minute${wait > 60000 ? 's' : ''}.` };
+    if (!kept) return { ok: false, wait: 0, error: 'No password is set for this Jester yet. Sign in with your link, then set one in Settings › Devices.' };
+    const text = String(password ?? '');
+    if (text && text.length <= LONGEST && (await matches(text))) {
+      sources.delete(String(source));
+      return { ok: true, wait: 0, error: '' };
+    }
+    failed(source);
+    const next = waitFor(source);
+    return { ok: false, wait: next, error: next ? `That’s not it, and that was one try too many. Try again in ${Math.ceil(next / 60000)} minute${next > 60000 ? 's' : ''}.` : 'That’s not the password.' };
+  }
+
   return {
     async start() {
       const stored = (await storage.get('webLogin')).webLogin;
@@ -95,21 +113,16 @@ export function createWebLogin({ storage, now = Date.now, log = () => undefined 
     waitFor,
     failed,
     /**
-     * A try at signing in.
+     * A try at signing in. One at a time: whether a source is locked out is read when a try's turn comes, after
+     * every try before it has been counted. Working a password out takes a tenth of a second, and until 2026-12-10
+     * the lock was read before that and a wrong try counted after it: eighty wrong guesses and the right one, sent
+     * together, were all let in before the first was counted, all worked out, and the right one signed in.
      * @returns {Promise<{ok:boolean, wait:number, error:string}>}  wait: ms before this source may try again
      */
-    async check(password, source) {
-      const wait = waitFor(source);
-      if (wait) return { ok: false, wait, error: `Too many wrong tries. Try again in ${Math.ceil(wait / 60000)} minute${wait > 60000 ? 's' : ''}.` };
-      if (!kept) return { ok: false, wait: 0, error: 'No password is set for this Jester yet. Sign in with your link, then set one in Settings › Devices.' };
-      const text = String(password ?? '');
-      if (text && text.length <= LONGEST && (await matches(text))) {
-        sources.delete(String(source));
-        return { ok: true, wait: 0, error: '' };
-      }
-      failed(source);
-      const next = waitFor(source);
-      return { ok: false, wait: next, error: next ? `That’s not it, and that was one try too many. Try again in ${Math.ceil(next / 60000)} minute${next > 60000 ? 's' : ''}.` : 'That’s not the password.' };
+    check(password, source) {
+      const turn = line.then(() => checkNow(password, source));
+      line = turn.catch(() => undefined);
+      return turn;
     },
     /**
      * A password set or changed, from a device that's signed in. With one set already, the current one is asked

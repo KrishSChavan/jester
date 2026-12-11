@@ -154,7 +154,8 @@ test('main.js: every orb goes through orbTapped, the pill’s through the server
   assert.match(main, /if \(saying\) speech\?\.cut\(\);/);
   // One chat across devices: the pill's × and tap reach the chat going on, not a session of the Mac's own id.
   assert.match(main, /onPillHidden: \(computer\) => macSession\(computer\)\?\.conversation\.dismiss\?\.\(\)/);
-  assert.match(main, /return ONE_CHAT \? sessions\.get\('local'\) : sessions\.get\(computer\?\.id \|\| 'local'\);/);
+  assert.match(main, /const macChat = \(computer\) => \(ONE_CHAT \? 'local' : computer\?\.id \|\| 'local'\);/);
+  assert.match(main, /return sessions\.get\(macChat\(computer\)\);/);
 });
 
 test('his window’s orb is clicked to talk, claiming his ears only in a browser', () => {

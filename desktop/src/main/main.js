@@ -258,6 +258,24 @@ const log = !env.JESTER_LOG
     ? (...parts) => console.log('[jester]', ...parts.map(unsecret))
     : (...parts) => fs.writeSync(logFile, `${format('[jester]', ...parts.map(unsecret))}\n`);
 
+/**
+ * On a server, an error nobody caught ends him, to be started again by whatever keeps him running (systemd's
+ * Restart=always, server/setup.sh). Left to Electron, it's shown in a box for someone to press OK on: under xvfb
+ * there's nobody, the main process waits on it for good, and systemd sees a process that's still there. Found
+ * 2026-12-10 by sending his gateway a cookie that wouldn't decode (web-gateway.js), which is caught there now.
+ * On someone's own computer the box is theirs to read, as before.
+ */
+if (SERVER) {
+  process.on('uncaughtException', (err) => {
+    try {
+      log('an error nobody caught, so he’s ending to be started again:', err?.stack || err?.message || String(err));
+      console.error('[jester] uncaught:', err?.stack || err);
+    } finally {
+      process.exit(1);
+    }
+  });
+}
+
 let engineWindow = null;
 let engineHost = null;
 let tray = null;
@@ -1879,9 +1897,10 @@ function showOtherChats() {
  * the server keeps as 'local'; else the computer's own. (Until 2026-12-08 a pill hidden there was told to a session of
  * the computer's own id, which nobody talks in under ONE_CHAT.)
  */
+const macChat = (computer) => (ONE_CHAT ? 'local' : computer?.id || 'local');
 function macSession(computer) {
   if (!sessions) return null;
-  return ONE_CHAT ? sessions.get('local') : sessions.get(computer?.id || 'local');
+  return sessions.get(macChat(computer));
 }
 
 function sessionOf(sender) {
@@ -4597,6 +4616,8 @@ let hermes = null;
 let bigJobs = null;
 let hermesDoor = null;
 let hermesSocket = null;
+/** His tools as Hermes is given them, and its turn at the user's computer (hermes-tools.js). */
+let hermesKit = null;
 /** Whether it answered when last asked. */
 let hermesUp = false;
 /** Dollars a day that big jobs may spend of the user's Claude credit, unless Settings says otherwise; 0 is no limit. */
@@ -4718,8 +4739,9 @@ async function startHermes() {
   bigJobs = createHermesJobs({
     hermes,
     file: path.join(app.getPath('userData'), 'hermes-jobs.json'),
-    // Hermes paused before a step it counts as risky: asked in the job's chat, as any leave is.
-    confirm: async (job, line) => (await jobChat(job.chat)?.conversation.hands.confirm(line)) === true,
+    // Hermes paused before a step it counts as risky: asked in the job's chat, as any leave is, in its turn at the
+    // user's computer (hermes-tools.js confirm), so the asking doesn't call off what they have him doing there.
+    confirm: (job, line) => hermesKit.confirm(job.chat, line),
     brief: () => {
       const how = ways?.lines() || [];
       return how.length ? `How the user likes things done, as they’ve told Jester (go by these): ${how.join('; ')}` : '';
@@ -4734,19 +4756,21 @@ async function startHermes() {
     onDone: jobDone,
     log
   });
+  // His tools as Hermes has them, and its turn at the user's computer: made whether or not it can reach them, since
+  // its pauses for an OK take that turn too.
+  const kit = (hermesKit = createHermesKit({
+    hands: (chat) => jobChat(chat)?.conversation.hands || null,
+    memory: {
+      recall: (query) => (vault ? vaultMemory.recall(query, { history: [] }) : { block: '' }),
+      note: (request) => (vault ? vaultMemory.note(request) : { ok: false, text: 'There is no vault to keep notes in.' }),
+      remember: ({ text }) => (vault ? vaultMemory.remember({ text, transcript: [] }) : { ok: false, why: 'There is nowhere to keep it: no vault is open.' })
+    },
+    job: () => ({ chat: bigJobs.chatNow() || sessions?.frontKey || 'local', said: bigJobs.saidNow() }),
+    tell: ({ text }) => clock?.add({ kind: 'say', inMs: 0, keepFor: JOB_TOLD_FOR_MS, payload: { text, title: 'From a job', priority: 3, untrusted: true } }),
+    ways,
+    log
+  }));
   if (env.JESTER_HERMES_SOCKET) {
-    const kit = createHermesKit({
-      hands: (chat) => jobChat(chat)?.conversation.hands || null,
-      memory: {
-        recall: (query) => (vault ? vaultMemory.recall(query, { history: [] }) : { block: '' }),
-        note: (request) => (vault ? vaultMemory.note(request) : { ok: false, text: 'There is no vault to keep notes in.' }),
-        remember: ({ text }) => (vault ? vaultMemory.remember({ text, transcript: [] }) : { ok: false, why: 'There is nowhere to keep it: no vault is open.' })
-      },
-      job: () => ({ chat: bigJobs.chatNow() || sessions?.frontKey || 'local', said: bigJobs.saidNow() }),
-      tell: ({ text }) => clock?.add({ kind: 'say', inMs: 0, keepFor: JOB_TOLD_FOR_MS, payload: { text, title: 'From a job', priority: 3, untrusted: true } }),
-      ways,
-      log
-    });
     hermesSocket = createMcpSocket({
       file: env.JESTER_HERMES_SOCKET,
       group: env.JESTER_HERMES_GROUP || '',
@@ -4957,13 +4981,16 @@ function startWebGateway() {
       if (chat === 'local' || !chat) for (const other of [...askingNow.keys()]) if (!sessions.get(other).conversation.busy) showAsking(other, null);
     },
     // Typed in a computer's own window: said to him in that computer's chat.
+    // (The chat it's in, as its pill's is: macChat. Until 2026-12-10 these two went by the computer's own id, which
+    // with one chat across devices is a chat nobody is in: what was typed in the Mac's window was answered where no
+    // page showed it, and "a text came in" was kept where "reply to that" never looked.)
     onTold: (text, computer) => {
       webActiveAt = Date.now();
-      sessions?.used(computer?.id || 'local').conversation.told(text, { typed: true });
+      sessions?.used(macChat(computer)).conversation.told(text, { typed: true });
     },
     // A computer said a line itself (a text came in there, messages/index.js): kept in its chat as his, who wrote and
     // never what, so "reply to that" has something to follow here. Not said again, and not counted as the user's.
-    onNote: (text, computer) => sessions?.get(computer?.id || 'local').conversation.note?.(text, { untrusted: true }),
+    onNote: (text, computer) => sessions?.get(macChat(computer)).conversation.note?.(text, { untrusted: true }),
     // Its pill hidden with the ×: the conversation through it stops listening on (hidePill, on the Mac).
     onPillHidden: (computer) => macSession(computer)?.conversation.dismiss?.(),
     // Its pill clicked: his orb tapped, for the chat it's in, and with the ears the server has (orbTapped).

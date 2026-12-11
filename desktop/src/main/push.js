@@ -262,13 +262,21 @@ export function createPush({ storage, fetchImpl = globalThis.fetch, allowed = pu
       const buttons = message.push && /^[A-Z_]{3,40}$/.test(String(message.push.category || '')) ? { category: message.push.category, offer: String(message.push.offer || '').slice(0, 80) } : null;
       const payload = { title: String(message.title || 'Jester').slice(0, 80), body: text, tag: String(message.tag || '').slice(0, 60), ...(buttons ? { push: buttons } : {}) };
       const outcomes = await Promise.all(targets.map((device) => postAll(device, payload, { priority: Number(message.priority) || 3 })));
+      // Marked as just sent before it went, so the same words asked for twice at once go once. Where it surely
+      // didn't go (the push service not reached, or refusing it), the mark comes off: until 2026-12-10 it stayed, so
+      // the try half a minute later (tell.js) found the words "just sent" to every device, sent nothing, and a
+      // reminder that failed once never reached the phone. One that got no answer may have gone, and stays marked.
+      const never = (outcome) => outcome === 'unreached' || outcome === 'unready' || outcome.startsWith('refused');
+      targets.forEach((device, index) => {
+        if (never(outcomes[index]) && lately.get(`${device}|${text}`) === at) lately.delete(`${device}|${text}`);
+      });
       const sent = outcomes.filter((outcome) => outcome === 'sent').length;
       const problem = sent ? '' : outcomes.includes('late') ? 'the push service didn’t answer' : outcomes.includes('unreached') ? 'the push service couldn’t be reached' : outcomes.includes('gone') ? 'that device stopped taking notifications' : outcomes.includes('unready') ? 'Jester’s server has no Apple key for his iPhone app' : `the push service ${outcomes[0]}`;
       last = { at, ok: sent > 0, problem };
       // Why, never what: the log is plain text.
       log(sent ? `push: sent to ${sent} device${sent === 1 ? '' : 's'}${withheld ? ' (only that there’s something: it looked like a secret)' : ''}` : `push: didn’t go: ${problem}`);
       onChange();
-      return { went: sent > 0 && !withheld, again: !sent && outcomes.every((outcome) => outcome === 'unreached' || outcome === 'unready' || outcome.startsWith('refused')), withheld: sent > 0 && withheld };
+      return { went: sent > 0 && !withheld, again: !sent && outcomes.every(never), withheld: sent > 0 && withheld };
     }
   };
 }
