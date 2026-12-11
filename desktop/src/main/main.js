@@ -107,7 +107,7 @@ import { createPhone } from './phone.js';
 import { createPresence, DAY_STARTS, dayOf, macScreenKeptAwake } from './presence.js';
 import { createSteady, steerBy } from './pointer-math.js';
 import { allowedIn, listedAsFor, missingFor, PERMISSIONS, refusal } from './permission-list.js';
-import { createRing } from './ring.js';
+import { createRing, RING_MS } from './ring.js';
 import { createRingPage } from './ring-page.js';
 import { loadConnections } from '../../../jester-extension/src/common/credentials.js';
 import { openSettings, readPermissions, readStatuses, requestPermission } from './permissions.js';
@@ -6078,6 +6078,9 @@ async function start() {
     onChange: () => {
       // Begun, it's rung; ended, it's quiet: for the phone's pill with its Stop.
       const now = ring?.ringing || null;
+      // While it rings, a bare "stop" is read whoever's voice it seems (conversation.js rings). Each time: one timer
+      // ringing gives way to the next, which rings for its own minute.
+      conversation?.rings?.(now ? Number(env.JESTER_RING_MS) || RING_MS : 0);
       const event = now ? { event: 'rang', task: { id: now.id, type: 'timer', text: now.label } } : ringWas ? { event: 'quiet', task: { id: ringWas.id, type: 'timer', text: ringWas.label } } : {};
       if (!now && ringWas) livelySafe(() => liveRingEnded(ringWas));
       ringWas = now;

@@ -28,7 +28,13 @@ const OPENING = /^(?:(?:hey|hi|hello|okay|ok|yo|um|uh|so|oh|ah)\b[\s,.!?-]*)+/i;
 const TURNING = /^(?:(?:hey|hi|hello|okay|ok|yo|um|uh|so|oh|ah|yeah|yes|no|well|and|but|now|wait|alright|all right|right|actually|sorry|hmm|hm)\b[\s,.!?-]*)+/i;
 const CALLED = /^(?:(?:hey|hi|hello|okay|ok|yo)\b)/i;
 /** The name last, as in "what time is it, Jester?": set off by a comma, ending a question, or after a request. */
-const ENDING = /^(.+?)(?:,\s*|\s+)(jester|jesters|chester|gesture)\s*([.?!]*)$/i;
+const ENDING = /^(.+?)(?:,\s*|\s+)(jester|jesters)\s*([.?!]*)$/i;
+/**
+ * A word the recognizer also writes for his name, last: only set off by a comma, and only ending a question or a
+ * request. They're what sentences here really end with: until 2026-12-10 "What's the sleep gesture?", "Show me the
+ * pinch gesture." and "Where is Chester?" each woke him, as said to him by name, and lost their last word.
+ */
+const ENDING_NEAR = /^(.+?),\s*(chester|gesture)\s*([.?!]*)$/i;
 const FIRST_WORD = /^([a-z]+(?:'[a-z]+)?)(?=$|[^a-z'])/i;
 /** A request's first words. Long enough to be something said to a computer, not a person. */
 const REQUEST = /^(?:please\s+)?(?:(?:can|could|would|will|should|do)\s+(?:you|i|we)\b|what|what's|whats|when|where|who|why|how|open|close|quit|play|pause|stop|resume|mute|unmute|skip|next|previous|turn|set|start|show|hide|tell|say|read|write|type|search|google|look|find|go|take|make|create|put|move|send|reply|call|text|email|remind|lock|volume|louder|quieter|thanks|thank)\b/i;
@@ -83,6 +89,8 @@ export function addressed(heard) {
   }
   const ending = text.match(ENDING);
   if (ending && (/,\s*\S+\s*[.?!]*$/.test(text) || ending[3].includes('?') || REQUEST.test(body))) return said(ending[1].slice(opening.length), ending[2].toLowerCase());
+  const near = text.match(ENDING_NEAR);
+  if (near && (near[3].includes('?') || REQUEST.test(body))) return said(near[1].slice(opening.length), near[2].toLowerCase());
   return NOT_ADDRESSED;
 }
 

@@ -272,12 +272,25 @@ const pasted = (text) => String(text ?? '').length >= PASSAGE_CHARS;
 /** Words that say what follows is the next of the same ("now this:", "here's another"), however short it is. */
 const CARRIES_ON = /^\W*(?:(?:ok(?:ay)?|alright|so)[,\s]+)?(?:(?:and|now|also)\s+this\b|here(?:'s|\s+is)\s+(?:another|one\s+more|the\s+next)\b|next\s+(?:one|passage|paragraph|part|section)\b)/i;
 
+/** The words a yes to "Want me to read it?" may come back with ("Yes, read it to me.", "Sure, go ahead and read it"). */
+const BRIEF_WORDS = new Set(plainWords('read play it to me you my the your brief briefing wrap up out loud aloud now go ahead and do'));
+/**
+ * Words that begin a request of their own, said while he waits to hear what to search for: they aren't the answer.
+ * What's searched for is a thing ("the best ramen near me"); what's asked for begins with the doing of it.
+ */
+const NEW_REQUEST = /^(?:(?:actually|instead|please|hey|ok|okay|so)[\s,]+)*(?:open|close|quit|type|press|click|scroll|play|pause|resume|skip|mute|unmute|set|start|create|make|add|send|text|message|call|email|reply|delete|remove|remember|forget|remind|show|tell|write|read|turn|switch|lock|move|put|brief me|what(?:'s| is) the time|what time is it|what(?:'s| is) (?:the date|today's date)|how (?:are you|do you work)|(?:can|could|would|will) you)\b/i;
+
 /** Only a direct reply to an offered briefing starts its playback. */
 export function briefingReply(text) {
   const line = String(text ?? '').replace(/[‘’]/g, "'").replace(/[.!?,]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (YES.test(line) || /^(?:please )?(?:read|play)(?: me)? (?:it|that|the briefing|my briefing)(?: (?:please|aloud|out loud))?$/i.test(line)) return 'read';
+  if (YES.test(line) || /^(?:please )?(?:read|play)(?: me)? (?:it|that|(?:the|my) (?:brief(?:ing)?|wrap[- ]?up))(?: to me)?(?: (?:please|aloud|out loud|now))?$/i.test(line)) return 'read';
   if (/^(?:(?:no|nah) )?(?:later|not now|not right now|maybe later|remind me later|in (?:ten|10) minutes)(?: please| thanks| thank you)*$/i.test(line)) return 'later';
   if (NO.test(line) || /^(?:dismiss|skip)(?: (?:it|that|the briefing))?(?: please)?$/i.test(line)) return 'dismiss';
+  // A yes with the question's own words: until 2026-12-10 only a bare yes or "read it" counted, and "Yes, read it."
+  // to "Want me to read it?" went to his model, which has no briefing to read. Every word a yes's or the question's,
+  // so a yes and something else ("okay, open my calendar", "sure, remind me later") is still that something else.
+  const words = plainWords(line);
+  if (YES_FIRST.test(line) && !NOT_PLAIN.test(line) && words.length <= MOST_YES_WORDS && words.every((word) => YES_WORD.test(word) || BRIEF_WORDS.has(word))) return 'read';
   return '';
 }
 
@@ -972,9 +985,14 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   let quietUntil = 0;
   let openSince = 0;
   let openUntil = 0;
-  /** Until when a short answer is being read whoever's voice it seems (expect), and when he last asked leave. */
+  /**
+   * Until when a short answer is being read whoever's voice it seems (expect), and when he last began asking leave:
+   * Infinity from when a question is his to ask until its own line starts, since it waits behind what he's saying.
+   */
   let expectUntil = 0;
   let leaveAskedAt = 0;
+  /** Which asking of leave is the latest: an earlier one's line starting late doesn't date this one. */
+  let leaveAsks = 0;
   /** What he's said lately, for telling his voice from the user's. */
   let lately = [];
   /** What was connected the last time it was told (abilities.js). */
@@ -1056,12 +1074,13 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * A yes, "later" or "dismiss" to his offer of a briefing, or an answer to work he's offered ("just the first"),
    * begun while it can be answered without his name.
    */
-  function answersOffer(meant, startedAt) {
+  function answersOffer(meant, startedAt, { anyWords = false } = {}) {
     const at = Number.isFinite(startedAt) ? startedAt : now();
     if (briefingOffer && at >= briefingOffer.askedAt && at < (briefingOffer.answerBy ?? briefingOffer.expiresAt) && briefingReply(meant)) return true;
     // Without his name, only a bare yes, later or no: "just the first" or "move the dentist one" needs his name, or
     // the window a voiceprint opens after he's spoken (withinWindow), as anything else said to him does.
-    return !!workOffer && at >= workOffer.askedAt && at < (workOffer.answerBy ?? workOffer.expiresAt) && (BARE_ANSWER.test(String(meant).trim()) || BARE_POLITE.test(String(meant).trim())) && !!offerReply(meant, workOffer.list);
+    // `anyWords`: whether it answers the offer at all, in whatever words ("Yes, do both.", "draft the reply").
+    return !!workOffer && at >= workOffer.askedAt && at < (workOffer.answerBy ?? workOffer.expiresAt) && (anyWords || BARE_ANSWER.test(String(meant).trim()) || BARE_POLITE.test(String(meant).trim())) && !!offerReply(meant, workOffer.list);
   }
 
   /**
@@ -1422,8 +1441,19 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     if (until && until <= expectUntil) return;
     if (!until && !expectUntil) return;
     expectUntil = until;
+    awaited();
+  }
+
+  /**
+   * Until when a ringing timer waits to be turned off by a word (`rings`, below): "stop" is as short as a yes, and
+   * read the same way, whoever's voice it seems. Its own count, so an answer no longer awaited doesn't end it.
+   */
+  let ringUntil = 0;
+  /** Whoever's listening, told for how long a word or two is read whoever's voice it seems: the longer of the two. */
+  function awaited() {
+    const until = Math.max(expectUntil, ringUntil);
     try {
-      expecting(ms > 0 ? ms : 0);
+      expecting(until > now() ? until - now() : 0);
     } catch (err) {
       log('couldn’t say an answer is awaited:', err.message);
     }
@@ -2219,7 +2249,24 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         const again = new AbortController();
         controller = again;
         // As they stand now: what's added after is the next request's.
-        const next = await brain.ask({ plain: true, system, prompt, history: turnsSoFar, tools: offered, messages: [...messages], maxOutputTokens: TOOL_TOKENS, signal: again.signal });
+        let next;
+        try {
+          next = await brain.ask({ plain: true, system, prompt, history: turnsSoFar, tools: offered, messages: [...messages], maxOutputTokens: TOOL_TOKENS, signal: again.signal });
+        } catch (err) {
+          if (controller === again) controller = null;
+          // Called off (they've said something else): that turn's to answer.
+          if (over() || again.signal.aborted) throw err;
+          // His model couldn't be asked how it went (out of requests, overloaded, the line dropped). What his tools
+          // did isn't undone by that, and is said: until 2026-12-10 he said only the error ("Anthropic is overloaded
+          // right now (529)."), with the text to Mom already sent, and asked again it went twice. In his tools' own
+          // words (work-cards.js), never what they told his model.
+          log('jester couldn’t be asked how it went:', err.message);
+          const did = didRows.map((row) => `${row.label}: ${String(row.text).replace(/[.!?]+$/, '')}.`).join(' ');
+          lastLine = `${did || 'I’ve got what you asked for.'} I couldn’t get to my model to ${did ? 'say more' : 'put it into words'}: ${String(err.message).replace(/[.!?]+$/, '')}.${did ? '' : ' Ask me again in a moment.'}`;
+          spoken = answer(lastLine, { ok: false, cards: doneCard() });
+          thinkingUp = false;
+          break;
+        }
         if (controller === again) controller = null;
         if (over()) return;
         messages.push({ role: 'assistant', content: Array.isArray(next?.content) ? next.content : [] });
@@ -2474,8 +2521,12 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           return;
         }
         // A topic such as "news" is the answer. A complete new request replaces
-        // the pending search and follows its usual route.
-        const replacement = searchRequestIntent(text) || /^(?:(?:actually|instead|please)\s+)*(?:open|close|quit|type|press|click|play|pause|set|create|send|delete|remember|forget|show|tell|write|read|what(?:'s| is) the time|how (?:are you|do you work))\b/i.test(text);
+        // the pending search and follows its usual route: one that begins as a request does, or one he can do with
+        // no model at all (a script's words, an app to open). Until 2026-12-10 the first list was a dozen verbs, and
+        // for two minutes after a question left unanswered, "remind me to call Mom at five", "start a timer for
+        // ten minutes", "turn off the lights" and "what time is it?" were each searched for instead of done.
+        const replacement = searchRequestIntent(text) || NEW_REQUEST.test(text) || (await Promise.resolve(commands.knows(text)).catch(() => false));
+        if (stale()) return;
         if (!replacement) {
           const goal = `${clarification.goal}\nSearch target supplied by the user: ${text}`;
           const context = `${clarification.context}\n${JSON.stringify([{ who: 'jester', text: clarification.question }, { who: 'you', text }])}`.slice(-14000);
@@ -2585,10 +2636,18 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       if (unnamed && quietReply(reply)) {
         memory.take?.('you', text);
         passed(text, 'not said to him, his model judged', { theirs: !unsure });
+        // What he was waiting on is still theirs to answer: his question, and what he'd offered (the brief to read,
+        // work to do). Until 2026-12-10 the offers went with this turn's start and never came back: "Hang on, let me
+        // get my coffee." to someone else, with "Want me to read it?" still on the pill, and the "Yes." after it
+        // went to his model as two words about nothing. Unless something newer's been offered meanwhile.
         if (wasOpen.question?.until > now()) question = wasOpen.question;
+        if (offeredBrief && !briefingOffer && offeredBrief.expiresAt > now()) briefingOffer = offeredBrief;
+        if (offeredWork && !workOffer && offeredWork.expiresAt > now()) workOffer = offeredWork;
         if (wasOpen.until > now()) {
           openSince = wasOpen.since;
           openUntil = wasOpen.until;
+          // A one-word answer to it is read again, whoever's voice it seems, for as long as he's still waiting.
+          if (question || briefingOffer || workOffer) expect(openUntil - now());
           show({ active: true, start: true, hold: openUntil - now() });
         } else show({ active: false });
         return;
@@ -2860,7 +2919,13 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     }
     // His own words, heard back. Not a voice that's surely theirs, nor an answer begun after he'd stopped: "Yes, read
     // it." to "Want me to read it?" shares most of its words with the question (2026-11-21, thrown away as his echo).
-    if (cutIn ? !cutIn.verified && repeatedPlayback(meant) : !sure && !(answers && !overlapped) && !replies && echoes(meant)) {
+    // Nor an answer to what he's offered, begun after he'd stopped: "Yes, do both." to "Want me to do both?", "Draft
+    // the reply." and "The dentist one." are his offer's own words by nature (2026-12-10: all three were thrown away
+    // in a voice the voiceprint only half knew, which is what a short answer's is). His echo begins while he speaks;
+    // and where the room hears him late (a speaker over AirPlay), a piece of his offer come back is his words to
+    // the letter ("draft a reply to Sam Lee"), which this still isn't taken from.
+    const takesUp = !overlapped && answersOffer(meant, startedAt, { anyWords: true }) && !repeatedPlayback(meant);
+    if (cutIn ? !cutIn.verified && repeatedPlayback(meant) : !sure && !(answers && !overlapped) && !replies && !takesUp && echoes(meant)) {
       log('that was me:', JSON.stringify(text));
       return null;
     }
@@ -3123,7 +3188,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           answerAsked(STOP.test(words) || TAKEN_BACK.test(words) ? null : said);
         } else if (assistant.asking) {
           // Only a whole yes or no answers it: "ok, what's it sending?" is a question back, and it's asked again.
-          if (YES.test(words)) answerAsked(true);
+          // A yes with its go-ahead or the question's own words is a whole yes typed, as it is said (agrees): until
+          // 2026-12-10 "Yes, do that." and "ok go ahead and send" were asked again when typed and taken when spoken.
+          if (YES.test(words) || (!said.includes('?') && agrees(words, assistant.asked?.label))) answerAsked(true);
           else if (NO.test(words) || STOP.test(words)) answerAsked(false);
           else assistant.reask?.();
         } else {
@@ -3294,9 +3361,17 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       }
       const cards = id && more?.again !== true ? [{ kind: 'ok', id, question, options, status: 'open' }] : [];
       if (typing) return say(line, { written: true, cards });
-      // Words begun before now aren't its answer.
-      leaveAskedAt = now();
+      // Words begun before he starts asking aren't its answer, and he starts when its own line does: behind a line
+      // he's still saying ("Texting your mom now."), that's after it. Until 2026-12-10 it counted as asked from
+      // here, so a "yeah" to that line gave leave, he hushed for the answer, the question was never said, and the
+      // text was sent with nobody asked.
+      leaveAskedAt = Infinity;
+      const mine = (leaveAsks += 1);
       const hushed = hushes;
+      // Before its line is queued, so this runs first when what's ahead of it is done.
+      queue.then(() => {
+        if (mine === leaveAsks && hushed === hushes) leaveAskedAt = now();
+      });
       const asked = say(line, { cards });
       // Once it's been asked: a short answer is read whoever's voice it seems, for as long as he waits (expect), and
       // what's said next without his name is to him. Not before: nobody's heard the question yet. The pill is left
@@ -3309,6 +3384,16 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         openUntil = openSince + ASKED_MS;
       });
       return asked;
+    },
+    /**
+     * A timer has begun ringing (for `ms`), or stopped (0). It's turned off by saying so in any voice that's read
+     * (ring.js), but with a voiceprint a bare "stop" scores like a bare "yes": of the user's own kept on 2026-11-21,
+     * half were under what's read at all, so the word that should silence it was never heard and it rang on for its
+     * minute. While it rings, a word or two is read as an answer is.
+     */
+    rings(ms) {
+      ringUntil = ms > 0 ? now() + ms : 0;
+      awaited();
     },
     /** He stops mid-sentence. */
     hush,
@@ -3346,6 +3431,11 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       heldFor = undefined;
       wokenEarly = false;
       question = null;
+      // Nor on a yes to what he'd offered, as when he's told to stop listening: until 2026-12-10 these were left, and
+      // with the pill hidden a "Yes." from anyone in the room still took up "Want me to send the reply to Sam Lee?".
+      // The offers themselves stand, on their cards and for his name.
+      workOffer = null;
+      briefingOffer = null;
       expect(0);
     },
     /**

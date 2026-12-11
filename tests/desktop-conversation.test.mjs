@@ -55,6 +55,22 @@ test('his name, and what the recognizer really writes for it', () => {
   }
 });
 
+// 2026-12-10: in an app that's worked by gestures, "What's the sleep gesture?" woke him as if named, and he answered
+// "What's the sleep". A word that's only sometimes his name ends a sentence as his name when a comma sets it off.
+test('a sentence that ends in “gesture” or “Chester” isn’t said to him; set off by a comma, in a question or a request, it is', () => {
+  for (const heard of ['What’s the sleep gesture?', 'What is the sleep gesture?', 'Show me the pinch gesture.', 'How do I change the click gesture?', 'Did you see that gesture?', 'What a nice gesture.',
+    'Can you teach me a new gesture', 'Turn off the peace sign gesture', 'Which hand does the gesture?', 'Where is Chester?', 'Have you met Chester?', 'Tell me about Chester.',
+    // Set off by a comma, and neither asked nor a request: said to someone, as far as anyone can tell.
+    'That was a kind gesture, Chester.'])
+    assert.deepEqual(addressed(heard), { woken: false, rest: '', word: '' }, heard);
+  for (const [heard, rest] of [['What time is it, Chester?', 'What time is it'], ['Open Spotify, Chester.', 'Open Spotify'], ['Can you pause the music, gesture?', 'Can you pause the music'],
+    // His own name needs no comma, as before.
+    ['What’s the sleep gesture, Jester?', 'What’s the sleep gesture'], ['Open Spotify Jester.', 'Open Spotify']]) {
+    assert.equal(addressed(heard).woken, true, heard);
+    assert.equal(addressed(heard).rest, rest, heard);
+  }
+});
+
 test('nameAt: where his name sits in what was heard, for the log', () => {
   assert.deepEqual(nameAt('Jester, what time is it?'), { words: 5, at: 1 });
   assert.deepEqual(nameAt('I was telling Trisha about Jester'), { words: 6, at: 6 });

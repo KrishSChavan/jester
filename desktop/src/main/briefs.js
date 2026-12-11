@@ -61,22 +61,6 @@ const titled = (text) => {
   return /[\p{L}\p{N}]{2}/u.test(before) && !secretIn(before) ? before : '';
 };
 
-const POLITE = String.raw`(?:(?:hey|ok|okay|so|jester|please|can you|could you|would you) )*`;
-const TAIL = String.raw`(?: (?:please|now|for me|jester))*`;
-const MORNING_ASKED = new RegExp(`^${POLITE}(?:brief me|(?:give me|what's|what is|read me|let's hear|let me hear|can i (?:get|have|hear)|i'd like|i would like) (?:my|the|today's|a) (?:morning |daily |day's )?brief(?:ing)?|(?:my |the )?(?:morning|daily) brief(?:ing)?)${TAIL}$`);
-const EVENING_ASKED = new RegExp(`^${POLITE}(?:wrap up (?:my|the) day|recap (?:my|the) day|how did my day go|(?:give me|what's|what is|read me|let's hear|let me hear|can i (?:get|have|hear)|i'd like|i would like) (?:my|the|today's|an?) (?:evening |nightly |end of day |day's )?(?:wrap[- ]?up|recap)|(?:my |the )?evening (?:wrap[- ]?up|recap))${TAIL}$`);
-
-/**
- * Asked for one in so many words, and nothing else: "brief me", "what's my morning brief", "wrap up my day". The
- * whole sentence has to be the asking: "remind me to send the brief to Sam" is a reminder, and "open my briefing
- * doc" a command.
- */
-export function briefAsked(text) {
-  const line = String(text ?? '').toLowerCase().replace(/[‘’]/g, "'").replace(/[.!?,]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (EVENING_ASKED.test(line)) return 'evening';
-  return MORNING_ASKED.test(line) ? 'morning' : '';
-}
-
 /**
  * The day's facts for the morning: what he'll say from, and what's checked against.
  * @returns {Promise<{kind:'morning', at:number, weather:object|null, events:object[], due:object[], tasks:{overdue:object[], today:object[], given:object[], loose:number}}>}

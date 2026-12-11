@@ -216,6 +216,49 @@ test('once he’s asked, a short answer is read whoever’s voice it seems, and 
   assert.equal(awaited.at(-1), 0, 'and he’s no longer waiting');
 });
 
+// 2026-12-10, found by review and run against the real tools: "Texting your mom now." was still being said when
+// Messages asked leave; a "Yeah." to that line counted as the answer, he hushed for it, the question was never said,
+// and the text went. A question is asked from when its own line starts.
+test('a yes said to the line before his question isn’t leave: it’s asked when its own line begins', async () => {
+  let time = 5000;
+  const answers = [];
+  const said = [];
+  /** What ends the line being said. */
+  let finish = null;
+  const assistant = { asking: false, running: false, asked: null, answer: (value) => answers.push(value), cancel: () => undefined, reask: () => true };
+  const conversation = createConversation({
+    chat: async () => ({ say: 'Hello there.', do: '' }),
+    speaker: { say: (line) => new Promise((resolve) => (said.push(line), (finish = resolve))), stop: () => finish?.() },
+    memory: { add: () => undefined, current: () => [], idleFor: () => null, startNew: () => [] },
+    recollections: { keep: async () => undefined, relevant: () => [] },
+    knowsYou: () => false,
+    commands: { knows: async () => false, risky: async () => false, run: async () => ({ outcome: null }) },
+    assistant,
+    show: () => undefined,
+    now: () => time
+  });
+  conversation.announce('Texting your mom now.');
+  await tick();
+  assert.deepEqual(said, ['Texting your mom now.']);
+  // A tool asks leave while that line is still being said: its question waits behind it.
+  Object.assign(assistant, { asking: true, running: true, asked: { label: 'Send “Running late” to Mom', options: [], open: false } });
+  conversation.ask('Send “Running late” to Mom');
+  time += 400;
+  await conversation.heard('Yeah.', { startedAt: time - 300 });
+  assert.deepEqual(answers, [], 'said to the line before it, whoever said it');
+  assert.deepEqual(said, ['Texting your mom now.'], 'and he’s still on that line');
+  // The line ends, and the question is asked, aloud.
+  time += 600;
+  finish();
+  await tick();
+  await tick();
+  assert.deepEqual(said, ['Texting your mom now.', 'Send “Running late” to Mom?']);
+  // A yes once he's asking is leave, as ever.
+  time += 1500;
+  await conversation.heard('Yes.', { startedAt: time - 400 });
+  assert.deepEqual(answers, [true]);
+});
+
 test('a yes said the moment he stops asking is taken, not let pass as his own voice dying away', async () => {
   let time = 5000;
   const j = talking({ label: 'Click Allow', options: [], open: false }, { now: () => time });

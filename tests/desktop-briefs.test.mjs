@@ -1,7 +1,11 @@
 // Step 9 (2026-11-15): the morning brief, the evening wrap-up and a word before what's on the calendar (briefs.js).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { briefAsked, createBriefs, factLines, faithful, plain, strays } from '../desktop/src/main/briefs.js';
+import { createBriefs, factLines, faithful, plain, strays } from '../desktop/src/main/briefs.js';
+import { briefingRequest } from '../desktop/src/main/briefing-manager.js';
+
+/** Which brief was asked for, if one was: the parser the app uses (main.js `asked: briefingRequest`), by its kind. */
+const kindAsked = (text) => briefingRequest(text)?.kind || '';
 import { cardOf } from '../desktop/src/main/chat-archive.js';
 import { createConversation } from '../desktop/src/main/conversation.js';
 
@@ -40,10 +44,24 @@ function world({ now = at(8, 42), reply = null, weatherOn = true, calendarOn = t
   return w;
 }
 
-test('briefAsked: asked for one in so many words', () => {
-  for (const yes of ['brief me', 'what’s my morning brief', 'give me the daily briefing', 'can I get my brief']) assert.equal(briefAsked(yes), 'morning', yes);
-  for (const yes of ['wrap up my day', 'give me the evening wrap-up', 'recap my day', 'how did my day go']) assert.equal(briefAsked(yes), 'evening', yes);
-  for (const no of ['be brief', 'briefly, what is a monad', 'wrap this present', 'what’s the weather', 'debrief the meeting notes into a doc']) assert.equal(briefAsked(no), '', no);
+// Until 2026-12-10 these were asked of briefs.js's own `briefAsked`, which nothing but tests used: the app's parser
+// (briefing-manager.js) had drifted from it, and couldn't hear "wrap-up", the word he uses for the evening's himself.
+test('asked for one in so many words', () => {
+  for (const yes of ['brief me', 'what’s my morning brief', 'give me the daily briefing']) assert.equal(kindAsked(yes), 'morning', yes);
+  // Whichever he has for today, the morning's if none: asked for as "my brief", with no kind named.
+  assert.deepEqual(briefingRequest('can I get my brief'), { kind: 'custom', topic: '', range: 'since-last', refresh: false, latest: true });
+  for (const yes of ['wrap up my day', 'give me the evening wrap-up', 'recap my day', 'how did my day go']) assert.equal(kindAsked(yes), 'evening', yes);
+  for (const no of ['be brief', 'briefly, what is a monad', 'wrap this present', 'what’s the weather', 'debrief the meeting notes into a doc']) assert.equal(kindAsked(no), '', no);
+});
+
+test('the evening’s by the name he gives it: "wrap-up", or "recap", somebody’s or the evening’s', () => {
+  for (const yes of ['read me my wrap-up', 'what’s my wrap-up', 'give me the evening wrap-up', 'let’s hear the wrap-up', 'can I hear my wrap-up', 'evening wrap-up', 'my evening wrap up', 'read my evening recap',
+    'Jester, read the wrap-up please', 'my wrap-up', 'what’s today’s recap', 'give me the recap of my day', 'read me the wrap-up again'])
+    assert.equal(kindAsked(yes), 'evening', yes);
+  // The doing of it, and a recap of something else, aren't the evening's wrap-up.
+  for (const no of ['wrap up the meeting notes', 'wrap this present', 'recap the meeting for me', 'give me a recap of the meeting', 'what’s the wrap-up on the Hendricks project', 'remind me to read my wrap-up', 'send my wrap-up to Sam',
+    'that was a good recap', 'I need to wrap up early'])
+    assert.equal(kindAsked(no), '', no);
 });
 
 test('the morning brief with no model: the facts, said plainly', async () => {
@@ -183,7 +201,7 @@ test('conversation: “brief me” gives the same brief, with its card, and what
     commands: { knows: async () => false, risky: async () => true, run: async (text) => (ran.push(text), { ok: true, text: 'Done.' }) },
     assistant: { asking: false, running: false, cancel: () => undefined, confirm: async (label) => (asked.push(label), false) },
     show: () => undefined,
-    briefs: { asked: briefAsked, compose: async (kind) => ({ text: `The ${kind} brief.`, card: { kind: 'brief', title: 'Today', lines: ['A fact.'] }, untrusted: true }) },
+    briefs: { asked: kindAsked, compose: async (kind) => ({ text: `The ${kind} brief.`, card: { kind: 'brief', title: 'Today', lines: ['A fact.'] }, untrusted: true }) },
     now: () => at(8, 42)
   });
   await conversation.told('brief me', { typed: true });
@@ -215,9 +233,9 @@ test('announce: a line that holds someone else’s words is kept as one', async 
 
 test('review: only a sentence that is the asking is a request for a brief', () => {
   for (const no of ['remind me to send the brief to Sam at three', 'add finish the briefing slides to my to-do list', 'open my briefing doc in Chrome', 'remember that the brief is due Friday', 'email the daily briefing to my boss', 'how did the day go for the markets', 'the brief was too long'])
-    assert.equal(briefAsked(no), '', no);
-  for (const yes of ['Brief me.', 'Jester, brief me please', 'what’s my morning brief?', 'give me the daily briefing', 'can I get my brief', 'morning brief']) assert.equal(briefAsked(yes), 'morning', yes);
-  for (const yes of ['wrap up my day', 'give me the evening wrap-up', 'recap my day please', 'how did my day go?']) assert.equal(briefAsked(yes), 'evening', yes);
+    assert.equal(kindAsked(no), '', no);
+  for (const yes of ['Brief me.', 'Jester, brief me please', 'what’s my morning brief?', 'give me the daily briefing', 'morning brief']) assert.equal(kindAsked(yes), 'morning', yes);
+  for (const yes of ['wrap up my day', 'give me the evening wrap-up', 'recap my day please', 'how did my day go?']) assert.equal(kindAsked(yes), 'evening', yes);
 });
 
 test('review: a figure has to be one of the facts’ own kind, and a time in the right half of the day', () => {
@@ -269,7 +287,7 @@ test('review: a brief asked for counts as given, and a chat picked back up keeps
     commands: { knows: async () => false, risky: () => false, run: async () => ({ ok: true, text: '' }) },
     assistant: { asking: false, running: false, cancel: () => undefined },
     show: () => undefined,
-    briefs: { asked: briefAsked, compose: async (kind) => (kind === 'evening' ? { text: '', card: null, untrusted: false } : { text: 'The brief.', card: null, untrusted: true }), given: async (kind) => void given.push(kind) },
+    briefs: { asked: kindAsked, compose: async (kind) => (kind === 'evening' ? { text: '', card: null, untrusted: false } : { text: 'The brief.', card: null, untrusted: true }), given: async (kind) => void given.push(kind) },
     now: () => at(8, 42)
   });
   await conversation.told('brief me', { typed: true });

@@ -31,6 +31,13 @@ const OWNER = String.raw`(?:my|the|a|an|your|today's|yesterday's|tonight's)`;
  * history of Rome", "a brief break", "the brief for the essay" (a topic takes "briefing", or "brief on/about").
  */
 const BRIEF_NOUN = new RegExp(String.raw`^brief me\b|\bbriefings?\b|\b(?:${OWNER}\s+(?:${KIND_WORD}\s+){0,2}|(?:${KIND_WORD}\s+){1,2})brief(?=\s*$|\s+(?:on|about|today|tonight|yesterday|so far|again|now|since|from)\b)`, 'i');
+/**
+ * "Wrap-up" and "recap", the nouns: what he calls the evening's himself ("Your wrap-up's ready"). Somebody's, or the
+ * evening's, and nothing after it but the day: "a recap of the meeting" and "wrap up this present" are something else.
+ * Until 2026-12-10 only "brief" and "briefing" were a request at all, so "read me my wrap-up" went to his model,
+ * which has none to read; the words were known to another parser (briefs.js briefAsked) that only tests used.
+ */
+const WRAP_NOUN = new RegExp(String.raw`\b(?:${OWNER}\s+(?:(?:evening|nightly|daily|day's|end of day)\s+)?|(?:evening|nightly|daily|end of day)\s+)(?:wrap[- ]?up|recap)(?=\s*$|\s+(?:today|tonight|yesterday|so far|again|now|of (?:my|the) day)\b)`, 'i');
 
 /** Parse only a direct request, never a reminder or a request to send a brief.
  * Dates remain semantic here; the manager resolves them against its clock. */
@@ -41,8 +48,8 @@ export function briefingRequest(value) {
     .replace(/^please\s+/i, '').replace(/\s+please$/i, '').trim();
   if (!line || /^(?:remind|remember|forget|send|email|share|open|delete|schedule|don't|do not|stop|cancel|how (?:do|can|should))\b/i.test(line)) return null;
   const recap = /^(?:wrap up (?:my|the) day|recap (?:my|the) day|how did my day go)$/i.test(line);
-  if (!recap && !BRIEF_NOUN.test(line)) return null;
-  if (!recap && !/^(?:(?:read|reread|re-read|replay|repeat|give|show|tell|make|create|prepare|generate|update|refresh|get|brief me)\b|what(?:'s| is| was)\b|let(?:'s| me) hear\b|can I (?:get|have|hear)\b|I(?:'d| would) like\b|(?:(?:my|the|a|an|today's|yesterday's)\s+)?(?:morning|evening|nightly|daily|day's|end of day|Canvas|mail|email|calendar|events|news|brief(?:ing)?)\b)/i.test(line)) return null;
+  if (!recap && !BRIEF_NOUN.test(line) && !WRAP_NOUN.test(line)) return null;
+  if (!recap && !/^(?:(?:read|reread|re-read|replay|repeat|give|show|tell|make|create|prepare|generate|update|refresh|get|brief me)\b|what(?:'s| is| was)\b|let(?:'s| me) hear\b|can I (?:get|have|hear)\b|I(?:'d| would) like\b|(?:(?:my|the|a|an|today's|yesterday's)\s+)?(?:morning|evening|nightly|daily|day's|end of day|Canvas|mail|email|calendar|events|news|brief(?:ing)?|wrap[- ]?up|recap)\b)/i.test(line)) return null;
   const date = line.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0]
     || (/\byesterday(?:'s)?\b/i.test(line) ? 'yesterday' : /\btoday(?:'s)?\b/i.test(line) ? 'today' : '');
   const range = /\b(?:today so far|whole day|day so far|all day|start of (?:the |my )?day|from (?:this )?morning)\b/i.test(line) ? 'today' : 'since-last';

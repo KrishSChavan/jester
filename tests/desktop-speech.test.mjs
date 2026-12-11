@@ -403,6 +403,39 @@ test('while he waits on an answer, a word too short for the voiceprint is read a
   assert.equal(far.decodes, 0);
 });
 
+// 2026-12-10: "a word or two gives the model less to go on", so a short clip has a lower bar (0.4, under 0.9 s). The
+// length gone by was the clip's, with the second kept before speech in it: no clip was ever short, and a "yes" or
+// "the first one" scoring 0.45 was only maybe theirs, which can't talk over him or follow up without his name.
+test('a word or two is judged by how long they talked, not by the clip with the second kept before it', async () => {
+  const run = async ({ score, seconds }) => {
+    const s = service({ voice: [score, Math.sqrt(1 - score ** 2)], decode: async () => ({ text: 'The first one.' }) });
+    await s.post({ type: 'start', model: 'fake' });
+    await s.post({ type: 'voiceprint', print: [1, 0] });
+    await s.post({ type: 'listen' });
+    // Listening a while first, so the whole second before speech is kept, as it is in use.
+    await s.feed(3, 0);
+    await s.feed(seconds);
+    await s.feed(1.2, 0);
+    return s.messages.find((m) => m.type === 'heard' || m.type === 'stranger');
+  };
+  const short = await run({ score: 0.45, seconds: 0.5 });
+  assert.equal(short.type, 'heard');
+  assert.ok(short.seconds > 1.4, `the clip itself is ${short.seconds.toFixed(2)} s long`);
+  assert.equal(short.unsure, undefined, 'half a second of talking at 0.45: theirs, by the lower bar');
+  // The same voice saying a sentence is held to the usual bar.
+  const long = await run({ score: 0.45, seconds: 2.5 });
+  assert.equal(long.unsure, true);
+  // Under the lower bar a short clip is still only maybe theirs, and a far-off voice still isn't read.
+  assert.equal((await run({ score: 0.37, seconds: 0.5 })).unsure, true);
+  assert.equal((await run({ score: 0.3, seconds: 0.5 })).type, 'stranger');
+  // Their voice for sure, but a word of it: not long enough to learn how they sound from (1.5 s of talking, not of clip).
+  const word = await run({ score: 0.6, seconds: 0.5 });
+  assert.equal(word.type, 'heard');
+  assert.equal(word.learn, undefined);
+  const sentence = await run({ score: 0.6, seconds: 2.5 });
+  assert.equal(sentence.learn, true, 'a sentence of it is');
+});
+
 test('the speech host tells the service how long an answer is awaited, and when it no longer is', () => {
   const s = speechHost();
   s.host.listen(() => {}, () => {}, () => {}, () => {});

@@ -275,16 +275,20 @@ async function overheard(samples, ahead = null, startedAt = null, endedAt = null
 }
 
 /** Who it was, then, if that's someone to listen to, what they said: a stranger's words aren't read. */
-async function judge(samples, startedAt = null) {
+async function judge(samples, startedAt = null, talked = null) {
   const seconds = samples.length / SAMPLE_RATE;
   const voice = voiceprint || teaching || training ? voiceOf(samples) : null;
   const { score, enrolled } = voiceprint ? (voice ? scored(voice, voiceprint, learned, trained) : { score: 0, enrolled: 0 }) : { score: null, enrolled: null };
-  let who = voiceprint && !teaching ? judged(score, seconds) : 'you';
+  // Whose voice, by how long they talked: a word or two is given a lower bar (voiceprint.js sounds). Not by the
+  // clip's length, which has the second kept before speech and the pause that ended it in it: until 2026-12-10 that
+  // was what was gone by, no clip was ever under 0.9 s, and the lower bar never applied to anything.
+  const spoke = Number.isFinite(talked) ? talked : Math.max(0, seconds - PREROLL_S);
+  let who = voiceprint && !teaching ? judged(score, spoke) : 'you';
   // A short answer to what he's just asked, ended once he'd stopped: read, and whoever asked says what it's worth.
   const answer = who === 'stranger' && !speaking && seconds <= ANSWER_SECONDS && score >= ANSWER_FLOOR && Number.isFinite(startedAt) && startedAt <= awaitUntil && startedAt >= quietSince - ANSWER_EARLY_MS;
   if (answer) who = 'maybe';
-  if (who === 'stranger') return { seconds, voice, score, enrolled, who };
-  return { seconds, voice, score, enrolled, who, ...(await decode(samples)) };
+  if (who === 'stranger') return { seconds, spoke, voice, score, enrolled, who };
+  return { seconds, spoke, voice, score, enrolled, who, ...(await decode(samples)) };
 }
 
 /**
@@ -294,7 +298,7 @@ async function judge(samples, startedAt = null) {
 async function hear(samples, ahead, startedAt, during, endedAt = null) {
   const began = performance.now();
   const early = ahead ? await ahead.catch(() => null) : null;
-  const { seconds, voice, score, enrolled, who, text, decodeMs } = early || (await judge(samples, startedAt));
+  const { seconds, spoke, voice, score, enrolled, who, text, decodeMs } = early || (await judge(samples, startedAt, Number.isFinite(startedAt) && Number.isFinite(endedAt) ? (endedAt - startedAt) / 1000 : null));
   if (during !== listens) return;
   const round = (value) => Math.round(value * 1000) / 1000;
   if (who === 'stranger') {
@@ -306,7 +310,8 @@ async function hear(samples, ahead, startedAt, during, endedAt = null) {
   if (!text) return send({ type: 'ended', startedAt });
   // The voice goes along while teaching and training, and when it's one more way the user sounds: kept only if this
   // was for him.
-  const learns = !!voice && !teaching && who === 'you' && !!voiceprint && worthLearning(voice, { score, enrolled, seconds }, learned);
+  // Long enough to learn from, by how long they talked (as above): a second and a half of speech, not of clip.
+  const learns = !!voice && !teaching && who === 'you' && !!voiceprint && worthLearning(voice, { score, enrolled, seconds: spoke ?? seconds }, learned);
   const keep = !!voice && (teaching || training || learns);
   // afterMs: how long after the last word this is: the pause that ended it, then telling whose voice and what it said.
   // early: these are the words told at the pause, so what was begun on them then is this utterance's.
@@ -339,7 +344,9 @@ function readAhead() {
   const during = state;
   const samples = utterance();
   if (!samples.length) return;
-  const read = judge(samples, during.startedAt);
+  // So far: from when speech began, less the pause it's being read at.
+  const talked = Math.max(MIN_SPEECH_S, ((during.windows.length - Math.max(0, during.speechAt)) * WINDOW) / SAMPLE_RATE + MIN_SPEECH_S - EARLY_SILENCE_S);
+  const read = judge(samples, during.startedAt, talked);
   during.ahead = read;
   read
     .then((got) => {
