@@ -885,3 +885,20 @@ test('conversation: the user’s own exchange about a reminder’s time, end to 
   w.reply = { say: 'It’s the one for your first class, at half past three.', do: '', new: false, task: { op: 'move', text, at: '3:30 PM' } };
   assert.equal(await w.type('which reminder is that again?'), 'It’s the one for your first class, at half past three.');
 });
+
+// 2026-12-10, found by a read-through: any "in" or "for" and a length of time left in their words, outside what the
+// task is, was taken as that long from now, ahead of the time they'd said. It happened whenever the model left the
+// length out of what to do ("meditate", for "meditate for ten minutes").
+test('whenAsked: "for ten minutes" is how long the thing takes when they’ve said when, and how long before when it says before', () => {
+  const now = new Date(2026, 11, 10, 15, 0).getTime();
+  const on = (day, hour, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
+  const when = (said, request, what) => whenAsked(request, said, '', now, what);
+  assert.deepEqual(when('remind me tomorrow at 8 to meditate for ten minutes', { at: '2026-12-11 08:00' }, 'meditate'), { due: on(11, 8), allDay: false });
+  assert.deepEqual(when('remind me at 6 to put the chicken in for 40 minutes', { at: '2026-12-10 18:00' }, 'put the chicken in the oven'), { due: on(10, 18), allDay: false });
+  assert.deepEqual(when('remind me to stretch for 5 minutes at 4 pm', { at: '2026-12-10 16:00' }, 'stretch'), { due: on(10, 16), allDay: false });
+  assert.deepEqual(when('set a reminder for 5 minutes before the meeting at 4 pm', { at: '2026-12-10 15:55' }, 'the meeting'), { due: on(10, 15, 55), allDay: false });
+  // That long from now, as ever, when that's all they said of when.
+  assert.deepEqual(when('remind me in 20 minutes to check the oven', { in: 20 }, 'check the oven'), { due: on(10, 15, 20), allDay: false });
+  assert.deepEqual(when('set a reminder for ten minutes to check the oven', { at: '2026-12-10 15:48' }, 'check the oven'), { due: on(10, 15, 10), allDay: false });
+  assert.deepEqual(when('remind me in ten minutes to call the dentist', { at: 'in 10' }, 'call the dentist'), { due: on(10, 15, 10), allDay: false });
+});

@@ -305,3 +305,49 @@ test('Gmail’s search as it really is (sender and subject only): the labels and
   const looked = w.asked.filter((one) => one.tool === 'get_thread');
   assert.deepEqual(looked.map((one) => [one.args.threadId, one.args.messageFormat]), [['tm1', 'MINIMAL'], ['tm3', 'MINIMAL'], ['tm3', 'PLAIN_TEXT']], 'the no-reply one not even looked at; the newsletter not read');
 });
+
+// 2026-12-10, found by a read-through and run against a pretend Gmail: Google's search gives a thread with what came
+// earlier in it, and what he's seen is forgotten after four days. A question from a week ago, in a thread someone had
+// just written "Great, see you then!" in, was told again as new, and first, with an offer to reply to it.
+test('a message from before this look isn’t news again for being in a thread someone has just written in', async () => {
+  for (const sparse of [false, true]) {
+    const DAY = 864e5;
+    let time = new Date(2026, 11, 1, 10, 0).getTime();
+    const threads = new Map();
+    const put = (threadId, message) => threads.set(threadId, [...(threads.get(threadId) || []), { threadId, labelIds: ['INBOX', 'CATEGORY_PERSONAL'], toRecipients: ['me@gmail.com'], ccRecipients: [], snippet: 'Hi', date: new Date(time).toISOString(), ...message }]);
+    // What the search gives of a message: all of it, or (as seen 2026-12-09) only who and what about.
+    const shown = (message) => (sparse ? { id: message.id, sender: message.sender, subject: message.subject, threadId: message.threadId, toRecipients: message.toRecipients } : message);
+    const kept = {};
+    const gmail = {
+      async call(_account, _service, tool, args) {
+        if (tool === 'search_threads' && /^in:sent/.test(args.query)) return { ok: true, text: JSON.stringify({ threads: [] }) };
+        // in:inbox newer_than:2d: a thread with anything that new in it, and its earlier messages with it.
+        if (tool === 'search_threads') return { ok: true, text: JSON.stringify({ threads: [...threads].filter(([, messages]) => messages.some((message) => time - Date.parse(message.date) < 2 * DAY)).map(([id, messages]) => ({ id, messages: messages.slice(-5).map(shown) })) }) };
+        if (tool === 'get_thread') return { ok: true, text: JSON.stringify({ messages: (threads.get(args.threadId) || []).map((message) => ({ ...message, plaintextBody: message.body })) }) };
+        return { ok: false, text: 'no' };
+      }
+    };
+    const mail = createMail({
+      gmail,
+      google: { accounts: () => [{ id: 'g1', email: 'me@gmail.com', label: 'personal', services: ['gmail'] }] },
+      storage: { get: async (keys) => Object.fromEntries([].concat(keys).map((key) => [key, kept[key]])), set: async (items) => void Object.assign(kept, items) },
+      read: async (request) => ({ json: { person: true, gist: `They wrote: ${/Body:\n<<<\n([^]*?)\n>>>/.exec(request.prompt)?.[1]}`, needs: 'reply', reply: 'Sure.', replyAll: false, ask: 'Want me to say yes?', askAbout: 'reply', steps: [] } }),
+      now: () => time
+    });
+    await mail.start();
+    put('tA', { id: 'a0', sender: 'someone@x.edu', subject: 'Hello', body: 'there before he watched' });
+    assert.equal((await mail.check()).length, 0, 'the first look only makes his mark');
+    time += 5 * 60_000;
+    put('tSam', { id: 'm1', sender: 'sam@school.edu', subject: 'Thursday?', body: 'Does Thursday at 3 work?' });
+    assert.deepEqual((await mail.check()).map((found) => found.id), ['m1']);
+    // They answer, and nothing more comes for six days.
+    put('tSam', { id: 'me1', sender: 'me@gmail.com', subject: 'Re: Thursday?', body: 'Yes, Thursday works.', labelIds: ['SENT'], toRecipients: ['sam@school.edu'] });
+    for (let day = 0; day < 6; day += 1) {
+      time += DAY;
+      assert.equal((await mail.check()).length, 0);
+    }
+    put('tSam', { id: 'm2', sender: 'sam@school.edu', subject: 'Re: Thursday?', body: 'Great, see you then!' });
+    const found = await mail.check();
+    assert.deepEqual(found.map((one) => [one.id, one.gist]), [['m2', 'They wrote: Great, see you then!']], sparse ? 'with only who and what about from the search' : 'with dates from the search');
+  }
+});

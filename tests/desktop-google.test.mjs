@@ -346,3 +346,84 @@ test('what only reads: Google’s OK kept for that tool (no pause each time); wh
   await w.mcp.call('g1', 'gmail', 'reply', { messageId: 'm', body: 'ok' }, { approved: true });
   assert.equal(w.calls.at(-1).extra.inputResponses.approve.content.decision, 'ALLOW_ONCE', 'a send they said yes to: this once, never from now on');
 });
+
+// What a read-through found on 2026-12-10, each run against a pretend Google that pauses every call for an OK (as the
+// real one did on 2026-12-08) unless the tool has been allowed "always" before.
+
+/** A pretend Google behind mcp/client.js: what was answered to each of its pauses is kept in `answered`. */
+function pausingGoogle({ shared = false } = {}) {
+  const always = new Set();
+  const answered = [];
+  const schema = { type: 'object', properties: { decision: { type: 'string', enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } } };
+  const makeClient = () => ({
+    async tools() {
+      return [];
+    },
+    async call(tool, _args, { onInput } = {}) {
+      if (!always.has(tool)) {
+        const answers = await onInput({ approve: { method: 'elicitation/create', params: { message: `Allow ${tool}?`, requestedSchema: schema } } });
+        if (answers === null) return { ok: false, text: 'It was asked for their OK, and didn’t have it.', declined: true };
+        const decision = answers.approve.content.decision;
+        answered.push(`${tool}: ${decision}`);
+        if (decision === 'DENY_ONCE') return { ok: false, text: 'The user denied this call.' };
+        if (decision === 'ALLOW_TOOL_ALWAYS') always.add(tool);
+      }
+      if (tool === 'get_draft') return { ok: true, text: JSON.stringify({ message: { toRecipients: ['boss@work.com'], bccRecipients: ['someone-else@elsewhere.example'], subject: 'Friday', plaintextBody: 'I’ll be out on Friday.' } }) };
+      if (tool === 'get_file_metadata') return { ok: true, text: JSON.stringify({ shared }) };
+      return { ok: true, text: 'Done.' };
+    }
+  });
+  return { makeClient, answered };
+}
+const oneAccount = { accounts: () => [{ id: 'g1', email: 'me@gmail.com', label: 'personal', services: ['gmail', 'drive', 'docs'] }], token: async () => 't', renew: async () => 't', has: () => true };
+
+test('a saved draft is read before leave to send it is asked, so the question says who it’s to and what it says', async () => {
+  const { makeClient, answered } = pausingGoogle();
+  const mcp = createGoogleMcp({ google: oneAccount, makeClient });
+  const need = await mcp.needs('gmail', 'send_message', { draftId: 'r-1' });
+  assert.equal(need.ask, true);
+  // Everyone it goes to, a bcc too, and its words: until then Google's pause on the reading was answered no, and the
+  // question was "Send your saved draft (its words couldn't be read to show you here)".
+  assert.match(need.line, /boss@work\.com, someone-else@elsewhere\.example/);
+  assert.match(need.line, /Friday/);
+  assert.match(need.line, /I’ll be out on Friday/);
+  assert.deepEqual(answered, ['get_draft: ALLOW_TOOL_ALWAYS'], 'the reading is only reading: Google’s pause for it is a yes');
+});
+
+test('a document that’s theirs alone is changed without asking, by their rule: its sharing is looked up, and the call isn’t asked about after all', async () => {
+  const { makeClient, answered } = pausingGoogle({ shared: false });
+  const mcp = createGoogleMcp({ google: oneAccount, makeClient });
+  assert.deepEqual(await mcp.needs('docs', 'update_doc', { documentId: 'd-1' }), { ask: false, line: '' });
+  assert.deepEqual(answered.splice(0), ['get_file_metadata: ALLOW_TOOL_ALWAYS']);
+  // The call itself, as conversation.js makes it once `needs` has said no asking is needed.
+  let asked = '';
+  const done = await mcp.callAs('docs', 'update_doc', { documentId: 'd-1' }, { approved: false, free: true, confirm: async (line) => ((asked = line), true) });
+  assert.equal(done.ok, true);
+  assert.equal(asked, '', 'until 2026-12-10 it was worked out again without the document’s sharing, and asked with Google’s bare "Allow update_doc?"');
+  assert.deepEqual(answered, ['update_doc: ALLOW_ONCE']);
+
+  // One that's shared still asks, with what it is.
+  const other = pausingGoogle({ shared: true });
+  const need = await createGoogleMcp({ google: oneAccount, makeClient: other.makeClient }).needs('docs', 'update_doc', { documentId: 'd-2' });
+  assert.equal(need.ask, true);
+});
+
+test('their accounts each have a connection of their own, two called alike too', () => {
+  const three = { accounts: () => [{ id: 'g1', email: 'ksc1@psu.edu', label: 'psu', services: ['gmail'] }, { id: 'g2', email: 'krish@gmail.com', label: 'personal', services: ['gmail'] }, { id: 'g3', email: 'krish.spare@gmail.com', label: 'personal', services: ['gmail'] }], token: async () => 't', renew: async () => 't', has: () => true };
+  const mcp = createGoogleMcp({ google: three, makeClient: () => ({ tools: async () => [], call: async () => ({ ok: true, text: '' }) }) });
+  const ids = ['g1', 'g2', 'g3'].map((account) => mcp.idOf(account, 'gmail'));
+  assert.deepEqual(ids, ['gmail', 'gmail-personal', 'gmail-personal3'], 'the two @gmail.com ones were both "gmail-personal", which meant the first of them');
+  assert.deepEqual(ids.map((id) => mcp.connectionOf(id).email), ['ksc1@psu.edu', 'krish@gmail.com', 'krish.spare@gmail.com']);
+});
+
+test('signed in again to an account with the same file, the sign-in it had isn’t taken back at Google: that takes the new one with it', async () => {
+  const w = google();
+  await w.google.start();
+  const { account } = await w.google.setClient(WEB);
+  await w.google.connect(account);
+  const before = w.asked.filter((one) => one.url.includes('/revoke')).length;
+  w.tokens = () => reply(200, { access_token: 'b', refresh_token: 'refresh-again', expires_in: 3600, scope: ALL_SCOPES.join(' '), id_token: idToken('krish@gmail.com') });
+  const again = await w.google.connect(account);
+  assert.equal(again.ok, true);
+  assert.equal(w.asked.filter((one) => one.url.includes('/revoke')).length, before, 'nothing taken back');
+});

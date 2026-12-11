@@ -221,3 +221,23 @@ test('another app’s id that isn’t there is said so, for his model to put rig
   await j.conversation.told('add this to notion');
   assert.match(results(j.requests[1])[0].text, /^There’s no other app’s connection “notion”/);
 });
+
+// 2026-12-10, found by a read-through: opened, a plug-in is left to close after it's been idle, by a timer set once
+// its tools have been listed. One that opened and then failed to list them was never given the timer.
+test('a plug-in that opens and can’t say what its tools are is still closed when it’s been idle', async (t) => {
+  const timers = [];
+  const made = [];
+  const makeClient = ({ server }) => {
+    const client = { server, era: '2026-07-28', closed: 0, open: async () => ({ era: client.era, instructions: '' }), tools: async () => { throw new Error('tools/list timed out'); }, call: async () => ({ ok: true, text: '' }), close: () => (client.closed += 1) };
+    made.push(client);
+    return client;
+  };
+  const plugins = createPlugins({ file: temp(t), sealer, makeClient, setTimer: (fn, ms) => (timers.push({ fn, ms }), timers.length), clearTimer: () => undefined });
+  plugins.save({ name: 'Files', kind: 'program', command: '/usr/local/bin/files-mcp' });
+  await assert.rejects(plugins.opening('files'), /tools\/list timed out/);
+  assert.equal(made.length, 1);
+  assert.equal(made[0].closed, 0, 'its program is running');
+  assert.equal(timers.length, 1, 'and is left to close when idle: until then it ran until Jester quit');
+  timers[0].fn();
+  assert.equal(made[0].closed, 1);
+});

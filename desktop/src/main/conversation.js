@@ -1814,7 +1814,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     if (plugin.google) {
       const need = (await Promise.resolve(connections.plugins.needs?.(plugin.id, plugin.tool, args)).catch(() => null)) || { ask: true, line: `Use ${plugin.name} to ${plugin.tool.replace(/[_-]+/g, ' ')}` };
       if (need.ask && !(await assistant.confirm(need.line))) return { ok: false, text: 'The user said no, so nothing was done. Say you won’t, in a few words.' };
-      return connections.plugins.call(plugin.id, plugin.tool, args, { signal, approved: need.ask, confirm: (line) => assistant.confirm(line) });
+      // `free`: found to need no asking (theirs alone, or only reading), so a pause of Google's for it is a yes.
+      return connections.plugins.call(plugin.id, plugin.tool, args, { signal, approved: need.ask, free: !need.ask, confirm: (line) => assistant.confirm(line) });
     }
     if (plugin.ask === 'always' || !plugin.readOnly) {
       const shown = Object.entries(args).slice(0, 3).map(([key, value]) => `${key}: ${String(value && typeof value === 'object' ? JSON.stringify(value) : value).replace(/\s+/g, ' ').slice(0, 40)}`).join(', ');

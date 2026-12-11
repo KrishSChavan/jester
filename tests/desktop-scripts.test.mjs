@@ -1091,3 +1091,16 @@ test('a task the conversation chose the browser or the computer for isn’t gues
   await runner.run('In Hulu, click the Krish profile');
   assert.equal(resolved.length, 1);
 });
+
+// 2026-12-10: a script that printed more than he reads was stopped for it, and "Stdout maxBuffer length exceeded."
+// (Node's words for that) was what he told the user had gone wrong.
+test('a script that prints more than he reads is stopped, and said so in his own words', async () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'chatty'), '#!/bin/sh\nyes "0123456789012345678901234567890123456789" | head -c 400000\n', { mode: 0o755 });
+  const runner = createScriptRunner({ folder: dir, manifest: { name: 'Chatty', run: 'chatty', timeout: 20 } });
+  const result = await runner.run([]);
+  assert.notEqual(result.code, 0);
+  assert.match(result.err, /printed more than Jester reads, so he stopped it\.$/);
+  assert.doesNotMatch(result.err, /maxBuffer/);
+  fs.rmSync(dir, { recursive: true });
+});

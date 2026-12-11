@@ -37,6 +37,13 @@ const KEPT_MS = 2 * 24 * 3600_000;
 const MOST_KEPT = 40;
 /** Message ids he's seen, kept this long (longer than a search looks back). */
 const SEEN_MS = 4 * 24 * 3600_000;
+/**
+ * How far back a look reaches: its search's own "newer_than:2d". A message from before that isn't news, whatever
+ * thread it's in: the search gives a thread with what came earlier in it, and what's been seen is forgotten after
+ * four days (SEEN_MS). Until 2026-12-10 a question from a week ago, in a thread someone had just written "Great,
+ * see you then!" in, was told again as new, first, with an offer to reply to it.
+ */
+const LOOK_BACK_MS = 2 * 24 * 3600_000;
 /** No more than this many are read from one look: a flood is a flood, not twenty announcements. */
 const MOST_READ = 8;
 /** Nor this many looked at for their labels and opening words. */
@@ -543,8 +550,11 @@ export function createMail({ gmail, google, storage, read = null, calendar = () 
         else if (messages.length) log(`mail: ${account.label}’s inbox marked: what comes from here on is news`);
         return;
       }
-      const fresh = messages.filter((message) => !kept.seen[message.id] && (!message.at || message.at >= kept.since - 60_000));
-      for (const message of messages) kept.seen[message.id] = kept.seen[message.id] || now();
+      /** From before he was watching, or before this look reaches back to: not news. Unknown when, it may be. */
+      const old = (message) => !!message.at && message.at < Math.max(kept.since, now() - LOOK_BACK_MS) - 60_000;
+      const fresh = messages.filter((message) => !kept.seen[message.id] && !old(message));
+      // Seen as of now, each time it's seen: one still in a thread that's still talked in isn't forgotten meanwhile.
+      for (const message of messages) kept.seen[message.id] = now();
       for (const [id, at] of Object.entries(kept.seen)) if (now() - at > SEEN_MS) delete kept.seen[id];
       if (!fresh.length) return;
       const candidates = [];
@@ -562,6 +572,8 @@ export function createMail({ gmail, google, storage, read = null, calendar = () 
           const raw = (Array.isArray(got?.messages) ? got.messages : []).find((one) => String(one?.id) === message.id);
           if (raw) Object.assign(message, messageOf({ threadId: message.thread, ...raw }), { id: message.id, thread: message.thread });
         }
+        // Its date known only now (the search gave none): one from before this look reaches is no more news for that.
+        if (!reason && old(message)) reason = 'from before this look';
         if (!reason) reason = bulkWhy(message, { self: account.email });
         // A personal-looking address in Promotions or the like: a person, if they've written to it themselves.
         if (reason.startsWith('filed by Gmail') && !SERVICE.test(message.address.split('@')[0]) && (await wroteTo(account.id, message.address))) reason = '';

@@ -193,7 +193,14 @@ export function createGoogleMcp({ google, version = '0.0.0', makeClient = create
   function idOf(account, service) {
     const list = google.accounts();
     const index = list.findIndex((one) => one.id === account);
-    return index <= 0 ? service : `${service}-${list[index].label.replace(/[^a-z0-9]+/gi, '').toLowerCase() || index + 1}`;
+    if (index <= 0) return service;
+    const short = (one) => one.label.replace(/[^a-z0-9]+/gi, '').toLowerCase();
+    const mine = short(list[index]);
+    // Two of their later accounts called alike (two @gmail.com ones are both "personal") had one id between them,
+    // and it meant the first: what was for the other was read from, or sent from, the wrong account. The later
+    // one says which it is.
+    const taken = !mine || list.slice(1, index).some((one) => short(one) === mine);
+    return `${service}-${mine}${taken ? index + 1 : ''}`;
   }
 
   /** Which account and service a connection's id means, or null. */
@@ -234,7 +241,10 @@ export function createGoogleMcp({ google, version = '0.0.0', makeClient = create
     const id = clip(args?.documentId || args?.spreadsheetId || args?.presentationId || args?.fileId, 200);
     if (!id || !google.has(account, 'drive')) return null;
     try {
-      const done = await invoke(account, 'drive', 'get_file_metadata', { fileId: id }, { answer: async () => false });
+      // His own look-up, which only reads: Google's pause for it is answered yes, as for any reading (call, below).
+      // Answered no, as it was until 2026-12-10, the look-up never came back, every document "may be shared", and
+      // changing one that's theirs alone was asked about each time, against their rule.
+      const done = await invoke(account, 'drive', 'get_file_metadata', { fileId: id }, { answer: async () => 'always' });
       if (!done.ok) return null;
       const meta = done.result?.structuredContent || JSON.parse(done.text || '{}');
       if (typeof meta?.shared === 'boolean') return meta.shared;
@@ -297,7 +307,10 @@ export function createGoogleMcp({ google, version = '0.0.0', makeClient = create
       if (!where) return { ask: true, line: 'Use Google' };
       // A saved draft sent: what it says and who it's to, read from Gmail first, so the question shows them.
       if (where.service === 'gmail' && args?.draftId && !reads(tool)) {
-        const got = await invoke(where.account, 'gmail', 'get_draft', { draftId: String(args.draftId) }, { answer: async () => false }).catch(() => null);
+        // Reading it is only reading: Google's pause for that is answered yes. Answered no, the question that was
+        // meant to show who it's to (bcc too) and what it says asked "Send your saved draft (its words couldn't be
+        // read to show you here)", and the yes was to a draft unseen.
+        const got = await invoke(where.account, 'gmail', 'get_draft', { draftId: String(args.draftId) }, { answer: async () => 'always' }).catch(() => null);
         let draft = '';
         try {
           const data = got?.ok ? got.result?.structuredContent || JSON.parse(got.text || '{}') : null;
@@ -317,15 +330,17 @@ export function createGoogleMcp({ google, version = '0.0.0', makeClient = create
     /**
      * One of Google's tools, called on an account. `approved`: the user already said yes to this very call (a Send on
      * a card, or his own question just now), so Google's pause for it is answered with that yes. `confirm`: how to
-     * ask them, when Google pauses for one nobody asked about yet; with neither, Google's pause is a no.
+     * ask them, when Google pauses for one nobody asked about yet; with neither, Google's pause is a no. `free`:
+     * whoever's calling has already worked out, by `needs`, that this one needs no asking (a document found to be
+     * theirs alone): worked out again here it was without the document's sharing, so it asked anyway.
      * @returns {Promise<{ok:boolean, text:string, result?:object, untrusted:true, declined?:boolean}>}
      */
-    async call(account, service, tool, args = {}, { signal, approved = false, confirm = null } = {}) {
+    async call(account, service, tool, args = {}, { signal, approved = false, confirm = null, free: found = false } = {}) {
       if (!google.has(account, service)) return { ok: false, text: `${SERVICES[service]?.name || 'That'} isn’t signed in for that account. Sign in again in Settings › Google.`, untrusted: true };
       // By the user's rule, what only reads, or changes what's theirs alone, needs no asking: Google's own pause for
       // it (it asks even before a search) is answered yes for that one call. Anything else: the yes already given, or
       // asked of them now, or no.
-      const free = !risk(service, tool, args).ask;
+      const free = found === true || !risk(service, tool, args).ask;
       // A tool that only reads, its OK kept by Google for it (their rule never asks for reading): no pause each time.
       const always = free && reads(tool);
       const answer = async (message, params) => {

@@ -117,6 +117,9 @@ export function createScriptRunner({ folder, manifest, onState = () => undefined
         const out = cut(String(stdout ?? ''));
         const errText = cut(String(stderr ?? ''));
         if (!err) return resolve({ code: 0, out, err: errText });
+        // Printed more than he reads (it's stopped for that): said so, in his words. Until 2026-12-10 this fell
+        // through to Node's own, and "Stdout maxBuffer length exceeded." was what he told the user.
+        if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return resolve({ code: 1, out, err: `${name} printed more than Jester reads, so he stopped it.` });
         if (err.killed || err.signal) return resolve({ code: 124, out, err: `${errText}\n${name} took longer than ${Math.round(timeoutMs / 1000)} seconds, so Jester stopped it.`.trim() });
         if (err.code === 'ENOENT' || err.code === 'EACCES') return resolve({ code: 126, out, err: `Jester couldn’t start ${manifest.run}: ${err.code === 'ENOENT' ? 'what runs it isn’t installed' : 'it isn’t allowed to run'}.` });
         // An AppleScript told to work another app, which macOS hasn't let Jester do: said with where it's allowed.

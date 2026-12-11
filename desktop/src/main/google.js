@@ -413,10 +413,14 @@ export function createGoogle({ storage, open, server = false, listen = loopback,
           accounts = accounts.filter((one) => one !== twin);
         }
         const replaced = twin ? { replaced: twin.id } : {};
-        const old = account.refresh;
+        // The sign-in it had, with this same file (a changed file's was taken back above, as it changed), is let go
+        // and not taken back at Google. Taking a sign-in back there takes back the user's leave for the whole
+        // program, the one just given included: signed in again to add Calendar, it said "Signed in", and an hour
+        // on, at the first asking for a fresh token, Google had signed him out. (Read so on 2026-12-10, from how
+        // Google's own page says taking one back works; not tried against Google.) Google keeps a hundred of a
+        // program's sign-ins for an account and drops the oldest itself.
         Object.assign(account, { refresh: json.refresh_token, access: json.access_token, expiresAt: now() + Number(json.expires_in || 3600) * 1000, email, scopes, signedInAt: now(), problem: '' });
         await save();
-        if (old && old !== json.refresh_token) revoke(old);
         log(`google: signed in (${labelOf(email)}; ${services.join(', ')})`);
         return done({ ok: true, email, account: account.id, services, ...replaced });
       } catch (err) {

@@ -415,9 +415,17 @@ export function whenAsked(request, said, last, now, what = '') {
   const day = dayIn(outside, now);
   if (!clocky && day === null && !DAY_WORDS.test(words)) return null;
   // "In ten minutes", "for ten minutes": theirs, as they said it, whatever a model made of it ("at":"in 10", or
-  // 5:48 for 5:48 PM).
-  const span = new RegExp(String.raw`\b(?:in|for) (${DURATION})\b`, 'i').exec(outside)?.[1];
-  if (span && Number.isFinite(durationOf(span.toLowerCase()))) return { due: now + durationOf(span.toLowerCase()), allDay: false };
+  // 5:48 for 5:48 PM). That long from now, that is: not when it's how long before or after something else ("for 5
+  // minutes before the meeting at 4"), nor when "for" says how long the thing itself takes and they've said when
+  // ("tomorrow at 8 to meditate for ten minutes", "at 6 to put the chicken in for 40 minutes"). Until 2026-12-10
+  // each of those was set for that many minutes from now, whenever the model left the length out of what to do.
+  const spanned = new RegExp(String.raw`\b(in|for) (${DURATION})\b`, 'i').exec(outside);
+  const length = spanned ? durationOf(spanned[2].toLowerCase()) : NaN;
+  if (Number.isFinite(length)) {
+    const fromSomething = /^\s*(?:before|after|ahead of|prior to)\b/i.test(outside.slice(spanned.index + spanned[0].length));
+    const howLong = spanned[1].toLowerCase() === 'for' && (OWN_CLOCK.test(outside) || day !== null);
+    if (!fromSomething && !howLong) return { due: now + length, allDay: false };
+  }
   const minutes = Number(request?.in);
   if (Number.isFinite(minutes) && minutes > 0) return whenOf(request, now) || 'unclear';
   const given = readWhen(request, now, { past: true });

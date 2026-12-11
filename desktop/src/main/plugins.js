@@ -179,15 +179,20 @@ export function createPlugins({ file, sealer = null, version = '0.0.0', fs = nod
   /** Its tools, asked for again and kept, so its card can say what it has while it's closed. */
   async function refresh(id) {
     const client = await start(id);
-    const tools = (await client.tools()).slice(0, MOST_TOOLS).map((tool) => ({ name: clip(tool.name, 128), description: clip(tool.description || tool.title || '', 1000), inputSchema: schemaOf(tool.inputSchema), ...(tool.annotations ? { annotations: { readOnlyHint: tool.annotations.readOnlyHint === true, destructiveHint: tool.annotations.destructiveHint === true } } : {}) }));
-    const one = byId(id);
-    if (one) {
-      one.tools = tools;
-      one.toolsAt = now();
-      save();
+    // However the asking goes, it's left to close when it's been idle: opened and then failing to list its tools
+    // (or taking too long to), it had no such timer until 2026-12-10, and its program ran on until Jester quit.
+    try {
+      const tools = (await client.tools()).slice(0, MOST_TOOLS).map((tool) => ({ name: clip(tool.name, 128), description: clip(tool.description || tool.title || '', 1000), inputSchema: schemaOf(tool.inputSchema), ...(tool.annotations ? { annotations: { readOnlyHint: tool.annotations.readOnlyHint === true, destructiveHint: tool.annotations.destructiveHint === true } } : {}) }));
+      const one = byId(id);
+      if (one) {
+        one.tools = tools;
+        one.toolsAt = now();
+        save();
+      }
+      return tools;
+    } finally {
+      if (open.has(id)) rest(id);
     }
-    rest(id);
-    return tools;
   }
 
   return {
