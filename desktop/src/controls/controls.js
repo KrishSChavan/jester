@@ -30,7 +30,16 @@ let root = null;
 /** mountControls' options: whether its screen is showing, the way back to the orb, and what this window can do. */
 let options = { active: () => true, leave: () => undefined, onMac: true, canDrop: false };
 const $ = (id) => root.getElementById(id);
-const send = (message) => chrome.runtime.sendMessage({ type: 'jester/scripts', ...message }).catch((err) => ({ ok: false, why: err?.message || 'Jester didn’t answer.' }));
+/**
+ * Asked of Jester, and always answered with something to read: on his website, what's asked while his server is out
+ * of reach comes back as nothing at all (web/shim.js), not as an error. Until 2026-12-10 that nothing was read as
+ * an answer (`reply.ok`), which threw: a scene tapped as the phone lost him showed neither a tick nor a cross, and
+ * "Update from script" spun until it was cancelled.
+ */
+const send = (message) =>
+  Promise.resolve(chrome.runtime.sendMessage({ type: 'jester/scripts', ...message }))
+    .then((reply) => reply ?? { ok: false, why: 'Jester didn’t answer.' })
+    .catch((err) => ({ ok: false, why: err?.message || 'Jester didn’t answer.' }));
 
 /** An element, with attributes and children. */
 function h(tag, attrs = {}, ...children) {
@@ -839,6 +848,17 @@ function bind() {
   chrome.runtime.onMessage.addListener((message) => {
     if (message?.type === 'jester/scripts-changed') reloadSoon();
   });
+  // His website, back in touch with his server (web/shim.js says so on the page): what's on is read again, as what
+  // was run meanwhile, or changed there, never reached this page. Only while Controls is what's showing.
+  let wasOff = false;
+  new MutationObserver(() => {
+    const server = document.documentElement.dataset.server;
+    if (server === 'off') wasOff = true;
+    else if (server === 'on' && wasOff) {
+      wasOff = false;
+      if (options.active()) reloadSoon();
+    }
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-server'] });
 }
 
 /**

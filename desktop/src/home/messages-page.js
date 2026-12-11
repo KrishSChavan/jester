@@ -93,7 +93,8 @@ export function createMessagesPage({ save }) {
         const unmute = document.createElement('button');
         unmute.type = 'button';
         unmute.textContent = 'Unmute';
-        unmute.addEventListener('click', () => ask({ op: 'unmute', key: one.key }));
+        // Unmuted, they're one who can be muted again.
+        unmute.addEventListener('click', () => Promise.resolve(ask({ op: 'unmute', key: one.key })).then(() => readChats()).catch(() => undefined));
         buttons.append(unmute);
         row.append(words, buttons);
         return row;
@@ -144,8 +145,9 @@ export function createMessagesPage({ save }) {
     await ask({ op: 'mute', key: option.value, name: option.textContent, kind: option.dataset.kind });
     readChats();
   });
-  // The mute list is read when the page is opened (a click on its line in Settings).
-  $('go-messages').addEventListener('click', () => readChats());
-
-  return { draw };
+  // The mute list is read when the page is shown, however it was come to (settings.js `showing`). Until 2026-12-10
+  // it was read on a click of its line in Settings, and the page opened any other way (from his website's Settings
+  // in the Mac's window, which opens this page directly) had nobody to mute: an empty list, and a button that did
+  // nothing.
+  return { draw, shown: () => readChats().catch(() => undefined) };
 }

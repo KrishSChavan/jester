@@ -3613,6 +3613,42 @@ of the real inbox's senders. Nothing has been signed in to Google's servers for 
     pill may get wider but not narrower, and the × shouldn't move away from the pointer. Take the pointer away: the
     × goes, and the pill shrinks to its words.
 
+What a read-through of the whole of him found (2026-12-10 and 11; each mended in the code and tried there against
+made-up voices, servers and screens: `npm test`, 2,359; `npm run live-check`, 243 of 243). None of it has been
+heard, seen or run with you, your server or your Mac. His server has to be updated and restarted for any of the
+server's part (and `server/hermes-setup.sh` run again for Hermes's copy of the bridge), and the Mac's Jester quit
+and opened again.
+
+119. **A yes before he's asked.** Ask him to text someone. As he says "Texting … now", say "yeah": nothing should be
+    sent, and he should still ask "Send … to …?" and wait for a yes to that. (Before, the "yeah" sent it unasked.)
+120. **Answers in his own words.** When he ends a brief with "Want me to do both?", "Yes, do both", "Draft the reply"
+    and "The dentist one" should each be taken. To "Want me to read it?", "Yes, read it." reads the brief. Say
+    something to someone else first ("hang on, let me get my coffee"), then "yes": still taken.
+121. **"Wrap-up", and "gesture".** "Read me my wrap-up" reads the evening's. "What's the sleep gesture?" and "Where is
+    Chester?" are no longer taken as said to him by name, with their last word lost.
+122. **A word or two in your voice.** Short things said in your own voice ("the first one", "wait") should count as
+    yours more often: able to stop him mid-sentence, and to follow up without his name. Watch the other way too: if
+    a television or someone else starts cutting in on him, the lower bar for short clips (0.4, in `voiceprint.js`)
+    is why, and wants raising.
+123. **"Stop", to a ringing timer**, said once in an ordinary voice from across the room: it stops.
+124. **The Mac asleep.** Close its lid, and from your phone ask for something on the Mac. Within a minute he should
+    say it's away and offer to do it when it's back, not wait ten minutes and say it didn't answer. Open the lid:
+    linked again within seconds.
+125. **The phone keeps him.** Talking through your phone, turn the Mac's Wi-Fi off and on. The phone should go on
+    hearing you and speaking; the Mac takes him back when you next touch it.
+126. **Settings while he restarts.** On his website, flip a switch in Settings just as the server is restarted. It
+    should flip back, with "I can't reach my server just now", and every other setting be as it was. (Before, this
+    put every setting back to its default once he was up again.)
+127. **His hands, on a busy page.** "Open the first result for …" on a page of search results. He may look two or
+    three times before he clicks, and should no longer stop with "I wasn't getting anywhere" for the looking. In
+    `dev.log`, a reply of his model's that wasn't JSON now ends with what it looked like ("412 characters, 37
+    characters of words before the object"): if you see those, tell me which.
+128. **An old thread.** Someone writes again in an email thread from last week: only the new message is told.
+129. **A reminder with a length in it.** "Remind me tomorrow at 8 to meditate for ten minutes": tomorrow at 8.
+130. **A draft sent.** "Send the draft to …": his question should say everyone it's to (a bcc too) and what it says.
+131. **A job's question.** With something of yours running on the Mac, a big job that needs to ask you something
+    should wait for it to finish, not call it off.
+
 
 ### Hermes, for big jobs (2026-12-10)
 

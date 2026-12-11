@@ -92,10 +92,13 @@ export function createDevicesPage({ onChange = () => undefined } = {}) {
 
   /** The computer whose switches the hand and the moon on his screen throw: this one, if it's one, else the one in use. */
   const computer = () => devices.find((device) => device.here && device.computer) || devices.find((device) => device.computer) || null;
+  /** @returns {Promise<{ok:boolean, why:string}>} whether the computer took it, and why not: for whoever asked to say so where they are */
   const throwSwitch = async (device, change) => {
     const reply = await ask({ type: 'jester/computer', device, change });
-    if (reply?.ok === false && reply.why) note = reply.why;
-    return load();
+    const refused = reply?.ok === false && reply.why ? String(reply.why) : '';
+    if (refused) note = refused;
+    await load();
+    return { ok: !refused, why: refused };
   };
 
   /** On or off for this device: from Settings › Devices, or Getting started's "Turn on" (home.js). */

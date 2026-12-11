@@ -16,6 +16,7 @@ import { calibrationGrade, loadCalibration, usableModel } from '../ext/src/commo
 import { DESKTOP_LABELS, bindable, describePlan, parseShortcut, wakeHint } from '../main/os-actions.js';
 import { watchPairing, watchStatus } from '../main/watch-status.js';
 import { createMessagesPage } from './messages-page.js';
+import { keepChange } from './settings-save.js';
 import { macSummaries } from './places.js';
 
 const $ = (id) => document.getElementById(id);
@@ -63,11 +64,22 @@ async function readSettings() {
   return mergeSettings(stored);
 }
 
+/**
+ * One change kept (settings-save.js). When the settings couldn't be read (his website, with his server out of reach
+ * for the moment) nothing is written: the switch goes back to how it stands, and they're told (home.js).
+ * @returns {Promise<boolean>} whether it was kept
+ */
 export async function save(patch) {
   const before = settings;
-  settings = mergeSettings({ ...(await readSettings()), ...patch });
-  await chrome.storage.local.set({ settings });
+  const kept = await keepChange(chrome.storage.local, mergeSettings, patch, { had: !!before });
+  if (!kept) {
+    settingsChanged(before);
+    document.dispatchEvent(new CustomEvent('jester/unsaved'));
+    return false;
+  }
+  settings = kept;
   settingsChanged(before);
+  return true;
 }
 
 /** The menus name your shortcuts, so a new shortcut means new menus. */
@@ -1223,6 +1235,8 @@ export function showing(screen) {
   // His connections (main.js connectionsView): how each stands and why he'd use it, read when its page is opened.
   if (screen === 'settings' || screen === 'settings/connections') readConnections();
   if (screen === 'settings/connections') pluginOp('list');
+  // Who could be muted, read when Messages' page is shown.
+  if (screen === 'settings/messages') messagesPage.shown();
 }
 
 /** How the user likes things done, as he's kept it (main.js ways): [{id, about, choice, at}], the newest first. */
@@ -1745,7 +1759,9 @@ $('mail-file').addEventListener('change', async (event) => {
   const file = event.target.files?.[0];
   event.target.value = '';
   if (!file) return;
-  if (file.size > 100_000) return drawMail(null, { error: 'That isn’t the file from Google: it’s far too big.' });
+  // Said where the page says such things: handed to drawMail with no accounts to draw, as it was until 2026-12-10,
+  // it was never shown, and choosing the wrong file did nothing at all.
+  if (file.size > 100_000) return void ($('mail-error').textContent = 'That isn’t the file from Google: it’s far too big.');
   const reply = await mailOp('client', { text: await file.text() });
   // A new file: signed in with at once where a window can be opened now (his own app, the Mac's window). In a
   // phone's browser, only in a tap of its own: the account's Sign in button, drawn for it.

@@ -816,7 +816,16 @@ $('type').addEventListener('submit', (event) => {
   if (!text) return;
   $('text').value = '';
   $('type').classList.remove('filled');
-  chrome.runtime.sendMessage({ type: 'jester/talk-type', text });
+  // Turned away (this Mac linked to his server, and the server out of reach): the words go back in the box, with
+  // why. Until 2026-12-10 the box was emptied, the refusal never read, and what was typed was gone with nothing
+  // said. No answer at all is his website waiting on its socket: what was typed is sent when it's back.
+  Promise.resolve(chrome.runtime.sendMessage({ type: 'jester/talk-type', text }))
+    .then((reply) => {
+      if (reply?.ok !== false) return;
+      if (!$('text').value.trim()) putInBox($('type'), text);
+      say(String(reply.error || 'I couldn’t take that just now. Try it again in a moment.'));
+    })
+    .catch(() => undefined);
 });
 // His boxes (typing.js): Return sends; Shift-Return, pasted lines and "now this:" make a tall one. The tasks box
 // (#task-add) is a .type too, with an input: Return there adds the task, as it always has.
@@ -874,14 +883,16 @@ if (!phone.on) {
     orbButton.click();
   });
 }
+/** A computer's switch thrown from here that it didn't take: said here, where the button is (its reason was shown only in Settings › Devices). */
+const saidIfRefused = (thrown) => Promise.resolve(thrown).then((done) => void (done?.why && say(done.why))).catch(() => undefined);
 $('gestures').addEventListener('click', () => {
   const remote = globalThis.jesterWeb ? devicesPage.computer() : null;
-  if (remote) return devicesPage.throwSwitch(remote.id, { gestures: remote.computer.switches?.gestures === false });
+  if (remote) return saidIfRefused(devicesPage.throwSwitch(remote.id, { gestures: remote.computer.switches?.gestures === false }));
   return save({ gesturesEnabled: state().settings?.gesturesEnabled === false });
 });
 $('sleep').addEventListener('click', () => {
   const remote = globalThis.jesterWeb ? devicesPage.computer() : null;
-  if (remote) return devicesPage.throwSwitch(remote.id, { sleep: remote.computer.engine !== 'sleeping' });
+  if (remote) return saidIfRefused(devicesPage.throwSwitch(remote.id, { sleep: remote.computer.engine !== 'sleeping' }));
   return chrome.runtime.sendMessage({ type: 'jester/desktop-sleep', on: state().desktop?.engine?.state !== ENGINE.SLEEPING });
 });
 // The banner's button goes to Getting started (its data-go), where what's needed is listed.
@@ -1008,15 +1019,29 @@ if (website) {
   let wasOff = false;
   new MutationObserver(() => {
     const server = document.documentElement.dataset.server;
-    if (server === 'off') wasOff = true;
-    else if (server === 'on' && wasOff) {
+    if (server === 'off') {
+      wasOff = true;
+      // Whatever he was in the middle of here, its end won't reach this page: his voice has stopped with the line
+      // (web/shim.js), and the orb with it. Speaking has no time of its own to give up after, so a phone locked
+      // while he spoke came back, until 2026-12-10, to an orb still speaking until the next thing said.
+      heardNow = '';
+      drawNow();
+      mood('resting');
+    } else if (server === 'on' && wasOff) {
       wasOff = false;
       askCurrent().catch(() => undefined);
+      // And what else changed meanwhile: timers and reminders (a "Timer's up" that was stopped elsewhere), what he's
+      // offered to do, the briefings waiting.
+      refreshCards();
+      Promise.resolve(chrome.runtime.sendMessage({ type: 'jester/briefings', op: 'list' })).then((reply) => reply?.ok && drawBriefings(reply.cards)).catch(() => undefined);
+      Promise.resolve(chrome.runtime.sendMessage({ type: 'jester/offers', op: 'list' })).then((reply) => reply?.ok && drawOffers(reply.offers)).catch(() => undefined);
     }
   }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-server'] });
 }
 chrome.runtime.sendMessage({ type: 'jester/briefings', op: 'list' }).then((reply) => reply?.ok && drawBriefings(reply.cards));
 chrome.runtime.sendMessage({ type: 'jester/offers', op: 'list' }).then((reply) => reply?.ok && drawOffers(reply.offers)).catch(() => undefined);
+// A change in Settings that couldn't be kept (settings.js save: his server out of reach for the moment).
+document.addEventListener('jester/unsaved', () => say('I can’t reach my server just now, so that wasn’t changed. Try it again in a moment.'));
 document.addEventListener('jester/briefing-navigate', (event) => {
   if (event.detail === 'tasks') screens.go('tasks');
 });
