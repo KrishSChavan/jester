@@ -27,7 +27,7 @@ import { elementById, plain, SCREEN_LIMITS, screenText } from './screen.js';
  * Claude Sonnet 5.5 eight right presses (AC 8 0 × 1 5 % =) in seven calls: the step ran out with the sum done, and
  * the task was called not done. A press a call is how careful models work a keypad, so a step gets 10 and a run 24.
  */
-export const DESKTOP_LIMITS = Object.freeze({ maxActions: 30, maxModelCalls: 24, runBudgetMs: 5 * 60 * 1000, failures: 3, invalidReplies: 2, invalidTotal: 3, idleSteps: 3, stepCalls: 10, replans: 2, pictures: PICTURES_PER_TASK, questions: QUESTIONS_PER_TASK });
+export const DESKTOP_LIMITS = Object.freeze({ maxActions: 30, maxModelCalls: 24, runBudgetMs: 5 * 60 * 1000, failures: 3, invalidReplies: 2, invalidTotal: 3, idleSteps: 3, lookSteps: 6, stepCalls: 10, replans: 2, pictures: PICTURES_PER_TASK, questions: QUESTIONS_PER_TASK });
 /** The user's choice: ask before sensitive steps only (agent-permissions.js's "entertainment"). */
 const BOUNDARY = 'entertainment';
 /** The least of the screen a model gets, however tight its tokens-per-minute ceiling. */
@@ -432,6 +432,8 @@ export function createRun({ goal, previous = [], host, model, confirm, inquire =
     invalid: 0,
     invalidTotal: 0,
     idle: 0,
+    /** Turns in a row that only looked (find, a picture) and came back with something: lookStep. */
+    looks: 0,
     /** Sensitive steps done in this task (sensitiveKey), and how often the model has asked for one again. */
     doneSensitive: new Set(),
     repeats: 0,
@@ -647,7 +649,9 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
   // Only a group's last action is checked: one before it may have done nothing at all.
   const moved = verify && effect;
   if (moved) run.failures = 0;
-  return { result, moved };
+  // A look that came back with something to go on: controls found, or a picture taken.
+  const looked = READ_ACTIONS.has(action.action) && result.ok === true && (action.action === 'screenshot' || (Array.isArray(result.found) && result.found.length > 0));
+  return { result, moved, looked };
 }
 
 /**
@@ -670,6 +674,7 @@ export async function lookStep(run, { what = '', done = null, maxCalls = Infinit
   let started = run.calls;
   run.failures = 0;
   run.idle = 0;
+  run.looks = 0;
   // A picture a step before this one ended without using is of a screen gone by.
   run.picture = null;
   if (info.told) run.lastResult = info.told;
@@ -740,7 +745,11 @@ export async function lookStep(run, { what = '', done = null, maxCalls = Infinit
         if (err.code === ASKS_SECRET) return { stop: run.end(false, SECRETS_ARE_YOURS) };
         return { stuck: { why: 'invalid', say: 'The AI model’s replies didn’t make sense, so I stopped.' } };
       }
-      run.lastResult = { ok: false, detail: `Your reply was not usable: ${tidy(err.message, 200)}` };
+      // What the look before it found is still what it found: kept, with the read its numbers are from, or the
+      // answer after a reply that couldn't be read had only "1 found" to go on, and had to look again.
+      const found = Array.isArray(run.lastResult?.found) && run.lastResult.found.length ? run.lastResult.found : null;
+      run.lastResult = { ok: false, detail: `Your reply was not usable: ${tidy(err.message, 200)}`, ...(found ? { found } : {}) };
+      if (found) run.next = seen.snapshot;
       continue;
     }
 
@@ -763,6 +772,8 @@ export async function lookStep(run, { what = '', done = null, maxCalls = Infinit
     const saidBefore = run.said.length;
 
     let progressed = false;
+    /** The turn looked, and came back with something (controls found, a picture): not yet a step, and not nothing. */
+    let looked = false;
     // Each action of a group is judged on the focus the ones before it left:
     // a typed or clicked control has it; after a key, where it went is unknown.
     const judged = newGroup(seen);
@@ -773,6 +784,7 @@ export async function lookStep(run, { what = '', done = null, maxCalls = Infinit
       if (outcome.stop) return { stop: outcome.stop };
       if (outcome.halted) break;
       progressed ||= outcome.moved;
+      looked ||= outcome.looked === true;
     }
     // Refused outright, it's the guards' to count: nothing was done again.
     if (run.actions > actionsBefore) run.signatures.set(signature, (run.signatures.get(signature) || 0) + 1);
@@ -787,8 +799,14 @@ export async function lookStep(run, { what = '', done = null, maxCalls = Infinit
     // A question put on the way (whoFirst) is no try of the step's, and a turn that came to their answer is no idle one.
     const questioned = run.said.length > saidBefore;
     if (questioned) started += 1;
-    run.idle = progressed ? 0 : questioned ? run.idle : run.idle + 1;
-    if (run.idle >= limits.idleSteps) return { stuck: { why: 'no_effect', say: 'I wasn’t getting anywhere, so I stopped.' } };
+    // Looking is how it finds what to press: a look that found something, or took a picture, isn't a turn that got
+    // nowhere. Until 2026-12-10 it was counted as one, so three looks in a row ended the task ("I wasn't getting
+    // anywhere"), the last of them with what it found, or its picture, never used: four of the six tasks that
+    // failed in the user's logs that week ended so. A look that found nothing still counts, and looking on and on
+    // without doing anything has its own, longer, limit.
+    run.idle = progressed ? 0 : questioned || looked ? run.idle : run.idle + 1;
+    run.looks = progressed ? 0 : looked ? run.looks + 1 : run.looks;
+    if (run.idle >= limits.idleSteps || run.looks >= limits.lookSteps) return { stuck: { why: 'no_effect', say: 'I wasn’t getting anywhere, so I stopped.' } };
   }
 }
 

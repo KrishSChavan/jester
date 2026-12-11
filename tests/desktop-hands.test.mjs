@@ -4,7 +4,7 @@ import { classify, describeAction, menuPath, validateTurn } from '../desktop/src
 import { createDesktopHost } from '../desktop/src/main/agent/host.js';
 import { runDesktopAgent } from '../desktop/src/main/agent/loop.js';
 import { replaySteps } from '../desktop/src/main/agent/replay.js';
-import { findTarget, screenChanges } from '../desktop/src/main/agent/screen.js';
+import { findElements, findTarget, lookFor, screenChanges } from '../desktop/src/main/agent/screen.js';
 
 const frame = (x, y, w = 80, h = 30) => ({ x, y, w, h });
 /** Notes, with a note list and a body, as jester-driver's snapshot lists them. */
@@ -758,4 +758,115 @@ test('a patient step looks once more before saying nothing changed; an app that 
   const missing = [];
   await hostOn(scriptedDriver().driver, { wait: async (ms) => void missing.push(ms), openApp: async () => ({ ok: false, text: 'No.' }) }).execute({ action: 'open_app', name: 'Nope' }, NOTES);
   assert.deepEqual(missing, []);
+});
+
+// What the user's own log showed on 2026-12-10, and a read-through then ran: "I wasn't getting anywhere, so I stopped."
+// after three looks, with a results page of 191 controls in front of him and the last look's answer never used.
+
+/** A page of search results, as a browser's window reads: 40 of them, then one more, and the way on. */
+const RESULTS = {
+  app: { name: 'Google Chrome', pid: 7 },
+  window: { title: 'laptops - Google Search' },
+  elements: [
+    ...Array.from({ length: 44 }, (_, i) => ({ id: 10 + i, role: 'link', label: `Result ${i + 1}: Best budget laptops of the year` })),
+    { id: 130, role: 'link', label: 'Hermes Agent, by Nous Research' },
+    { id: 131, role: 'link', label: 'Next' },
+    { id: 132, role: 'text field', label: 'Search', value: 'laptops' }
+  ]
+};
+
+test('find: a control by what it’s called and what kind of thing it is, as its own line says it', () => {
+  // A model that reads `link "Next"` asks for "Next link": the kind wasn't looked at, and nothing matched.
+  assert.deepEqual(lookFor(RESULTS, 'Next link'), { lines: ['[131] link "Next"'], total: 1, closest: false });
+  assert.deepEqual(lookFor(RESULTS, 'search field').lines, ['[132] text field "Search" value: "laptops"']);
+  assert.deepEqual(findElements(RESULTS, 'Next link'), ['[131] link "Next"'], 'and scroll_to finds it by the same words');
+});
+
+test('find: more than it lists says how many there are; nothing with every word gives the nearest, most alike first', () => {
+  const many = lookFor(RESULTS, 'best budget laptops');
+  assert.equal(many.lines.length, 40);
+  assert.equal(many.total, 44, '"40 found" was the most it lists, taken for how many there were');
+  assert.equal(many.closest, false);
+  // Half-remembered, or misheard: "by Gnosis Reach Search" for a result that says Nous Research.
+  const near = lookFor(RESULTS, 'Hermes AI Agent by Gnosis Reach Search');
+  assert.equal(near.closest, true);
+  assert.equal(near.lines[0], '[130] link "Hermes Agent, by Nous Research"', 'the one with the most of its words comes first');
+  // A word that only says what kind of thing it is isn't a likeness: every link is a link.
+  assert.deepEqual(lookFor(RESULTS, 'zebra link'), { lines: [], total: 0, closest: false });
+  assert.deepEqual(lookFor(RESULTS, 'zebra'), { lines: [], total: 0, closest: false });
+});
+
+test('find, as he’s told of it: how many of how many, or that these are only the nearest', async () => {
+  const host = createDesktopHost({ driver: { call: async () => ({}) }, openApp: async () => ({ ok: true }), activate: async () => undefined, openUrl: async () => undefined, dispatch: async () => ({ ok: true }), platform: 'darwin' });
+  const told = async (query) => (await host.execute({ action: 'find', query }, RESULTS)).detail;
+  assert.equal(await told('Next link'), '1 found');
+  assert.equal(await told('best budget laptops'), '40 of 44 found, the first down the screen: another word would narrow it');
+  // The result itself, and the search box for its one word.
+  assert.equal(await told('Hermes AI Agent by Gnosis Reach Search'), 'nothing has all of those words; the 2 nearest, by the words they share');
+  assert.equal(await told('Hermes Gnosis'), 'nothing has all of those words; the nearest, by the words they share');
+  assert.equal(await told('zebra'), 'nothing on screen matches');
+});
+
+test('looking isn’t getting nowhere: three looks that each came back with something, then the click they were for', async () => {
+  const asked = [];
+  const replies = [
+    { action: { action: 'find', query: 'Hermes link' } },
+    { action: { action: 'find', query: 'Hermes Agent Nous' } },
+    { action: { action: 'find', query: 'Next link' } },
+    { action: { action: 'click', id: 130 } },
+    { action: { action: 'finish', say: 'Opened it.', success: true } }
+  ];
+  const clicked = [];
+  const host = {
+    observe: async () => ({ ok: true, snapshot: RESULTS }),
+    execute: async (action, screen) => {
+      if (action.action === 'find') {
+        const { lines } = lookFor(screen, action.query);
+        return { ok: true, detail: `${lines.length} found`, found: lines, snapshot: screen };
+      }
+      clicked.push(action.id);
+      return { ok: true, changed: true };
+    }
+  };
+  const result = await runDesktopAgent({ goal: 'open the Hermes result', host, model: async (request) => (asked.push(JSON.parse(request.prompt)), { json: replies.shift() }), confirm: async () => assert.fail('nothing to ask'), platform: 'darwin' });
+  assert.equal(result.say, 'Opened it.', 'until 2026-12-10 the third look ended it: "I wasn’t getting anywhere"');
+  assert.deepEqual(clicked, [130]);
+  assert.deepEqual(asked[3].lastResult.found, ['[131] link "Next"'], 'and what the third look found was there to go on');
+});
+
+test('looks that find nothing are still getting nowhere, and so is looking on and on without doing anything', async () => {
+  const blind = { observe: async () => ({ ok: true, snapshot: RESULTS }), execute: async (action, screen) => ({ ok: true, detail: 'nothing on screen matches', found: [], snapshot: screen }) };
+  let calls = 0;
+  const nothing = await runDesktopAgent({ goal: 'open the zebra page', host: blind, model: async () => ({ json: { action: { action: 'find', query: `zebra ${(calls += 1)}` } } }), confirm: async () => assert.fail('nothing to ask'), platform: 'darwin' });
+  assert.equal(nothing.say, 'I wasn’t getting anywhere, so I stopped.');
+  assert.equal(calls, 3, 'three looks that found nothing');
+
+  // Each look finds something, and nothing is ever done about it: a longer leash, not an endless one.
+  const seeing = { observe: async () => ({ ok: true, snapshot: RESULTS }), execute: async (action, screen) => ({ ok: true, detail: '1 found', found: ['[131] link "Next"'], snapshot: screen }) };
+  calls = 0;
+  const onAndOn = await runDesktopAgent({ goal: 'open the next page', host: seeing, model: async () => ({ json: { action: { action: 'find', query: `next ${(calls += 1)}` } } }), confirm: async () => assert.fail('nothing to ask'), platform: 'darwin' });
+  assert.equal(onAndOn.say, 'I wasn’t getting anywhere, so I stopped.');
+  assert.equal(calls, 6);
+});
+
+test('a reply that couldn’t be read doesn’t lose what the look before it found', async () => {
+  const asked = [];
+  const notJson = Object.assign(new Error('The model did not return valid JSON.'), { code: 'invalid_json' });
+  const replies = [{ action: { action: 'find', query: 'Next link' } }, notJson, { action: { action: 'click', id: 131 } }, { action: { action: 'finish', say: 'On the next page.', success: true } }];
+  let reads = 0;
+  const host = {
+    observe: async () => ((reads += 1), { ok: true, snapshot: RESULTS }),
+    execute: async (action, screen) => (action.action === 'find' ? { ok: true, detail: '1 found', found: lookFor(screen, action.query).lines, snapshot: screen } : { ok: true, changed: true })
+  };
+  const model = async (request) => {
+    asked.push(JSON.parse(request.prompt));
+    const next = replies.shift();
+    if (next instanceof Error) throw next;
+    return { json: next };
+  };
+  const result = await runDesktopAgent({ goal: 'go to the next page', host, model, confirm: async () => assert.fail('nothing to ask'), platform: 'darwin' });
+  assert.equal(result.say, 'On the next page.');
+  assert.match(asked[2].lastResult.detail, /^Your reply was not usable/);
+  assert.deepEqual(asked[2].lastResult.found, ['[131] link "Next"'], 'until 2026-12-10 only "1 found" was left of it, and it had to look again');
+  assert.equal(reads, 2, 'on the read its numbers are from: the screen wasn’t read again in between');
 });

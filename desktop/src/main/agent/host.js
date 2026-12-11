@@ -40,7 +40,7 @@
 import { parseShortcut } from '../os-actions.js';
 import { MEDIA_KEYS, menuPath } from './actions.js';
 import { pictureRefusal } from './marks.js';
-import { elementById, findElements, screenChanges } from './screen.js';
+import { elementById, findElements, lookFor, screenChanges } from './screen.js';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** After a step, the app gets this long to redraw before the screen is read again. */
@@ -1098,9 +1098,18 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
         return { ok: outcome.ok, detail: outcome.ok ? '' : outcome.detail };
       }
       case 'find': {
-        const found = findElements(snapshot, action.query);
+        const { lines: found, total, closest } = lookFor(snapshot, action.query);
+        // How many there are when that's more than are listed ("40 found" was the most it lists, not a count), and
+        // that these are only the nearest when nothing had every word.
+        const detail = !found.length
+          ? 'nothing on screen matches'
+          : closest
+            ? `nothing has all of those words; the ${found.length === 1 ? 'nearest' : `${found.length} nearest`}, by the words they share`
+            : total > found.length
+              ? `${found.length} of ${total} found, the first down the screen: another word would narrow it`
+              : `${found.length} found`;
         // Its numbers are this read's: it's the next step's screen too.
-        return { ok: true, detail: found.length ? `${found.length} found` : 'nothing on screen matches', found, snapshot };
+        return { ok: true, detail, found, snapshot };
       }
       case 'wait':
         await wait(action.ms);

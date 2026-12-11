@@ -26,7 +26,12 @@ export function goalWords(goal) {
   return [...new Set(String(goal).toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [])].filter((word) => !STOP_WORDS.has(word));
 }
 
-const searchable = (element) => [element.label, typeof element.value === 'string' ? element.value : '', element.placeholder, element.in].filter(Boolean).join(' ').toLowerCase();
+/**
+ * What a control is looked for by: what it's called, holds and sits in, and what kind of thing it is, as its own line
+ * says it (`link "Next"`). Until 2026-12-10 the kind wasn't in it, so `find "Next link"`, which is how a model that
+ * has been reading such lines asks, matched nothing.
+ */
+const searchable = (element) => [element.role, element.label, typeof element.value === 'string' ? element.value : '', element.placeholder, element.in].filter(Boolean).join(' ').toLowerCase();
 /** Whole words only: "play" is in "Play Gunna", not in "Playlist". */
 export const hasWord = (text, word) => new RegExp(`(?:^|[^\\p{L}\\p{N}])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^\\p{L}\\p{N}])`, 'u').test(text);
 
@@ -95,7 +100,7 @@ export function screenText(snapshot, { goal = '', chars = SCREEN_LIMITS.chars } 
   return [header, ...shown.map((i) => lines[i]), ...notes].join('\n');
 }
 
-/** The lines for elements matching every word of `query`, for the `find` action. */
+/** The lines for elements matching every word of `query`: whether something is on screen (scroll_to). */
 export function findElements(snapshot, query, max = SCREEN_LIMITS.found) {
   const words = goalWords(query);
   if (!words.length) return [];
@@ -103,6 +108,33 @@ export function findElements(snapshot, query, max = SCREEN_LIMITS.found) {
     .filter((element) => words.every((word) => hasWord(searchable(element), word)))
     .slice(0, max)
     .map(elementLine);
+}
+
+/** The most that are offered as nearly what was looked for. */
+const CLOSEST = 8;
+
+/**
+ * What the `find` action gives back: the controls with every word of `query`, down the screen, and how many there
+ * are in all when that's more than are listed. With none, the ones with the most of its words, most first: what's
+ * asked for is often half-remembered or misheard ("Hermes AI Agent by Gnosis Reach Search", for a result that says
+ * Nous Research), and "nothing on screen matches" left a model nothing to act on but to look again, which it did
+ * until it was stopped for getting nowhere (the user's log, 2026-12-10).
+ * @returns {{lines:string[], total:number, closest:boolean}}  closest: none had every word, and these have the most
+ */
+export function lookFor(snapshot, query, max = SCREEN_LIMITS.found) {
+  const words = goalWords(query);
+  const elements = snapshot?.elements || [];
+  if (!words.length) return { lines: [], total: 0, closest: false };
+  const counted = elements.map((element) => ({ element, has: words.filter((word) => hasWord(searchable(element), word)).length }));
+  const whole = counted.filter(({ has }) => has === words.length);
+  if (whole.length) return { lines: whole.slice(0, max).map(({ element }) => elementLine(element)), total: whole.length, closest: false };
+  // A word of what it is ("link", "button") is no likeness on its own: every link has it.
+  const kinds = new Set(elements.flatMap((element) => String(element.role || '').toLowerCase().split(/\s+/)));
+  const near = counted
+    .filter(({ element, has }) => has > 0 && words.some((word) => !kinds.has(word) && hasWord(searchable(element), word)))
+    .sort((a, b) => b.has - a.has)
+    .slice(0, CLOSEST);
+  return { lines: near.map(({ element }) => elementLine(element)), total: near.length, closest: near.length > 0 };
 }
 
 /** An element by its number in the snapshot. */
