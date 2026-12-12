@@ -34,6 +34,20 @@ const DIGITS = /(?<![\w$£€#@.,:/+-])(\d{3,4}[- ]\d{3,4}|\d{4,8})(?![\w%°/:]|
 const MIXED_AFTER = /\b(?:code|pin|otp|passcode|password)\s*(?:is|:|-|=|–)\s*([A-Z0-9]{4,10})\b/;
 const CODE_AFTER = /\b(?:code|pin|otp|passcode|password)\b(?:\s+(?:is|was))?\s*[:\-=–]?\s*(\d{3,4}[- ]\d{3,4}|\d{4,8})\b/i;
 const CODE_BEFORE = /(?<![\w$£€#@.,:/+-])(\d{3,4}[- ]\d{3,4}|\d{4,8})\s+(?:is|as)\s+(?:your|the)\b/i;
+/**
+ * A code with no word for one: "Use 482913 to verify your Microsoft account", "Enter 739104 to sign in", "Your
+ * temporary password is 482913". Until 2026-12-11 these weren't codes, so their figures went to the model whenever
+ * the user's texts were read to it.
+ */
+const USE_TO = /\b(?:use|enter|type|input)\s+(\d{3,4}[- ]\d{3,4}|\d{4,8})\s+(?:to|as|for)\s+(?:verify|confirm|sign[- ]?in|log[- ]?in|complete|finish|authenticate|access|reset)\b/i;
+const PASSWORD_IS = /\b(?:temporary|temp|one[- ]time|new)\s+(?:password|passcode)\s*(?:is|:|-)\s*([A-Za-z0-9]{4,10})\b/i;
+/**
+ * What only a code's message says from a saved contact, who also texts figures and "code" and "confirm" in their
+ * own lives ("Can you confirm 7:30? Code for the garage is 4821"): a code for proving who you are, by its words.
+ * Until 2026-12-11 any one of the weaker words (confirm, account, access) made a friend's text a code: never said,
+ * its question lost, and its figures read out as "your verification code".
+ */
+const CODE_SHAPED = /\b(?:verification|security|login|log-in|sign-in|signin|one[- ]time|2fa|two[- ]factor|authentication|access|confirmation|activation)\s+(?:code|pin|otp|passcode)\b|\b(?:otp|passcode)\b/i;
 
 /** Services named often enough in codes to be told by name, as people say them. */
 const SERVICES = [
@@ -130,6 +144,8 @@ export function codeIn(text) {
   if (bound) return { code: bound[2].replace(/-/g, ''), service: serviceIn(said) || bound[1], domain: bound[1].toLowerCase(), bound: true };
   const google = GOOGLE_CODE.exec(said);
   if (google && /\bgoogle\b/i.test(said)) return { code: google[1], service: 'Google' };
+  const used = USE_TO.exec(said) || PASSWORD_IS.exec(said);
+  if (used && /\d/.test(used[1])) return { code: used[1].replace(/[- ]/g, ''), service: serviceIn(said) };
   if (!CODE_NOUN.test(said) && !CODE_HABITS.test(said)) return null;
   const tidy = (code) => String(code).replace(/[- ]/g, '');
   const after = CODE_AFTER.exec(said)?.[1];
@@ -150,13 +166,19 @@ export function codeIn(text) {
   return { code: clean, service: serviceIn(said) };
 }
 
-/** Whether a text reads as a verification code's: a code in it, words for what it's for, and not money off. */
-export function isVerification(text) {
+/**
+ * Whether a text reads as a verification code's: a code in it, words for what it's for, and not money off. `saved`:
+ * it's from someone in Contacts, so it must read as a code's message (CODE_SHAPED, a code's habits, a service named),
+ * not merely hold figures and a word like "code" or "confirm".
+ */
+export function isVerification(text, { saved = false } = {}) {
   const said = String(text ?? '');
   if (PROMO_CODE.test(said)) return false;
   const found = codeIn(said);
   if (!found) return false;
   if (found.bound || GOOGLE_CODE.test(said)) return true;
+  if (USE_TO.test(said) || PASSWORD_IS.test(said)) return true;
+  if (saved) return CODE_SHAPED.test(said) || CODE_HABITS.test(said) || (!!found.service && CODE_PURPOSE_RE.test(said));
   // "Your Uber code is 4829", "Your Lyft code: 4829", "is your Instagram code", "your code is".
   return CODE_PURPOSE_RE.test(said) || CODE_HABITS.test(said) || /\byour (?:[\w&.'’+-]+ ){0,3}(?:code|otp|pin|passcode)(?:\s+is\b|\s*:)/i.test(said) || /\bthe (?:code|otp|pin|passcode) is\b/i.test(said) || /\bis your (?:[\w&.'’+-]+ ){0,3}(?:code|otp|pin|passcode)\b/i.test(said);
 }
@@ -181,7 +203,7 @@ export function classify(message, { saved = false } = {}) {
   const text = String(message?.text ?? '');
   const kind = senderKind(message?.handle);
   // A code first, whoever it's from: a saved contact can forward one, and a short code sends most.
-  if (isVerification(text)) return { kind: KINDS.VERIFICATION, code: codeIn(text), why: 'a code, with words for what it’s for', sure: true };
+  if (isVerification(text, { saved })) return { kind: KINDS.VERIFICATION, code: codeIn(text), why: 'a code, with words for what it’s for', sure: true };
   const spam = spamSigns(text, { kind, saved });
   if (spam.sure) return { kind: KINDS.SPAM, why: 'words only marketing or spam use', sure: true };
   if (spam.points >= (saved ? 3 : 2)) return { kind: KINDS.SPAM, why: `${spam.points} signs of marketing`, sure: spam.points >= 3 };

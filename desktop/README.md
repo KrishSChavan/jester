@@ -3718,6 +3718,31 @@ Chrome needs the extension reloaded (still 0.4.3: none of it was ever packed or 
 153. **A long note.** Ask for a note with a long paragraph in it: all of it is there, not the first 2,000 characters.
     A job of Hermes's that's asked to remember something you said when you began it now keeps it.
 
+What the read-through of his texting found (2026-12-11, last of that evening): nine things, each mended and tried on
+a made-up Messages history with fake Contacts and nothing sent (`npm test`, 2,406; `npm run live-check`, 243 of 243).
+None tried with your Messages.
+
+154. **A name that's only like someone's.** "Text Dani …" with a Danielle in Contacts: he asks "Send … to Danielle
+    Ortiz?" even with Ask before sending off. "Reply to him" or "text Dan" never goes to a Himanshu, or to someone
+    whose company has "Dance" in it. Before, both went unasked.
+155. **A group by its name.** "Text the roommates …" finds the group Roommates (before, nothing), and "text Ann …"
+    never goes to "Planning Committee" for the letters in it.
+156. **A friend's text with a number in it.** Have someone saved text "Can you confirm 7:30? Code for the garage
+    is 4821": he tells it as their text. Before, it was taken for a verification code: never said, and its figures
+    read out as "your verification code".
+157. **A code with no word "code".** "Use 482913 to verify your Microsoft account" is a code now: never read to his
+    model, and usable for a sign-in.
+158. **"Reply yes" after you were away.** One text told, then another while you were away: "reply yes" asks about
+    the newer one. Before, it went to the one he'd told.
+159. **The whole text, asked.** A long text with Ask before sending on: the question has all of it, not 117
+    characters and "…"; one over 600 characters isn't sent on a yes.
+160. **"Tell the kids dinner is ready"** goes to the kids (a contact or a group by that name), never to a Theresa;
+    "tell Mom and Dad …" isn't sent to Mom alone with "And Dad …".
+161. **An emoji family in a text that fails** (Messages' red "Not Delivered"): he says it didn't go. Before, a
+    joined emoji hid the failure.
+162. **No Full Disk Access yet.** A text to a number goes by iMessage, and he says it may not arrive if they don't
+    use iMessage; asking for a group says it needs Full Disk Access.
+
 
 ### Hermes, for big jobs (2026-12-10)
 

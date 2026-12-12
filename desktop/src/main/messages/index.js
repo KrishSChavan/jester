@@ -460,9 +460,15 @@ export function createMessages({
         for (const chat of chatsOf(handle.value)) found.push({ chat: { ...chat, group: false }, name: person.name, last: chat.last });
       }
     }
-    // A group by its name ("Roommates"), or one whose people include the name.
+    // A group by its name ("Roommates", "the roommates", "the roommates group chat"): every word said a whole word of
+    // its name. Until 2026-12-11 any group whose name merely held the letters was one ("Ann" was "Planning
+    // Committee"), and "the roommates" found nothing. `exact`: its name is all that was said.
+    const asked = said.replace(/^(?:the|my|our) /, '').replace(/ (?:group(?: chat| text)?|chat)$/, '');
+    const askedWords = asked.split(' ').filter(Boolean);
     for (const chat of safe(() => db.chats(60), [])) {
-      if (chat.group && chat.name && plainName(chat.name).includes(said)) found.push({ chat, name: chat.name, last: chat.last });
+      if (!chat.group || !chat.name) continue;
+      const theirs = plainName(chat.name).split(' ');
+      if (askedWords.length && askedWords.every((word) => theirs.includes(word))) found.push({ chat, name: chat.name, last: chat.last, exact: plainName(chat.name) === asked });
     }
     // A number or an address said outright.
     if (/[\d@]/.test(who)) for (const chat of chatsOf(who)) found.push({ chat: { ...chat, group: false }, name: unsavedName(who), last: chat.last });
@@ -489,13 +495,16 @@ export function createMessages({
     if (!people.length) {
       // No card: a group, or someone Messages knows by a conversation's name.
       const groups = (await chatsFor(said)).filter((one) => one.chat.group);
-      if (groups.length === 1) return { ok: true, target: { chat: groups[0].chat.guid, name: groups[0].name, group: true } };
+      // A group whose name is more than was said is a likeness: asked about before anything goes to it.
+      if (groups.length === 1) return { ok: true, target: { chat: groups[0].chat.guid, name: groups[0].name, group: true, ...(groups[0].exact ? {} : { unsure: true }) } };
       if (groups.length > 1) {
         const answer = await inquire({ question: `Which ${said} do you mean`, options: groups.slice(0, 4).map((one) => one.name) });
         const picked = groups.find((one) => one.name === answer);
         return picked ? { ok: true, target: { chat: picked.chat.guid, name: picked.name, group: true } } : { ok: false, text: 'The user didn’t say which group.' };
       }
       if (contacts.status() !== 'allowed') return { ok: false, text: `I couldn’t look “${said}” up: macOS hasn’t let Jester read Contacts (System Settings › Privacy & Security › Contacts).` };
+      // Without Messages' history, its groups can't be found at all.
+      if (access !== 'granted') return { ok: false, text: `Nobody called “${said}” is in Contacts, and Messages’ own conversations (its groups too) can’t be read until macOS gives Jester Full Disk Access.` };
       return { ok: false, text: `Nobody called “${said}” is in Contacts or in Messages.` };
     }
     let person = people[0];
@@ -508,33 +517,47 @@ export function createMessages({
       if (at < 0) return { ok: false, text: answer ? `The user said: ${answer}. That isn’t one of them.` : 'The user didn’t say which one.' };
       person = people[at];
     }
+    // Found by a likeness, not by their name ("Dani" for Danielle, a last name alone): whoever sends asks first,
+    // naming them. Until 2026-12-11 "reply to him" went to Himanshu Rao, unasked.
+    const unsure = person.score !== undefined && person.score < 80 ? { unsure: true } : {};
     // Which of their numbers: the one they've been texted at, if there's one; asked where it's not plain.
     const chats = person.handles.map((handle) => ({ handle, chat: chatsOf(handle.value)[0] || null })).filter((one) => one.chat);
     if (chats.length) {
       const newest = chats.sort((a, b) => b.chat.last - a.chat.last)[0];
-      return { ok: true, target: { chat: newest.chat.guid, name: person.name } };
+      return { ok: true, target: { chat: newest.chat.guid, name: person.name, ...unsure } };
     }
     const handles = person.handles.filter((handle) => handle.kind === 'phone').length ? person.handles.filter((handle) => handle.kind === 'phone') : person.handles;
-    if (handles.length === 1) return { ok: true, target: { handle: normalHandle(handles[0].value), service: 'iMessage', name: person.name } };
+    if (handles.length === 1) return { ok: true, target: { handle: normalHandle(handles[0].value), service: 'iMessage', name: person.name, ...unsure } };
     const options = handles.slice(0, 4).map(handleLabel);
     const answer = await inquire({ question: `${person.name} has more than one number. Which should I text`, options });
     const at = options.indexOf(answer);
     if (at < 0) return { ok: false, text: 'The user didn’t say which number.' };
-    return { ok: true, target: { handle: normalHandle(handles[at].value), service: 'iMessage', name: person.name } };
+    return { ok: true, target: { handle: normalHandle(handles[at].value), service: 'iMessage', name: person.name, ...unsure } };
   }
 
+  /** The longest text put to the user whole for their yes: read out and shown, it's all of what goes. */
+  const CONFIRM_WHOLE = 600;
   /** Sends, after the user's yes when Settings or the moment calls for it. `said`: what he says of it himself. */
   async function sendTo(target, text, { askFirst = true, reply = false } = {}) {
     const words = String(text ?? '').trim().slice(0, 2000);
     if (!words) return { ok: false, text: 'There were no words to send.', said: 'There was nothing to send.' };
     const to = target.group ? `the group ${target.name}` : target.name;
-    if (askFirst) {
-      const yes = await confirm(`${reply ? 'Reply' : 'Send'} “${words.length > 120 ? `${words.slice(0, 117)}…` : words}” to ${to}`);
+    // A recipient found by a likeness of what was said is always asked about.
+    if (askFirst || target.unsure) {
+      // The yes is to every word that goes: until 2026-12-11 the question showed the first 117 characters and "…",
+      // and the rest went unseen. A text too long to put to them whole isn't sent on a yes to part of it.
+      if (words.length > CONFIRM_WHOLE) {
+        return { ok: false, text: `That text is ${words.length} characters, too long to put to the user whole for their yes, so nothing was sent. Make it shorter (under ${CONFIRM_WHOLE}), or let them send it themselves.`, said: 'That’s too long for me to read out for your OK, so I didn’t send it.' };
+      }
+      const yes = await confirm(`${reply ? 'Reply' : 'Send'} “${words}” to ${to}`);
       if (!yes) return { ok: false, text: 'The user said not to send it, so nothing was sent.', said: 'Okay, I didn’t send it.' };
     }
     const sent = await sender.send({ chat: target.chat || '', handle: target.handle || '', service: target.service || 'iMessage', text: words });
     if (!sent.ok) return { ok: false, text: sent.why || 'Messages couldn’t send it.', said: sent.why || 'Messages couldn’t send it.' };
-    return { ok: true, text: `Messages took the text to ${to}${sent.delivered ? ', and shows it delivered' : sent.seen ? ', and shows it going out' : ''}. Say only that it’s sent: whether it was delivered or read isn’t known${sent.delivered ? ' beyond that' : ''}.`, said: `Sent to ${to}.` };
+    // Sent by iMessage to a number with no conversation Jester can see (no Full Disk Access, or the first text to
+    // them): if they don't use iMessage it may not get there, and nothing here can tell.
+    const blind = target.handle && access !== 'granted' ? ' It went by iMessage, and Messages’ history can’t be read here (no Full Disk Access), so if they don’t use iMessage it may not arrive: say so.' : '';
+    return { ok: true, text: `Messages took the text to ${to}${sent.delivered ? ', and shows it delivered' : sent.seen ? ', and shows it going out' : ''}. Say only that it’s sent: whether it was delivered or read isn’t known${sent.delivered ? ' beyond that' : ''}.${blind}`, said: `Sent to ${to}.` };
   }
 
   /**
@@ -677,7 +700,9 @@ export function createMessages({
         if (!found.ok) return { ...found, said: found.said || (/^The user/.test(found.text) ? 'Okay, I didn’t send anything.' : found.text.replace(/“|”/g, '')) };
         target = found.target;
       } else {
-        const latest = lastTold?.chat ? lastTold : lastIncoming;
+        // The newest text, whether or not it was said aloud: until 2026-12-11 the last one told won, so with Mom's
+        // told and Trisha's come since (unsaid while they were away), "reply yes" went to Mom.
+        const latest = [lastTold, lastIncoming].filter((one) => one?.chat).sort((a, b) => (b.at || 0) - (a.at || 0))[0] || null;
         const fallback = latest?.chat ? latest : (() => {
           const newest = db.recent({ limit: 30 }).find((message) => !message.fromMe && message.chat && !message.reaction && !message.itemType && classify({ text: message.text, handle: message.handle }, { saved: !!contacts.card(message.handle) }).kind !== KINDS.VERIFICATION);
           return newest ? { chat: { guid: newest.chat.guid, group: newest.chat.group }, name: senderOf(newest).name, group: newest.chat.group, groupName: newest.chat.name } : null;

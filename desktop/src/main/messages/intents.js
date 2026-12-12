@@ -8,7 +8,7 @@
  */
 
 /** Who can't be texted by "tell": the user, Jester, and the room. */
-const NOT_PEOPLE = /^(?:me|us|you|yourself|jester|him|her|them|everyone|everybody|someone|somebody|it|that|this|the (?:time|truth|story|joke))$/i;
+const NOT_PEOPLE = /^(?:me|us|you|yourself|jester|him|her|them|everyone|everybody|someone|somebody|it|that|this|the|a|an|my|our|the (?:time|truth|story|joke))$/i;
 /** Words that start what's being said, after a name with no "that": "tell Mom I'll call her later". */
 const STARTS_WORDS = /^(?:i|i['’](?:m|ll|ve|d)|im|ill|we|we['’](?:re|ll)|you|you['’](?:re|ll)|it|it['’]s|its|he|she|they|that|this|there|the|a|an|my|our|your|yes|no|ok|okay|sure|thanks|thank|sorry|hey|hi|hello|happy|good|see|call|be|on|running|leaving|coming|almost|just|dinner|lunch|can|could|will|would|what|when|where|why|how|who|do|did|don['’]t|please|love|miss)$/i;
 const SERVICE_WORD = /^(?:latest|last|new|newest|recent|verification|security|login|sign[- ]in|2fa|one[- ]time|my|the)$/i;
@@ -27,7 +27,11 @@ function splitTell(rest) {
   if (words.length < 2) return null;
   let at = 1;
   // A second name ("Trisha Patel"), or "my mom": while the next word isn't where what's said starts.
-  while (at < words.length - 1 && at < 3 && !STARTS_WORDS.test(words[at].replace(/[,.!?]+$/, '')) && (/^[A-Z]/.test(words[at]) || /^(?:my|our)$/i.test(words[at - 1]))) at += 1;
+  // "the kids", "my mom": the word after one of those is who, whatever it is. Until 2026-12-11 "the" was taken for
+  // the name, and "tell the kids dinner is ready" went to Theresa.
+  while (at < words.length - 1 && at < 3 && (/^(?:my|our|the|a|an)$/i.test(words[at - 1]) || (!STARTS_WORDS.test(words[at].replace(/[,.!?]+$/, '')) && /^[A-Z]/.test(words[at])))) at += 1;
+  // "Mom and Dad": two people, which one text to one of them isn't. Left to whoever asks next, not guessed.
+  if (/^(?:and|&)$/i.test(words[at] || '')) return null;
   return { to: words.slice(0, at).join(' '), text: words.slice(at).join(' ') };
 }
 

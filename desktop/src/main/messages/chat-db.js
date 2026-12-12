@@ -71,7 +71,9 @@ export function messageWords(text, body) {
   const plain = typeof text === 'string' && text.trim() ? text : bodyText(body);
   return String(plain || '')
     .replace(/[\uFFFC\uFFFD]/g, '')
-    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+    .replace(/[\u200B\u200C\u2060\uFEFF]/g, '')
+    // The joiner that builds one emoji out of several (a family, a profession, a flag) stays; a stray one goes.
+    .replace(/(?<!\p{Extended_Pictographic}\uFE0F?)\u200D|\u200D(?!\p{Extended_Pictographic})/gu, '')
     .trim();
 }
 
@@ -259,7 +261,9 @@ export function createChatDb({ file = CHAT_DB, open = null } = {}) {
     sentSince(ms, words) {
       const since2001 = Math.max(0, Number(ms) - APPLE_EPOCH_MS);
       return statement(`SELECT ${FIELDS()} ${FROM} WHERE m.is_from_me = 1 AND ${MS_2001('m.date')} >= ? ORDER BY m.ROWID DESC LIMIT 20`).all(since2001)
-        .map(messageOf).filter((message) => !words || message.text === words || message.text.replace(/\s+/g, ' ').trim() === String(words).replace(/\s+/g, ' ').trim());
+        // Compared as each is read back (messageWords): until 2026-12-11 the words sent were compared raw, so a text
+        // with a joined emoji in it was never found, and one Messages failed to send was reported as sent.
+        .map(messageOf).filter((message) => !words || message.text === words || message.text.replace(/\s+/g, ' ').trim() === messageWords(String(words), null).replace(/\s+/g, ' ').trim());
     }
   };
   return api;

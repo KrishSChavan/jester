@@ -102,10 +102,16 @@ export function relationOf(words) {
   return '';
 }
 
-/** How well a card fits a name: 100 the whole name, 95 its nickname, 80 the first name, 60 the last, 40 a start of each word. */
+/** Words that are never anyone's name, nor the start of one: "him" isn't Himanshu, "the" isn't Theresa. */
+const NOT_A_NAME = new Set(['him', 'her', 'them', 'they', 'he', 'she', 'it', 'the', 'a', 'an', 'my', 'our', 'me', 'us', 'you', 'we', 'i', 'someone', 'somebody', 'everyone', 'everybody', 'all', 'and']);
+/**
+ * How well a card fits a name: 100 the whole name, 95 its nickname, 80 the first name, 60 the last, 40 a start of
+ * each word of the person's name. Below 80 it's a likeness, not the name: whoever sends to it asks first
+ * (messages/index.js). A company's words are matched whole only: "Dan" isn't Sarah Lee for her "Dance Studio".
+ */
 export function scoreOf(contact, query) {
   const said = plainName(query);
-  if (!said) return 0;
+  if (!said || NOT_A_NAME.has(said)) return 0;
   const given = plainName(contact.given);
   const family = plainName(contact.family);
   const nick = plainName(contact.nick);
@@ -118,8 +124,8 @@ export function scoreOf(contact, query) {
   if (family && said === family) return 60;
   if (org && said === org) return 55;
   const words = said.split(' ');
-  const theirs = [given, family, nick, org].join(' ').split(' ').filter(Boolean);
-  if (words.join('').length >= 3 && words.every((word) => theirs.some((their) => their.startsWith(word)))) return 40;
+  const theirs = [given, family, nick].join(' ').split(' ').filter(Boolean);
+  if (words.join('').length >= 3 && !words.some((word) => NOT_A_NAME.has(word)) && words.every((word) => theirs.some((their) => their.startsWith(word)))) return 40;
   return 0;
 }
 
@@ -236,7 +242,8 @@ export function createContacts({ native, now = Date.now, refreshMs = REFRESH_MS,
       }
       if (!scored.length) return [];
       const best = Math.max(...scored.map((one) => one.score));
-      return scored.filter((one) => one.score === best).map(({ contact }) => ({ id: contact.id, name: contact.name, handles: contact.handles.map((handle) => ({ ...handle })) }));
+      // `score`: how sure (scoreOf); under 80, a likeness to be asked about before anything is sent to it.
+      return scored.filter((one) => one.score === best).map(({ contact, score }) => ({ id: contact.id, name: contact.name, score, handles: contact.handles.map((handle) => ({ ...handle })) }));
     },
     /** What's kept, let go: Messages turned off. */
     clear() {
