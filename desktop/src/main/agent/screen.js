@@ -145,7 +145,16 @@ export function elementById(snapshot, id) {
 export const plain = (text) => String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
 /** Which element this is, across reads: its kind, name and section, digits aside (a clock's "10:41" is still the clock). */
 const identity = (element) => [element.role, plain(element.label).replace(/\d+/g, '#'), plain(element.in)].join('|');
-const state = (element) => JSON.stringify([element.value ?? null, element.checked ?? null, !!element.selected, !!element.disabled]);
+/** A time of day, or a time gone by ("10:41", "0:41 / 3:20", "1:02:33.5"): it changes by itself, and is no change a step made. */
+const TIMES = /\d{1,2}(?::\d{2})+(?:[.,]\d+)?/g;
+/**
+ * What an element says of itself now: its value and switches, and its name, whose figures are part of what it says
+ * ("Cart (2)", a calculator's "80", "110%", "3 unread"). Until 2026-12-11 the name was left out, and `identity`
+ * sets figures aside, so a change that was only figures read as "Nothing on screen changed": Add to cart was pressed
+ * again for a badge that had gone from 1 to 2, and three digits pressed in Calculator ended the task as getting
+ * nowhere. A clock's figures are still set aside.
+ */
+const state = (element) => JSON.stringify([element.value ?? null, element.checked ?? null, !!element.selected, !!element.disabled, plain(element.label).replace(TIMES, '#')]);
 
 /**
  * What an action changed on screen, in a line or two for the model: another

@@ -221,8 +221,11 @@ export function agrees(meant, label = '') {
 /**
  * A no, said the ways people say it: "no", "don't send it", and with the polite words a no comes with, "no, that's
  * okay", "nah, I'm good", "no it's fine, thanks" (2026-11-22: "No, that's okay." to an offer was no answer at all).
+ * And with the word a no so often opens with: "okay, no", "yeah, no", "oh wait, don't". Until 2026-12-11 those were
+ * neither a yes nor a no: with a send waiting, "Okay, no." either went unheard while the question waited on, or
+ * was handed to his model as something new to answer.
  */
-const NO = /^\W*(?:(?:no|nope|nah|actually|wait)[\s,]+)*(?:no|nope|nah|don['’]?t|do not|cancel|stop|never ?mind|not (?:now|yet|right now)|hold on|leave it|forget it)(?: (?:send|do) (?:it|that))?(?:[\s,]+(?:(?:that['’]?s|that is|it['’]?s|it is|i['’]?m|i am|we['’]?re) )?(?:okay|ok|fine|good|alright|all good|all set))?(?:[\s,]+(?:thanks|thank you|please|though|really|for now))*\W*$/i;
+const NO = /^\W*(?:(?:no|nope|nah|actually|wait|ok|okay|yeah|oh|well|um|uh|sorry)[\s,.!]+)*(?:no|nope|nah|wait|don['’]?t|do not|cancel|stop|never ?mind|not (?:now|yet|right now)|hold on|leave it|forget it)(?: (?:send|do) (?:it|that))?(?:[\s,]+(?:(?:that['’]?s|that is|it['’]?s|it is|i['’]?m|i am|we['’]?re) )?(?:okay|ok|fine|good|alright|all good|all set))?(?:[\s,]+(?:thanks|thank you|please|though|really|for now))*\W*$/i;
 /**
  * A few words for when a tool that takes a while is begun and his model said nothing first: about the thing itself,
  * as far as the call says what that is. A question to the user needs none: it's its own first words.

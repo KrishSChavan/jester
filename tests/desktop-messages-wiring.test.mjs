@@ -136,8 +136,14 @@ const LOGIN = {
   ]
 };
 
+/**
+ * A driver that acts on its newest read alone, as the real one does (mac.rs act: "the screen has been read again
+ * since"). Until 2026-12-11 this fake took any read's numbers, which is the only reason enter_code passed here: on
+ * the real driver it could never type a code (tests/desktop-hands-review.test.mjs).
+ */
 function codeDriver(screen = LOGIN) {
   const calls = [];
+  let newest = screen.snapshot;
   return {
     calls,
     activate: async () => undefined,
@@ -146,7 +152,8 @@ function codeDriver(screen = LOGIN) {
         calls.push([cmd, params]);
         if (cmd === 'frontmost') return { app: { pid: 42 } };
         if (cmd === 'focused') return { element: { secure: false }, app: { pid: 42 } };
-        if (cmd === 'snapshot') return screen;
+        if (cmd === 'snapshot') return { ...screen, snapshot: ++newest };
+        if (cmd === 'act' && params.snapshot !== newest) throw new Error('the screen has been read again since; use the newest numbers');
         if (cmd === 'act' && params.action === 'setValue') return { landed: true, value: params.value };
         return {};
       }

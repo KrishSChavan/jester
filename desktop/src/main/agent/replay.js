@@ -25,6 +25,10 @@ const ON_SCREEN = new Set(['click', 'type', 'press', 'scroll', 'scroll_to', 'men
  * @returns {Promise<{ok:true}|{ok:false, cancelled?:boolean, step:number, detail:string}>}
  */
 export async function replaySteps({ steps, goal, host, onStep = () => undefined, signal, platform = process.platform }) {
+  // A replay begins as a task does: nothing of the last task's app is held on to. Until 2026-12-11 it was: after a
+  // task that had worked an app behind another, a way learned for the app in front read that other app, stopped as
+  // "wasn't in front", and handed the model that false note.
+  host.begin?.();
   let screen = null;
   for (const [index, step] of steps.entries()) {
     const fail = (detail) => ({ ok: false, step: index, detail });

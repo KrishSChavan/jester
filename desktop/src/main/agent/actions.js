@@ -304,9 +304,25 @@ export function describeAction(action, screen = null, platform = 'darwin') {
   }
 }
 
-/** Buttons and menu items whose press sends, buys or deletes ("Move to Bin" and "Deleted Items" are deleting too). */
-export const SENSITIVE_LABEL =
-  /\b(?:send|post|publish|tweet|reply all|submit|buy|purchase|pay|payment|check ?out|place order|order now|subscribe|donate|transfer|delete|trash|erase|uninstall|empty bin|move to bin|recycle bin|deleted items|move to deleted|sign out|log out)\b/i;
+/**
+ * Buttons and menu items whose press sends, buys or deletes ("Move to Bin" and "Deleted Items" are deleting too), by
+ * the names apps and shops give them. A shop's last button is seldom "Buy": it's "Place your order", "Complete
+ * purchase", "Confirm booking", "Book now", "Reserve"; and what takes a thing away is as often "Remove", "Discard",
+ * "Clear all" or "Unsubscribe" as "Delete". Until 2026-12-11 none of those was asked about.
+ */
+export const SENSITIVE_LABEL = new RegExp(
+  [
+    // Sending.
+    String.raw`\b(?:send|post|publish|tweet|reply all|submit)\b`,
+    // Buying.
+    String.raw`\b(?:buy|purchase|pay|payment|check ?out|subscribe|donate|transfer|reserve|order (?:now|again)|book (?:now|it|this)|place (?:your |the |my |a )?(?:order|bid)|(?:complete|confirm) (?:your |the |my )?(?:order|purchase|booking|payment|reservation))\b`,
+    // A button that says only that.
+    String.raw`^\s*(?:order|book|rent)\s*$`,
+    // Deleting, and what can't be taken back.
+    String.raw`\b(?:delete|remove|discard|trash|erase|uninstall|unsubscribe|deactivate|don[’']?t save|empty bin|move to bin|recycle bin|deleted items|move to deleted|clear (?:all|history|data|browsing data|cache|cookies|chat|conversation)|cancel (?:my |your |the )?(?:subscription|membership|order|booking|reservation|plan)|close (?:my |your )?account|sign out|log out)\b`
+  ].join('|'),
+  'i'
+);
 /** Fields where Delete and Backspace take out characters, not things. */
 const TEXT_ROLES = new Set(['textfield', 'searchfield', 'textarea', 'combobox']);
 /** A yes that means whatever the dialog asking it is about. */
@@ -483,8 +499,10 @@ const SAID_KEYS = { enter: 'Enter', space: 'Space', escape: 'Escape', tab: 'Tab'
 function keysSaid(plan, platform) {
   const mac = platform === 'darwin';
   const modifier = (name) => (!mac && name === 'cmd' ? 'Windows' : !mac && name === 'alt' ? 'Alt' : SAID_MODIFIERS[name] || name);
-  const key = plan.key === 'backspace' ? (mac ? 'Delete' : 'Backspace') : plan.key === 'delete' ? (mac ? 'Forward Delete' : 'Delete') : SAID_KEYS[plan.key] || plan.key.charAt(0).toUpperCase() + plan.key.slice(1);
-  return [...plan.modifiers.map(modifier), key].join('-');
+  // Shift and the equals key is the plus key: "Command-Plus", as it's said.
+  const plus = plan.key === 'equal' && plan.modifiers.includes('shift');
+  const key = plus ? 'Plus' : plan.key === 'backspace' ? (mac ? 'Delete' : 'Backspace') : plan.key === 'delete' ? (mac ? 'Forward Delete' : 'Delete') : SAID_KEYS[plan.key] || plan.key.charAt(0).toUpperCase() + plan.key.slice(1);
+  return [...plan.modifiers.filter((name) => !(plus && name === 'shift')).map(modifier), key].join('-');
 }
 
 /**

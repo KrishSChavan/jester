@@ -24,7 +24,10 @@
     '[role="listitem"],[role="row"],[role="alert"],[role="status"],dialog,[role="dialog"]';
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD', 'META', 'LINK']);
   const SECRET = /password|passcode|one.time.code|cc-number|cc-csc|cc-exp|credit.?card|api.?key|access.?token|authorization|secret|security.?code/i;
-  const SENSITIVE = /\b(?:buy|purchase|checkout|payment|billing|subscribe|subscription|cancel membership|delete|remove account|sign ?out|log ?out|sign ?in|log ?in|password|account settings|send|post|publish|upload|transfer|donate)\b/i;
+  // What a press buys, sends, deletes or signs in with, by the names sites give it. A shop's last button is seldom
+  // "Buy": it's "Place your order", "Complete purchase", "Pay now", "Book now", "Check out" (2026-12-11: none of
+  // those was asked about unless it happened to be a form's submit button).
+  const SENSITIVE = /\b(?:buy|purchase|check ?out|pay|payment|billing|subscribe|subscription|unsubscribe|place (?:your |the |my |a )?(?:order|bid)|complete (?:your |the |my )?(?:order|purchase|booking)|confirm (?:your |the |my )?(?:order|purchase|booking|reservation)|order now|book now|reserve|cancel membership|delete|remove|discard|clear all|sign ?out|log ?out|sign ?in|log ?in|password|account settings|send|post|publish|upload|transfer|donate)\b/i;
   const SEARCH = /\b(?:search|find|query|titles?|movies?|shows?|episodes?)\b/i;
   const CLASS_STATE = /^(?:is-|has-|state-|--)?(used|active|selected|disabled|done|complete|completed|correct|incorrect|wrong|current|locked|filled|empty|checked|solved|revealed|found|present|absent)$/i;
   const READ = new Set(['observe', 'query', 'find_text', 'find_elements', 'read_element', 'read_nearby', 'inspect_section', 'get_form_fields', 'get_table', 'wait']);

@@ -183,6 +183,14 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
   function ask(label, signal, { options = [], open = false } = {}) {
     const choices = (Array.isArray(options) ? options : []).map((option) => String(option ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean).slice(0, MOST_OPTIONS);
     const which = open === true || choices.length > 0;
+    const none = which ? null : false;
+    // Its task was stopped before it could ask: nothing is asked. A listener for "abort" on a signal that has
+    // already aborted never runs, so until 2026-12-11 the question of a task stopped between steps went up after
+    // the Stop, stayed a minute, and took the next thing said for its answer: that command was never run.
+    if (signal?.aborted) return Promise.resolve(none);
+    // One question at a time: one still waiting is over, unanswered, when another is asked. Left as it was, its
+    // task waited for good on an answer that could no longer be given.
+    approval?.settle(approval.open ? null : false, false);
     return new Promise((resolve) => {
       // `given`: answered by the user (a click, a gesture, a word), not timed out or called off.
       const settle = (answer, given = true) => {
@@ -196,9 +204,8 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
         working(value && !which ? label : '');
         resolve(value);
       };
-      const none = which ? null : false;
       approval = { resolve, label, settle, choices, open: which, timer: setTimeout(() => settle(none, false), APPROVAL_MS) };
-      signal.addEventListener('abort', () => settle(none, false), { once: true });
+      signal?.addEventListener('abort', () => settle(none, false), { once: true });
       // The question in its own window (clickable); the pill listens for a spoken answer.
       prompt.show(`${label}?`, { options: choices, open: which });
       working(which ? WAITING_ANSWER : WAITING);

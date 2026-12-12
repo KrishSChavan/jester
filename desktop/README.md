@@ -1420,7 +1420,8 @@ are on screen, turning back once at an end or where nothing moves.
 
 The last step of each reply is checked: the screen is read again and
 compared, by each control's kind and name (numbers change every read; a
-clock's digits don't count), and the model hears what changed — "New: button
+clock's time doesn't count, but any other figure in a name does: a cart's
+"(2)", a calculator's display, "110%"), and the model hears what changed — "New: button
 "Save"", "Now in Mail", "Focus is on …" — or "Nothing on screen changed",
 which it's told means it may not have worked (to look, and never to redo a
 toggle or formatting for it). A menu command or key whose effect a read
@@ -1439,7 +1440,15 @@ progress either.
 The user's rules (2026-10-21): it acts by itself, except before anything that
 sends or posts, buys, deletes, or changes system settings, where the pill asks
 — 👍, the pill's Allow, or "yes" (👎, Don't, "no", or a minute's silence is a
-no). It never types into, or reads, a password field: the driver refuses too.
+no). A spoken yes is all of what was said, and a no is any of it: "okay, no",
+"yeah, wait" and "OK stop" are a no, and "okay so what" is asked again (until
+2026-12-11 only the first word was read, and each of those was a yes). A
+button is known for one of those things by its name as apps and shops really
+word it: "Send", "Buy" and "Delete", and as much "Place your order",
+"Complete purchase", "Pay now", "Book now", "Reserve", "Remove", "Discard",
+"Clear all", "Unsubscribe" (`SENSITIVE_LABEL` in agent/actions.js; Chrome's
+list is in the extension's content/agent-page.js). It never types into, or
+reads, a password field: the driver refuses too.
 A link to a site the user didn't name counts as sensitive. Within those same
 rules: a menu command or a drop that deletes (the Trash, the Bin, the Recycle
 Bin, "Recently Deleted", "Deleted Items"), a plain "OK" in a dialog asking
@@ -3649,6 +3658,37 @@ and opened again.
 131. **A job's question.** With something of yours running on the Mac, a big job that needs to ask you something
     should wait for it to finish, not call it off.
 
+What the read-through of his hands found (2026-12-11: the code that clicks, types and asks leave on the Mac). Each
+is mended and tried against a made-up driver that keeps the real one's rules, which the older tests' didn't (`npm
+test`, 2,377; the driver's own tests, 14; `npm run live-check`, 243 of 243). None has been run on your Mac's own apps. The driver was rebuilt (`npm
+run driver`) and is loaded when Jester is next opened; Chrome needs extension 0.4.3 for 132 and 133 there.
+
+132. **"Okay, no."** With a send waiting ("Send … in Messages?", asked by a task begun with the voice shortcut, or
+    by one in Chrome), say "Okay, no" or "Yeah, wait": nothing is sent. Before, either was a yes: only the first
+    word was read. "Okay so what" is no answer, and is asked again.
+133. **A shop's last button.** Ask for something that ends at "Place your order", "Complete purchase", "Pay now" or
+    "Book now", and stop before you'd really buy: he should ask first. The same before "Remove", "Discard" and
+    "Unsubscribe". Before, only a button with "buy", "purchase" or "check out" in its name was asked about.
+134. **A texted code, in a Mac app** (with check 53). The code should go into the field. On a real Mac it never
+    could before: it was used up, and he said it couldn't be typed.
+135. **An app that's slow, behind another.** While a task works in one app behind the one you have in front,
+    nothing should be typed or clicked into yours because the other took a moment to answer. If it stops
+    answering, he says so and stops.
+136. **Keys after the desktop was clicked.** Click the desktop (or close the last window of the app you're in),
+    then ask him to type into a window you can see: it's typed there. Before, "… isn't in front any more", every
+    time, or the keys went to the other app and he called it done.
+137. **A badge that counts.** "Add it to the cart" where only the cart's number changes: pressed once. A sum in
+    Calculator ("what's 256 times 4") no longer ends with "I wasn't getting anywhere".
+138. **"Open iTerm"**, with iTerm closed. It opens, and he says so: it runs as "iTerm2", which used to read as
+    "iTerm didn't come to the front". An app that has to start is given fifteen seconds to, not five.
+139. **A picture of an app behind another.** Only with a model that reads pictures and Screen Recording allowed:
+    when a task takes a picture of an app it's working behind your window, the app comes forward for it.
+140. **"Zoom in."** He presses ⌘+, and the pill shows it so; a shortcut with a comma or a minus reads "⌘," and "⌘-",
+    not "⌘COMMA".
+141. **An emoji in something typed** into a web page's field, twenty-odd characters in: it lands whole.
+142. **Stop, then nothing asked.** Say "stop" while a task in Chrome is between steps: no question of its goes up
+    after it, and what you say next is done.
+
 
 ### Hermes, for big jobs (2026-12-10)
 
@@ -3761,6 +3801,18 @@ the three that "say what's on" are told apart; a reading is all he knows; and wh
   come to the front"). The first listed window is still given as `top`, for macOS's own dialogs. Don't read the
   active app through AppKit (`NSWorkspace.frontmostApplication`, `NSRunningApplication.isActive`) in the driver:
   those change only when a main run loop turns, and the driver has none, so they stay stale.
+- When the active app has no window of its own on screen (its last one closed, the desktop clicked, a menu-bar
+  app), the driver's `frontmost` gives the window on top instead, and says who is really active in `active`. The
+  keyboard is the active app's, so that is the app in front (`frontApp` in agent/host.js). Taking the window on top
+  for it meant the app a step was for was never brought forward, and its keys were refused on every try or sent to
+  the other app and called done (found by reading, 2026-12-11).
+- A made-up driver in a test has to keep the real one's rules, or the test proves nothing. The real driver acts
+  only on its newest read of the screen ("the screen has been read again since"). `enter_code` read the screen
+  again and then typed with the read from before: on a real Mac it could never type a code, and used the code up
+  trying. Its test passed for a week because the test's driver took any read's numbers.
+- An app's file isn't always named what the app runs as: iTerm.app runs as "iTerm2", Visual Studio Code as "Code".
+  Until an app is running only its file's name is known, so whether it has come forward is asked again of the
+  running apps while it's waited for (`cameToFront` in voice-runner.js).
 - A window moved onto a screen that's showing another app in full screen lands on that screen's desktop, out of
   sight: the window server drops it from the on-screen list within a few hundredths of a second, while its frame
   says it's there. Made its app's main window and raised (`AXMain`, `AXRaise`), it brings that desktop onto the

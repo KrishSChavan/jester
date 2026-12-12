@@ -283,6 +283,8 @@ export const UNREADABLE = new Set(['invalid_json', 'model_output_truncated']);
 function unseenWhy(detail) {
   const text = String(detail ?? '');
   if (/Accessibility permission/i.test(text)) return 'Jester isn’t allowed Accessibility in System Settings';
+  // An app worked on behind another, there and not answering (host.js NOT_ANSWERING): not "the app in front".
+  if (/isn’t answering/i.test(text)) return 'the app I was working in isn’t answering';
   if (/no ordinary window is on screen/i.test(text)) return 'no window is open on this screen';
   if (/has no window/i.test(text)) return 'the app in front has no window I can read';
   if (/timed out/i.test(text)) return 'the app in front took too long to answer';
@@ -635,8 +637,8 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
   };
   if (!result.ok) {
     run.failures += 1;
-    // The rest of a group was chosen for a screen that didn't happen.
-    return { halted: true };
+    // The rest of a group was chosen for a screen that didn't happen. `missing`: an app that isn't installed.
+    return { halted: true, ...(result.missing ? { missing: true } : {}) };
   }
   if (toggle.length) run.toggled = toggle;
   else if (!READ_ACTIONS.has(action.action)) run.toggled = null;

@@ -40,7 +40,7 @@
 import { parseShortcut } from '../os-actions.js';
 import { MEDIA_KEYS, menuPath } from './actions.js';
 import { pictureRefusal } from './marks.js';
-import { elementById, findElements, lookFor, screenChanges } from './screen.js';
+import { elementById, findElements, findTarget, lookFor, plain, screenChanges } from './screen.js';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** After a step, the app gets this long to redraw before the screen is read again. */
@@ -62,8 +62,21 @@ const SYSTEM_DIALOGS = /^(?:UserNotificationCenter|SecurityAgent|CoreServicesUIA
  * The app in front, from a `frontmost` reply: the active one (`app`), unless macOS's own dialog is over everything
  * (`top`, which the driver adds when the first window listed is another app's): then that dialog, as before the
  * driver went by the active app.
+ *
+ * `active`: the app macOS has active, which the driver adds when the window it gives isn't that app's. The active
+ * app has no window of its own on screen then (its last one closed, the desktop clicked, a menu-bar app), and the
+ * window on top stands in for it in `app`; but the keyboard is still the active app's, so that is the one in front.
+ * Until 2026-12-11 the stand-in was: the app a step was for looked to be in front, so it was never brought forward,
+ * and its keys were refused on every try ("isn't in front any more") or, with nothing focused, sent to the other
+ * app and called done.
  */
-const frontApp = (reply) => (SYSTEM_DIALOGS.test(String(reply?.top?.name || '')) ? reply.top : reply?.app);
+const frontApp = (reply) => (SYSTEM_DIALOGS.test(String(reply?.top?.name || '')) ? reply.top : Number.isInteger(reply?.active?.pid) ? reply.active : reply?.app);
+/**
+ * The driver's words for an app with no window of its own left on screen (mac.rs visible_window, win.rs): it has
+ * quit, or closed its last one. Any other failure to read it is an app that is there and isn't answering.
+ */
+const NO_WINDOW = /on screen: \[\]|has no windows\b/;
+export const NOT_ANSWERING = 'The app being worked on isn’t answering, so its window couldn’t be read.';
 export const MACOS_ASKING = 'macOS is asking you something in a dialog of its own, and I can’t work past it: answer it, then say “keep going”.';
 /** Between the presses of a key pressed several times. */
 const KEY_GAP_MS = 60;
@@ -183,6 +196,26 @@ export function scrubbedSnapshot(snapshot, scrub) {
     start = end + 1;
   }
   return { ...snapshot, ...(snapshot.window ? { window: { ...snapshot.window, title: clean(snapshot.window.title) } } : {}), elements };
+}
+
+/**
+ * A field a step chose, found again on a later read of the same window, whose numbers are its own: the one of its
+ * kind and name where it was; else the one with its name; else, for a field with no name that has moved (the page
+ * made room for a line above it), the one in its place among the fields of its kind, there being as many as before
+ * and it the same size. Null when it can't be told which it is: nothing is typed into a guess.
+ */
+export function sameField(before, element, after) {
+  if (!element) return null;
+  const ofKind = (snapshot) => (snapshot?.elements || []).filter((other) => other.role === element.role);
+  const near = (a, b, keys) => !!a && !!b && keys.every((key) => Math.abs(a[key] - b[key]) <= 2);
+  const now = ofKind(after);
+  const there = now.filter((other) => near(other.frame, element.frame, ['x', 'y', 'w', 'h']) && plain(other.label) === plain(element.label));
+  if (there.length === 1) return there[0];
+  if (element.label) return findTarget(after, element);
+  const was = ofKind(before);
+  const at = was.indexOf(element);
+  const moved = at >= 0 && was.length === now.length ? now[at] : null;
+  return moved && !moved.label && near(moved.frame, element.frame, ['w', 'h']) ? moved : null;
 }
 
 /**
@@ -974,9 +1007,22 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
     }
     if (stay && !pid) {
       const front = await frontPid();
-      const seen = front !== undefined && front !== stay ? await read({ pid: stay }).catch(() => null) : null;
-      if (seen) return { ok: true, snapshot: seen };
-      // In front again, or gone: it's read as any window in front is.
+      if (front !== undefined && front !== stay) {
+        // Twice, as a window in front is: an app can be busy for a moment.
+        let unread = null;
+        for (let tries = 0; tries < 2; tries++) {
+          if (unread) await wait(OBSERVE_RETRY_MS);
+          try {
+            return { ok: true, snapshot: await read({ pid: stay }) };
+          } catch (err) {
+            unread = err;
+          }
+        }
+        // There, and not answering: said, and the task stays on it. What's in front is another app, and until
+        // 2026-12-11 one read of this one that failed handed the task that app: the next step was done to it.
+        if (!NO_WINDOW.test(String(unread?.message || ''))) return { ok: false, detail: NOT_ANSWERING };
+      }
+      // In front again, or gone (it has quit, or closed its window): it's read as any window in front is.
       stay = null;
     }
     const target = pid ? { pid } : exclude ? { exclude } : {};
@@ -1002,8 +1048,20 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
     if (!picture) return { ok: false, detail: 'Pictures of the screen aren’t available here: work from the screen text.' };
     // A code that came by text may be on screen (in the field, a notification, Messages): no picture goes to a model.
     if (codes?.hiding) return { ok: false, detail: 'No pictures while a verification code that came by text may be on screen: work from the screen text.' };
-    const seen = await observe();
+    let seen = await observe();
     if (!seen.ok) return { ok: false, detail: 'The window couldn’t be read again to take its picture.' };
+    // A picture is of the screen as it's drawn. An app being worked on behind another would be pictured as
+    // whatever covers it, with this app's numbers drawn over that (until 2026-12-11 it was): it's brought forward
+    // for its picture, and read again where it now is. (`known`: another app is in front for sure.)
+    const place = await placeOf(seen.snapshot);
+    if (!place.front && place.known) {
+      if (!(await inFront(seen.snapshot, place))) {
+        return { ok: false, front: false, detail: `${seen.snapshot.app?.name || 'The app'} is behind another window and couldn’t be brought forward for its picture: work from the screen text.`, snapshot: seen.snapshot };
+      }
+      await wait(SETTLE_MS);
+      seen = await observe();
+      if (!seen.ok) return { ok: false, detail: 'The window couldn’t be read again to take its picture.' };
+    }
     const refused = pictureRefusal(seen.snapshot);
     if (refused) return { ok: false, detail: refused, snapshot: seen.snapshot };
     // It moves Jester's own windows aside itself, and waits for them to go.
@@ -1042,14 +1100,22 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
     if (!now.ok || (now.snapshot?.app?.name || '') !== place.app || pageHost(now.snapshot) !== place.host) {
       return { ok: false, detail: 'The window changed while the code was on its way, so it wasn’t typed. Look at the screen again; if it still asks for the code, try enter_code again.' };
     }
-    const boxes = codeBoxes(snapshot, element, got.code.length);
+    // That read is the screen now, and the driver acts on its newest read alone: the field is found again in it.
+    // Until 2026-12-11 the code was typed with the read from before, which the driver refuses every time ("the
+    // screen has been read again since"): the code was used up, and never once typed.
+    const screen = now.snapshot;
+    const field = sameField(snapshot, element, screen);
+    if (!field || field.role === 'password') {
+      return { ok: false, detail: 'The field for the code moved or went while the code was on its way, so it wasn’t typed. Ask the user to type it themselves.' };
+    }
+    const boxes = codeBoxes(screen, field, got.code.length);
     let typed = { ok: false };
     if (boxes) {
       for (let i = 0; i < boxes.length; i++) {
-        typed = await type(snapshot, boxes[i], { action: 'type', id: boxes[i].id, text: got.code[i], mode: 'replace' }).catch(() => ({ ok: false }));
+        typed = await type(screen, boxes[i], { action: 'type', id: boxes[i].id, text: got.code[i], mode: 'replace' }).catch(() => ({ ok: false }));
         if (!typed.ok) break;
       }
-    } else typed = await type(snapshot, element, { action: 'type', id: element.id, text: got.code, mode: 'replace' }).catch(() => ({ ok: false }));
+    } else typed = await type(screen, field, { action: 'type', id: field.id, text: got.code, mode: 'replace' }).catch(() => ({ ok: false }));
     // What typing said is never passed on: its words could hold the figures, read back.
     if (!typed.ok) return { ok: false, detail: 'The code couldn’t be typed into that field. Ask the user to type it themselves.' };
     return { ok: true, detail: `Typed the ${got.service ? `${got.service} ` : ''}verification code that came by text${boxes ? `, a figure in each of the ${boxes.length} boxes` : ''}. You never see it. If the page doesn’t go on by itself, press its Continue, Next, Verify or Submit button; then check the sign-in worked.` };
@@ -1086,7 +1152,7 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
         stay = null;
         const opened = await openApp(action.name);
         if (opened.ok) await wait(OPENED_MS);
-        return { ok: opened.ok, detail: opened.text, ...(opened.ok ? {} : { front: false }) };
+        return { ok: opened.ok, detail: opened.text, ...(opened.ok ? {} : { front: false }), ...(opened.missing ? { missing: true } : {}) };
       }
       case 'open_url':
         stay = null;

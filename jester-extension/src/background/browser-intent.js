@@ -258,11 +258,24 @@ export function chooseBrowserAction(intent, page, progress = {}) {
   return named ? null : propose({ action: 'browser', op: 'search', query }, { done: true });
 }
 
-/** "Yes" or "no" to a waiting step, from a short reply; null for anything else. */
+/** What a reply that gives leave opens with. */
+const YES_FIRST = /^(?:yes|yeah|yep|yup|sure|ok|okay|alright|do it|go ahead|go for it|confirm|confirmed|approve|approved|allow|allow it|please do|affirmative|absolutely|definitely|of course)\b/;
+/** A no, wherever it comes in a short reply: "okay, no", "yeah wait", "ok stop", "not yet". */
+const TAKES_BACK = /\b(?:no|nope|nah|don[’']?t|do not|stop|cancel|wait|deny|never ?mind|negative|not (?:now|yet|right now)|hold on|hang on|later|forget it|leave it)\b/;
+/** What makes a reply that opens with a yes something other than leave: a condition, a correction, a question. */
+const NOT_PLAIN = /\b(?:but|not|never|instead|other|another|different|first|before|after|unless|except|only|actually|though|maybe|what|why|which|who|whose|how|where|when|if|or)\b|n[’']t\b/;
+
+/**
+ * "Yes" or "no" to a waiting step, from a short reply; null for anything else. What's waiting is a send, a purchase
+ * or a delete, so a yes is all of what was said and a no is any of it. Until 2026-12-11 only the first word was
+ * read: "Okay, no.", "Yeah, wait" and "OK stop" opened with a yes-word and were taken for leave, as were "okay so
+ * what" and "yes but the other one".
+ */
 export function approvalAnswer(text) {
   const said = String(text || '').toLowerCase().replace(/[^\p{L}\p{N}’' ]+/gu, ' ').trim().replace(/\s+/g, ' ');
   if (!said || said.split(' ').length > 4) return null;
-  if (/^(?:yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|go for it|confirm|confirmed|approve|approved|allow|allow it|please do|affirmative)\b/.test(said)) return 'yes';
-  if (/^(?:no|nope|nah|don[’']?t|do not|stop|cancel|deny|never mind|nevermind|negative)\b/.test(said)) return 'no';
-  return null;
+  if (TAKES_BACK.test(said)) return 'no';
+  if (!YES_FIRST.test(said)) return null;
+  // "Sure, why not" is a yes for all its "why" and "not".
+  return NOT_PLAIN.test(said.replace(/\bwhy not\b/g, ' ')) ? null : 'yes';
 }

@@ -29,7 +29,7 @@ const MODIFIERS = { cmd: 'cmd', command: 'cmd', ctrl: 'ctrl', control: 'ctrl', a
 
 /** Other spellings of keys jester-driver knows (its protocol.rs canonical_key). */
 const KEY_ALIASES = {
-  return: 'enter', esc: 'escape', del: 'delete', pgup: 'pageup', pgdn: 'pagedown',
+  return: 'enter', esc: 'escape', del: 'delete', pgup: 'pageup', pgdn: 'pagedown', spacebar: 'space',
   arrowleft: 'left', arrowright: 'right', arrowup: 'up', arrowdown: 'down',
   '-': 'minus', '=': 'equal', ',': 'comma', '.': 'period', '/': 'slash', '\\': 'backslash',
   ';': 'semicolon', "'": 'quote', '`': 'grave', '[': 'leftbracket', ']': 'rightbracket'
@@ -43,11 +43,20 @@ const knownKey = (name) => /^[a-z0-9]$/.test(name) || NAMED_KEYS.has(name) || /^
 /**
  * A shortcut as typed in Settings — "cmd+shift+4", "Ctrl + Alt + T" — or
  * null if it isn't one: exactly one key the driver knows, last.
+ *
+ * A plus is a key too, and the one a shortcut is most often written with: "cmd++", "cmd+plus", "ctrl + +" (zoom
+ * in). It's Shift and the equals key, as it is on the keyboard. Until 2026-12-11 none of those was a shortcut at
+ * all: asked to zoom in, the model wrote "cmd+plus", was told its reply was unusable, wrote "cmd++", and the task
+ * ended on "the AI model's replies didn't make sense".
  */
 export function parseShortcut(text) {
-  const parts = String(text || '').toLowerCase().split('+').map((part) => part.trim()).filter(Boolean);
+  const typed = String(text || '').toLowerCase().trim();
+  // The last "+" of "cmd++" is the key, not a join: so is a "+" alone.
+  const plus = /(?:^|\+)\s*\+$/.test(typed);
+  const parts = (plus ? typed.replace(/\+$/, 'plus') : typed).split('+').map((part) => part.trim()).filter(Boolean);
   if (!parts.length) return null;
-  const name = KEY_ALIASES[parts.at(-1)] || parts.at(-1);
+  const last = parts.at(-1);
+  const name = last === 'plus' ? 'equal' : KEY_ALIASES[last] || last;
   if (MODIFIERS[name] || !knownKey(name)) return null;
   const modifiers = [];
   for (const part of parts.slice(0, -1)) {
@@ -55,6 +64,7 @@ export function parseShortcut(text) {
     if (!modifier) return null;
     if (!modifiers.includes(modifier)) modifiers.push(modifier);
   }
+  if (last === 'plus' && !modifiers.includes('shift')) modifiers.push('shift');
   return key(name, ...modifiers);
 }
 
@@ -194,17 +204,24 @@ export const DESKTOP_LABELS = {
 };
 
 const MAC_GLYPHS = { cmd: '⌘', ctrl: '⌃', alt: '⌥', shift: '⇧', fn: 'fn ' };
-const KEY_NAMES = { leftbracket: '[', rightbracket: ']', left: '←', right: '→', up: '↑', down: '↓', escape: 'Esc', enter: '↩', tab: 'Tab', space: 'Space', backspace: '⌫', delete: '⌦', home: 'Home', end: 'End' };
+const KEY_NAMES = {
+  leftbracket: '[', rightbracket: ']', left: '←', right: '→', up: '↑', down: '↓', escape: 'Esc', enter: '↩', tab: 'Tab', space: 'Space', backspace: '⌫', delete: '⌦', home: 'Home', end: 'End',
+  // The marks as they're printed on their keys: the pill said "⌘COMMA" and "⌘MINUS".
+  minus: '-', equal: '=', comma: ',', period: '.', slash: '/', backslash: '\\', semicolon: ';', quote: "'", grave: '`', pageup: 'Page Up', pagedown: 'Page Down'
+};
 const MEDIA_NAMES = { play: 'Play/pause key', next: 'Next-track key', previous: 'Previous-track key', volumeUp: 'Volume-up key', volumeDown: 'Volume-down key', mute: 'Mute key', brightnessUp: 'Brightness-up key', brightnessDown: 'Brightness-down key' };
 
 /** A plan in words, for the overlay's toast: "⌘⇧5", "Ctrl+Shift+Tab", "Volume-up key". */
 export function describePlan(plan, platform) {
   if (!plan) return '';
   if (plan.kind === 'key') {
-    const keyName = KEY_NAMES[plan.key] || plan.key.toUpperCase();
-    if (platform === MAC) return `${plan.modifiers.map((m) => MAC_GLYPHS[m] || m).join('')}${keyName}`;
+    // Shift and the equals key is the plus key, shown as menus show it: "⌘+".
+    const plus = plan.key === 'equal' && plan.modifiers.includes('shift');
+    const modifiers = plus ? plan.modifiers.filter((m) => m !== 'shift') : plan.modifiers;
+    const keyName = plus ? '+' : KEY_NAMES[plan.key] || plan.key.toUpperCase();
+    if (platform === MAC) return `${modifiers.map((m) => MAC_GLYPHS[m] || m).join('')}${keyName}`;
     const names = { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', win: 'Win', cmd: 'Win', fn: 'Fn' };
-    return [...plan.modifiers.map((m) => names[m] || m), keyName].join('+');
+    return [...modifiers.map((m) => names[m] || m), keyName].join('+');
   }
   if (plan.kind === 'media') return MEDIA_NAMES[plan.key] || plan.key;
   if (plan.kind === 'scroll') return plan.dy > 0 ? 'Scroll up' : 'Scroll down';

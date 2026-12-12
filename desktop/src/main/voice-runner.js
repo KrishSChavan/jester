@@ -30,6 +30,8 @@ const CATALOG_MS = 10000;
 /** How often, and how many times, to look for an app coming to the front (~5 s). */
 const FRONT_POLL_MS = 150;
 const FRONT_TRIES = 33;
+/** An app that wasn't running has to start before its window shows: three times as long (15 s). */
+const COLD_TRIES = 100;
 /** Once in front, an app just started needs a moment before it takes keys. */
 const SETTLE_MS = 400;
 /** A search's results take about this long to appear, before the assistant looks. */
@@ -270,17 +272,33 @@ export function createVoiceRunner({
    * (PowerPoint is POWERPNT): a few are known, and a window whose title has
    * the name in whole words ("Document1 - Word") counts too — never a name
    * merely inside another ("word" in 1Password).
+   *
+   * On a Mac an app is known by its file's name until it runs, and then by the name it runs under as well, which
+   * needn't be the same: iTerm.app runs as "iTerm2". So the names it goes by are read again while it's waited for.
+   * Until 2026-12-11 they weren't, and "open iTerm", with iTerm closed, opened it, watched it come forward, and
+   * said "iTerm didn't come to the front". `cold`: it wasn't running, and is given longer to start.
    */
-  async function cameToFront(names) {
-    const wanted = names.map((name) => squashed(name)).filter(Boolean);
-    const programs = new Set([...wanted, ...wanted.map((word) => WIN_PROGRAMS[word]).filter(Boolean)]);
+  async function cameToFront(names, { cold = false } = {}) {
+    const wanted = new Set(names.map((name) => squashed(name)).filter(Boolean));
+    const programs = new Set([...wanted, ...[...wanted].map((word) => WIN_PROGRAMS[word]).filter(Boolean)]);
     const spoken = names.map((name) => String(name).toLowerCase().trim()).filter(Boolean);
     const fits = (front) =>
       programs.has(squashed(front?.app?.name)) ||
       (!mac && spoken.some((name) => name.length >= 3 && name.split(/\s+/).every((word) => hasWord(String(front?.window?.title || '').toLowerCase(), word))));
-    for (let tries = FRONT_TRIES; tries > 0; tries--) {
+    /** Every name the app goes by now that it runs (apps.js appCatalog: its file's, and the one it runs under). */
+    const learn = async () => {
+      for (const entry of await readCatalog()) {
+        if (entry.running && entry.names.some((name) => wanted.has(squashed(name)))) for (const name of entry.names) programs.add(squashed(name));
+      }
+    };
+    const most = cold ? COLD_TRIES : FRONT_TRIES;
+    for (let tried = 0; tried < most; tried++) {
       const front = await driver.call('frontmost').catch(() => null);
       if (fits(front)) return true;
+      if (mac && tried % 3 === 0) {
+        await learn().catch(() => undefined);
+        if (fits(front)) return true;
+      }
       await wait(FRONT_POLL_MS);
     }
     return false;
@@ -353,7 +371,7 @@ export function createVoiceRunner({
     if (app) {
       const matched = findApp(apps, app) || findApp(apps, matchApp(app, apps.flatMap((entry) => entry.names)));
       const opened = await perform({ kind: 'open', app: matched?.names[0] || app, heard: heard || String(app).toLowerCase() }, apps);
-      if (!opened.ok || !(await cameToFront(opened.front))) return { problem: `${matched?.names[0] || app} didn’t ${matched?.running ? 'come forward' : 'open'}, so nothing was moved.` };
+      if (!opened.ok || !(await cameToFront(opened.front, opened))) return { problem: `${matched?.names[0] || app} didn’t ${matched?.running ? 'come forward' : 'open'}, so nothing was moved.` };
       if (!matched?.running) await wait(SETTLE_MS);
       names = opened.front;
     }
@@ -436,7 +454,8 @@ export function createVoiceRunner({
         const name = app?.names[0] || command.app;
         if (mac) {
           await run('open', ['-a', app?.path || command.app]);
-          return ok(app?.running ? `Switched to ${name}` : `Opening ${name}`, app?.names || [command.app]);
+          // `cold`: it has to start, which takes longer than coming forward (cameToFront).
+          return { ...ok(app?.running ? `Switched to ${name}` : `Opening ${name}`, app?.names || [command.app]), ...(app?.running ? {} : { cold: true }) };
         }
         if (app?.running) {
           await driver.call('activateApp', { pid: app.pid });
@@ -463,7 +482,7 @@ export function createVoiceRunner({
         const home = NEW_IN[platform]?.[command.item];
         if (!home) return bad(`I can’t make a ${command.item} here yet.`);
         const opened = await perform({ kind: 'open', app: home, heard: home.toLowerCase() }, apps);
-        if (!(await cameToFront(opened.front))) return bad(`${home} didn’t come to the front, so I stopped.`);
+        if (!(await cameToFront(opened.front, opened))) return bad(`${home} didn’t come to the front, so I stopped.`);
         await wait(SETTLE_MS);
         await key('n', primary);
         await wait(SETTLE_MS);
@@ -559,7 +578,7 @@ export function createVoiceRunner({
       done.push(outcome.text);
       pick ||= !!outcome.pick;
       if (outcome.front && i < steps.length - 1) {
-        if (!(await cameToFront(outcome.front))) return bad([...done, `${outcome.front[0]} didn’t come to the front, so I stopped`].join(' · '));
+        if (!(await cameToFront(outcome.front, outcome))) return bad([...done, `${outcome.front[0]} didn’t come to the front, so I stopped`].join(' · '));
         await wait(SETTLE_MS);
       }
     }
@@ -896,10 +915,11 @@ export function createVoiceRunner({
     async openApp(name) {
       const apps = await readCatalog();
       const match = matchApp(name, apps.flatMap((app) => app.names));
-      if (!match && mac) return bad(`No app called “${name}” is installed.`);
+      // `missing`: there's no such app, which no second look at the screen can change (agent/executor.js).
+      if (!match && mac) return { ...bad(`No app called “${name}” is installed.`), missing: true };
       try {
         const opened = await perform({ kind: 'open', app: match || name, heard: String(name).toLowerCase() }, apps);
-        if (!(await cameToFront(opened.front))) return bad(`${opened.front[0]} didn’t come to the front.`);
+        if (!(await cameToFront(opened.front, opened))) return bad(`${opened.front[0]} didn’t come to the front.`);
         await wait(SETTLE_MS);
         return ok(opened.text);
       } catch (err) {

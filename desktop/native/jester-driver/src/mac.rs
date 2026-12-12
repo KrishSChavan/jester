@@ -323,7 +323,7 @@ impl Input {
                     self.key(poster, "tab", false, &[])?;
                 }
                 let units: Vec<u16> = part.encode_utf16().collect();
-                for chunk in units.chunks(UNICODE_CHUNK) {
+                for chunk in crate::protocol::utf16_chunks(&units, UNICODE_CHUNK) {
                     poster.record(json!({ "event": "text", "text": String::from_utf16_lossy(chunk) }));
                     if poster.dry_run {
                         continue;
@@ -715,14 +715,23 @@ fn app_of(window: &WindowInfo) -> Value {
 
 /// The window in front and its app (front_of). `top`: the app of the first
 /// ordinary window listed, when that's another one: what's over everything,
-/// as macOS's own dialogs are.
+/// as macOS's own dialogs are. `active`: the app macOS has active, when the
+/// window given isn't its own. That app has no ordinary window on screen
+/// (its last one closed, the desktop clicked, a menu-bar app's panel), so the
+/// first window listed stands in for it; but the keyboard is still the
+/// active app's, and a caller about to send keys has to know (host.js
+/// frontApp: until 2026-12-11 it took the stand-in for the app in front).
 pub fn frontmost() -> Result<Value> {
     let windows = on_screen_windows()?;
-    let window = front_of(&windows, active_pid(), None).ok_or("no ordinary window is on screen")?;
+    let active = active_pid();
+    let window = front_of(&windows, active, None).ok_or("no ordinary window is on screen")?;
     let bounds = window.bounds.map(|(x, y, w, h)| json!({ "x": x, "y": y, "w": w, "h": h }));
     let mut reply = json!({ "app": app_of(window), "window": { "title": window.title, "bounds": bounds } });
     if let Some(top) = windows.iter().find(|top| ordinary(top)).filter(|top| top.pid != window.pid) {
         reply["top"] = app_of(top);
+    }
+    if let Some(active) = active.filter(|&active| active != window.pid) {
+        reply["active"] = app_info(active);
     }
     Ok(reply)
 }
@@ -2793,7 +2802,7 @@ pub fn text_behind(pid: i32, text: &str, window: Option<u32>) -> Result<Value> {
             send(0x24, 0, None)?;
         }
         let units: Vec<u16> = line.encode_utf16().collect();
-        for chunk in units.chunks(UNICODE_CHUNK) {
+        for chunk in crate::protocol::utf16_chunks(&units, UNICODE_CHUNK) {
             send(0, 0, Some(chunk))?;
         }
     }

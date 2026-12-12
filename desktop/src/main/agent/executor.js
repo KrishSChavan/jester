@@ -93,7 +93,10 @@ async function directStep(run, step) {
   if (outcome.stop) return outcome;
   // Done once already, with the user's OK: that's this step, and it isn't done twice.
   if (outcome.repeated) return { passed: true };
-  if (outcome.halted) return failed(step.action === 'open_app' ? 'app_missing' : 'step_failed', run.lastResult?.detail || 'It didn’t work.');
+  // An app that isn't installed ends it there. One that is, and didn't come forward in time, is the model's to
+  // look at, as any failed step is: until 2026-12-11 every failure to open was "missing", so it never looked,
+  // the new plan gave the same step back, and the task ended on an app that was by then in front.
+  if (outcome.halted) return failed(step.action === 'open_app' && outcome.missing ? 'app_missing' : 'step_failed', run.lastResult?.detail || 'It didn’t work.');
   const { result } = outcome;
   // Opened, or (a window placed by name) brought forward: it's the one the next keys are for.
   if (step.action === 'open_app' || step.app) run.expectApp = step.name || step.app;

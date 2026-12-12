@@ -201,6 +201,18 @@ test('visible dialogs take precedence; retrieval finds offscreen content without
   assert.equal(offscreen.clicked, undefined);
 });
 
+test('a shop’s last button is asked about by the name it really has, form or no form', () => {
+  const { api, body, el } = browser();
+  // Plain buttons outside any form, as a shop built as one page has them. Until 2026-12-11 only "buy", "purchase",
+  // "checkout" and "payment" were looked for, so each of these was pressed without a word.
+  const asked = ['Place your order', 'Complete purchase', 'Confirm booking', 'Pay now', 'Check out', 'Book now', 'Reserve', 'Remove from cart', 'Discard draft', 'Unsubscribe'];
+  const free = ['Play', 'Order history', 'Bookmarks', 'Next episode', 'Add to cart'];
+  body.append(...[...asked, ...free].map((label) => el('button', { type: 'button' }, label)));
+  const state = api.observe();
+  for (const label of asked) assert.equal(api.classify({ action: 'click', elementId: idFor(state, label), pageId: state.pageId }).category, 'sensitive', label);
+  for (const label of free) assert.equal(api.classify({ action: 'click', elementId: idFor(state, label), pageId: state.pageId }).category, 'browse', label);
+});
+
 test('locally classified purchases require confirmation; ask applies to normal actions', async () => {
   const { api, body, el } = browser();
   const play = el('button', { type: 'button' }, 'Play');

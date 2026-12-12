@@ -134,7 +134,7 @@ function fakeTextEdit({ existing = 'Remember the milk\nand the eggs', newDocumen
     driver,
     activate: async () => undefined,
     openApp: async (name) => {
-      if (name !== 'TextEdit') return { ok: false, text: `No app called “${name}” is installed.` };
+      if (name !== 'TextEdit') return { ok: false, text: `No app called “${name}” is installed.`, missing: true };
       state.front = 'textedit';
       return { ok: true, text: 'Switched to TextEdit' };
     },
@@ -329,7 +329,7 @@ test('nothing on screen reaches the planner, even in a replan', async () => {
   const screen = { app: { name: 'Mail', pid: 3 }, window: { title: `Password reset ${SECRET}` }, elements: [{ id: 0, role: 'text', label: HOSTILE }, { id: 1, role: 'textarea', label: SECRET, value: HOSTILE }] };
   const host = {
     observe: async () => ({ ok: true, snapshot: screen }),
-    execute: async (action) => (action.action === 'open_app' ? { ok: false, detail: `No app called “${HOSTILE}” is installed; there is: ${SECRET}` } : { ok: true })
+    execute: async (action) => (action.action === 'open_app' ? { ok: false, missing: true, detail: `No app called “${HOSTILE}” is installed; there is: ${SECRET}` } : { ok: true })
   };
   const { model, planners } = scripted(
     { task: 'x', say: 'Done.', steps: [{ label: 'Open it', action: 'open_app', name: 'Notes' }] },
@@ -380,7 +380,7 @@ test('a plan can’t get around the user: what’s sensitive asks, as it’s don
   assert.deepEqual(broken.done, []);
 
   // Approved and done: a replan that asks for it again gets it done once.
-  const once = spyHost(MESSAGES, (action) => (action.action === 'open_app' ? { ok: false, detail: 'No app called “Nope” is installed.' } : { ok: true, landed: true, changed: true }));
+  const once = spyHost(MESSAGES, (action) => (action.action === 'open_app' ? { ok: false, missing: true, detail: 'No app called “Nope” is installed.' } : { ok: true, landed: true, changed: true }));
   const approvals = [];
   const twice = await runPlannedAgent({
     goal: 'text Trisha on my way',
@@ -848,7 +848,7 @@ test('the assistant’s log says what kind of reply was unusable, and how a repl
   globalThis.jesterModel = model;
   const assistant = createAssistant({
     driver: { call: fake.driverCall },
-    openApp: async () => ({ ok: false, text: 'No app called “Nope” is installed.' }),
+    openApp: async () => ({ ok: false, text: 'No app called “Nope” is installed.', missing: true }),
     activate: async () => undefined,
     openUrl: async () => undefined,
     dispatch: async () => ({ ok: true, detail: '' }),

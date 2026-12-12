@@ -670,9 +670,51 @@ pub fn stand_in(label: Option<&str>, children: &[(bool, Option<String>)]) -> Opt
     same.then_some(*only)
 }
 
+/// Text as UTF-16 units, cut into pieces of at most `most` for the events that carry typed text (macOS takes 20
+/// units an event), and never between the two halves of one character: an emoji, like any character outside the
+/// basic plane, is two units, and a half sent in an event of its own is no character at all. Until 2026-12-11 the
+/// cut fell wherever the twentieth unit did: text with an emoji there didn't land, and typed again was cut the same.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn utf16_chunks(units: &[u16], most: usize) -> Vec<&[u16]> {
+    let most = most.max(2);
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while start < units.len() {
+        let mut end = (start + most).min(units.len());
+        // It would end on a first half whose other half is still to come: that character goes with the next piece.
+        if end < units.len() && (0xD800..=0xDBFF).contains(&units[end - 1]) {
+            end -= 1;
+        }
+        chunks.push(&units[start..end]);
+        start = end;
+    }
+    chunks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_text_is_never_cut_through_a_character() {
+        // Nineteen letters, then an emoji: its first half is the twentieth unit, where a piece used to end.
+        let text = format!("{}\u{1F600} and what comes after it", "a".repeat(19));
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let chunks = utf16_chunks(&units, 20);
+        assert_eq!(chunks[0].len(), 19, "the emoji goes whole into the next piece");
+        for chunk in &chunks {
+            assert!(chunk.len() <= 20 && !chunk.is_empty());
+            assert!(String::from_utf16(chunk).is_ok(), "every piece is whole characters");
+        }
+        assert_eq!(chunks.concat(), units, "and nothing is lost or moved");
+        // Text with no such character is cut as it always was.
+        let plain: Vec<u16> = "x".repeat(45).encode_utf16().collect();
+        assert_eq!(utf16_chunks(&plain, 20).iter().map(|chunk| chunk.len()).collect::<Vec<_>>(), vec![20, 20, 5]);
+        // Emoji end to end: each is two units, so twenty fit a piece exactly, and none is split.
+        let faces: Vec<u16> = "\u{1F600}".repeat(15).encode_utf16().collect();
+        assert!(utf16_chunks(&faces, 20).iter().all(|chunk| String::from_utf16(chunk).is_ok()));
+        assert!(utf16_chunks(&[], 20).is_empty());
+    }
 
     #[test]
     fn a_window_is_told_by_words_from_its_title() {
