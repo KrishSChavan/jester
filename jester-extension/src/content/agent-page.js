@@ -24,6 +24,16 @@
     '[role="listitem"],[role="row"],[role="alert"],[role="status"],dialog,[role="dialog"]';
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD', 'META', 'LINK']);
   const SECRET = /password|passcode|one.time.code|cc-number|cc-csc|cc-exp|credit.?card|api.?key|access.?token|authorization|secret|security.?code/i;
+  // Fields the user fills and Jester never reads, types into or shows in a picture, by the names checkout and sign-in
+  // forms really give them: only for a field, since a "Pin" button or an "Expires Friday" label is no secret. Until
+  // 2026-12-11 a box called "CVV", "Card number" (with no autocomplete), "Expiry", "Verification code", "SSN" or "PIN"
+  // was none, and what the user had typed into it was read out to the model.
+  const SECRET_FIELD = new RegExp([
+    'card.?(?:number|num(?![a-z])|no(?![a-z]))|cardnumber|ccnum|cvv|cvc|cvn|expir|exp.?(?:date|month|year)',
+    'ssn(?![a-z])|social.?security|tax.?id|(?:^|[^a-z])pin(?![a-z])(?!\\s*code)',
+    'verification.?code|otp(?![a-z])|2fa|mfa|auth(?:entication)?.?code',
+    'routing.?number|account.?number|iban(?![a-z])|sort.?code'
+  ].join('|'), 'i');
   // What a press buys, sends, deletes or signs in with, by the names sites give it. A shop's last button is seldom
   // "Buy": it's "Place your order", "Complete purchase", "Pay now", "Book now", "Check out" (2026-12-11: none of
   // those was asked about unless it happened to be a form's submit button).
@@ -109,8 +119,10 @@
   function secret(el) {
     // A box a texted verification code was typed into (page-refs.js codeField) is the user's own from then on.
     if (el?.getAttribute?.('data-jester-secret')) return true;
-    return memo('secret', el, () => SECRET.test([el?.type, attr(el, 'autocomplete'), attr(el, 'name'), el?.id,
-      attr(el, 'aria-label'), attr(el, 'placeholder')].join(' ')));
+    return memo('secret', el, () => {
+      const said = [el?.type, attr(el, 'autocomplete'), attr(el, 'name'), el?.id, attr(el, 'aria-label'), attr(el, 'placeholder')].join(' ');
+      return SECRET.test(said) || ((/^(?:INPUT|TEXTAREA|SELECT)$/.test(el?.tagName || '') || !!el?.isContentEditable) && SECRET_FIELD.test(said));
+    });
   }
 
   function styleVisible(el) {
@@ -243,6 +255,40 @@
     }
     return '';
     });
+  }
+
+  /** An address's scheme ("mailto", "https"), or '' when it has none of its own (a path on this site). */
+  function schemeOf(raw) {
+    const text = String(raw || '').trim();
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(text)) return '';
+    try { return new URL(text).protocol.replace(/:$/, '').toLowerCase(); } catch { return ''; }
+  }
+
+  /** Words that say a field is for searching, in its own name, label or placeholder. */
+  const SEARCH_WORDS = /\b(?:search|find|query|look ?up)\b/i;
+  /** Whether a field is a search box: by what it is, what it's called, or the form it's in. */
+  function searchField(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const role = attr(el, 'role');
+    if (el.type === 'search' || role === 'searchbox' || attr(el, 'enterkeyhint') === 'search' || attr(el, 'inputmode') === 'search') return true;
+    const own = [attr(el, 'name'), el.id, attr(el, 'aria-label'), attr(el, 'placeholder'), attr(el, 'title')].join(' ').replace(/[_\-\[\]]/g, ' ');
+    if (SEARCH_WORDS.test(own) || /^(?:q|query|s|k|kw|keywords?|term)$/i.test(attr(el, 'name'))) return true;
+    // A streaming site's: "Titles, people, genres", "Movies, shows and more".
+    if (/\b(?:titles?|movies?|shows?)\b[^.]*\b(?:people|genres?|actors?|and more)\b/i.test(own)) return true;
+    // A combobox searches only when it's called one: a "Choose a season" list is the player's.
+    const form = el.form || el.closest?.('form');
+    return !!form && searchFormItself(form);
+  }
+  /** A form that is a search by its own word: role="search", or an address that searches. */
+  function searchFormItself(form) {
+    return attr(form, 'role') === 'search' || !!form.closest?.('[role="search"]') || /search|[?&](?:q|query|s|k)=|\/s(?:\/|$|\?)/i.test(attr(form, 'action'));
+  }
+  /** A form whose submit only searches: a search form, or one whose only text field is a search box. */
+  function searchForm(form) {
+    if (searchFormItself(form)) return true;
+    const fields = all(form, 'input,textarea,[contenteditable]').filter((node) => node.tagName === 'TEXTAREA' || node.isContentEditable ||
+      !['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file', 'hidden', 'range', 'color'].includes(String(node.type || '').toLowerCase()));
+    return fields.length > 0 && fields.every((node) => node.tagName !== 'TEXTAREA' && searchField(node));
   }
 
   function safeUrl(raw = location.href) {
@@ -507,6 +553,11 @@
     }
     const label = redact(target ? nameOf(target) || roleOf(target) : action.action, 120);
     let url = target && attr(target, 'href') ? safeUrl(attr(target, 'href')) : undefined;
+    // A link to something other than a web page (mail, a call, another app, a file, Chrome's own pages): its address
+    // was dropped above, so until 2026-12-11 the worker's guard against it never saw one, and it was pressed as any
+    // link is. Its kind is said (never the address, which may hold anything), and pressing it is asked about.
+    const scheme = target && attr(target, 'href') ? schemeOf(attr(target, 'href')) : '';
+    const elsewhere = scheme && !/^(?:https?|javascript)$/.test(scheme) ? scheme : '';
     const kind = target?.tagName === 'VIDEO' ? 'video' : 'element';
     if (READ.has(action.action)) return { ok: true, category: 'read', label, pageId, kind };
     if (target && secret(target)) throw new Error('Sensitive fields are not available to the agent');
@@ -521,12 +572,18 @@
     const context = [label, attr(target, 'name'), attr(target, 'autocomplete'), url || '',
       form && `${attr(form, 'aria-label')} ${attr(form, 'action')}`].filter(Boolean).join(' ');
     let sensitive = SENSITIVE.test(context.replace(/[\/_-]/g, ' '));
-    if (['type', 'clear', 'select'].includes(action.action) && !SEARCH.test(context) && !/season|episode|subtitles?|language|quality|playback|volume/i.test(context)) sensitive = true;
+    // Typing goes ahead unasked only into a search: a field that is one, not one with a word like "title" or
+    // "episode" near it. Until 2026-12-11 those words were enough, so an issue's "Add a title", a "Comment on this
+    // episode" box and a movie review's Submit were typed into and sent without a word. A player's own choices (a
+    // season, subtitles, quality) are picked from a list, and still go ahead.
+    if (['type', 'clear'].includes(action.action) && !searchField(target)) sensitive = true;
+    if (action.action === 'select' && !searchField(target) && !/season|episode|subtitles?|language|quality|playback|volume/i.test(context)) sensitive = true;
     if (action.action === 'press_key' && target && (/^(INPUT|TEXTAREA)$/.test(target.tagName) || target.isContentEditable) &&
-        !SEARCH.test(context) && (action.key.length === 1 || ['Backspace', 'Delete', 'Enter'].includes(action.key))) sensitive = true;
-    if (action.action === 'press_key' && action.key === 'Enter' && form && !SEARCH.test(context)) sensitive = true;
-    if (action.action === 'click' && target?.type === 'submit' && form && !SEARCH.test(context + safeText(form, 200))) sensitive = true;
-    return { ok: true, category: sensitive ? 'sensitive' : 'browse', label, ...(url ? { url } : {}), pageId, kind,
+        !searchField(target) && (action.key.length === 1 || ['Backspace', 'Delete', 'Enter'].includes(action.key))) sensitive = true;
+    if (action.action === 'press_key' && action.key === 'Enter' && form && !searchForm(form)) sensitive = true;
+    if (action.action === 'click' && target?.type === 'submit' && form && !searchForm(form)) sensitive = true;
+    if (elsewhere && ['click', 'press_key'].includes(action.action)) sensitive = true;
+    return { ok: true, category: sensitive ? 'sensitive' : 'browse', label, ...(url ? { url } : {}), ...(elsewhere ? { external: elsewhere } : {}), pageId, kind,
       ...(action.action === 'press_key' ? { elementId: register(target) } : {}) };
   }
 

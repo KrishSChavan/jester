@@ -508,12 +508,16 @@ function appendBlock(text, lines) {
 }
 
 /** A note with words added at its end: a line as an item of the list it ends with (or a new list), more as a paragraph. */
+/** The longest one line added to a note that's made an item of a list: longer, it's a paragraph. */
+const LIST_ITEM_MOST = 300;
 function appendTo(text, addition) {
   const eol = eolOf(text);
   const head = text.replace(/(?:\r?\n)+$/, '');
   const lines = addition.split('\n');
-  if (lines.length > 1) return `${head}${head ? eol + eol : ''}${lines.join(eol)}${eol}`;
-  const item = inline(addition, 2000).replace(/^(?:[-*+]|\d+[.)])\s+(?:\[.\]\s+)?/, '');
+  // More than a line, or one too long to be an item of a list: a paragraph, whole. Until 2026-12-11 one long line
+  // (the write_note tool takes 4,000 characters) was made a list item and cut at 2,000, with nothing said.
+  if (lines.length > 1 || addition.length > LIST_ITEM_MOST) return `${head}${head ? eol + eol : ''}${lines.join(eol)}${eol}`;
+  const item = inline(addition, LIST_ITEM_MOST).replace(/^(?:[-*+]|\d+[.)])\s+(?:\[.\]\s+)?/, '');
   const last = head.slice(head.lastIndexOf('\n') + 1).replace(/\r$/, '');
   const list = last.match(/^\s*(?:([-*+])|(\d+)([.)]))[ \t]+(\[.\][ \t]+)?/);
   if (!list) return `${head}${head ? eol + eol : ''}- ${item}${eol}`;
@@ -1006,7 +1010,7 @@ export function createVault({ root, fs = nodeFs, now = Date.now, trash = null })
      * @param {{at?:number|string|Date, title?:string, text:string, topics?:string[]}} kept
      * @returns {string} the new note
      */
-    remember({ at, title, text, topics = [] } = {}) {
+    remember({ at, title, text, topics = [], by = '' } = {}) {
       const words = String(text ?? '')
         .replace(/\r\n?/g, '\n')
         .trim();
@@ -1019,7 +1023,9 @@ export function createVault({ root, fs = nodeFs, now = Date.now, trash = null })
         .map((line) => (line.trim() ? `> ${line}` : '>'))
         .join('\n');
       const data = { type: 'remembered', created: isoTime(date), tags: ['jester/remembered'], topics: labels(topics, true) };
-      put(rel, writeFrontmatter(data, `# ${named}\n\n${quote}\n\nSaid to Jester on ${longDate(date)} at ${clock(date)}.\n`));
+      // Kept for them by something other than their own words to Jester (Hermes, an app using his tools): said so.
+      const source = by ? `Kept for you by ${inline(by, 60)}` : 'Said to Jester';
+      put(rel, writeFrontmatter(by ? { ...data, by: inline(by, 60) } : data, `# ${named}\n\n${quote}\n\n${source} on ${longDate(date)} at ${clock(date)}.\n`));
       return rel;
     },
 
@@ -1084,7 +1090,10 @@ export function createVault({ root, fs = nodeFs, now = Date.now, trash = null })
       if (old === null) return false;
       const eol = eolOf(old);
       const lines = old.split(/\r?\n/);
-      const wanted = `## ${String(heading ?? '').trim()}`;
+      // The heading as the note has it. The index gives it as a path from the note's title ("Conversations on
+      // Saturday, November 14, 2026 › 1:05 PM · Sam and the party"): its last part is this section's. Until 2026-12-11
+      // that path was looked for as it was, never found, and "forget what I said about Sam" forgot nothing.
+      const wanted = `## ${String(heading ?? '').split(' › ').at(-1).trim()}`;
       const from = lines.findIndex((line) => line.trim() === wanted);
       if (from < 0 || wanted === '## ') return false;
       let to = lines.findIndex((line, index) => index > from && /^##\s/.test(line));

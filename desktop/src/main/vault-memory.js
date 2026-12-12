@@ -1375,7 +1375,12 @@ export function createVaultMemory({
       }
       for (const hit of gone.sections) {
         try {
+          // Not there to take out is a failure, said as one: never "nothing kept about that" while it still is.
           if (vault.removeConversation({ rel: hit.rel, heading: plain(hit.heading) })) count += 1;
+          else {
+            failed += 1;
+            log('memory: a conversation’s summary to forget wasn’t where the index said');
+          }
         } catch (err) {
           failed += 1;
           log('memory: couldn’t forget a conversation’s summary:', err.message);
@@ -1399,8 +1404,13 @@ export function createVaultMemory({
      * @param {{text:string, transcript:{who:string, text:string}[]}} what  the model's copy of the words, and the conversation
      * @returns {Promise<{ok:true, title:string, rel:string}|{ok:false, why:string}>}  why: a sentence he can say
      */
-    async remember({ text, transcript } = {}) {
-      const words = verbatim(text, transcript);
+    /**
+     * `by`: kept for the user by something other than their own words to Jester (an app using his tools over MCP),
+     * which has no conversation of his to find the words in: kept as given, and said in the note to be by it. Until
+     * 2026-12-11 such callers passed an empty conversation, and every "remember" from them failed.
+     */
+    async remember({ text, transcript, by = '' } = {}) {
+      const words = by ? trimmed(String(text ?? '').replace(/\s+/g, ' ')).slice(0, 2000) : verbatim(text, transcript);
       const secret = secretIn(words) || secretIn(text);
       if (secret) {
         log('memory: wouldn’t keep words holding', secret);
@@ -1412,7 +1422,7 @@ export function createVaultMemory({
       if (!words) return { ok: false, why: onlyAsked(transcript) ? WHY.what : WHY.notFound };
       const title = titleFor(words) || 'Remembered';
       try {
-        const rel = await vault.remember({ at: now(), title, text: words, topics: topicsOf(title) });
+        const rel = await vault.remember({ at: now(), title, text: words, topics: topicsOf(title), ...(by ? { by } : {}) });
         refreshSoon();
         return { ok: true, title, rel };
       } catch (err) {

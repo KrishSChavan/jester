@@ -259,23 +259,27 @@ export function chooseBrowserAction(intent, page, progress = {}) {
 }
 
 /** What a reply that gives leave opens with. */
-const YES_FIRST = /^(?:yes|yeah|yep|yup|sure|ok|okay|alright|do it|go ahead|go for it|confirm|confirmed|approve|approved|allow|allow it|please do|affirmative|absolutely|definitely|of course)\b/;
+const YES_FIRST = /^(?:yes|yeah|yep|yup|yea|sure|ok|okay|alright|all right|do it|go ahead|go for it|confirm|confirmed|approve|approved|allow|allow it|please do|affirmative|absolutely|definitely|of course|sounds good|that's fine|that’s fine)\b/;
 /** A no, wherever it comes in a short reply: "okay, no", "yeah wait", "ok stop", "not yet". */
 const TAKES_BACK = /\b(?:no|nope|nah|don[’']?t|do not|stop|cancel|wait|deny|never ?mind|negative|not (?:now|yet|right now)|hold on|hang on|later|forget it|leave it)\b/;
-/** What makes a reply that opens with a yes something other than leave: a condition, a correction, a question. */
-const NOT_PLAIN = /\b(?:but|not|never|instead|other|another|different|first|before|after|unless|except|only|actually|though|maybe|what|why|which|who|whose|how|where|when|if|or)\b|n[’']t\b/;
+/** Every word a yes may have in it, and nothing else: "yes", "okay, go ahead and send it", "sure thing, thanks". */
+const YES_WORDS = new Set(['yes', 'yeah', 'yep', 'yup', 'yea', 'sure', 'ok', 'okay', 'alright', 'all', 'right', 'absolutely', 'definitely', 'of',
+  'course', 'please', 'do', 'it', 'that', 'this', 'go', 'ahead', 'for', 'and', 'confirm', 'confirmed', 'approve', 'approved', 'allow',
+  'affirmative', 'thanks', 'thank', 'you', 'now', 'just', 'send', 'proceed', 'continue', 'thing', 'sounds', 'good', 'fine', 'that’s', "that's", 'why', 'not', 'then']);
 
 /**
  * "Yes" or "no" to a waiting step, from a short reply; null for anything else. What's waiting is a send, a purchase
  * or a delete, so a yes is all of what was said and a no is any of it. Until 2026-12-11 only the first word was
- * read: "Okay, no.", "Yeah, wait" and "OK stop" opened with a yes-word and were taken for leave, as were "okay so
- * what" and "yes but the other one".
+ * read: "Okay, no.", "Yeah, wait", "okay let me think", "ok go back" and "okay too expensive" each opened with a
+ * yes-word and were taken for leave. Anything that isn't plainly either is asked again (on the Mac) or taken as
+ * something new to do (in Chrome): never as a yes.
  */
 export function approvalAnswer(text) {
   const said = String(text || '').toLowerCase().replace(/[^\p{L}\p{N}’' ]+/gu, ' ').trim().replace(/\s+/g, ' ');
-  if (!said || said.split(' ').length > 4) return null;
-  if (TAKES_BACK.test(said)) return 'no';
+  if (!said || said.split(' ').length > 6) return null;
+  if (TAKES_BACK.test(said.replace(/\bwhy not\b/g, ' '))) return 'no';
   if (!YES_FIRST.test(said)) return null;
-  // "Sure, why not" is a yes for all its "why" and "not".
-  return NOT_PLAIN.test(said.replace(/\bwhy not\b/g, ' ')) ? null : 'yes';
+  // "Why not" only as "sure, why not".
+  if (/\bnot\b/.test(said) && !/\bwhy not$/.test(said)) return null;
+  return said.split(' ').every((word) => YES_WORDS.has(word)) ? 'yes' : null;
 }

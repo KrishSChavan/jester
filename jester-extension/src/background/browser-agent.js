@@ -174,7 +174,8 @@ export async function runBrowserAgent({ goal, meant = '', previous = [], ways = 
       const done = [];
       const pictures = [];
       for (const [index, item] of checked.actions.entries()) {
-        if (aborted()) return { ok: false, text: 'Stopped.' };
+        // Stopped part way: what ran is said, so "keep going" isn't told none of it did.
+        if (aborted()) return { ok: false, text: `${done.join('\n')}${done.length ? '\n' : ''}Stopped there: the task was stopped before step ${index + 1}, and the steps from it on didn't run.`, pictures };
         const outcome = await step(item.tool, item.input, { inBatch: true, checked: true });
         if (outcome.image) pictures.push({ type: 'text', text: `Step ${index + 1}'s picture:` }, { type: 'image', image: outcome.image });
         done.push(`${index + 1}. ${outcome.ok ? '✓' : '✗'} ${clip(outcome.text, 20000)}`);
@@ -279,7 +280,20 @@ export async function runBrowserAgent({ goal, meant = '', previous = [], ways = 
     host.log?.(`turn ${turns}: ${Math.round(clock() - askedAt)} ms · ${usage.input_tokens ?? usage.prompt_tokens ?? usage.promptTokenCount ?? '?'} in`
       + `${usage.cache_read_input_tokens ? ` (${usage.cache_read_input_tokens} cached)` : ''} · ${usage.output_tokens ?? usage.completion_tokens ?? usage.candidatesTokenCount ?? '?'} out · `
       + `${calls.map((call) => call.name === 'batch' ? `batch×${call.input?.actions?.length ?? '?'}` : call.name).join(', ') || 'words only'}`);
-    conversation.push({ role: 'assistant', text: typeof reply?.text === 'string' ? reply.text : '', calls, ...(reply?.native ? { native: reply.native } : {}) });
+    const words = typeof reply?.text === 'string' ? reply.text : '';
+    // A reply with nothing in it (Claude may end a turn so after tool results; Gemini sends a candidate with no
+    // parts) isn't kept: an assistant turn with no content is refused by both on the next call (400), and "keep
+    // going" sent the same conversation again. It's asked for again once, as a cut-off reply is.
+    if (!calls.length && !words.trim()) {
+      if (invalidTurns < limits.invalidTurns) {
+        invalidTurns++;
+        conversation.push({ role: 'user', content: [{ type: 'text', text: 'Your last reply was empty. Carry on with your tools, or call finish with the sentence to say.' }] });
+        continue;
+      }
+      noted('ended on an empty reply');
+      return pause('The AI model stopped answering, so I stopped there. Say “keep going” and I’ll try again.', 'empty-reply');
+    }
+    conversation.push({ role: 'assistant', text: words, calls, ...(reply?.native ? { native: reply.native } : {}) });
     if (!calls.length) {
       // Words with nothing called: told once to carry on or finish; then those words are how it ended.
       if (!nudged) {
@@ -326,7 +340,18 @@ export async function runBrowserAgent({ goal, meant = '', previous = [], ways = 
       } else {
         outcome = await step(call.name, call.input);
       }
-      if (aborted()) return cancelled();
+      if (aborted()) {
+        // The turn's account is kept as far as it went: what ran is said as it went, and only what didn't run is
+        // "not run". Until 2026-12-11 the whole turn was dropped, and "keep going" told the model none of it had
+        // run: a batch whose Add to cart had been pressed (the user then said no to Place your order) was done again.
+        result.content.push({ type: 'text', text: clip(outcome.text, 60000) || (outcome.ok ? 'Done.' : 'Stopped.') });
+        if (!outcome.ok) result.isError = true;
+        for (const rest of calls.slice(results.length)) {
+          results.push({ id: rest.id, name: rest.name, isError: true, content: [{ type: 'text', text: 'Not run: the task was stopped before this step.' }] });
+        }
+        conversation.push({ role: 'tool', results });
+        return cancelled();
+      }
       result.content.push({ type: 'text', text: clip(outcome.text, 60000) || (outcome.ok ? 'Done.' : 'It didn’t work.') });
       if (outcome.image) result.content.push({ type: 'image', image: outcome.image });
       for (const block of outcome.pictures || []) result.content.push(block);

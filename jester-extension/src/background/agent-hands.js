@@ -129,10 +129,29 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     return true;
   }
 
-  /** The user's say-so for a step, where the rules call for it: true to go ahead. */
+  /** The user's say-so for a step, where the rules call for it: true to go ahead; 'asked' when they were asked and said yes. */
   async function allowed(run, about, label) {
     if (!requiresConfirmation(await boundary(), about.category)) return true;
-    return asks(run, label);
+    return (await asks(run, label)) && 'asked';
+  }
+
+  /**
+   * After the user's yes, which takes seconds: the press goes where the thing they said yes to is now, and only if
+   * it's still that thing. Until 2026-12-11 it went to the point taken before they were asked: in a mail list a new
+   * message came in meanwhile, every row moved down, and the Delete pressed was the row above the one they'd agreed to.
+   * @returns {{at:object}|{error:string}}
+   */
+  async function stillThere(run, input, about, where, moved) {
+    let at = where;
+    if (input.ref && !moved) {
+      const found = await locate(run, { ref: input.ref });
+      if (found.error) return { error: `It went from the page while the user was being asked, so nothing was pressed. ${found.error}` };
+      at = { ...where, x: found.x, y: found.y };
+    }
+    const now = await page(run.tabId, 'about', { where: { x: at.x, y: at.y }, kind: 'click' });
+    const wanted = moved ? where.name : about.name;
+    const same = now?.ok && (now.ref && about.ref && !moved ? now.ref === about.ref : !wanted || now.name === wanted);
+    return same ? { at } : { error: `The page changed while the user was being asked: what is there now isn’t ${quoted(wanted || 'what they said yes to')}, so nothing was pressed. Look at the page again.` };
   }
 
   /** Where a ref or coordinate is on the page now, scrolled into view if a ref isn't. */
@@ -241,14 +260,22 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
       await layer(tabId, { hidden: false });
     }
     const size = jpegSize(data) || { width: Math.round(clip.width * clip.scale * view.dpr), height: Math.round(clip.height * clip.scale * view.dpr) };
-    // Password and payment fields never reach a model, even as pictures.
-    const masks = (view.masks || []).filter(() => !region);
-    if (masks.length && cover) {
-      data = await cover(data, masks, size.width / view.width).catch(() => data);
+    // Password and payment fields never reach a model, even as pictures, nor in a closer look at part of the page:
+    // there each is moved to where it is in the part looked at. (Until 2026-12-11 a zoom left every one uncovered.)
+    const masks = (view.masks || []).map((mask) => (region ? { ...mask, x: mask.x - (clip.x - view.scrollX), y: mask.y - (clip.y - view.scrollY) } : mask))
+      .filter((mask) => !region || (mask.x < clip.width && mask.y < clip.height && mask.x + mask.w > 0 && mask.y + mask.h > 0));
+    if (masks.length) {
+      // A picture with such a field in it that can't be covered isn't sent.
+      if (!cover) return { ok: false, text: 'There’s a password or payment field there, and it can’t be greyed out of a picture here: use read_page.' };
+      try {
+        data = await cover(data, masks, size.width / (region ? clip.width : view.width));
+      } catch {
+        return { ok: false, text: 'There’s a password or payment field there, and it couldn’t be greyed out of the picture: use read_page.' };
+      }
     }
     if (!region) frames.set(tabId, { imageWidth: size.width, imageHeight: size.height, viewWidth: view.width, viewHeight: view.height });
     return { ok: true, image: { mimeType: 'image/jpeg', data },
-      text: region ? `A closer look at [${region.join(', ')}]. Coordinates still mean pixels of the full screenshot.`
+      text: region ? `A closer look at [${region.join(', ')}]. Coordinates still mean pixels of the full screenshot.${masks.length ? ' Password and payment fields are greyed out.' : ''}`
         : `Screenshot of the page, ${size.width}×${size.height}.${masks.length ? ' Password and payment fields are greyed out.' : ''}` };
   }
 
@@ -264,11 +291,17 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     if (!about?.ok) return { ok: false, target: at.name, text: about?.sensitive ? 'That’s a password or payment field: only the user fills those.' : about?.detail || 'The page couldn’t say what is there.' };
     const guard = about.chooser ? await chooser(run, about, at) : { at };
     if (guard.refuse) return { ok: false, target: about.name || at.name, text: guard.refuse };
-    const where = guard.at;
     // What the press is on, as the page says: or, the guard having moved it, the choice the user named.
-    const name = where !== at ? where.name || about.name : about.name || at.name;
+    const name = guard.at !== at ? guard.at.name || about.name : about.name || at.name;
     const verb = input.clicks === 2 ? 'Double-click' : input.clicks === 3 ? 'Triple-click' : input.button === 'right' ? 'Right-click' : 'Click';
-    if (!(await allowed(run, about, `${verb} ${quoted(name || 'that')}`))) return { ok: false, refused: true, target: name, text: 'The user said no, so it wasn’t pressed.' };
+    const said = await allowed(run, about, `${verb} ${quoted(name || 'that')}`);
+    if (!said) return { ok: false, refused: true, target: name, text: 'The user said no, so it wasn’t pressed.' };
+    let where = guard.at;
+    if (said === 'asked') {
+      const now = await stillThere(run, input, about, where, guard.at !== at);
+      if (now.error) return { ok: false, target: name, text: now.error };
+      where = now.at;
+    }
     if (!(await hands(run))) return fallbackClick(run, about, name);
     const before = await snapshot(run);
     const modifiers = String(input.modifiers || '').toLowerCase().split('+').reduce((bits, key) =>
@@ -334,7 +367,17 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     if (!about?.ok) return { ok: false, text: about?.sensitive ? 'That’s a password or payment field: only the user types there.' : about?.detail || 'There’s nowhere to type.' };
     await status?.(about.name);
     const into = about.field && about.name ? ` into ${quoted(about.name)}` : '';
-    if (!(await allowed(run, about, `Type ${quoted(input.text)}${into}`))) return { ok: false, refused: true, text: 'The user said no, so nothing was typed.' };
+    // Each line break is an Enter (real-input.js), which may send the message or submit the form: judged as that
+    // too, and said. Until 2026-12-11 only the typing was judged, and the question showed no line break at all.
+    const enters = (String(input.text).match(/\r\n|\r|\n/g) || []).length;
+    let judged = about;
+    if (enters) {
+      const enter = await page(run.tabId, 'about', { where: { focused: true }, kind: 'press_key', extra: { key: 'Enter' } });
+      if (!enter?.ok) return { ok: false, text: enter?.detail || 'There’s nowhere to type.' };
+      if (enter.category === 'sensitive' && about.category !== 'sensitive') judged = { ...about, category: 'sensitive' };
+    }
+    const lines = enters ? `, pressing Enter ${enters === 1 ? `after ${quoted(String(input.text).split(/\r\n|\r|\n/)[0])}` : `${enters} times`} (it may send or submit it)` : '';
+    if (!(await allowed(run, judged, `Type ${quoted(input.text)}${into}${lines}`))) return { ok: false, refused: true, text: 'The user said no, so nothing was typed.' };
     if (!(await hands(run))) return { ok: false, text: 'Typing needs Chrome’s debugger, which isn’t available on this tab.' };
     if (input.clear) {
       await realInput.combo(run.tabId, mac ? 'cmd+a' : 'ctrl+a', { mac });
@@ -416,10 +459,28 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     if (!(await allowed(run, worst, `Press ${input.keys}${worst?.name ? ` in ${quoted(worst.name)}` : ''}`))) return { ok: false, refused: true, text: 'The user said no, so no key was pressed.' };
     if (!(await hands(run))) return { ok: false, text: 'Keys need Chrome’s debugger, which isn’t available on this tab.' };
     const before = await snapshot(run);
+    // A key that moves the focus (Tab, an arrow) takes the keys after it somewhere that wasn't judged: an Enter, a
+    // Space or a letter after one is judged where the focus is then, and asked about there if it must be. Until
+    // 2026-12-11 "Tab Enter" in one call pressed a "Delete everything" button that Enter alone would have asked about.
+    let moved = false;
+    const judgedAt = new Set([worst?.ref || '']);
+    let pressed = 0;
     for (let round = 0; round < input.repeat; round++) {
-      for (const combo of sequence) {
+      for (const [index, combo] of sequence.entries()) {
         if (run.signal?.aborted) return { ok: false, text: 'Stopped.' };
+        const key = parsed[index];
+        if (moved && (key.key === 'Enter' || key.key === ' ' || key.key.length === 1 || key.key === 'Backspace' || key.key === 'Delete')) {
+          const there = await page(run.tabId, 'about', { where: { focused: true }, kind: 'press_key', extra: { key: key.key.length === 1 ? 'a' : key.key } });
+          if (!there?.ok) return { ok: false, text: `Pressed ${pressed} of the keys; then ${there?.sensitive ? 'the focus was in a password or payment field' : there?.detail || 'there was nowhere for them to go'}, so the rest weren’t pressed.` };
+          if (!judgedAt.has(there.ref || '') && !(await allowed(run, there, `Press ${combo}${there.name ? ` in ${quoted(there.name)}` : ''}`))) {
+            return { ok: false, refused: true, text: `Pressed ${pressed} of the keys; the user said no to ${combo}${there.name ? ` in ${quoted(there.name)}` : ''}, so it and the rest weren’t pressed.` };
+          }
+          judgedAt.add(there.ref || '');
+          moved = false;
+        }
         await realInput.combo(run.tabId, combo, { mac });
+        pressed += 1;
+        if (/^(?:Tab|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|PageUp|PageDown|Home|End)$/.test(key.key)) moved = true;
       }
     }
     const after = await aftermath(run, before);

@@ -4769,7 +4769,8 @@ async function startHermes() {
     memory: {
       recall: (query) => (vault ? vaultMemory.recall(query, { history: [] }) : { block: '' }),
       note: (request) => (vault ? vaultMemory.note(request) : { ok: false, text: 'There is no vault to keep notes in.' }),
-      remember: ({ text }) => (vault ? vaultMemory.remember({ text, transcript: [] }) : { ok: false, why: 'There is nowhere to keep it: no vault is open.' })
+      // Kept only in the user's own words: those they began the job with, which is all of theirs a job has.
+      remember: ({ text }) => (vault ? vaultMemory.remember({ text, transcript: [{ who: 'you', text: bigJobs.saidNow() || '' }] }) : { ok: false, why: 'There is nowhere to keep it: no vault is open.' })
     },
     job: () => ({ chat: bigJobs.chatNow() || sessions?.frontKey || 'local', said: bigJobs.saidNow() }),
     tell: ({ text }) => clock?.add({ kind: 'say', inMs: 0, keepFor: JOB_TOLD_FOR_MS, payload: { text, title: 'From a job', priority: 3, untrusted: true } }),
@@ -5704,7 +5705,8 @@ async function start() {
         return { ok, text };
       },
       note: (request) => vaultMemory.note(request),
-      remember: ({ text }) => vaultMemory.remember({ text, transcript: [] }),
+      // Another app has none of the user's words to Jester: what it keeps is said to be its.
+      remember: ({ text }) => vaultMemory.remember({ text, by: 'an app using Jester’s tools' }),
       setting: (request) => machine.change(request),
       // His own web search and page reader (web-search.js, readWeb): Google first.
       search: (question, options) => webSearch.find(question, options),

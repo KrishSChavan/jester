@@ -48,7 +48,10 @@ test('leave is all of what’s said, and a no is any of it', () => {
     assert.equal(approvalAnswer(said), 'yes', said);
   }
   // A yes with a condition, a correction or a question in it isn't leave: it's asked again, or is a new request.
-  for (const said of ['okay so what', 'yes but first', 'ok which one', 'yeah what is it', 'okay if you must', 'sure or maybe', 'open my calendar', '', 'yes yes yes yes yes']) {
+  // A yes is a yes and nothing else besides: what opens with one and goes on to something else isn't leave (the
+  // extension's reviewer, 2026-12-11: each of these approved a step after the first fix, which only looked for a no).
+  for (const said of ['okay so what', 'yes but first', 'ok which one', 'yeah what is it', 'okay if you must', 'sure or maybe', 'open my calendar', '',
+    'okay let me think', 'ok go back', 'ok reject it', 'okay too expensive', 'okay changed my mind', 'ok bad idea', 'okay that is wrong', 'yes yes yes yes yes yes yes']) {
     assert.equal(approvalAnswer(said), null, said);
   }
 });

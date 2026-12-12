@@ -1498,10 +1498,20 @@ const hostOf = (address) => { try { return new URL(address).hostname.replace(/^w
 /** Sites the task has seen linked or listed: following them needs no extra say-so. */
 function noteHosts(run, addresses) {
   run.seenHosts ||= new Set();
+  run.seenAddresses ||= new Set();
   for (const address of addresses) {
     const host = typeof address === 'string' && /^https?:/.test(address) && hostOf(address);
     if (host && run.seenHosts.size < 500) run.seenHosts.add(host);
+    if (host && run.seenAddresses.size < 3000) run.seenAddresses.add(sameAddress(address));
   }
+}
+/** An address as it's compared: no fragment, no trailing slash. */
+const sameAddress = (address) => { try { const url = new URL(address); url.hash = ''; return url.href.replace(/\/$/, ''); } catch { return ''; } };
+/** The name a host is registered under: "anthropic" of docs.anthropic.com, "bbc" of www.bbc.co.uk. */
+function registeredName(host) {
+  const labels = String(host || '').split('.').filter(Boolean);
+  const name = labels.at(-2) || '';
+  return labels.length > 2 && /^(?:co|com|org|net|ac|gov|edu|ne|or)$/.test(name) ? labels.at(-3) : name;
 }
 /**
  * A destination the task may open without asking: a listed site, a site the
@@ -1511,15 +1521,30 @@ function noteHosts(run, addresses) {
  */
 function knownDestination(run, address) {
   const host = hostOf(address);
-  if (!host || siteOf(address) || run.seenHosts?.has(host)) return !!host;
+  if (!host) return false;
+  if (siteOf(address) || run.seenAddresses?.has(sameAddress(address))) return true;
+  // The name the site is registered under, said by the user: not any part of the host ("page.collector.example" isn't
+  // a site they named for having said "page").
   const said = new Set(String(run.goal || '').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
-  return host.split('.').slice(0, -1).some(label => label.length > 2 && said.has(label));
+  const name = registeredName(host);
+  if (name.length > 2 && said.has(name)) return true;
+  // A host the task has seen, at an address it made up: only with nothing carried in it. Until 2026-12-11 the host
+  // was enough, so a page's text could have the model open its own site, or any it links to, with what the task had
+  // read elsewhere in the query ("…/pixel?d=<the inbox's subjects>"), unasked.
+  if (!run.seenHosts?.has(host)) return false;
+  try {
+    const url = new URL(address);
+    return !url.search && !url.hash && url.pathname.length <= 120 && !/[@=]|%40/.test(url.pathname);
+  } catch { return false; }
 }
 
 /** The task moves to another tab: its pill and the debugging session go with it. */
 async function retarget(run, tabId) {
   const previous = run.tabId;
   if (tabId === previous) return;
+  // Stopped while that tab was opening: the task is over, so nothing goes with it to the new tab. Until 2026-12-11
+  // the debugger was attached there anyway ("Jester started debugging this browser"), and nothing ever took it off.
+  if (run.signal?.aborted || assistantRun !== run) return;
   run.tabId = tabId;
   await chrome.tabs.sendMessage(previous,{type:MSG.VOICE,voice:{active:false}},{frameId:0}).catch(() => undefined);
   await realInput.release(previous);
@@ -1579,10 +1604,12 @@ async function executeAgent(run, action) {
       action = {...action,elementId:classification.elementId,pageId:classification.pageId};
     }
     if (classification.url && !webPage(classification.url)) return {ok:false,detail:'This link does not lead to a web page.'};
+    // A link to a file, or to Chrome's own pages, is never followed; one to mail, a call or another app is asked about.
+    if (NEVER_SCHEMES.test(classification.external || '')) return {ok:false,detail:'This link does not lead to a web page.'};
   }
   let approved = false;
   if (requiresConfirmation(settings.agentPermissionBoundary,classification.category)) {
-    approved = await requestApproval(run,classification.label);
+    approved = await requestApproval(run,pageStepLabel(action,classification));
     if (!approved) { run.abort(); return {ok:false,detail:'Action was not approved.'}; }
   }
   if (run.signal.aborted || assistantRun !== run) return {ok:false,detail:'cancelled'};
@@ -1637,6 +1664,29 @@ const PLAYED_ELSEWHERE = {PLAY:'Playing',PAUSE:'Paused',PLAY_PAUSE:'Toggled play
 function playerTitle(tab) {
   const title = String(tab?.title || '').replace(/\s+-\s+YouTube$/i, '').replace(/\s+/g, ' ').trim();
   return title ? `“${title.length > 50 ? `${title.slice(0, 49)}…` : title}”` : 'the video';
+}
+
+/** Links whose kind is never followed from a page: files, Chrome's and the extension's own pages, data. */
+const NEVER_SCHEMES = /^(?:file|chrome|chrome-extension|chrome-untrusted|devtools|view-source|about|data|blob|filesystem)$/;
+/** What a scheme opens, in words. */
+const SCHEME_WORDS = {mailto:'an email', tel:'a phone call', sms:'a text message', facetime:'a FaceTime call', 'facetime-audio':'a FaceTime call'};
+
+/**
+ * What a step on the page is asked about: what's done, to what, with what. Until 2026-12-11 it was the control's
+ * name alone ("Is it okay if I do this: “Message to your manager”?"), never what would be typed there, nor that an
+ * Enter would send the form.
+ */
+function pageStepLabel(action, classification) {
+  const what = `“${String(classification.label || 'that').replace(/\s+/g, ' ').trim().slice(0, 60)}”`;
+  const text = (value) => `“${String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)}${String(value ?? '').length > 80 ? '…' : ''}”`;
+  switch (action.action) {
+    case 'type': return `Type ${text(action.text ?? action.value)} into ${what}${/\n/.test(String(action.text ?? action.value ?? '')) ? ', pressing Enter for each new line' : ''}`;
+    case 'clear': return `Clear ${what}`;
+    case 'select': return `Choose ${text(action.value ?? action.text)} in ${what}`;
+    case 'press_key': return `Press ${action.key === ' ' ? 'Space' : action.key} in ${what}${action.key === 'Enter' ? ' (it may send or submit it)' : ''}`;
+    case 'click': return classification.external ? `Click ${what}, which opens ${SCHEME_WORDS[classification.external] || `another app (${classification.external})`}` : `Click ${what}`;
+    default: return String(classification.label || action.action);
+  }
 }
 
 /** What an approval asks about a browser action, in words. */

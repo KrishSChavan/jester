@@ -130,6 +130,8 @@ export function createRealInput({ api = () => globalThis.chrome?.debugger, onUse
   const sessions = new Map();
   /** tabId → a detach still in flight, which a new attach must wait out. */
   const detaching = new Map();
+  /** Tabs whose debugging bar the user dismissed: not attached again behind their back, until a new attach() asks. */
+  const dismissed = new Set();
   let listening = false;
   const debuggerApi = () => api();
   const command = (tabId, method, params) => debuggerApi().sendCommand({ tabId }, method, params);
@@ -150,6 +152,9 @@ export function createRealInput({ api = () => globalThis.chrome?.debugger, onUse
       return await once();
     } catch (error) {
       if (!/not attached|no tab with given id|target closed/i.test(String(error?.message || error))) throw error;
+      // The user dismissed Chrome's debugging bar: that's "stop debugging", and the step in hand isn't finished by
+      // attaching again (until 2026-12-11 it was, and the bar came straight back).
+      if (dismissed.has(tabId)) throw Object.assign(new Error('The user turned off Jester’s control of this tab (Chrome’s debugging bar was dismissed).'), { code: 'debugger_dismissed' });
       sessions.delete(tabId);
       const api = debuggerApi();
       if (!api?.attach) throw error;
@@ -165,7 +170,10 @@ export function createRealInput({ api = () => globalThis.chrome?.debugger, onUse
     listening = true;
     debuggerApi().onDetach.addListener((source, reason) => {
       sessions.delete(source?.tabId);
-      if (reason === 'canceled_by_user') onUserCancel?.(source?.tabId);
+      if (reason === 'canceled_by_user') {
+        dismissed.add(source?.tabId);
+        onUserCancel?.(source?.tabId);
+      }
     });
   }
 
@@ -183,6 +191,8 @@ export function createRealInput({ api = () => globalThis.chrome?.debugger, onUse
     async attach(tabId) {
       if (typeof debuggerApi()?.attach !== 'function') return false;
       listen();
+      // Asked for afresh (a new task, or the run choosing to): the user's dismissal was of the task before.
+      dismissed.delete(tabId);
       let session = sessions.get(tabId);
       if (!session) {
         const previous = detaching.get(tabId);

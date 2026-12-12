@@ -3689,6 +3689,35 @@ run driver`) and is loaded when Jester is next opened; Chrome needs extension 0.
 142. **Stop, then nothing asked.** Say "stop" while a task in Chrome is between steps: no question of its goes up
     after it, and what you say next is done.
 
+What the read-through of the Chrome extension and of his memory found (2026-12-11, the same evening). Each is
+mended and tried against the extension's real page scripts over a made-up page, its real worker over a made-up
+Chrome, and a vault in a temporary folder (`npm test`, 2,397; `npm run live-check`, 243 of 243). None has been tried
+in your Chrome or your vault.
+Chrome needs the extension reloaded (still 0.4.3: none of it was ever packed or sent to the store).
+
+143. **"Okay, let me think."** In Chrome, with a question of his waiting, say something that starts "okay" and
+    isn't a yes ("ok go back", "okay too expensive"): nothing is done. Before, each of those was a yes.
+144. **A list that moves while he asks.** With a paid model, ask him to delete one message from a list that changes
+    as you answer (a new one arriving): the one you said yes to is the one deleted, or nothing is, with a word why.
+    Before, it pressed whatever had moved under the spot.
+145. **A message with Enter in it.** "Tell Sam I'm running late" in a chat site: he asks first, saying he'll press
+    Enter. Before, a line break typed was an Enter nobody was asked about.
+146. **A checkout.** Type a card number, its CVV and a texted code into a shop's page yourself, then ask him to
+    look at the page: the worker's console never shows the figures, and a screenshot or a zoom has them greyed out.
+147. **A link to an email or a call** ("email them", "call the restaurant"): he asks first, saying it opens an email
+    or a call. A link to a file is never pressed.
+148. **Questions that say what's done.** With a free model, his question names what he'll type and where ("Type
+    “…” into “…”?"), not just the box.
+149. **A comment box, an issue's title.** Typing into "Comment on this episode" or "Add a title" asks first; a
+    site's search box still doesn't.
+150. **Chrome's debugging bar, dismissed** mid-task: it doesn't come back for that task.
+151. **"No", then "keep going".** Say no part way through a few steps: on "keep going" he doesn't redo the ones
+    already done.
+152. **"Forget what I said about …"** a conversation from another day: its summary goes from that day's note, and
+    he says so. Before, it stayed, and he said he'd nothing kept about it.
+153. **A long note.** Ask for a note with a long paragraph in it: all of it is there, not the first 2,000 characters.
+    A job of Hermes's that's asked to remember something you said when you began it now keeps it.
+
 
 ### Hermes, for big jobs (2026-12-10)
 
