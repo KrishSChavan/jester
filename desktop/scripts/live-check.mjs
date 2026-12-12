@@ -175,6 +175,16 @@ if (!process.versions.electron) {
   // Whether anyone's at the keys is this script's to say, not the real computer's: seconds since the last one.
   const keys = { idle: 1 };
   powerMonitor.getSystemIdleTime = () => keys.idle;
+  // So is whether its screen is locked, or it's asleep. A Mac left alone locks its screen within minutes, and that
+  // reached the Jester run here as it would any: he rightly held everything he had to say, and 23 checks of his
+  // speaking up failed for it (2026-12-11, a screen that locked in the run's fifth minute). Only this script's own
+  // word for it is passed on: Electron hands the system's to this same `emit`.
+  const SCRIPTED = Symbol('scripted');
+  const POWER_EVENTS = new Set(['lock-screen', 'unlock-screen', 'suspend', 'resume']);
+  const emitPower = powerMonitor.emit.bind(powerMonitor);
+  powerMonitor.emit = (event, ...more) => (POWER_EVENTS.has(event) && more.at(-1) !== SCRIPTED ? false : emitPower(event, ...more.filter((item) => item !== SCRIPTED)));
+  /** The screen locked or unlocked, the computer asleep or awake again, as this script has it. */
+  const power = (event) => powerMonitor.emit(event, SCRIPTED);
   // Sealed keys are kept as written: the keychain is never asked.
   safeStorage.isEncryptionAvailable = () => true;
   safeStorage.encryptString = (text) => Buffer.from(String(text), 'utf8');
@@ -731,7 +741,7 @@ if (process.argv[2] === 'serve') {
       await inPage(`window.jesterHome.go('main', { instant: true });`);
 
       // Away: a reminder's time comes, and it goes to the phone.
-      powerMonitor.emit('lock-screen');
+      power('lock-screen');
       keys.idle = 600;
       await until('away', () => /presence: away \(locked\)/.test(logLines().split('\n').slice(-8).join('\n')));
       paid.answer = () => ({ say: 'Okay', do: '', new: false, task: { op: 'add', text: 'water the plants', in: 1 } });
@@ -741,14 +751,14 @@ if (process.argv[2] === 'serve') {
       check('away, a reminder goes to their phone', sent.topic === topic && sent.title === 'Reminder' && sent.message === 'Reminder: water the plants.' && sent.priority === 4, JSON.stringify(sent));
       await until('counted as given', () => taskFile().find((task) => task.text === 'Water the plants')?.told).catch(() => undefined);
       check('and counts as given: on the list, marked so', Number.isFinite(taskFile().find((task) => task.text === 'Water the plants')?.told) && /telling: a line, to their phone/.test(logLines()), JSON.stringify(taskFile().find((task) => task.text === 'Water the plants')));
-      powerMonitor.emit('unlock-screen');
+      power('unlock-screen');
       keys.idle = 0;
       await pause(3000);
       check('back, it isn’t said again', !entries().slice(before).some((entry) => /^Reminder/.test(entry.text)), entries().slice(before).map((entry) => entry.text).join(' | '));
 
       // The server failing: it's held, and said when they're back, as before there was a phone.
       ntfy.status = 500;
-      powerMonitor.emit('lock-screen');
+      power('lock-screen');
       keys.idle = 600;
       await pause(600);
       paid.answer = () => ({ say: 'Okay', do: '', new: false, task: { op: 'add', text: 'feed the cat', in: 1 } });
@@ -757,7 +767,7 @@ if (process.argv[2] === 'serve') {
       await until('held', () => /phone: a line didn’t go: the server answered 500/.test(logLines()), 10000).catch(() => undefined);
       await pause(800);
       check('with the send failing it’s kept to try again, and the log says why, not what', jobs()?.some((job) => job.kind === 'task' && (job.held || job.retryAt)) && !/feed the cat/.test(logLines().split('\n').filter((line) => /phone:|telling:/.test(line)).join('\n')), JSON.stringify(jobs()?.filter((job) => job.kind === 'task')));
-      powerMonitor.emit('unlock-screen');
+      power('unlock-screen');
       keys.idle = 0;
       const told = await until('told on coming back', () => entries().slice(beforeHeld).find((entry) => /^Reminder/.test(entry.text)), 10000).catch((err) => ({ text: err.message }));
       check('and said when they’re back', told.text === 'Reminder: feed the cat.', told.text);
@@ -803,10 +813,10 @@ if (process.argv[2] === 'serve') {
       };
       await setting({ briefMorning: true });
       const beforeBrief = entries().length;
-      powerMonitor.emit('lock-screen');
+      power('lock-screen');
       keys.idle = 600;
       await until('away', () => /presence: away \(locked\)/.test(logLines().split('\n').slice(-6).join('\n')));
-      powerMonitor.emit('unlock-screen');
+      power('unlock-screen');
       keys.idle = 0;
       const offer = await until('the morning briefing offer', () => entries().slice(beforeBrief).find((entry) => /Your brief’s ready/.test(entry.text)), 15000).catch((err) => ({ text: err.message }));
       // As Duet opens its own: how much the day holds (the seminar, and whatever earlier scenarios left on the list
@@ -845,10 +855,10 @@ if (process.argv[2] === 'serve') {
       await shot('briefing-calendar');
       await inPage(`document.querySelector('dialog[open] button')?.click();`);
       await shot('brief');
-      powerMonitor.emit('lock-screen');
+      power('lock-screen');
       keys.idle = 600;
       await pause(600);
-      powerMonitor.emit('unlock-screen');
+      power('unlock-screen');
       keys.idle = 0;
       await pause(4000);
       check('and only one scheduled offer a day', entries().filter((entry) => /Your brief’s ready/.test(entry.text)).length === 1, `${entries().filter((entry) => /Your brief’s ready/.test(entry.text)).length} offers`);
@@ -987,7 +997,7 @@ if (process.argv[2] === 'serve') {
       check('told, it’s off the clock', jobs()?.filter((job) => job.kind === 'say').length === 0, JSON.stringify(jobs()));
 
       // The screen locks; a line comes due behind it.
-      powerMonitor.emit('lock-screen');
+      power('lock-screen');
       keys.idle = 600;
       await until('away', () => /presence: away \(locked\)/.test(logLines()));
       // Put on his clock the way anything of his would: there's no asking him for one by voice until reminders.
@@ -996,7 +1006,7 @@ if (process.argv[2] === 'serve') {
       await until('the line held', () => /telling: they’re away, so a line is held until they’re back/.test(logLines()));
       await pause(1500);
       check('due behind a locked screen, a line is held, not said', his().length === before && jobs()?.find((job) => job.kind === 'say')?.held === true, `${his().length - before} said · ${JSON.stringify(jobs())}`);
-      powerMonitor.emit('unlock-screen');
+      power('unlock-screen');
       keys.idle = 0;
       const told = await until('the held line told', () => (his().length > before ? his().at(-1) : null), 8000).catch((err) => err.message);
       check('unlocked, it’s told a moment later', told === 'Your laundry is done.', told);
