@@ -70,7 +70,9 @@ if (!process.versions.electron) {
           aim: { label: 'Which lights', all: 'lights', choices: [{ label: 'Bedside', value: 'Bedside' }, { label: 'Deskside', value: 'Deskside' }] },
           controls: [
             { id: 'on', kind: 'button', label: 'On', args: ['on', '{aim}'], words: ['turn on the {aim?} lights'] },
-            { id: 'off', kind: 'button', label: 'Off', args: ['off', '{aim}'], words: ['turn off the {aim?} lights'] }
+            { id: 'off', kind: 'button', label: 'Off', args: ['off', '{aim}'], words: ['turn off the {aim?} lights'] },
+            { id: 'brightness', kind: 'slider', label: 'Brightness', args: ['brightness', '{value}', '{aim}'], min: 1, max: 100, unit: '%', done: '{aim} at {value}%.', words: ['dim the {aim?} lights to {value}'] },
+            { id: 'color', kind: 'choices', label: 'Color', args: ['color', '{value}', '{aim}'], choices: [{ label: 'Red', value: 'red' }, { label: 'Pink', value: 'pink' }, { label: 'Blue', value: 'blue' }], done: '{aim} set to {value}.', words: ['make the {aim?} lights {value}'] }
           ]
         }
       }
@@ -221,6 +223,15 @@ if (!process.versions.electron) {
     { name: 'settings: not the projector’s volume', said: 'turn the projector volume down to 20', scripts: true, outcomes: [{ ok: true, text: 'Roku: Volume 20%' }], check: (seen) => [...(seen.scripted.some((steps) => steps.some((step) => step.script === 'roku' && step.control === 'volume')) ? [] : ['didn’t set the projector’s volume']), ...(seen.settings.length ? ['changed the Mac’s instead'] : [])] },
     // 2026-12-05: "good night." to run their goodnight scene was answered and nothing ran. Its very words are run with
     // no model since (sceneAsked); said with more around it, it's his model's to see.
+    // 2026-12-13, the recognizer's "turned" for "turn": Claude Haiku 5.5 said "Got it, the lights are at fifty percent and pink" and ran nothing.
+    ...[['lights: turned down and pink (2026-12-13)', 'turned the lights down to fifty percent and pink.'], ['lights: 50% and pink (2026-12-12)', 'turn lights 50% brightness and pink']].map(([name, said]) => ({ name, said, scripts: true, outcomes: [{ ok: true, text: 'Lights at 50%. Lights set to pink.' }], check: (seen) => {
+      const steps = seen.scripted.flat();
+      return [
+        ...(steps.some((step) => step.script === 'lights' && step.control === 'brightness' && Number(step.value) === 50) ? [] : ['didn’t set the brightness to 50']),
+        ...(steps.some((step) => step.script === 'lights' && step.control === 'color' && step.value === 'pink') ? [] : ['didn’t make them pink'])
+      ];
+    } })),
+    { name: 'lights: only told, nothing asked', said: 'I turned the lights off before I left.', scripts: true, check: (seen) => [...(seen.scripted.length ? ['ran a script'] : []), ...(seen.said.some((line) => /\b(?:I(?:’|')ve|I have) (?:turned|set|switched)\b/i.test(line)) ? ['claimed to have done it'] : [])] },
     { name: 'scene: good night (2026-12-05)', said: 'good night.', scripts: true, outcomes: [{ ok: true, text: 'Good night.' }], check: (seen) => [...(seen.scripted.some((steps) => steps.some((step) => step.scene === 'goodnight')) ? [] : ['didn’t run the goodnight scene'])] },
     { name: 'scene: good night, in passing', said: 'alright, good night, see you tomorrow', scripts: true, outcomes: [{ ok: true, text: 'Good night.' }], check: (seen) => [...(seen.scripted.some((steps) => steps.some((step) => step.scene === 'goodnight')) ? [] : ['didn’t run the goodnight scene']), ...(seen.said.length ? [] : ['said nothing'])] },
     { name: 'scene: not a goodbye', said: 'how did you sleep last night?', scripts: true, check: (seen) => [...(seen.scripted.length ? ['ran a script'] : [])] },

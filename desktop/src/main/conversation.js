@@ -360,6 +360,13 @@ const BARE_ACK = /^(?:ok(?:ay)?|sure|on it|got it|done|will do|alright|you got i
 /** Saying he'll change one, or has: "I'll set your reminder for 1:30", "I've moved it to Friday". */
 const CHANGE_CLAIM = /\bi(?:['’]ll| will|['’]ve| have|['’]m going to)? ?(?:just )?(?:set|move[d]?|change[d]?|push(?:ed)?|update[d]?|reschedule[d]?)\b[^.!?]*\b(?:reminder|it|that|time)\b/i;
 const TASK_CLAIM = /\b(?:i(?:['’]ll| will) remind you|reminder(?: is|['’]s| has been)? (?:set|added)|timer(?: is|['’]s| has been)? (?:set|started|running|going)|(?:added|put)(?: it| that| this)? (?:to|on) your (?:to[- ]?do )?list|i(?:['’]ve| have) (?:set|added|scheduled|started)\b[^.!?]*\b(?:reminder|timer|list)|(?:starting|started) (?:a|your|the) (?:\w+[ -])*timer)\b/i;
+/**
+ * Told to his model when it's answered words about their scripts with none run. 2026-12-13, "turned the lights down
+ * to fifty percent and pink." (the recognizer's "turned" for "turn"): Claude Haiku 5.5 said "Got it, the lights are at
+ * fifty percent and pink" and called nothing, and the bulbs stayed as they were. What was really run is said from the
+ * script's own report; with none, he'd only have its word.
+ */
+export const SCRIPTS_UNRUN = 'Nothing has been run: you called no tool, so their scripts have done nothing and nothing of theirs has changed. If their words ask for something one of their scripts does, even put oddly by the speech recognizer ("turned the lights down" for "turn the lights down"), call run_scripts now. If they only asked a question or told you something, answer it again, without saying anything was done or changed.';
 const SUMMARY_SCHEMA = { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'], additionalProperties: false };
 
 const wordsOf = (text) => String(text).toLowerCase().match(/[a-z']+/g) || [];
@@ -2134,9 +2141,63 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     const over = () => began !== epoch || (stale() && !typed);
     /** "Thinking…" is up for a round of this turn, and nothing's been said since to take it down. */
     let thinkingUp = false;
+    /** Their words are about their scripts; run_scripts has been called this turn; his model's been told none ran. */
+    const aboutScripts = !!scripts?.mentions?.(text);
+    let scriptsRan = false;
+    let toldUnrun = false;
+    /**
+     * His model, asked what next with `messages` as they stand. null when it couldn't be asked and that's been said
+     * (the turn ends there); thrown when the turn's been called off.
+     */
+    const askNext = async () => {
+      show({ phase: 'thinking', task: '', step: '' });
+      thinkingUp = true;
+      const again = new AbortController();
+      controller = again;
+      // As they stand now: what's added after is the next request's.
+      let next;
+      try {
+        next = await brain.ask({ plain: true, system, prompt, history: turnsSoFar, tools: offered, messages: [...messages], maxOutputTokens: TOOL_TOKENS, signal: again.signal });
+      } catch (err) {
+        if (controller === again) controller = null;
+        // Called off (they've said something else): that turn's to answer.
+        if (over() || again.signal.aborted) throw err;
+        // His model couldn't be asked how it went (out of requests, overloaded, the line dropped). What his tools
+        // did isn't undone by that, and is said: until 2026-12-10 he said only the error ("Anthropic is overloaded
+        // right now (529)."), with the text to Mom already sent, and asked again it went twice. In his tools' own
+        // words (work-cards.js), never what they told his model.
+        log('jester couldn’t be asked how it went:', err.message);
+        const did = didRows.map((row) => `${row.label}: ${String(row.text).replace(/[.!?]+$/, '')}.`).join(' ');
+        lastLine = `${did || 'I’ve got what you asked for.'} I couldn’t get to my model to ${did ? 'say more' : 'put it into words'}: ${String(err.message).replace(/[.!?]+$/, '')}.${did ? '' : ' Ask me again in a moment.'}`;
+        spoken = answer(lastLine, { ok: false, cards: doneCard() });
+        thinkingUp = false;
+        return null;
+      }
+      if (controller === again) controller = null;
+      return next;
+    };
+    /** What his model wrote next, taken as this turn's next round. */
+    const takeRound = (next) => {
+      messages.push({ role: 'assistant', content: Array.isArray(next?.content) ? next.content : [] });
+      round = { say: String(next?.text ?? '').trim(), calls: Array.isArray(next?.calls) ? next.calls : [] };
+      log('jester:', logged({ say: round.say, calls: round.calls }));
+    };
     acting += 1;
     try {
       for (;;) {
+        if (round.calls.some((call) => call.name === 'run_scripts')) scriptsRan = true;
+        // Words about their scripts, answered with nothing run, and an answer that speaks of them: his model's told
+        // nothing ran, once, before any of it's said, and asked again.
+        if (aboutScripts && !scriptsRan && !toldUnrun && !round.calls.length && round.say && scripts.mentions(round.say)) {
+          toldUnrun = true;
+          log('scripts: his model spoke of them with none run: told so, and asked again');
+          messages.push({ role: 'user', content: [{ type: 'text', text: SCRIPTS_UNRUN }] });
+          const next = await askNext();
+          if (!next) break;
+          if (over()) return;
+          takeRound(next);
+          continue;
+        }
         const results = (await scriptsLater(round.calls, { said, lastHis, typed })) || new Map();
         if (over()) return;
         const told = [];
@@ -2248,34 +2309,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           spoken = answer(lastLine);
           break;
         }
-        show({ phase: 'thinking', task: '', step: '' });
-        thinkingUp = true;
-        const again = new AbortController();
-        controller = again;
-        // As they stand now: what's added after is the next request's.
-        let next;
-        try {
-          next = await brain.ask({ plain: true, system, prompt, history: turnsSoFar, tools: offered, messages: [...messages], maxOutputTokens: TOOL_TOKENS, signal: again.signal });
-        } catch (err) {
-          if (controller === again) controller = null;
-          // Called off (they've said something else): that turn's to answer.
-          if (over() || again.signal.aborted) throw err;
-          // His model couldn't be asked how it went (out of requests, overloaded, the line dropped). What his tools
-          // did isn't undone by that, and is said: until 2026-12-10 he said only the error ("Anthropic is overloaded
-          // right now (529)."), with the text to Mom already sent, and asked again it went twice. In his tools' own
-          // words (work-cards.js), never what they told his model.
-          log('jester couldn’t be asked how it went:', err.message);
-          const did = didRows.map((row) => `${row.label}: ${String(row.text).replace(/[.!?]+$/, '')}.`).join(' ');
-          lastLine = `${did || 'I’ve got what you asked for.'} I couldn’t get to my model to ${did ? 'say more' : 'put it into words'}: ${String(err.message).replace(/[.!?]+$/, '')}.${did ? '' : ' Ask me again in a moment.'}`;
-          spoken = answer(lastLine, { ok: false, cards: doneCard() });
-          thinkingUp = false;
-          break;
-        }
-        if (controller === again) controller = null;
+        const next = await askNext();
+        if (!next) break;
         if (over()) return;
-        messages.push({ role: 'assistant', content: Array.isArray(next?.content) ? next.content : [] });
-        round = { say: String(next?.text ?? '').trim(), calls: Array.isArray(next?.calls) ? next.calls : [] };
-        log('jester:', logged({ say: round.say, calls: round.calls }));
+        takeRound(next);
       }
       // Where this turn's tasks went, and how each came out: what it teaches him of where things belong (lessons.js).
       learnFrom(text, routed);

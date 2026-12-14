@@ -478,3 +478,46 @@ test('“go to Modern Family” is played by name, and how it went is the script
   assert.ok(tool.input_schema.properties.not_done);
   assert.match(tool.description, /"Modern Family", never a guess at its id/);
 });
+
+test('words about their lights, answered with nothing run, aren’t said: his model’s told nothing ran, and asked again (2026-12-13)', async () => {
+  const { createRemoteScripts, snapshotIn } = await import('../desktop/src/main/scripts.js');
+  const { SCRIPTS_UNRUN } = await import('../desktop/src/main/conversation.js');
+  const snapshot = snapshotIn({ blocks: [{ id: 'lights', manifest: { name: 'Lights', about: 'The user’s bulbs.', run: 'lights', controls: [
+    { id: 'brightness', kind: 'slider', label: 'Brightness', args: ['brightness', '{value}'], min: 1, max: 100, unit: '%', done: 'Lights at {value}%.', words: ['dim the lights to {value}'] },
+    { id: 'color', kind: 'choices', label: 'Color', args: ['color', '{value}'], choices: [{ label: 'Pink', value: 'pink' }, { label: 'Red', value: 'red' }], done: 'Lights set to {value}.', words: ['make the lights {value}'] },
+    { id: 'status', kind: 'ask', label: 'What’s on', args: ['status'], words: ['are the lights on'] }
+  ] } }] });
+  const runs = [];
+  const scripts = createRemoteScripts({ snapshot: () => snapshot, run: async (steps) => (runs.push(steps), { ok: true, text: 'Lights at 50%. Lights set to pink.' }) });
+  // What Claude Haiku 5.5 did with the recognizer's "turned": said it was done, and called nothing.
+  const j = jester({
+    scripts,
+    script: [
+      says('Got it, the lights are at fifty percent and pink. Want me to change anything else?'),
+      (request) => {
+        assert.deepEqual(request.messages.at(-1), { role: 'user', content: [{ type: 'text', text: SCRIPTS_UNRUN }] });
+        assert.equal(request.messages.at(-2).role, 'assistant', 'after what it wrote, as it wrote it');
+        return says('', ['run_scripts', { steps: [{ id: 'lights.brightness', value: 50 }, { id: 'lights.color', value: 'pink' }] }]);
+      }
+    ]
+  });
+  await j.conversation.told('turned the lights down to fifty percent and pink.');
+  assert.equal(runs.length, 1, 'the lights were really changed');
+  assert.deepEqual(j.said, ['Lights at 50%. Lights set to pink.'], 'and only what really happened was said');
+  assert.equal(j.requests.length, 2);
+  // Told once: a second answer with nothing run is said as it is (a question, or what they told him).
+  const k = jester({ scripts, script: [says('The lights are pink.'), says('I can’t see them from here, but I can check: want me to?')] });
+  await k.conversation.told('turned the lights pink earlier');
+  assert.deepEqual(k.said, ['I can’t see them from here, but I can check: want me to?']);
+  assert.equal(k.requests.length, 2);
+  // Run, and said of: no second asking.
+  const m = jester({ scripts, script: [says('', ['run_scripts', { steps: [{ id: 'lights.status' }] }]), says('They’re on, and pink.')] });
+  await m.conversation.told('are the lights on?');
+  assert.deepEqual(m.said, ['They’re on, and pink.']);
+  assert.equal(m.requests.length, 2);
+  // Nothing about the scripts, in their words or his: as before.
+  const n = jester({ scripts, script: [says('It’s 9 PM.')] });
+  await n.conversation.told('what time is it?');
+  assert.deepEqual(n.said, ['It’s 9 PM.']);
+  assert.equal(n.requests.length, 1);
+});
