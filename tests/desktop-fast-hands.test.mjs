@@ -236,3 +236,105 @@ test('a reply tool streamed is sent as it’s written (eager_input_streaming), a
   assert.deepEqual(heard, [{ action: { action: 'type', id: 5, text: 'hi' }, after: 3 }], 'whole at the third piece, before the reply had ended');
   assert.deepEqual(reply.json.action, { action: 'type', id: 5, text: 'hi' });
 });
+
+// The user takes over by moving the mouse (host.js handsOff): Skydive "will always prioritize user inputs over agent
+// inputs, so you can take control at any time by moving your mouse".
+
+import { TOOK_OVER } from '../desktop/src/main/agent/host.js';
+import { runDesktopAgent } from '../desktop/src/main/agent/loop.js';
+
+const SHOP = {
+  snapshot: 50,
+  app: { name: 'Browser', pid: 90 },
+  window: { title: 'Shop', frame: { x: 0, y: 0, w: 900, h: 700 }, id: 4242 },
+  elements: [
+    { id: 1, role: 'link', label: 'Deals', depth: 3, frame: { x: 100, y: 100, w: 80, h: 20 } },
+    { id: 2, role: 'link', label: 'Gifts', depth: 3, frame: { x: 100, y: 140, w: 80, h: 20 } }
+  ]
+};
+/** A browser in front whose links take no accessibility press: each is clicked with the real pointer, at its middle. */
+function frontPointer(cursor) {
+  return fakeDriver({
+    frontmost: { app: { pid: 90 } },
+    act: (params) => (params.action === 'point' ? { x: 140, y: params.element === 1 ? 110 : 150, checked: true } : Promise.reject(new Error('none of the accessibility ways of clicking it worked'))),
+    cursor: () => cursor(),
+    snapshot: SHOP,
+    glance: { allowed: false }
+  });
+}
+
+test('a pointer this task moved, moved by the user, ends the task there: nothing more is done', async () => {
+  let at = { x: 140, y: 110 };
+  const { calls, driver } = frontPointer(() => at);
+  const { host } = clocked(driver, { behind: () => false });
+  host.begin();
+  const first = await host.execute({ action: 'click', id: 1 }, SHOP);
+  assert.equal(first.ok, true);
+  assert.deepEqual(calls.filter(([cmd]) => cmd === 'click').map(([, params]) => [params.x, params.y]), [[140, 110]]);
+  // Still where it left it (a pixel's rounding aside): the next goes ahead.
+  at = { x: 141, y: 110 };
+  assert.equal((await host.execute({ action: 'click', id: 2 }, SHOP)).ok, true);
+  // The user has the mouse: nothing is clicked, and it's said why.
+  at = { x: 600, y: 420 };
+  const clicks = calls.filter(([cmd]) => cmd === 'click').length;
+  const third = await host.execute({ action: 'click', id: 1 }, SHOP);
+  assert.deepEqual(third, { ok: false, takeover: true, detail: TOOK_OVER });
+  assert.equal(calls.filter(([cmd]) => cmd === 'click').length, clicks, 'no click after they took it');
+  // A new task holds nothing of the last one's: it hasn't moved the pointer, so it never asks where it is.
+  host.begin();
+  const asked = calls.filter(([cmd]) => cmd === 'cursor').length;
+  await host.execute({ action: 'scroll', direction: 'down' }, SHOP).catch(() => undefined);
+  assert.equal(calls.filter(([cmd]) => cmd === 'cursor').length, asked);
+});
+
+test('a task that never moved the pointer never stops for it: the user works on while it presses and types behind', async () => {
+  const { calls, driver } = fakeDriver({ frontmost: { app: { pid: 90 } }, act: () => ({ via: 'press' }), snapshot: SHOP, cursor: { x: 999, y: 999 } });
+  const { host } = clocked(driver);
+  host.begin();
+  assert.equal((await host.execute({ action: 'click', id: 1 }, SHOP)).ok, true);
+  assert.equal((await host.execute({ action: 'click', id: 2 }, SHOP)).ok, true);
+  assert.equal(calls.some(([cmd]) => cmd === 'cursor'), false);
+});
+
+test('the task says the user took over, and stops, when the model’s next step meets their hand', async () => {
+  let at = { x: 140, y: 110 };
+  const { driver } = frontPointer(() => at);
+  const { host } = clocked(driver, { behind: () => false });
+  const replies = [{ action: { action: 'click', id: 1 } }, { action: { action: 'click', id: 2 } }, { action: { action: 'finish', say: 'Done.', success: true } }];
+  const model = async () => {
+    // The user grabs the mouse while the model thinks about the second click.
+    if (replies.length === 2) at = { x: 700, y: 30 };
+    return { json: replies.shift() };
+  };
+  const result = await runDesktopAgent({ goal: 'open Deals then Gifts', host, model, confirm: async () => true, platform: 'darwin' });
+  assert.equal(result.ok, false);
+  assert.equal(result.say, TOOK_OVER);
+  assert.equal(result.takeover, true);
+  assert.equal(result.actions, 1, 'the second click was never made');
+});
+
+import { replaySteps } from '../desktop/src/main/agent/replay.js';
+
+test('a learned way the user takes over from ends there, said as theirs, and isn’t a failure for the model to take up', async () => {
+  let at = { x: 140, y: 110 };
+  const { driver } = frontPointer(() => at);
+  const { host } = clocked(driver, { behind: () => false });
+  const steps = [
+    { action: { action: 'click' }, app: 'Browser', target: { role: 'link', label: 'Deals' } },
+    { action: { action: 'click' }, app: 'Browser', target: { role: 'link', label: 'Gifts' } }
+  ];
+  let acted = 0;
+  const result = await replaySteps({
+    steps,
+    goal: 'open Deals then Gifts',
+    host,
+    platform: 'darwin',
+    onStep: (step) => {
+      if (step.phase === 'acting' && (acted += 1) === 2) at = { x: 700, y: 30 };
+    }
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.takeover, true);
+  assert.equal(result.detail, TOOK_OVER);
+  assert.equal(result.step, 1);
+});

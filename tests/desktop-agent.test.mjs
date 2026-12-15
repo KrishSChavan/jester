@@ -367,8 +367,10 @@ test('the host presses through accessibility, clicks where drawn if refused, and
   // (Enter follows), set outright where it takes that (this one didn't say), else selected and
   // typed over — and read back before Enter.
   assert.deepEqual(await host.execute({ action: 'type', id: 0, text: 'gunna', enter: true }, SPOTIFY), { ok: true });
-  assert.deepEqual(calls.map(([cmd, params]) => (cmd === 'act' ? `act ${params.action}` : cmd)), ['frontmost', 'act focus', 'focused', 'act setValue', 'key', 'text', 'act read', 'key']);
-  assert.deepEqual(calls[4], ['key', { key: 'a', modifiers: ['cmd'] }]);
+  // First, where the pointer is: the click before put it there, and if the user had moved it since, the task is
+  // theirs (host.js handsOff).
+  assert.deepEqual(calls.map(([cmd, params]) => (cmd === 'act' ? `act ${params.action}` : cmd)), ['cursor', 'frontmost', 'act focus', 'focused', 'act setValue', 'key', 'text', 'act read', 'key']);
+  assert.deepEqual(calls[5], ['key', { key: 'a', modifiers: ['cmd'] }]);
   const focusedSecure = (fake.state.secure = true);
   assert.ok(focusedSecure);
 

@@ -803,6 +803,8 @@ export function createVoiceRunner({
           return { steps, outcome: ok(replayed.text) };
         }
         if (replayed.cancelled) return { steps, outcome: null };
+        // They moved the mouse it was moving: left to them, and no model takes it up instead.
+        if (replayed.takeover) return { steps, outcome: bad(replayed.detail) };
         log('learned way failed at step', replayed.step + 1);
         note = `The way this was done before stopped at step ${replayed.step + 1}: ${replayed.detail}.`;
         done = known.steps.slice(0, replayed.step);

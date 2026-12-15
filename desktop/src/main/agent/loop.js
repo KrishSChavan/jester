@@ -628,6 +628,11 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
   } catch (err) {
     result = { ok: false, detail: tidy(err?.message || err, 200) };
   }
+  // The user took the pointer back (host.js handsOff): nothing was done, and the task is theirs.
+  if (result.takeover) {
+    onStep({ phase: 'acted', label, ok: false, detail: 'the user took over' });
+    return { stop: run.end(false, result.detail, { takeover: true }) };
+  }
   run.actions += 1;
   // macOS's own dialog is in the way (host.js): the task is over until the user's answered it, and says so.
   if (result.asking) {

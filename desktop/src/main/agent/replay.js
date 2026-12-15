@@ -72,6 +72,8 @@ export async function replaySteps({ steps, goal, host, onStep = () => undefined,
       return fail(String(err?.message || err));
     }
     if (signal?.aborted) return { ...fail('cancelled'), cancelled: true };
+    // The user took the pointer back (host.js handsOff): the task is theirs, not the model's to take up instead.
+    if (result.takeover) return { ...fail(result.detail), takeover: true };
     if (!result.ok) return fail(result.detail || `“${label}” didn’t work`);
     // A step that changed the screen the first time and doesn't now went wrong;
     // one that didn't then (an unseen effect) isn't expected to.

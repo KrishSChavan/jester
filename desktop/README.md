@@ -707,6 +707,45 @@ Jester already works:
   - Settings › Assistant and voice › "Work behind your windows" turns it off (`assistantBehind`):
     then, as on Windows, the app comes to the front first.
 
+### Quick hands, after Skydive (2026-12-15)
+
+"Do deep dive research on openais skydive and … try integrating some of their techniques." Skydive (OpenAI,
+2026-12-14, in ChatGPT for Mac) runs a computer by voice: a live video of the whole desktop and the user's voice, as
+audio tokens, stream into one fast model (built on GPT-6.1 Terra; WebRTC, said an OpenAI engineer). The model keeps
+watching while it acts, often starts the first step before the request is finished, and is timed by how soon it
+clicks on what it has just seen: 17× (26× at its dearest speed) sooner than ChatGPT's screenshot-then-act loop, and an
+OSWorld 2.1 task in about 2 minutes rather than 11 at like accuracy (OpenAI's own figures). Moving the mouse takes
+control back; it pauses for a review before sending or deleting; a fast check of every step hands anything flagged
+to a slower one. No public API has its live video: the Realtime API takes none, and Gemini 3.8 Live takes a screen's
+frames at one a second. So what Jester took is the ways of working, not the model:
+
+- **Where the time goes.** Each line of the assistant's log says how long its part took (`· read 45 ms`,
+  `· thought 1.1 s`, `· did 0.3 s`), and a task's last line splits the whole (`· 6.2 s: thinking 3.3 s, reading
+  0.4 s, doing 2.1 s, your answers 1.0 s`): `agent/step-clock.js`, from when each step is reported.
+- **Watching, not sleeping.** After a step the screen was slept on for a set time and read once: 350 ms after a
+  click, 400 ms after an app opened, 1.2 s after a link. Now it's looked at soon and again until two looks agree on
+  its shape: its window, controls and focus, not a song's clock or a progress bar (`screenShape`). Nothing changing
+  is still said by the old time; an app opened is watched until its window has come and is still; a page until it
+  has stopped changing, up to 6 s, so a slow one is no longer read half drawn, or as not opened. A look that can't
+  be had (no window yet) never ends a watch early. The looks are taken with the overlays up, so the pill doesn't
+  blink out for each; one that fails is taken again with them hidden (`host.js` `WATCH`, `watch`, `look`).
+- **No idle beat for a plan.** A plan of several steps stayed on the pill for 700 ms while the task waited. Now the
+  pill's next line waits and the first step is under way; a question, a replan or the task's end drops what was
+  held, so it never covers one (`assistant.js` `PLAN_HOLD_MS`, `toPill`).
+- **Your hand first.** A task that has moved the real pointer (a click or a drag in front) checks before every step
+  after that the pointer is where it left it. More than 3 px off, the user has the mouse, and the task stops: "You
+  moved the mouse, so I stopped and left it to you." (`host.js` `handsOff`, `TOOK_OVER`). A task that only presses
+  through accessibility, or works behind the user's windows, never moves the pointer and never asks, so they can
+  carry on with their own work meanwhile.
+- **Measured, and left.** Acting on a step's reply before it has ended: `npm run hands-speed` sends the assistant's
+  own step prompt (made-up screens, nothing done) to the saved Claude key and notes when each action is whole. By
+  default the API holds a tool call's input back until it's done, and Sonnet 5.5's first action came 1–2 ms before
+  its reply ended. With `eager_input_streaming` on the reply tool (model-client.js, only when streamed): Sonnet's
+  reply 1.18 s (median of 9), its first action 70–170 ms sooner; Haiku 5.5's 0.95 s, 280 ms sooner, but 2–2.5 s on a
+  Calculator step of three presses, and in 2 of 9 it wrote its reply as words. A step's reply is about 90 tokens
+  with its action first, so the loop still waits for the whole reply; `onCall` and `agent/stream-steps.js` are there
+  if replies grow. Haiku isn't the quicker hands it looks.
+
 ### Models: talking and actions
 
 Settings › Models gives each saved model two boxes, Talking and Actions, and
@@ -3797,6 +3836,21 @@ None tried with your Messages.
     tapping it opened Jester, which iOS counts as stopping the alarm. iOS also stops one for any button pressed, a
     swipe, or using the screen while it's unlocked: the server log says how long it rang (`… pressed on the phone,
     N s after it rang`).
+182. **Where a task's time went.** After any task on the Mac, `~/Library/Logs/Jester/dev.log`: its `assistant sees`
+    lines end `· read N ms`, its `did` lines `· thought N s · did N ms`, and its last line `· N s: thinking …, reading
+    …, doing …`. Send the lines of a slow one: they say which part to work on.
+183. **A slow page, read whole.** "Search Google for the best ramen near me and open the first result": the step
+    after a link opens sees the whole page (the log's next `assistant sees` has its results, not the page before it
+    or a few controls), and a quick page goes on in well under 1.2 s.
+184. **An app already open.** With TextEdit in front, "open TextEdit and type hello": the typing starts about half a
+    second after "Open TextEdit", not later.
+185. **The pill holds still.** During any task the pill no longer blinks out after each step (it still may for a
+    look that failed). A plan of several steps stays up to be read while the first step is already done.
+186. **You take over.** "In Finder, right-click the first file in Downloads and choose Get Info": a right-click is
+    made with the real pointer. Once the menu is open, move the mouse: he stops before choosing anything and says
+    "You moved the mouse, so I stopped and left it to you." (the log: `couldn’t: … (the user took over)`). Most of
+    his clicks are presses through accessibility or clicks behind your windows, which never move the pointer: in a
+    task made only of those, moving the mouse stops nothing, so you can keep working while he does.
 
 
 ### Hermes, for big jobs (2026-12-10)

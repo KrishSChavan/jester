@@ -126,6 +126,10 @@ const HOVER_MS = 60;
 /** Screen Recording refused: not looked for again for this long. */
 const GLANCE_RETRY_MS = 60_000;
 const PIXELS_CHANGED = 'The screen changed where it was clicked, though no control reads differently.';
+/** How far the pointer may be from where a task left it before that's the user's hand (a pointer's rounding, a nudge). */
+const POINTER_SLACK_PX = 3;
+/** A task stopped because the user took the pointer back (handsOff): what's said. */
+export const TOOK_OVER = 'You moved the mouse, so I stopped and left it to you.';
 /** Controls a place in a picture stands for when it's inside one: pressed as themselves, by name. */
 const PRESSED_ROLES = new Set(['button', 'link', 'checkbox', 'switch', 'radio', 'tab', 'popup', 'menuitem', 'disclosure']);
 /** The most a named thing under a spot may measure for its name to be the spot's (points). */
@@ -279,6 +283,11 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
   const frontOnly = new Set();
   /** The app whose keyboard focus the last step put in a field it chose, and when: a key that follows goes there. */
   let fieldFocus = null;
+  /**
+   * Where this task last left the real pointer (a click or a drag in front), or null while it hasn't moved it. From
+   * then on the pointer anywhere else is the user's doing, and the task is theirs (handsOff).
+   */
+  let placed = null;
 
   /**
    * The screen round a point, small and grey, for telling whether a click showed (the driver's `glance`). Null when
@@ -300,11 +309,27 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
   async function pointerClick(at, extra = {}, looked = null) {
     if (looked) {
       await driver.call('move', at);
+      placed = { x: at.x, y: at.y };
       await wait(HOVER_MS);
       const hovered = await glance(at);
       if (hovered) Object.assign(looked, { spot: at, before: hovered });
     }
     await driver.call('click', { ...at, ...extra });
+    placed = { x: at.x, y: at.y };
+  }
+
+  /**
+   * The user has taken the pointer back: this task moved it, and it's no longer where the task left it. After OpenAI's
+   * Skydive (2026-12-14): "Skydive will always prioritize user inputs over agent inputs, so you can take control at
+   * any time by moving your mouse." A task that never moved the pointer (it pressed through accessibility, or worked
+   * behind the user's windows) never asks: the user is free to go on with their own work meanwhile. The pointer that
+   * can't be read is no reason to stop.
+   */
+  async function handsOff() {
+    if (!placed) return false;
+    const at = await driver.call('cursor').catch(() => null);
+    if (!Number.isFinite(at?.x) || !Number.isFinite(at?.y)) return false;
+    return Math.hypot(at.x - placed.x, at.y - placed.y) > POINTER_SLACK_PX;
   }
 
   /**
@@ -525,6 +550,7 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
       const aimed = await aim(snapshot, element);
       if (!aimed.at) throw new Error(missed(aimed, 'clicked').detail);
       await driver.call('click', aimed.at);
+      placed = { x: aimed.at.x, y: aimed.at.y };
     }
     await wait(120);
   }
@@ -979,6 +1005,7 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
       }
     } finally {
       await driver.call('button', { ...to, down: false });
+      placed = { x: to.x, y: to.y };
     }
     return { ok: true };
   }
@@ -1277,6 +1304,7 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
       stay = null;
       shot = null;
       fieldFocus = null;
+      placed = null;
       frontOnly.clear();
     },
 
@@ -1366,6 +1394,8 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
      * controls a picture numbers when they can't all be.
      */
     async execute(action, snapshot, { verify = false, signal, patient = false, goal = '', ask = {} } = {}) {
+      // The user moved the pointer this task had been moving: it's theirs now, and nothing more is done.
+      if (await handsOff()) return { ok: false, takeover: true, detail: TOOK_OVER };
       // Whose turn the screen was before the step: a task's app behind another is checked where it is, not brought forward to be read.
       const frontBefore = verify && VISIBLE.has(action.action) && !snapshot?.panel && snapshot?.app?.pid ? await frontPid() : undefined;
       const { front, glanced, behind: behind_, ...result } = await perform(action, snapshot, signal, goal, verify, ask);
