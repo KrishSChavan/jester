@@ -440,7 +440,9 @@ test('a task whose app has gone behind another stays on it: read where it is, no
   assert.equal(result.changes, 'New: button "Undo".', 'checked on its own window, not on Safari’s');
   assert.equal(result.snapshot.app.name, 'Sketchy');
   assert.equal(activated, 0);
-  assert.deepEqual(calls.filter(([cmd]) => cmd === 'snapshot').map(([, params]) => params.pid), [70]);
+  // Every look of the watch after it (host.js WATCH) is there.
+  const where = calls.filter(([cmd]) => cmd === 'snapshot').map(([, params]) => params.pid);
+  assert.ok(where.length >= 1 && where.every((pid) => pid === 70), JSON.stringify(where));
   assert.equal((await host.observe()).snapshot.app.name, 'Sketchy', 'and so are the steps after');
 
   // In front again (the user came back, or a step needed it there): read as any window in front is.
@@ -467,7 +469,8 @@ test('a task whose app has gone behind another stays on it: read where it is, no
   // With its app in front, nothing is different: the window in front is what's read.
   const usual = scriptedDriver({ frontmost: inFront(70), snapshot: after });
   await hostOn(usual.driver).execute({ action: 'click', id: 0 }, SKETCH, { verify: true });
-  assert.deepEqual(usual.calls.filter(([cmd]) => cmd === 'snapshot').map(([, params]) => params.pid), [undefined]);
+  const usually = usual.calls.filter(([cmd]) => cmd === 'snapshot').map(([, params]) => params.pid);
+  assert.ok(usually.length >= 1 && usually.every((pid) => pid === undefined), JSON.stringify(usually));
 });
 
 test('a learned task keeps the step, not what was worked out for one screen', async () => {
@@ -571,7 +574,8 @@ test('a click behind is checked on its own window: pixels that changed mean it t
   assert.equal(result.changes, 'The screen changed where it was clicked, though no control reads differently.');
   const glances = took.calls.filter(([cmd]) => cmd === 'glance').map(([, params]) => params);
   assert.deepEqual(glances.slice(1), [{ x: 140, y: 110, window: 4242 }, { x: 140, y: 110, window: 4242 }], 'its own window alone, whatever lies over it');
-  assert.deepEqual(took.calls.filter(([cmd]) => cmd === 'snapshot').map(([, params]) => params.pid), [90], 'read where it is');
+  const read = took.calls.filter(([cmd]) => cmd === 'snapshot').map(([, params]) => params.pid);
+  assert.ok(read.length >= 1 && read.every((pid) => pid === 90), `read where it is, every look: ${JSON.stringify(read)}`);
   assert.equal(took.activated(), 0);
 
   // Neither read nor seen to change: said, and asked for again it's clicked with the app in front.

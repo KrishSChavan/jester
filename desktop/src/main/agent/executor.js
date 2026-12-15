@@ -102,7 +102,8 @@ async function directStep(run, step) {
   if (step.action === 'open_app' || step.app) run.expectApp = step.name || step.app;
   if (step.action === 'open_url') {
     run.expectApp = '';
-    const after = await host.observe();
+    // The page as it was watched coming (host.js WATCH.page), else read now.
+    const after = run.next ? { ok: true, snapshot: run.next } : await host.observe();
     if (!after.ok) return { passed: true, unconfirmed: true };
     run.next = after.snapshot;
     return screenChanges(snapshot, after.snapshot).changed ? { passed: true } : failed('no_effect', 'The page didn’t open: nothing on screen changed.');

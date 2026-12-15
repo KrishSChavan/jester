@@ -1499,7 +1499,10 @@ cut at 32 characters) and, smaller under it, the step it's on.
 
 Reading the screen hides Jester's overlays for the moment it takes (see
 below), so the pill blinks out while the assistant looks. The × doesn't: a click
-meant for it must never land in the app below.
+meant for it must never land in the app below. Since 2026-12-15 the looks of a
+watch after a step (see "Quick hands" below) are taken with the overlays up, and
+only one that fails is taken again with them hidden, so a step no longer blinks
+the pill out for each look.
 
 Keys go to whichever app is in front when they're sent, and that can change
 while a step waits for an OK — on 2026-10-22 a click that fell through the

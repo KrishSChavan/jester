@@ -743,18 +743,28 @@ test('text that\'s read back says so, and nothing that wasn\'t does', async () =
 
 test('a patient step looks once more before saying nothing changed; an app that opened gets a moment', async () => {
   const later = { ...structuredClone(NOTES), snapshot: 15, elements: [...NOTES.elements, { id: 6, role: 'row', label: 'New Note' }] };
-  const reads = [NOTES, later];
-  const { driver } = scriptedDriver({ snapshot: () => reads.shift(), frontmost: inFront(50), focused: { element: {}, app: { pid: 50 } } });
+  // A slow app: nothing for two looks, then the new note, which stays.
+  const reads = [NOTES, NOTES, later];
+  const { driver } = scriptedDriver({ snapshot: () => (reads.length > 1 ? reads.shift() : reads[0]), frontmost: inFront(50), focused: { element: {}, app: { pid: 50 } } });
   const waits = [];
   const patient = await hostOn(driver, { wait: async (ms) => void waits.push(ms) }).execute({ action: 'press', keys: 'cmd+n' }, NOTES, { verify: true, patient: true });
   assert.equal(patient.changed, true);
-  assert.deepEqual(waits, [350, 700]);
+  assert.equal(patient.snapshot.snapshot, 15);
+  // Looked at soon, and again until it came and held still (host.js WATCH): not 350 ms and then 700 more.
+  assert.deepEqual(waits, [90, 140, 140, 140]);
   const hasty = scriptedDriver({ snapshot: NOTES, frontmost: inFront(50), focused: { element: {}, app: { pid: 50 } } });
-  assert.equal((await hostOn(hasty.driver).execute({ action: 'press', keys: 'cmd+n' }, NOTES, { verify: true })).unseen, true);
+  const hastyWaits = [];
+  assert.equal((await hostOn(hasty.driver, { wait: async (ms) => void hastyWaits.push(ms) }).execute({ action: 'press', keys: 'cmd+n' }, NOTES, { verify: true })).unseen, true);
+  // "Nothing changed" comes no later than the old 350 ms and a read.
+  assert.ok(hastyWaits.reduce((sum, ms) => sum + ms, 0) <= 500, JSON.stringify(hastyWaits));
 
+  // An app opened: watched until its window is there and still. One that was already in front is known for one as
+  // soon as the old 400 ms were up.
   const settled = [];
-  await hostOn(scriptedDriver().driver, { wait: async (ms) => void settled.push(ms) }).execute({ action: 'open_app', name: 'Notes' }, NOTES);
-  assert.deepEqual(settled, [400]);
+  const opened = await hostOn(scriptedDriver().driver, { wait: async (ms) => void settled.push(ms) }).execute({ action: 'open_app', name: 'Notes' }, NOTES);
+  assert.equal(settled[0], 150);
+  assert.ok(settled.reduce((sum, ms) => sum + ms, 0) <= 600, JSON.stringify(settled));
+  assert.ok(opened.snapshot, 'what it read is the next step’s screen');
   const missing = [];
   await hostOn(scriptedDriver().driver, { wait: async (ms) => void missing.push(ms), openApp: async () => ({ ok: false, text: 'No.' }) }).execute({ action: 'open_app', name: 'Nope' }, NOTES);
   assert.deepEqual(missing, []);

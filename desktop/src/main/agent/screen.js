@@ -157,6 +157,17 @@ const TIMES = /\d{1,2}(?::\d{2})+(?:[.,]\d+)?/g;
 const state = (element) => JSON.stringify([element.value ?? null, element.checked ?? null, !!element.selected, !!element.disabled, plain(element.label).replace(TIMES, '#')]);
 
 /**
+ * A screen's shape: its app and window, which controls it has, and which one has the focus; not what they hold. Two
+ * looks of the same shape mean what a step set going has stopped moving (host.js watch), while a song's clock, a
+ * progress bar or a field's caret goes on: those are values, and would never let a watch end.
+ */
+export function screenShape(snapshot) {
+  const focused = (snapshot?.elements || []).find((element) => element.focused);
+  const controls = (snapshot?.elements || []).map(identity).sort();
+  return JSON.stringify([snapshot?.app?.pid ?? null, plain(snapshot?.window?.title).replace(/\d+/g, '#'), focused ? identity(focused) : '', controls]);
+}
+
+/**
  * What an action changed on screen, in a line or two for the model: another
  * window, controls that appeared or changed (by name, not number: numbers
  * change every read), how many went, where the focus moved. `changed` is

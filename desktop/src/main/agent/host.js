@@ -40,17 +40,13 @@
 import { parseShortcut } from '../os-actions.js';
 import { MEDIA_KEYS, menuPath } from './actions.js';
 import { pictureRefusal } from './marks.js';
-import { elementById, findElements, findTarget, lookFor, plain, screenChanges } from './screen.js';
+import { elementById, findElements, findTarget, lookFor, plain, screenChanges, screenShape } from './screen.js';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** After a step, the app gets this long to redraw before the screen is read again. */
 const SETTLE_MS = 350;
 /** A press that opened something modal: the app answers again after a moment. */
 const BUSY_MS = 700;
-/** After opening a link, the browser needs a little longer. */
-const PAGE_MS = 1200;
-/** Once in front, an app just started needs a moment before it takes keys. */
-const OPENED_MS = 400;
 const SCROLL_PIXELS = 400;
 /** Before reading the screen again when a read fails. */
 const OBSERVE_RETRY_MS = 400;
@@ -103,6 +99,23 @@ const AX_TEXT_ROLES = new Set(['AXTextField', 'AXTextArea', 'AXComboBox', 'AXSea
 const VISIBLE = new Set(['click', 'type', 'press', 'scroll', 'menu', 'menu_bar', 'drag', 'enter_code']);
 /** Steps whose effect may not show in a snapshot at all (formatting, a toggle, the clipboard). */
 const UNSEEN = new Set(['menu', 'press']);
+/**
+ * How the screen is watched after a step (watch), rather than slept on for a set time and read once: after OpenAI's
+ * Skydive (2026-12-14), whose model "keeps watching while it acts" and is timed by how soon it sees what changed.
+ * soonest: the first look; still: the least time between two looks that must agree for it to be settled; nothing:
+ * how long with nothing changed before that's the answer (no later than the old fixed wait and its one read came
+ * to); settle: the most it's watched in all, however much keeps moving.
+ *
+ * step: a click, a key, typing. app: an app opened (was 400 ms, then whatever the next read found; one already in
+ * front changes nothing, and is known so as soon as it was). page: a link opened (was 1.2 s, YouTube's time to draw
+ * a page, whatever the page: a slower one was read half drawn, or as "the page didn't open"; a quicker one waited
+ * anyway). A look that can't be had (an app just started, with no window yet) never ends a watch early.
+ */
+export const WATCH = Object.freeze({
+  step: Object.freeze({ soonest: 90, still: 140, nothing: SETTLE_MS + 70, settle: 2500 }),
+  app: Object.freeze({ soonest: 150, still: 200, nothing: 450, settle: 4000 }),
+  page: Object.freeze({ soonest: 250, still: 300, nothing: 3000, settle: 6000 })
+});
 /**
  * How different two glances at the screen must be to count: their greys, 0 to 255, apart by this much on average
  * (Atticus's threshold for a click). A caret's blink in a 64 × 40 patch is about that; a button's new look is far more.
@@ -989,10 +1002,76 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
 
   /** One read of a window (or of what a menu-bar icon opened), its text areas' line breaks back. */
   // A code that came by text lately is taken out of every read, so no model is told it (messages/codes.js).
-  const read = (target) => quietly(async () => {
+  /** `quiet: false`: with Jester's overlays up, which only watch()'s looks between are taken so (see look). */
+  const read = (target, { quiet = true } = {}) => (quiet ? quietly : (task) => task())(async () => {
     const seen = await withLineBreaks(await driver.call('snapshot', { limit: 300, ...target }));
     return codes?.hiding ? scrubbedSnapshot(seen, (text) => codes.scrub(text)) : seen;
   });
+
+  /**
+   * One of watch()'s looks: the screen as observe() would read it. Taken with Jester's overlays up where a read that
+   * fails changes nothing (not a menu-bar icon's panel, nor an app worked on behind another, whose reads decide what
+   * the screen is), so the pill doesn't blink out for each look; a read that fails so is taken again as every read
+   * was until 2026-12-15, with them hidden. (They were hidden for macOS's hit test, which a read doesn't use, and for
+   * reads that failed with them up before macOS 26 and haven't since: README.) Null when none could be had.
+   */
+  async function look() {
+    if (!panel && !stay) {
+      try {
+        return await read(pid ? { pid } : exclude ? { exclude } : {}, { quiet: false });
+      } catch {
+        // Taken again as observe() takes it.
+      }
+    }
+    const seen = await observe();
+    return seen.ok ? seen.snapshot : null;
+  }
+
+  /**
+   * The screen as a step left it, watched rather than slept on: looked at soon, then again until two looks in a row
+   * have the same shape (screenShape: the window, its controls and the focus, not a clock or a progress bar), or
+   * until `how.nothing` has gone by with nothing changed from `before`, which says nothing did; never past
+   * `how.settle`. Looks are never closer together than the last one took, so a big window (a browser's 300 controls)
+   * isn't read back to back. `first` runs after the first wait, before the first look.
+   *
+   * Time is counted both by the clock and by the waits and reads themselves: a host whose waits take no time (tests)
+   * still comes to its limits.
+   * @returns {Promise<{snapshot:object|null, looks:number}>}  the last look, null when none could be had
+   */
+  async function watch(before, how, { signal, first = null } = {}) {
+    const from = now();
+    let counted = 0;
+    const spent = () => Math.max(now() - from, counted);
+    await wait(how.soonest);
+    counted += how.soonest;
+    if (first) await first();
+    let last = null;
+    let shape = '';
+    let moved = false;
+    let looks = 0;
+    while (!signal?.aborted) {
+      const at = now();
+      const seen = await look();
+      const took = Math.max(0, now() - at);
+      counted += took;
+      looks += 1;
+      if (seen) {
+        const shaped = screenShape(seen);
+        if (moved && shaped === shape) return { snapshot: seen, looks };
+        moved ||= screenChanges(before, seen).changed;
+        last = seen;
+        shape = shaped;
+      }
+      // Nothing changed is said only of a screen that was read: one that couldn't be may still be coming.
+      if (spent() >= how.settle || (!moved && seen && spent() >= how.nothing)) break;
+      // The last look comes when its answer is due, not a gap after it.
+      const due = !moved && seen ? how.nothing : how.settle;
+      const gap = Math.max(1, Math.min(Math.max(how.still, took), due - spent()));
+      await wait(gap);
+      counted += gap;
+    }
+    return { snapshot: last, looks };
+  }
 
   /**
    * The screen: what a menu-bar icon opened while it's open; else the app a task is working on behind another,
@@ -1151,14 +1230,17 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
       case 'open_app': {
         stay = null;
         const opened = await openApp(action.name);
-        if (opened.ok) await wait(OPENED_MS);
-        return { ok: opened.ok, detail: opened.text, ...(opened.ok ? {} : { front: false }), ...(opened.missing ? { missing: true } : {}) };
+        // Watched until its window has come and stopped changing: the next step's screen.
+        const watched = opened.ok ? await watch(snapshot, WATCH.app, { signal }) : null;
+        return { ok: opened.ok, detail: opened.text, ...(opened.ok ? {} : { front: false }), ...(opened.missing ? { missing: true } : {}), ...(watched?.snapshot ? { snapshot: watched.snapshot } : {}) };
       }
-      case 'open_url':
+      case 'open_url': {
         stay = null;
         await openUrl(action.url);
-        await wait(PAGE_MS);
-        return { ok: true };
+        // Watched until the page has come and stopped changing, however long it takes, up to WATCH.page's limit.
+        const watched = await watch(snapshot, WATCH.page, { signal });
+        return { ok: true, ...(watched.snapshot ? { snapshot: watched.snapshot } : {}) };
+      }
       case 'media': {
         const outcome = await dispatch(MEDIA_KEYS[action.key], { source: 'voice', quiet: true });
         return { ok: outcome.ok, detail: outcome.ok ? '' : outcome.detail };
@@ -1292,25 +1374,30 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
       // task (`asking`), since trying again can't help until the user has answered it.
       if (!result.ok && front === false && !signal?.aborted && (await systemDialog())) return { ok: false, asking: true, detail: MACOS_ASKING };
       if (!result.ok || !VISIBLE.has(action.action)) return result;
-      await wait(result.busy ? BUSY_MS : SETTLE_MS);
-      if (!verify || signal?.aborted) return result;
-      // Done to an app that was behind another, and still is (the step brought nothing forward): it's the one read,
-      // now and for the steps after. Anything else in front since is the step's own doing, and is read as it is.
-      if (frontBefore !== undefined && snapshot?.app?.pid) {
-        const wasBehind = !sameApp(frontBefore, snapshot.app);
-        stay = wasBehind && (behind || (await frontPid()) === frontBefore) ? snapshot.app.pid : null;
+      // A step before the last of a group isn't checked: the next is chosen from the same read, and a read between
+      // would leave its numbers stale. It gets the moment it always had.
+      if (!verify || signal?.aborted) {
+        await wait(result.busy ? BUSY_MS : SETTLE_MS);
+        return result;
       }
-      let seen = await observe();
-      if (!seen.ok) return result;
-      let { changed, summary } = screenChanges(snapshot, seen.snapshot);
-      if (!changed && patient && !signal?.aborted) {
-        await wait(BUSY_MS);
-        const again = await observe();
-        if (again.ok) {
-          seen = again;
-          ({ changed, summary } = screenChanges(snapshot, seen.snapshot));
+      // The last is watched (WATCH): a busy app is first given the moment it needs to answer at all, and a slow
+      // one (`patient`) a while longer before nothing changing is the answer.
+      const soonest = result.busy ? BUSY_MS : WATCH.step.soonest;
+      const how = { ...WATCH.step, soonest, nothing: (result.busy ? BUSY_MS : SETTLE_MS) + (patient ? BUSY_MS : 0) + 70 };
+      const watched = await watch(snapshot, how, {
+        signal,
+        // Done to an app that was behind another, and still is (the step brought nothing forward): it's the one read,
+        // now and for the steps after. Anything else in front since is the step's own doing, and is read as it is.
+        first: async () => {
+          if (frontBefore !== undefined && snapshot?.app?.pid) {
+            const wasBehind = !sameApp(frontBefore, snapshot.app);
+            stay = wasBehind && (behind || (await frontPid()) === frontBefore) ? snapshot.app.pid : null;
+          }
         }
-      }
+      });
+      if (!watched.snapshot || signal?.aborted) return result;
+      const seen = { ok: true, snapshot: watched.snapshot };
+      const { changed, summary } = screenChanges(snapshot, seen.snapshot);
       // Nothing readable changed. A click may still have shown: on a canvas, a map, a video, what changes is pixels.
       if (!changed && glanced?.before && !signal?.aborted && glanceChanged(glanced.before, await glance(glanced.spot, glanced.window))) {
         return { ...result, changed: true, seenOnly: true, changes: PIXELS_CHANGED, snapshot: seen.snapshot };
