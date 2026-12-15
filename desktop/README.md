@@ -3742,6 +3742,19 @@ None tried with your Messages.
     joined emoji hid the failure.
 162. **No Full Disk Access yet.** A text to a number goes by iMessage, and he says it may not arrive if they don't
     use iMessage; asking for a group says it needs Full Disk Access.
+163. **Street names said whole** (2026-12-14). Ask what's open for food: "E Beaver Ave" is "East Beaver Avenue",
+    "S Allen St" "South Allen Street", "Hiester St" "Hiester Street", "Primanti Bros." "Primanti Brothers". Before:
+    "ee Beaver AH-vay", "ess Allen saint".
+164. **Asked again, the list is said.** After a list of places, "Are you sure those are the only spots?": he searches
+    again and says what he found. Before, his lights' guard put "nothing ran and none of your scripts changed" in its
+    place. Then "What is it again?": he repeats it, and never says it "wasn't from a real search".
+165. **"Add that to your memory" for how he works.** "Search properly, and add that into your memory to do that next
+    time": he says it's kept, and it's in Settings › Tools and choices. Before: refused three times.
+166. **"Let me look that up." and nothing.** Rare by design (his model is told once and does it): if he ever says he's
+    starting on something and nothing follows, the server log has `said he’d do it and called nothing`.
+167. **OpenRouter.** Settings › Models › OpenRouter, an OpenRouter key and `anthropic/claude-haiku-5.5,
+    google/gemini-3.8-flash` (or any `…:free` model), ticked for Talking: he answers, and a Claude one uses his tools.
+    Never run with a real OpenRouter key.
 
 
 ### Hermes, for big jobs (2026-12-10)
