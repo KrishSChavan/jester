@@ -835,9 +835,10 @@ test('the assistant plans: the pill follows the plan, and the log has the plan b
   for (const line of ['Planning…', 'Plan: Open TextEdit → New document → Write the list', '1 of 3 · Open TextEdit', '2 of 3 · New document', '3 of 3 · Write the list']) {
     assert.ok(steps.includes(line), `${line} in ${JSON.stringify(steps)}`);
   }
-  assert.ok(lines.includes('assistant plan: ["Open TextEdit","New document","Write the list"]'), lines.join('\n'));
+  // Said with how long the planner took (step-clock.js).
+  assert.ok(lines.some((line) => /^assistant plan: \["Open TextEdit","New document","Write the list"\] · thought \d+ ms$/.test(line)), lines.join('\n'));
   assert.ok(lines.includes('assistant task: "Grocery list in TextEdit"'), lines.join('\n'));
-  assert.ok(lines.at(-1).endsWith('· 3 steps · 1 model calls'), lines.at(-1));
+  assert.match(lines.at(-1), /· 3 steps · 1 model calls · [\d.]+ m?s/, lines.at(-1));
   assert.equal(lines.filter((line) => line.startsWith('assistant plan:') && /Tomatoes/.test(line)).length, 0);
 });
 
@@ -861,5 +862,5 @@ test('the assistant’s log says what kind of reply was unusable, and how a repl
   });
   assert.equal((await assistant.run('open nope')).text, 'Found.');
   assert.ok(lines.includes('assistant replan (1 of 2): app_missing'), lines.join('\n'));
-  assert.ok(lines.includes('assistant reply unusable (invalid_json): Give one short object and nothing else, as the reply tool\'s input when you have it.'), lines.join('\n'));
+  assert.ok(lines.some((line) => line.startsWith('assistant reply unusable (invalid_json): Give one short object and nothing else, as the reply tool\'s input when you have it.')), lines.join('\n'));
 });

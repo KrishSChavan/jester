@@ -17,6 +17,7 @@ import { runPlannedAgent } from './agent/executor.js';
 import { createDesktopHost } from './agent/host.js';
 import { planSummary, stepLine } from './agent/plan.js';
 import { replaySteps } from './agent/replay.js';
+import { createStepClock, took } from './agent/step-clock.js';
 import { post } from './chrome-bridge.js';
 import { LOCAL_KEEP_ALIVE } from './conversation.js';
 import { createModelJob } from './model-jobs.js';
@@ -349,6 +350,14 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
       try {
         // A picture of the window is offered only when one can be taken and a model for actions can read it.
         const see = host.canPicture() && (await model.canSee().catch(() => false));
+        // Where the task's time goes, for the log (step-clock.js): the model's answer is said with the line it led to.
+        const clock = createStepClock();
+        let thought = '';
+        const thoughtLine = () => {
+          const line = thought;
+          thought = '';
+          return line;
+        };
         const result = await runPlannedAgent({
           goal,
           meant,
@@ -370,6 +379,8 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
           inquire: ({ question, options }) => ask(String(question ?? '').replace(/[.?!]+$/, ''), task.controller.signal, { options, open: true }),
           onPlan: (labels) => (labels.length > 1 ? pause(PLAN_HOLD_MS) : undefined),
           onStep: (step) => {
+            const spent = clock.mark(step);
+            if (spent.model !== undefined) thought = ` · thought ${took(spent.model)}`;
             // A task that's been replaced keeps logging, but leaves the pill to the new one.
             if (step.phase === 'task') {
               task.caption = step.caption;
@@ -380,7 +391,7 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
             } else if (step.phase === 'planning') {
               if (current === task) working(PLANNING);
             } else if (step.phase === 'plan') {
-              log('assistant plan:', JSON.stringify(step.labels));
+              log('assistant plan:', `${JSON.stringify(step.labels)}${thoughtLine()}`);
               if (current === task && step.labels.length > 1) working(planSummary(step.labels));
             } else if (step.phase === 'step') {
               place = step;
@@ -388,13 +399,13 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
             } else if (step.phase === 'replanning') {
               log(`assistant replan (${step.attempt} of ${step.of}): ${step.why}`);
               if (current === task) working(REPLANNING);
-            } else if (step.phase === 'seen') log(`assistant sees ${step.app} — ${JSON.stringify(step.window || '')}: ${step.elements} controls${logScreens ? `\n${step.screen}` : ''}`);
-            else if (step.phase === 'acted') log(`assistant ${step.ok ? 'did' : 'couldn’t'}: ${step.label}${step.detail ? ` (${private_(step.detail)})` : ''}${logScreens && step.changes ? ` → ${step.changes}` : ''}`);
-            else if (step.phase === 'invalid') log(`assistant reply unusable${step.code ? ` (${step.code})` : ''}:`, step.detail);
+            } else if (step.phase === 'seen') log(`assistant sees ${step.app} — ${JSON.stringify(step.window || '')}: ${step.elements} controls${spent.read >= 1 ? ` · read ${took(spent.read)}` : ''}${logScreens ? `\n${step.screen}` : ''}`);
+            else if (step.phase === 'acted') log(`assistant ${step.ok ? 'did' : 'couldn’t'}: ${step.label}${step.detail ? ` (${private_(step.detail)})` : ''}${thoughtLine()}${spent.act !== undefined ? ` · did ${took(spent.act)}` : ''}${logScreens && step.changes ? ` → ${step.changes}` : ''}`);
+            else if (step.phase === 'invalid') log(`assistant reply unusable${step.code ? ` (${step.code})` : ''}:`, `${step.detail}${thoughtLine()}`);
             else if (step.phase === 'unseen') log('assistant couldn’t read the screen:', step.detail);
           }
         });
-        log('assistant:', JSON.stringify(goal), '→', result.cancelled ? 'cancelled' : result.ok ? 'done' : 'not done', JSON.stringify(result.say), `· ${result.actions} steps · ${result.calls} model calls${result.pictures ? ` · ${result.pictures} picture${result.pictures > 1 ? 's' : ''}` : ''}`);
+        log('assistant:', JSON.stringify(goal), '→', result.cancelled ? 'cancelled' : result.ok ? 'done' : 'not done', JSON.stringify(result.say), `· ${result.actions} steps · ${result.calls} model calls${result.pictures ? ` · ${result.pictures} picture${result.pictures > 1 ? 's' : ''}` : ''} · ${clock.summary()}`);
         previous = [...previous, { said: goal.slice(0, 200), result: result.cancelled ? 'cancelled' : result.ok ? 'done' : `failed: ${result.say}`.slice(0, 200) }].slice(-REMEMBERED);
         // `did`: what a task that stopped part way got done (loop.js didFrom), carried to whoever asked for it, so
         // "The AI model’s replies didn’t make sense" isn't taken for nothing done (2026-12-15: chatgpt.com had opened,

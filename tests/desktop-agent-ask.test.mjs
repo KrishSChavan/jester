@@ -696,7 +696,7 @@ test('the assistant: his question is shown with its choices, answered by voice, 
   assert.deepEqual(steps()[0].userChoices, ['Google account: Krish']);
   assert.equal(steps()[1].lastResult.answer, 'Krish');
   // The log has that he asked and was answered, and never what they said or which it came to.
-  assert.ok(lines.includes('assistant did: Ask “Which Hulu profile should I use?” (answered)'), lines.join('\n'));
+  assert.ok(lines.some((line) => line.startsWith('assistant did: Ask “Which Hulu profile should I use?” (answered)')), lines.join('\n'));
   assert.equal(lines.some((line) => line.includes('the first one') || /answered.*Krish/.test(line)), false, lines.join('\n'));
 
   // Left unanswered, he says what he wasn't sure of, and nothing is handed back to remember.
