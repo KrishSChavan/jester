@@ -36,8 +36,12 @@ const WAITING_ANSWER = 'Waiting for your answer';
 export const MOST_OPTIONS = 4;
 const PLANNING = 'Planning…';
 const REPLANNING = 'Changing the plan…';
-/** How long a plan of a few steps stays on the pill, to be read. */
-const PLAN_HOLD_MS = 700;
+/**
+ * How long a plan of a few steps stays on the pill, to be read. Until 2026-12-15 the task itself waited this long
+ * before its first step; now the pill's next line waits instead, and the first step is under way while it's read
+ * (after OpenAI's Skydive, which starts on a task while it's still being described).
+ */
+export const PLAN_HOLD_MS = 700;
 const REPLAYING = 'Doing it the way that worked before';
 /** A replay's answer: what the model said the first time described that time's screen, not this one's. */
 const REPLAYED = 'Done, the way it worked before.';
@@ -155,6 +159,8 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
    * happened (main.js assistantWork).
    */
   const end = (task) => {
+    // A pill line held back while its plan was read (run) is of a task that's over.
+    task.unhold?.();
     task.finish();
     if (current !== task) return;
     current = null;
@@ -353,6 +359,26 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
         // Where the task's time goes, for the log (step-clock.js): the model's answer is said with the line it led to.
         const clock = createStepClock();
         let thought = '';
+        // A plan held up on the pill to be read: lines for the pill until then wait, the last of them shown when it's up.
+        let heldUntil = 0;
+        let held = null;
+        const toPill = (text) => {
+          const left = heldUntil - Date.now();
+          clearTimeout(held);
+          held = null;
+          if (left <= 0) return working(text);
+          held = setTimeout(() => {
+            held = null;
+            if (current === task) working(text);
+          }, left);
+        };
+        // Anything else put on the pill (a question) is never covered by a line held back from before it.
+        const unhold = () => {
+          clearTimeout(held);
+          held = null;
+          heldUntil = 0;
+        };
+        task.unhold = unhold;
         const thoughtLine = () => {
           const line = thought;
           thought = '';
@@ -377,28 +403,37 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
           confirm: ({ label }) => ask(label, task.controller.signal),
           // A fork only the user can settle (which account, which of two people): the task waits on their answer.
           inquire: ({ question, options }) => ask(String(question ?? '').replace(/[.?!]+$/, ''), task.controller.signal, { options, open: true }),
-          onPlan: (labels) => (labels.length > 1 ? pause(PLAN_HOLD_MS) : undefined),
+          // The plan is read off the pill while its first step is done (toPill): nothing waits for it.
+          onPlan: () => undefined,
           onStep: (step) => {
             const spent = clock.mark(step);
             if (spent.model !== undefined) thought = ` · thought ${took(spent.model)}`;
             // A task that's been replaced keeps logging, but leaves the pill to the new one.
+            if (step.phase === 'asking') unhold();
             if (step.phase === 'task') {
               task.caption = step.caption;
               if (step.by !== 'goal') log('assistant task:', JSON.stringify(step.caption));
-              if (current === task) working(task.step);
+              if (current === task) toPill(task.step);
             } else if (step.phase === 'thinking' || step.phase === 'acting') {
-              if (current === task) working(line(step.phase === 'acting' ? step.label : ''));
+              if (current === task) toPill(line(step.phase === 'acting' ? step.label : ''));
             } else if (step.phase === 'planning') {
-              if (current === task) working(PLANNING);
+              if (current === task) toPill(PLANNING);
             } else if (step.phase === 'plan') {
               log('assistant plan:', `${JSON.stringify(step.labels)}${thoughtLine()}`);
-              if (current === task && step.labels.length > 1) working(planSummary(step.labels));
+              if (current === task && step.labels.length > 1) {
+                unhold();
+                working(planSummary(step.labels));
+                heldUntil = Date.now() + PLAN_HOLD_MS;
+              }
             } else if (step.phase === 'step') {
               place = step;
-              if (current === task) working(line());
+              if (current === task) toPill(line());
             } else if (step.phase === 'replanning') {
               log(`assistant replan (${step.attempt} of ${step.of}): ${step.why}`);
-              if (current === task) working(REPLANNING);
+              if (current === task) {
+                unhold();
+                working(REPLANNING);
+              }
             } else if (step.phase === 'seen') log(`assistant sees ${step.app} — ${JSON.stringify(step.window || '')}: ${step.elements} controls${spent.read >= 1 ? ` · read ${took(spent.read)}` : ''}${logScreens ? `\n${step.screen}` : ''}`);
             else if (step.phase === 'acted') log(`assistant ${step.ok ? 'did' : 'couldn’t'}: ${step.label}${step.detail ? ` (${private_(step.detail)})` : ''}${thoughtLine()}${spent.act !== undefined ? ` · did ${took(spent.act)}` : ''}${logScreens && step.changes ? ` → ${step.changes}` : ''}`);
             else if (step.phase === 'invalid') log(`assistant reply unusable${step.code ? ` (${step.code})` : ''}:`, `${step.detail}${thoughtLine()}`);

@@ -814,9 +814,16 @@ test('the assistant plans: the pill follows the plan, and the log has the plan b
   const lines = [];
   const { model } = scripted(GROCERY_PLAN);
   globalThis.jesterModel = model;
+  /** When the first step began, and whether the plan was on the pill by then: the task doesn't wait for it to be read. */
+  let firstStep = 0;
+  let planUp = false;
   const assistant = createAssistant({
     driver: { call: fake.driverCall },
     openApp: async () => {
+      firstStep = Date.now();
+      planUp = sent.some((message) => /^Plan: /.test(message.voice?.step || ''));
+      // A real app takes a while to open: the plan is read off the pill meanwhile, and the step's line comes after.
+      await new Promise((resolve) => setTimeout(resolve, 800));
       fake.state.front = 'textedit';
       return { ok: true, text: 'Switched to TextEdit' };
     },
@@ -829,7 +836,11 @@ test('the assistant plans: the pill follows the plan, and the log has the plan b
     platform: 'darwin'
   });
   sent.length = 0;
+  const started = Date.now();
   const outcome = await assistant.run(GROCERY);
+  // The first step began with the plan on the pill, not 700 ms after it (assistant.js PLAN_HOLD_MS).
+  assert.ok(planUp, 'the plan was up when the first step began');
+  assert.ok(firstStep - started < 400, `first step began ${firstStep - started} ms in`);
   assert.deepEqual({ ok: outcome.ok, text: outcome.text }, { ok: true, text: 'Your grocery list is in TextEdit.' });
   const steps = sent.filter((message) => message.voice?.phase === 'thinking').map((message) => message.voice.step);
   for (const line of ['Planning…', 'Plan: Open TextEdit → New document → Write the list', '1 of 3 · Open TextEdit', '2 of 3 · New document', '3 of 3 · Write the list']) {
