@@ -241,6 +241,7 @@ test('the server wires it: quiet when the phone rings for it, the list in its he
   assert.match(main, /const ringsThere = \(timer \|\| !!tasks\.get\(id\)\?\.alarm\) && !!phoneAlarms\?\.armed\(id\);/);
   assert.match(main, /\.\.\.\(ringsThere \? \{ quiet: true \} : \{\}\)/);
   assert.match(main, /alarms: phoneAlarms\.list\(\)/);
+  assert.match(main, /if \(phoneAlarms && Array\.isArray\(asked\.armed\)\) phoneAlarms\.reported\(phone, \{ armed: asked\.armed, allowed: String\(asked\.allowed \|\| ''\) \}\);/, 'each hello says what rings there: a restart forgets');
   assert.match(main, /case 'alarm':\s*return alarmOnPhone\(/);
   assert.match(main, /phoneAlarms\?\.ringEnded\(ringWas\.id, by\)/);
   // "Your timer is up" sent on to the phone the user last talked from: silent when the phone rings for it, or its

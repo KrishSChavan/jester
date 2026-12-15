@@ -87,6 +87,11 @@ final class LiveActivities {
         if let startToken {
             body["start"] = ["token": startToken, "env": Notifier.env, "bundle": Bundle.main.bundleIdentifier ?? ""]
         }
+        // Which of his timers and alarms ring here (AlarmSync.swift): his server keeps that only while it runs.
+        if #available(iOS 26.1, *) {
+            body["armed"] = Ringer.armedIDs()
+            body["allowed"] = Ringer.allowedWord
+        }
         guard let answer = await LiveLink.shared.post(body) else { return }
         if let end = answer["end"] as? [String], !end.isEmpty {
             for activity in mine where end.contains(activity.attributes.id) {

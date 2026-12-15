@@ -1501,6 +1501,8 @@ async function liveAsked(asked) {
   switch (asked.op) {
     case 'hello': {
       const said = await live.hello(phone, { start: asked.start, enabled: asked.enabled !== false, frequent: asked.frequent === true, has: asked.has });
+      // What rings there now, said again each time it opens: kept here only while the server runs.
+      if (phoneAlarms && Array.isArray(asked.armed)) phoneAlarms.reported(phone, { armed: asked.armed, allowed: String(asked.allowed || '') });
       // The timers and alarms it rings for (phone-alarms.js), each time it opens or comes to the front.
       return phoneAlarms && said?.ok !== false ? { ...said, alarms: phoneAlarms.list() } : said;
     }
