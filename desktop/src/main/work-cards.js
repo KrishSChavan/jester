@@ -9,6 +9,8 @@
  * found on the computer. A row says how it went in his own short words, or just "Done".
  */
 
+import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
+
 /** Tools that aren't work to show: a question (it has its own card), staying quiet, and a choice kept or forgotten. */
 export const QUIET_TOOLS = new Set(['ask_user', 'stay_quiet', 'remember_choice', 'forget_choice', 'use_connection']);
 
@@ -117,7 +119,11 @@ export function toolItem(name, input = {}, done = {}, { scriptLabel = '', comput
   const plainReport = ['send_message', 'reply_message', 'run_scripts'].includes(name) && !/\b(?:Its report|Tell the user|Answer what they asked|in your own)\b/i.test(String(done?.text || ''));
   const own = typeof done?.say === 'string' && done.say.trim() ? done.say : typeof done?.report === 'string' && done.report.trim() ? done.report : plainReport && !done?.untrusted ? done?.text : '';
   const text = PRIVATE_REPORTS.has(name) || done?.untrusted || done?.phrase ? '' : cut(own, TEXT_CHARS);
-  return { tool: name, label: cut(label, LABEL_CHARS), ok, text: text || (ok ? 'Done' : 'Didn’t work'), ...(name === 'run_scripts' ? { go: 'controls' } : {}) };
+  // A task that stopped part way, or was called off, keeps what it got done (mcp/tools.js task: `did`, in Jester's own
+  // plain words, done-so-far.js): the card in his history then says chatgpt.com was opened, where until 2026-12-15 it
+  // said only how it stopped, and his brain went on to tell the user nothing had been.
+  const did = ok || PRIVATE_REPORTS.has(name) || done?.untrusted ? [] : didLines(done?.did);
+  return { tool: name, label: cut(label, LABEL_CHARS), ok, text: text || (ok ? 'Done' : did.length ? 'Stopped part way' : 'Didn’t work'), ...(did.length ? { did } : {}), ...(name === 'run_scripts' ? { go: 'controls' } : {}) };
 }
 
 /** His tool card for a line: the rows of what he did since he last spoke, at most six, the latest kept. */

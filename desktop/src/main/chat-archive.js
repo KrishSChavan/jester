@@ -21,6 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { secretIn } from './vault-memory.js';
+import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
 import { pictureAddress, sourceAddress, sourcesOf } from './research-sources.js';
 
 /** Kept until deleted, unless Settings › Memory says otherwise (keptMsOf). */
@@ -98,7 +99,10 @@ function toolCardOf(card) {
     if (!tool || !label || secretIn(label)) return null;
     const text = plainText(item?.text, 140);
     const go = ['controls', 'tasks'].includes(item?.go) ? item.go : '';
-    return { tool, label, ok: item?.ok !== false, ...(text && !secretIn(text) ? { text } : {}), ...(go ? { go } : {}) };
+    // What a task that stopped part way got done (done-so-far.js): kept with it, so a chat carried on still says
+    // chatgpt.com was opened (2026-12-15), not only that it stopped.
+    const did = item?.ok === false ? didLines(item?.did).filter((line) => !secretIn(line)) : [];
+    return { tool, label, ok: item?.ok !== false, ...(text && !secretIn(text) ? { text } : {}), ...(did.length ? { did } : {}), ...(go ? { go } : {}) };
   }).filter(Boolean);
   return items.length ? { kind: 'tool', items } : null;
 }

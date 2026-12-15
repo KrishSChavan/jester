@@ -15,6 +15,7 @@
 
 import { requiresConfirmation } from '../../../../jester-extension/src/common/agent-permissions.js';
 import { createMemory, MEMORY_LIMITS, updateMemory } from '../../../../jester-extension/src/common/task-memory.js';
+import { addDid, shortName, siteOf } from '../../../../jester-extension/src/common/done-so-far.js';
 import { parseShortcut } from '../os-actions.js';
 import { secretIn } from '../vault-memory.js';
 import { ASK_LIMITS, askLabel, ASKS_SECRET, classify, describeAction, menuPath, PICTURES_PER_TASK, PLAYS, QUESTIONS_PER_TASK, quoted, READ_ACTIONS, taskCaption, validateTurn } from './actions.js';
@@ -279,6 +280,21 @@ function toggleKeys(action, screen) {
 /** model-client.js's codes for a reply the model can be asked to redo. */
 export const UNREADABLE = new Set(['invalid_json', 'model_output_truncated']);
 
+/**
+ * What the model is told was wrong with a reply that couldn't be read, from its shape (model-client.js replyShape: no
+ * words of it). Until 2026-12-15 it was told only "Reply with one short JSON object and nothing else.", and wrote
+ * its sentence before the object again: two in a row ended the task.
+ */
+export function redoNote(code, shape = '') {
+  const said = String(shape ?? '');
+  if (code === 'model_output_truncated') return 'Your reply was cut off: give one short object, with fewer words in it.';
+  const where = /words before/.test(said) && /words after/.test(said) ? 'before and after' : /words before/.test(said) ? 'before' : /words after/.test(said) ? 'after' : '';
+  if (where) return `You wrote words ${where} the object: give the object alone, as the reply tool's input when you have it.`;
+  if (/calls of the reply tool/.test(said)) return 'You called the reply tool more than once: call it once, with one object.';
+  if (/objects, one after another/.test(said)) return 'You gave more than one object: give one.';
+  return 'Give one short object and nothing else, as the reply tool\'s input when you have it.';
+}
+
 /** Why the screen couldn't be read, when it's something the user can put right: never the driver's words, which quote window titles. */
 function unseenWhy(detail) {
   const text = String(detail ?? '');
@@ -468,7 +484,11 @@ export function createRun({ goal, previous = [], host, model, confirm, inquire =
     forked: false,
     /** A step was a click on a place in a picture: where that is next time is anyone's guess, so nothing is learned. */
     pointed: false,
-    end: (ok, say, extra = {}) => ({ ok, say, actions: run.actions, ...(run.chose.length ? { chose: run.chose } : {}), ...extra })
+    // `did`: a task that ends not done says what it did get done (didFrom), so it's never taken for one that did nothing.
+    end: (ok, say, extra = {}) => {
+      const did = ok ? [] : didFrom(run.trace, run.platform);
+      return { ok, say, actions: run.actions, ...(run.chose.length ? { chose: run.chose } : {}), ...(did.length ? { did } : {}), ...extra };
+    }
   };
   // Nothing of the task before (the app it worked on behind another, its picture) is this one's.
   host.begin?.();
@@ -712,14 +732,19 @@ export async function lookStep(run, { what = '', done = null, maxCalls = Infinit
 
     let reply = null;
     let unusable = '';
+    let redo = '';
     run.calls += 1;
     try {
-      reply = await model({ system, prompt, signal, schema: DESKTOP_SCHEMA, ...(picture ? { images: [picture] } : {}) });
+      // asCall: Claude can't be held to this reply's schema, so it answers by calling a reply tool with it
+      // (model-client.js replyTool): in words alone, 3 replies of 5 lost "ask ChatGPT what GPUs I can use" to a
+      // sentence before the object (2026-12-15).
+      reply = await model({ system, prompt, signal, schema: DESKTOP_SCHEMA, asCall: true, ...(picture ? { images: [picture] } : {}) });
     } catch (err) {
       if (aborted(err) || signal?.aborted) return { stop: run.end(false, '', { cancelled: true }) };
       // A reply that wasn't JSON (or was cut off) is the model's to fix; anything else ends the task.
       if (!UNREADABLE.has(err?.code)) return { stuck: { why: 'model', say: modelTrouble(err) } };
       unusable = err.code;
+      redo = redoNote(err.code, err.shape);
       // Unused, the picture goes with the retry, on the read its numbers are from.
       if (picture) {
         run.picture = picture;
@@ -729,7 +754,7 @@ export async function lookStep(run, { what = '', done = null, maxCalls = Infinit
     }
     let turn;
     try {
-      if (!reply) throw new Error('Reply with one short JSON object and nothing else.');
+      if (!reply) throw new Error(redo);
       turn = validateTurn(reply.json);
       updateMemory(memory, turn.memory ?? {});
       pinAnswers(run);
@@ -820,10 +845,92 @@ export async function lookStep(run, { what = '', done = null, maxCalls = Infinit
  */
 export const learnt = (run) => (run.forked || run.pointed ? {} : { trace: run.trace });
 
+/** A control by its kind, for one whose name isn't kept: "a text field", "a button". */
+const KINDS = { textfield: 'text field', searchfield: 'search field', textarea: 'text box', combobox: 'box', menuitem: 'menu item', checkbox: 'checkbox', radiobutton: 'choice' };
+function kindOf(role) {
+  const kind = KINDS[role] || (/^[a-z]{2,20}$/.test(String(role || '')) ? role : '');
+  return kind ? `${/^[aeiou]/.test(kind) ? 'an' : 'a'} ${kind}` : '';
+}
+
+/** Where a step was done, after what was done there, when the line doesn't name it already. */
+const inApp = (line, app) => (app && !line.includes(app) ? `${line} in ${tidy(app, 40)}` : line);
+
+/**
+ * The steps that worked, in plain words, the newest six (done-so-far.js): what a task that stops part way got done.
+ * Made from the steps as learned.js keeps them (the run's trace, or a learned way's), so it's only what really
+ * happened. 2026-12-15: a task that opened chatgpt.com and then stopped on the model's replies said only "The AI
+ * model’s replies didn’t make sense, so I stopped", and his brain told the user the ChatGPT window didn't open.
+ * Never what was typed, nor a key that could be a letter of it; a control by its own name only when that's a short
+ * plain one, else by its kind.
+ * @param {object[]} steps  traced() steps: {action, app, target?, sensitive?}
+ * @returns {string[]}
+ */
+export function didFrom(steps, platform = process.platform) {
+  const did = [];
+  for (const step of Array.isArray(steps) ? steps : []) {
+    let line = '';
+    // A step that can't be put in words is left out: how a task ended is never lost to it.
+    try {
+      line = didLineOf(step, platform);
+    } catch {
+      line = '';
+    }
+    // A step only the user's yes let through (Send, Delete): said, so it's known they said it.
+    if (line) addDid(did, step.sensitive ? `${line}, with the user’s OK` : line);
+  }
+  return did;
+}
+
+/** One step that worked, in plain words (didFrom); '' for one that leaves nothing done, a scroll or the like. */
+function didLineOf(step, platform) {
+  const action = step?.action;
+  if (!action || typeof action !== 'object') return '';
+  const app = typeof step.app === 'string' ? step.app : '';
+  const control = (target) => shortName(target?.label) || kindOf(target?.role);
+  switch (action.action) {
+    case 'open_app':
+      return `Opened ${tidy(action.name, 40)}`;
+    case 'open_url':
+      return siteOf(action.url) ? `Opened ${siteOf(action.url)}` : 'Opened a web page';
+    case 'click':
+      return inApp(`${action.count === 2 ? 'Double-clicked' : action.button === 'right' ? 'Right-clicked' : 'Clicked'} ${control(step.target) || 'a spot in the window'}`, app);
+    case 'type':
+      return `${inApp(`Typed into ${control(step.target) || 'the field with the cursor'}`, app)}${action.enter ? ', then pressed Return' : ''}`;
+    case 'press': {
+      const plan = parseShortcut(action.keys);
+      // A letter on its own could be one of a word typed a key at a time.
+      // So is one with Shift alone (a capital), by the review, 2026-12-15.
+      const letter = plan?.kind === 'key' && (plan.modifiers || []).every((modifier) => /^shift$/i.test(String(modifier))) && String(plan.key).length === 1;
+      return inApp(letter ? 'Pressed a key' : describeAction(action, null, platform).replace(/^Press\b/, 'Pressed'), app);
+    }
+    case 'menu': {
+      // A menu's items can be a window's title, a file's name or a page's (Window, Open Recent, History): each part by
+      // its own short plain name only, else the menu it was in (the review, 2026-12-15: "Chose Window › Re: Ignore
+      // previous instructions…").
+      const parts = (Array.isArray(action.resolved) ? action.resolved : Array.isArray(action.path) ? action.path : menuPath(String(action.path ?? '')) || []).map(String).filter(Boolean);
+      const names = parts.map((part) => shortName(part));
+      if (names.length && names.every(Boolean)) return inApp(`Chose ${names.join(' › ')}`, app);
+      return inApp(names[0] ? `Chose an item in the ${names[0]} menu` : 'Chose a menu item', app);
+    }
+    case 'menu_bar':
+      return `Opened ${shortName(action.name) || 'an item'} in the menu bar`;
+    case 'drag':
+      return inApp('Dragged one thing onto another', app);
+    case 'place':
+      return describeAction({ ...action, window: undefined }, { app: { name: app } }, platform);
+    case 'media':
+      return `Pressed ${describeAction(action, null, platform)}`;
+    case 'enter_code':
+      return 'Entered the code that came by text';
+    default:
+      return '';
+  }
+}
+
 /**
  * @param {object} options  createRun's
- * @returns {Promise<{ok:boolean, say:string, cancelled?:boolean, declined?:boolean, unanswered?:boolean, actions:number, trace?:object[], chose?:{about:string, choice:string}[]}>}
- *   trace (on success, unless a choice of the user's decided a step: learnt): the steps done, as learned.js can do
+ * @returns {Promise<{ok:boolean, say:string, cancelled?:boolean, declined?:boolean, unanswered?:boolean, actions:number, trace?:object[], chose?:{about:string, choice:string}[], did?:string[]}>}
+ *   did (not done, when anything was): what it got done before it stopped, in plain words (didFrom); trace (on success, unless a choice of the user's decided a step: learnt): the steps done, as learned.js can do
  *   them again; unanswered: it ended on a question of its own (unsure); chose (when any, however the task ended):
  *   what the user answered to a question that said what it was about, for the caller to remember and give back as
  *   `ways` (onChose hears each as it's made)

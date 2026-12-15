@@ -14,7 +14,9 @@
  * it belongs and why, out.
  */
 
+import { SITES } from '../../../jester-extension/src/common/sites.js';
 import { browserish } from './chrome-link.js';
+import { matchApp } from './voice-commands.js';
 
 /** The browsers the extension can be in (link-host.js writes a relay for each): opening one is no sign of a task for an app. */
 const LINKED_BROWSER = /^(?:google\s+)?chrom(?:e|ium)(?:\s+(?:beta|canary|dev))?$|^brave(?:\s+browser)?$|^(?:microsoft\s+)?edge$|^arc$|^vivaldi$/i;
@@ -114,4 +116,64 @@ export function routeOf(text, { said = '', steps = [], apps = [] } = {}) {
   if (command.why === 'app') return command;
   const theirs = said ? belongs(said, { apps }) : { where: '', why: '' };
   return theirs.where ? theirs : command;
+}
+
+/**
+ * Listed sites whose names are everyday words, or the start of other things ("docs", "my drive", "maps", "max",
+ * "google"): never taken for the site on their own. Their full names still count ("Google Docs", "HBO Max").
+ */
+const PLAIN_SITE_NAMES = new Set(['google', 'docs', 'my docs', 'sheets', 'slides', 'drive', 'my drive', 'calendar', 'my calendar', 'maps', 'photos', 'my photos', 'max', 'x', 'my gmail']);
+/** Sites people name as where to do something (sites.js), longest names first: "YouTube Music" before YouTube. */
+const PLACE_SITES = SITES.flatMap((site) => site.names.filter((name) => !PLAIN_SITE_NAMES.has(name)).map((name) => ({ site, name })))
+  .sort((a, b) => b.name.length - a.name.length);
+/**
+ * "in ChatGPT", "on the Hulu website", "open ChatGPT", "ask Claude": the site as the place, or what's opened or asked.
+ * Not "remind me to ask Claude…" or "a note to open ChatGPT…": something for later, not what to do now (the review,
+ * 2026-12-15).
+ */
+const sitePlace = (name) => new RegExp(
+  `(?:\\b${AT}\\s+(?:the\\s+|my\\s+)?|(?<!\\bto\\s)\\b(?:open|launch|start|go\\s+to|bring\\s+up|pull\\s+up|ask)\\s+(?:up\\s+)?(?:the\\s+|my\\s+)?)(${escaped(name).replace(/ /g, '\\s+')})(?![\\p{L}\\d])`,
+  'iu'
+);
+/** Where words start being a name or a message ("an event called ask Claude about taxes", "a note saying…"). */
+const NAMED_AS = /\b(?:called|titled|named|saying|that says)\b[\s\S]*$/i;
+
+/**
+ * A task the conversation told the computer to do, which names a site as where to do it, when the computer has no
+ * app by that name: the site, which only the browser can be.
+ *
+ * 2026-12-15: "open up a new window in ChatGPT and ask it what GPUs I can use for upgrading my PC" was handed to the
+ * computer as an app's ("ChatGPT"), which isn't installed on the Mac. Its assistant looked for the app, opened
+ * chatgpt.com in Chrome by hand, and stopped on replies it couldn't read, though the linked Chrome, which reads the
+ * page itself, was right there. His brain is never told which apps are installed: it can't know there's no such app.
+ *
+ * Nothing changes for a task that opens or names as its place an app that is here ("open Notes and…", "in Notes"),
+ * or that is the computer's by its kind (texting, its files or settings), or for a site whose app is installed.
+ * @param {string} text  the command
+ * @param {{said?:string, steps?:object[], apps?:string[]}} [about]  said: the user's own words; steps: how the
+ *   matcher read the command; apps: the names of the apps installed or running here
+ * @returns {{site:string, named:string}|null}  site: its key in sites.js; named: as the words name it
+ */
+export function siteWithNoApp(text, { said = '', steps = [], apps = [] } = {}) {
+  // Not the browser the extension is in: "Google Docs" is near enough "Google Chrome" for matchApp.
+  const others = apps.filter((app) => !linkedBrowser(app));
+  const here = (name) => !!matchApp(name, others);
+  if (steps.some((step) => (APP_STEPS.has(step?.kind) && step.app && here(step.app)) || step?.kind === 'new' || step?.kind === 'shortcut')) return null;
+  const all = [text, said].map((words) => String(words ?? '').replace(/[‘’]/g, "'").trim()).filter(Boolean);
+  // The computer's by its kind though a site's named too ("a screenshot of the video on YouTube"), where belongs()
+  // would have the site's name first.
+  const computers = (words) => !!namedApp(words, apps) || ITS_OWN.test(words) || (TO_SOMEONE.test(words) && belongs(words, { apps }).where === 'computer');
+  if (all.some(computers)) return null;
+  for (const words of all.map((one) => one.replace(NAMED_AS, ''))) {
+    for (const { site, name } of PLACE_SITES) {
+      const found = sitePlace(name).exec(words);
+      if (!found) continue;
+      if ([site.key, ...site.names].some(here)) return null;
+      // An app that's here, named with the site's name before its own ("Facebook Messenger" with Messenger installed).
+      const next = words.slice(found.index + found[0].length).trim().split(/\s+/)[0] || '';
+      if (next && here(next.replace(/[^\p{L}\d]+$/u, ''))) return null;
+      return { site: site.key, named: found[1] };
+    }
+  }
+  return null;
 }

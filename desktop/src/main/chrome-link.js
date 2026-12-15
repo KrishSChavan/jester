@@ -13,12 +13,14 @@
  *
  * Messages are JSON objects with a `type`:
  *   from the extension: hello {version, settings}, settings {settings}, pill {voice},
- *     ask {id, label, open?, options?}, done {id, ok, say, trace?, chose?}, reply {id, result}, voice {},
+ *     ask {id, label, open?, options?}, done {id, ok, say, trace?, chose?, did?}, reply {id, result}, voice {},
  *     scrape {id, request}, scrape-cancel {id}, code {id, host}, code-cancel {id}
  *   to it: welcome {version, scraping, codes}, task {id, text, meant?, ways?}, answer {id, approved, text?}, cancel {},
  *     scrape-result {id, result}, code-result {id, ok, code?, service?, why?},
  *     request {id, op, ...}, op being knows {text}, aim {x, y, radius} or act {action, source, gesture}
  */
+
+import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
 
 /** How long each question to the extension may take before it's taken as a no. */
 export const REQUEST_MS = Object.freeze({ knows: 600, aim: 250, act: 3000, web: 35_000 });
@@ -139,7 +141,10 @@ export function createChromeLink({ send, version, onChange = () => undefined, on
             // chose: what the user answered when the task asked them something (which profile), for ways.js to keep.
             const chose = (Array.isArray(message.chose) ? message.chose : []).filter((one) => one && typeof one.about === 'string' && typeof one.choice === 'string').slice(0, 5)
               .map(({ about, choice }) => ({ about: about.slice(0, 60), choice: choice.slice(0, 120) }));
-            finishTask({ ok: message.ok === true, text: String(message.say || ''), ...(typeof message.answer === 'string' ? { answer: message.answer.slice(0, 6000) } : {}), ...(Array.isArray(message.sources) ? { sources: message.sources.slice(0, 24) } : {}), ...(chose.length ? { chose } : {}) });
+            // did (an extension from 2026-12-15 on): what a task that stopped part way got done, in plain words (done-so-far.js), so it isn't
+            // taken for one that did nothing (2026-12-15). An older extension sends none.
+            const did = message.ok === true ? [] : didLines(message.did);
+            finishTask({ ok: message.ok === true, text: String(message.say || ''), ...(typeof message.answer === 'string' ? { answer: message.answer.slice(0, 6000) } : {}), ...(Array.isArray(message.sources) ? { sources: message.sources.slice(0, 24) } : {}), ...(chose.length ? { chose } : {}), ...(did.length ? { did } : {}) });
           }
           return undefined;
         case 'reply':

@@ -26,6 +26,8 @@
  *                                                             | media-now (what's playing: now-playing.js, or null)
  *                                                             | media-do { action: toggle|next|previous|volume, value?, app? } → { ok, media?, text? }
  *   Mac → server   { t: 'hands-reply', id, result } | { t: 'hands-reply', id, error }
+ *                                                             a run's result: { outcome, did? }, the outcome's own `did` (not done)
+ *                                                             or one beside none (called off): what it got done, in plain words
  *   Mac → server   { t: 'hands-state', running, asking, answered?, abilities, engine, switches, doing }   whenever any of it changes
  *   Mac → server   { t: 'hands-ask', label, open?, options?, again? }   its task has a question: asked in the conversation.
  *                                                             open: answered in the user's own words (one of options, if any)
@@ -43,6 +45,7 @@
  */
 
 import { createRemoteScripts, snapshotIn } from './scripts.js';
+import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
 
 /** Quick questions about words: a Mac that doesn't answer in this long is taken as not knowing them. */
 const QUICK_MS = 5000;
@@ -294,7 +297,10 @@ export function createRemoteHands({ onGone = () => undefined, onAsk = () => unde
         async run(text, said, context, more = {}) {
           try {
             const result = await request(own(target(`${text} ${said || ''}`)), 'run', { text, said, context: context || {}, ...(more?.where ? { where: more.where } : {}), ...(Array.isArray(more?.ways) && more.ways.length ? { ways: more.ways } : {}) }, RUN_MS);
-            return { outcome: result?.outcome ?? null };
+            // The outcome as the Mac sent it: one that stopped part way has `did`, what it got done (done-so-far.js),
+            // which mcp/tools.js takes as it may. One called off has no outcome, and may have `did` beside it.
+            const did = didLines(result?.did);
+            return { outcome: result?.outcome ?? null, ...(did.length && !result?.outcome ? { did } : {}) };
           } catch (err) {
             return { outcome: { ok: false, text: err.code === 'no_mac' ? NO_MAC : `I couldn’t get your Mac to do that: ${err.message}.` } };
           }

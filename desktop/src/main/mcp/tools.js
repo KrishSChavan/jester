@@ -34,6 +34,7 @@
 
 import { SETTING_NAMES } from '../system-settings.js';
 import { timedWords } from '../timed-words.js';
+import { didLines, didSentence } from '../../../../jester-extension/src/common/done-so-far.js';
 
 const text = (description) => ({ type: 'string', description });
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -148,7 +149,7 @@ const DEFINITIONS = Object.freeze([
     name: 'use_browser',
     title: 'Work a website in Chrome',
     description:
-      'Do something on a website in the user’s own Chrome, where they are signed in: streaming sites (Hulu, Netflix, YouTube), a class site such as Canvas, Gmail or Google Calendar in the browser, shopping, forms, tabs and bookmarks, or reading the page they have open. Use it when they name a site, a tab or a bookmark, or when the thing only exists on the web. Do not use it for what an app on the computer does (texting is send_message; notes are yours) unless they ask for the site, nor for what one of the user’s own scripts does (an app on their TV): when one of those could do it too and they didn’t say where, ask them which first. Give the whole task as one plain sentence in their words, with which profile or account to use when you know it. A site or bookmark is named as they named it, never as a web address they did not say. It takes a while: write one short spoken sentence before you call it.',
+      'Do something on a website in the user’s own Chrome, where they are signed in: streaming sites (Hulu, Netflix, YouTube), a class site such as Canvas, Gmail or Google Calendar in the browser, shopping, forms, tabs and bookmarks, or reading the page they have open. Use it when they name a site, a tab or a bookmark, or when the thing only exists on the web. A service that is both a website and an app (ChatGPT, Claude, Gemini) means its website unless they say the app. Do not use it for what an app on the computer does (texting is send_message; notes are yours) unless they ask for the site, nor for what one of the user’s own scripts does (an app on their TV): when one of those could do it too and they didn’t say where, ask them which first. Give the whole task as one plain sentence in their words, with which profile or account to use when you know it. A site or bookmark is named as they named it, never as a web address they did not say. It takes a while: write one short spoken sentence before you call it.',
     input_schema: object({ task: text('The whole task, as one plain sentence.') }, ['task']),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     on: (state) => state.computer !== false
@@ -338,24 +339,39 @@ function settingSentence({ setting, to, by }) {
 /**
  * What a task came to, as words for the model: never said to the user as they are. A task that asked the user
  * something along the way says what they chose, so the model knows it too.
- * @param {{ok:boolean, text?:string, answer?:string, clarification?:{question?:string}, chose?:{about:string, choice:string}[]}|null} outcome
+ *
+ * One that stopped part way says what it got done first (`did`, done-so-far.js). 2026-12-15: "open up a new window
+ * in ChatGPT and ask it what GPUs I can use" opened chatgpt.com, then stopped on the model for actions' replies, and
+ * all Claude Haiku was told was "It didn’t work. Its report: “The AI model’s replies didn’t make sense, so I
+ * stopped.”" It said "The ChatGPT window didn't open". So it's told what did happen, that it did, and to say so.
+ * A Mac or an extension from before then sends none, and is told of as it always was.
+ * @param {{ok:boolean, text?:string, answer?:string, clarification?:{question?:string}, chose?:{about:string, choice:string}[], did?:string[]}|null} outcome
+ * @param {string[]} [stoppedDid]  with no outcome (called off): what it had got done by then, if anything
  */
-export function outcomeText(outcome) {
-  if (!outcome) return { ok: false, text: 'It was stopped before it finished: the user said something else, or stopped it.' };
+export function outcomeText(outcome, stoppedDid = []) {
+  if (!outcome) {
+    const did = didLines(stoppedDid);
+    return { ok: false, text: `It was stopped before it finished: the user said something else, or stopped it.${did.length ? ` What it had done by then: ${didSentence(did)}. Those steps did happen.` : ''}` };
+  }
   const chose = (outcome.chose || []).map(({ about, choice }) => `Asked “${about}”, the user chose: ${choice}.`).join(' ');
   if (outcome.clarification) return { ok: false, text: `It needs to know something first: ${outcome.clarification.question || outcome.text || 'what to search for'} Ask the user, then try again with their answer.` };
   const said = clip(outcome.ok !== false ? outcome.answer || outcome.text : outcome.text, 6000);
   // What the task wrote is quoted as a report, with what to do with it said after: left bare, a model reads it out
   // ("The tool says it's finished", measured 2026-11-21) or repeats its machine's phrases to the user.
   if (outcome.ok !== false) return { ok: true, text: [said && !/^done\.?$/i.test(said) ? `It worked. Its report: “${said}”` : 'It worked; it reported nothing more.', chose, 'Now tell the user how it went, in a sentence of your own.'].filter(Boolean).join(' ') };
+  const did = didLines(outcome.did);
+  if (did.length) {
+    return { ok: false, text: [`It stopped before it finished. What it got done first: ${didSentence(did)}.`, `Its report of why it stopped: “${said || 'nothing'}”`, chose, 'Those steps did happen: never say that none of it was done, or that what it opened didn’t open. Now tell the user, in your own plain words, what it did get done and what got in the way, and what you could try; if a choice was theirs to make, ask them with ask_user.'].filter(Boolean).join(' ') };
+  }
   return { ok: false, text: [`It didn’t work. Its report: “${said || 'nothing'}”`, chose, 'Now tell the user what got in the way, in your own plain words, and what you could try; if a choice was theirs to make, ask them with ask_user.'].filter(Boolean).join(' ') };
 }
 
 /**
  * @param {object} deps  what the tools are made of. Each is whoever holds them's own: the conversation's (its
  *   commands may be another computer's, over the cloud link), or the app's, for server.js
- * @param {(text:string, more:{said?:string, context?:string, where?:'computer'|'browser', ways?:string[], overheard?:boolean, typed?:boolean}) => Promise<{outcome:object|null}>} [deps.run]
- *   a task for the computer or the browser, done (voice-runner.js run)
+ * @param {(text:string, more:{said?:string, context?:string, where?:'computer'|'browser', ways?:string[], overheard?:boolean, typed?:boolean}) => Promise<{outcome:object|null, did?:string[]}>} [deps.run]
+ *   a task for the computer or the browser, done (voice-runner.js run); `did` beside no outcome: it was called off
+ *   after doing that much (an outcome not done has its own)
  * @param {(asked:{question:string, options?:string[]}) => Promise<string|null>} [deps.inquire]  a question to the user (assistant.js inquire)
  * @param {(query:string) => Promise<{block?:string}>} [deps.recall]  the vault and his memory (vault-memory.js recall)
  * @param {(note:{title:string, add:string, open:boolean}) => Promise<{ok:boolean, text:string}>} [deps.note]
@@ -399,12 +415,15 @@ export function createTools({ run = null, inquire = null, recall = null, note = 
   async function task(sentence, where, ctx) {
     if (!run) return { ok: false, text: 'There is no computer to do that on right now.' };
     // overheard: other people's words are in play (a note, a page), so what could do harm is asked about first.
-    const { outcome } = await run(clip(sentence, TOOL_LIMITS.task), { said: ctx.said || '', context: ctx.context || '', ...(where ? { where } : {}), ways: lines(), overheard: ctx.overheard === true, typed: ctx.typed === true, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+    const ran = await run(clip(sentence, TOOL_LIMITS.task), { said: ctx.said || '', context: ctx.context || '', ...(where ? { where } : {}), ways: lines(), overheard: ctx.overheard === true, typed: ctx.typed === true, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+    const outcome = ran?.outcome ?? null;
     for (const { about, choice } of outcome?.chose || []) await ways?.set(about, choice).catch(() => undefined);
     // `report`: the task's own words of how it went ("Sent to Trisha."), for the phone's card of what he did
     // (work-cards.js): never given to his model as they are, which is outcomeText's.
     const report = outcome && !outcome.clarification ? clip(outcome.ok !== false ? outcome.answer || outcome.text : outcome.text, 300) : '';
-    return { ...outcomeText(outcome), ...(report ? { report } : {}), ...(outcome?.sources ? { sources: outcome.sources } : {}), ...(outcome ? {} : { stopped: true }) };
+    // `did`: what one that stopped part way (or was called off, `ran.did`) got done, for the card too (done-so-far.js).
+    const did = outcome ? (outcome.ok === false && !outcome.clarification ? didLines(outcome.did) : []) : didLines(ran?.did);
+    return { ...outcomeText(outcome, did), ...(report ? { report } : {}), ...(did.length ? { did } : {}), ...(outcome?.sources ? { sources: outcome.sources } : {}), ...(outcome ? {} : { stopped: true }) };
   }
 
   const runs = {

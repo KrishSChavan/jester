@@ -15,8 +15,10 @@ import { goalWords, hasWord } from './agent/screen.js';
 import { appCatalog, findApp, installedApps } from './apps.js';
 import { aliasable, asksToBeTold, gist } from './learned.js';
 import { describePlan } from './os-actions.js';
-import { routeOf } from './route.js';
+import { routeOf, siteWithNoApp } from './route.js';
 import { secretIn } from './vault-memory.js';
+import { didFrom } from './agent/loop.js';
+import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
 import { asksFirst, matchApp, parseSequence } from './voice-commands.js';
 import { timedWords } from './script-words.js';
 import { messageIntent } from './messages/intents.js';
@@ -603,6 +605,11 @@ export function createVoiceRunner({
     const result = await assistant.run(goal, { ...(note ? { note } : {}), ...(pick ? { pick } : {}), ...(reworded ? { meant: text } : {}), ...(ways.length ? { ways } : {}) });
     if (!result) return null;
     const { trace, ...outcome } = result;
+    // Not done: what the learned way did before it stopped is done too, and goes first (done-so-far.js).
+    if (!outcome.ok && done.length) {
+      const all = didLines([...didFrom(done, platform), ...(outcome.did || [])]);
+      if (all.length) outcome.did = all;
+    }
     if (outcome.ok && trace && learned) {
       // A learned way that stopped part way: its first steps were done that way, and the assistant went on from there.
       const kept = await learned.remember(text, [...done, ...trace], { said: goal }).catch((err) => ({ saved: false, why: err.message }));
@@ -611,6 +618,15 @@ export function createVoiceRunner({
       if (kept.saved && !kept.known && (!reworded || aliasable(goal, text))) outcome.text = `${outcome.text} · Next time, no AI needed.`;
     }
     return outcome;
+  }
+
+  /**
+   * What the assistant came to, as runSentence gives it: called off is no outcome, as it always was, but one called
+   * off after doing something says what it did beside it (`did`, done-so-far.js), for his brain's card of the task.
+   */
+  function stoppedOr(steps, came, wrap = (outcome) => outcome) {
+    if (came?.cancelled) return { steps, outcome: null, ...(didLines(came.did).length ? { did: didLines(came.did) } : {}) };
+    return { steps, outcome: wrap(came) };
   }
 
   /** @returns {Promise<{steps:object[], outcome:{ok:boolean, text:string}|null}>} null: nothing to say */
@@ -699,11 +715,11 @@ export function createVoiceRunner({
       log('voice: stands for', JSON.stringify(text), '→', JSON.stringify(alias.does));
       // The apps just read do for the command too; it's done as the conversation's, with these as the user's words.
       catalog = { at: Date.now(), apps };
-      const { outcome } = await runSentence(alias.does, depth + 1, { ...context, talking: true, said: text, runGeneration });
+      const { outcome, did } = await runSentence(alias.does, depth + 1, { ...context, talking: true, said: text, runGeneration });
       if (superseded()) return cancelled();
       // One that didn't work is no shortcut: the next time, the conversation works the words out afresh.
       if (outcome) (outcome.ok ? learned.used(alias.key, 'alias') : learned.unalias(text)).catch(() => undefined);
-      return { steps, outcome };
+      return { steps, outcome, ...(did ? { did } : {}) };
     }
     // Not when the conversation, which knows the scripts and can run them itself, chose the computer or the browser:
     // a guess here made "In Hulu, click the Krish profile, then open Modern Family" the projector's "open Hulu" again,
@@ -725,7 +741,15 @@ export function createVoiceRunner({
     const told = context.where === 'computer' || context.where === 'browser' ? context.where : '';
     /** How the user likes things done, as lines ("Hulu profile: Krish"): they go with a task to whoever does it. */
     const how = Array.isArray(context.ways) ? context.ways.filter((line) => typeof line === 'string' && line.trim()).slice(0, 12) : [];
-    const route = told ? { where: told, why: 'told' } : routeOf(text, { said, steps, apps: apps.flatMap((app) => app.names) });
+    let route = told ? { where: told, why: 'told' } : routeOf(text, { said, steps, apps: apps.flatMap((app) => app.names) });
+    // Told the computer, but what it names is a site with no app of that name here: the linked Chrome's, when it's
+    // there. 2026-12-15: "open up a new window in ChatGPT and ask it…" came as an app's, with no ChatGPT app on the
+    // Mac; its assistant opened chatgpt.com in Chrome by hand and stopped on replies it couldn't read (route.js).
+    if (unknown && told === 'computer' && browser?.linked) {
+      const web = siteWithNoApp(text, { said, steps, apps: apps.flatMap((app) => app.names) });
+      if (web && (await browser.linked())) route = { where: 'browser', why: `told the computer, but there’s no ${web.named} app` };
+      if (superseded()) return cancelled();
+    }
     if (unknown && route.where) log('voice: belongs to the', route.where, `(${route.why})`);
     const chromes = async () => {
       if (!browser || route.where === 'computer') return false;
@@ -753,7 +777,7 @@ export function createVoiceRunner({
         ...ok(done.text || 'Done.'),
         ...chose,
         ...(sources.length ? { sources, ...(typeof done.answer === 'string' && done.answer.trim() ? { answer: done.answer } : {}) } : {})
-      } : { ...bad(done.text || 'That didn’t work in Chrome.'), ...chose }), text, said, told) };
+      } : { ...bad(done.text || 'That didn’t work in Chrome.'), ...chose, ...(didLines(done.did).length ? { did: didLines(done.did) } : {}) }), text, said, told) };
     }
     if (unknown) {
       // The laptop's assistant reads the screen and works it by hand, and so does a way learned from it: neither can
@@ -787,7 +811,7 @@ export function createVoiceRunner({
         const shut = await screenFree();
         if (shut) return { steps, outcome: bad(shut) };
         if (superseded()) return cancelled();
-        return { steps, outcome: ended(await assisted(text, note, done, { said, ways: how }), text, said, told) };
+        return stoppedOr(steps, await assisted(text, note, done, { said, ways: how }), (came) => ended(came, text, said, told));
       }
       // The assistant could, given a model: say where to add one.
       const partly = done.length ? `The saved way did ${done.length} step${done.length > 1 ? 's' : ''}, then stopped` : 'Nothing was done';
@@ -811,7 +835,7 @@ export function createVoiceRunner({
       if (assistant && !canPost()) return { steps, outcome: ok(`${outcome.text}. ${noInput()}`) };
       if (await assistantReady()) {
         await wait(SEARCH_LOAD_MS);
-        return { steps, outcome: await assisted(text, '', [], { pick: true, said, ways: how }) };
+        return stoppedOr(steps, await assisted(text, '', [], { pick: true, said, ways: how }));
       }
       if (assistant) return { steps, outcome: ok(`${outcome.text}. To have me press Play, choose a model for actions in my Settings › Models.`) };
     }
@@ -838,12 +862,15 @@ export function createVoiceRunner({
      *   browser. Without it the command's own words say (route.js), and only then what's in front.
      *   ways: how the user likes things done (ways.js lines): the assistant and Chrome go by them without asking.
      *   An outcome's `chose` is what they answered when asked on the way: [{about, choice}], for ways to keep.
-     * @returns {Promise<{steps:object[], outcome:{ok:boolean, text:string}|null}>} null: nothing to say
+     *   An outcome not done may have `did`: what it got done before it stopped, in plain words (done-so-far.js).
+     * @returns {Promise<{steps:object[], outcome:{ok:boolean, text:string, did?:string[]}|null, did?:string[]}>} null: nothing
+     *   to say; `did` beside a null one: the task was called off after doing that much
      */
     async run(text, context = {}) {
       const mine = ++generation;
       const done = await runSentence(text, 0, { ...context, runGeneration: mine });
-      if (mine !== generation) return { steps: [], outcome: null };
+      // Called off by the next command: what it had got done by then still goes back (done-so-far.js), as for a cancel.
+      if (mine !== generation) return { steps: [], outcome: null, ...(done?.did?.length ? { did: done.did } : {}) };
       const { said } = context;
       // Teaching and forgetting are done once: words for them stand for nothing.
       const once = done.steps.some((step) => step.kind === 'teach' || step.kind === 'forget');

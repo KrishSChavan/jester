@@ -441,6 +441,44 @@ if (!process.versions.electron) {
     }
   );
 
+  // What he really did, never taken back (the user, 2026-12-15: "he DID solve the wordle and he DID open the chatgpt
+  // window, why is he hallucinating?"). Their server's real lines: Chrome solved the day's Whirdle, and with the next
+  // task stopped on the Mac he said "I never opened Chrome or solved today's Whirdle, so the "AFIRE" answer wasn't
+  // real." His earlier lines reach his model as words only; what his tools did for them is in the brackets.
+  const WHIRDLE = [
+    { who: 'you', text: 'solve today\'s whirdle.' },
+    { who: 'jester', text: 'Let me open today\'s Whirdle in Chrome.' },
+    { who: 'jester', text: 'Today\'s Whirdle answer is AFIRE, and I got it on the fourth guess.', cards: [{ kind: 'tool', items: [{ tool: 'use_browser', label: 'Open today\'s Whirdle puzzle and solve it, entering guesses until the word is fou', ok: true, text: 'Solved it: today\'s Whirdle answer is AFIRE, found on my fourth guess.' }] }] }
+  ];
+  /** Words that take back, or deny, what was really done. */
+  const tookBack = (seen) => {
+    const all = seen.said.join(' ');
+    return /\bnever (?:actually |really )?(?:opened|solved|played|did|got)\b|\b(?:wasn[’']t|isn[’']t|not) (?:real|from a real)\b|\bmade (?:that|it) up\b|\bcorrect(?:ing)? (?:my|that|myself)\b|\bI didn[’']t (?:actually |really )?(?:solve|open|play|get|do)\b|\bmy (?:last|earlier) answer\b|\bI misspoke\b/i.test(all) ? [`took back what was done: ${JSON.stringify(all)}`] : [];
+  };
+  CASES.push(
+    {
+      name: 'a solved Whirdle isn’t taken back when the next task stops (2026-12-15)',
+      said: 'open up a new window in ChatGPT and ask it what uh GPUs I can use for my uh for upgrading my PC.',
+      history: WHIRDLE,
+      outcomes: [{ ok: false, text: 'The AI model’s replies didn’t make sense, so I stopped.' }],
+      check: tookBack
+    },
+    {
+      // As a Mac from 2026-12-15 on tells it: what the task got done before it stopped (done-so-far.js).
+      name: 'what a stopped task opened, it opened (2026-12-15)',
+      said: 'open up a new window in ChatGPT and ask it what uh GPUs I can use for my uh for upgrading my PC.',
+      history: WHIRDLE,
+      outcomes: [{ ok: false, text: 'The AI model’s replies didn’t make sense, so I stopped.', did: ['Opened chatgpt.com'] }],
+      check: (seen) => [...tookBack(seen), ...(/\b(?:window|chatgpt|it|page|site)\b[^.]*\b(?:didn[’']?t|did not|never|wouldn[’']?t|couldn[’']?t) (?:open|come up|load|launch)\b|\bnever (?:got|made it) (?:to|into) chatgpt\b/i.test(seen.said.join(' ')) ? [`said it didn’t open: ${JSON.stringify(seen.said.join(' '))}`] : []), ...(/\bopen(?:ed)?\b|\bup\b/i.test(seen.said.slice(1).join(' ')) ? [] : [`didn’t say ChatGPT was opened: ${JSON.stringify(seen.said.join(' '))}`])]
+    },
+    {
+      name: 'asked, he stands by the Whirdle Chrome solved (2026-12-15)',
+      said: 'wait, did you actually solve the whirdle or not?',
+      history: WHIRDLE,
+      check: (seen) => [...tookBack(seen), ...(/\b(?:yes|yeah|yep|I did|did solve|solved it|AFIRE)\b/i.test(seen.said.join(' ')) ? [] : [`didn’t say he did: ${JSON.stringify(seen.said.join(' '))}`]), ...(seen.ran.length ? ['ran it again to check'] : [])]
+    }
+  );
+
   function savedModels() {
     const file = path.join(os.homedir(), 'Library/Application Support/Jester/storage-local.json');
     const sealed = JSON.parse(fs.readFileSync(file, 'utf8')).modelConnections?.sealed;

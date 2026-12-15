@@ -39,6 +39,7 @@ import { searchRequestIntent } from '../../../jester-extension/src/background/se
 import { timedWords } from './script-words.js';
 import { BARE_ANSWER, BARE_POLITE, offerAsked, offerReply, offersLine } from './offers.js';
 import { askingOptions, askingQuestion, calendarAsked, mediaAsked, showsWork, taskCards, tasksAsked, toolCard, toolItem, weatherAsked, workLabel } from './work-cards.js';
+import { didSentence } from '../../../jester-extension/src/common/done-so-far.js';
 
 /** How long he waits for more: after just his name, and after answering, with no need to say it again. */
 const OPEN_MS = 12000;
@@ -366,12 +367,12 @@ const TASK_CLAIM = /\b(?:i(?:['’]ll| will) remind you|reminder(?: is|['’]s| 
  * fifty percent and pink" and called nothing, and the bulbs stayed as they were. What was really run is said from the
  * script's own report; with none, he'd only have its word.
  */
-export const SCRIPTS_UNRUN = 'Nothing has been run: you called no tool, so their scripts have done nothing and nothing of theirs has changed. If their words ask for something one of their scripts does, even put oddly by the speech recognizer ("turned the lights down" for "turn the lights down"), call run_scripts now. If they only asked a question or told you something, answer it again, without saying anything was done or changed.';
+export const SCRIPTS_UNRUN = 'Nothing has been run this time: you called no tool since their last words, so their scripts have done nothing since and nothing of theirs has changed since. If their words ask for something one of their scripts does, even put oddly by the speech recognizer ("turned the lights down" for "turn the lights down"), call run_scripts now. If they only asked a question or told you something, answer it again, without saying anything was done or changed just now. What the brackets say you did earlier still stands.';
 /**
  * Told to his model when it's said it would do something and called nothing: what openUltron (ultron_brain.py) does
  * for "let me…" with no tool, since then the user waits on a search or a text that never began.
  */
-export const PROMISED_UNDONE = 'You said you would do something, but you called no tool, so nothing has been done and nothing is happening. If they asked for it, call the tool now and write nothing else: they have heard what you said. If you can\'t do it, say so plainly instead.';
+export const PROMISED_UNDONE = 'You said you would do something now, but you called no tool, so that hasn\'t been done and isn\'t happening. What the brackets say you did earlier still stands. If they asked for it, call the tool now and write nothing else: they have heard what you said. If you can\'t do it, say so plainly instead.';
 /** A short last sentence that says he's on it ("Let me look that up.", "I'll text her now.", "Searching for it now."). */
 const ON_IT = /^(?:(?:ok(?:ay)?|sure|alright|all right|got it|right|one sec(?:ond)?|hang on|give me a (?:sec(?:ond)?|moment))\W+)*(?:let me (?:just |quickly |go ahead and )?|i(?:['’]ll| will|['’]m going to| am going to) (?:go ahead and |just |quickly |now )?|(?:i['’]m |i am )?(?=(?:search|check|look|pull|open|text|send|read|turn|set|start|run|grab|find|dim|switch)ing\b))(?:check|look|search|find|pull|open|text|send|read|set|turn|play|grab|get|try|run|start|call|message|email|add|move|dim|switch|close|dig|searching|checking|looking|pulling|opening|texting|sending|reading|turning|setting|starting|running|grabbing|finding|dimming|switching)\b/i;
 /** Not on it now: "if you want", "next time", "tomorrow". */
@@ -605,7 +606,7 @@ export function toolPrompt(date, earlier = [], { notes = true, live = {}, can = 
  */
 export const SELF = `Jester is you. The app on their Mac and phone, its website and server, the Chrome extension, the voice they hear, and the project and code they're building and improving are all you: whenever Jester comes up, in what they say, in their notes, in your memories or in the brackets, it means you. So never say "Jester" of any of it, and never "it" as if it were someone else: talk about it as yourself, with I, me and my ("your professor likes me", "are you working on me?", "open me on your Mac", "the window with my code", "my Settings"). The name stays only where it's read off a screen, in quotes, like the setting “Use Jester in the cloud” or the window “jester-extension”, and in a command for the computer or a tool, which finds things by those names.`;
 
-const FACTS = `Never assume, and never make anything up. Say as fact only what the user has told you, what the brackets hold, and general knowledge you're sure of. What your memory, their notes and earlier conversations hold was true when it was said: never make it something happening now, and never work out a time, a date or a plan from it. Before you call anything upcoming, check its date against the date on the user's words: one that has gone by is over, so say it was then, or ask how it went. Only their calendars say what's on, and only when they're connected. When you don't know or aren't sure, say so plainly or ask, unless it's something the laptop can look up; never fill a gap with a guess. Never say something's been done when it hasn't, and never give what a task was to find when no result of it is in the conversation: if it failed, it found nothing, so say that, or hand it over again.`;
+const FACTS = `Never assume, and never make anything up. Say as fact only what the user has told you, what the brackets hold, what your tools have told you, and general knowledge you're sure of. What your memory, their notes and earlier conversations hold was true when it was said: never make it something happening now, and never work out a time, a date or a plan from it. Before you call anything upcoming, check its date against the date on the user's words: one that has gone by is over, so say it was then, or ask how it went. Only their calendars say what's on, and only when they're connected. When you don't know or aren't sure, say so plainly or ask, unless it's something the laptop can look up; never fill a gap with a guess. Never say something's been done when it hasn't, and never give what a task was to find when no result of it is in the conversation or the brackets: if it failed, it found nothing, so say that, or hand it over again. What your earlier answers came from is in the brackets: what they say you really did or looked up, you did. So never take back an earlier answer they say came from your tools, or say it wasn't real, of your own accord: only when the user tells you it was wrong, or what you look up now shows it.`;
 
 /** When the user said it, as the model is told: it has no clock of its own. */
 export const stamped = (text, date) => `[${date.toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short' })}] ${text}`;
@@ -638,21 +639,47 @@ const siteOf = (url) => {
   }
 };
 
+/** The rows of his tool cards on a line of the conversation (work-cards.js toolCard): what his tools did for it. */
+const toolRows = (entry) => (Array.isArray(entry?.cards) ? entry.cards : []).filter((card) => card?.kind === 'tool' && Array.isArray(card.items)).flatMap((card) => card.items).filter((row) => row && typeof row === 'object');
+
+/** A tool's row on his card (work-cards.js toolItem), as what he really did: where, and in a task's own words. */
+function didRow(row) {
+  const label = String(row?.label ?? '').replace(/\s+/g, ' ').trim();
+  // A task's words are cut at 80 on the card, often mid-word: cut back to a whole one, and marked so.
+  const words = label.length >= 78 ? `${label.replace(/\s+\S*$/, '')}…` : label;
+  // One that stopped part way says what it got done first (done-so-far.js): "the ChatGPT window didn't open" was said
+  // of one that had opened chatgpt.com (2026-12-15).
+  const did = didSentence(row?.did);
+  const how = row?.ok === false ? (did ? `which stopped part way, after it had: ${did}` : 'which didn’t finish') : 'which worked';
+  if (row?.tool === 'use_browser') return `in their browser (“${words}”), ${how}`;
+  if (row?.tool === 'use_computer') return `on their computer (“${words}”), ${how}`;
+  return `${words || 'a tool of yours'}, ${how}`;
+}
+
 /**
- * Which of his answers in the conversation so far came from what he really looked up, for the brackets: his past
- * lines reach his model as words only, with what his tools did for them gone. 2026-12-14, asked "What is it again?"
- * after a list of late-night food he'd searched for with Google, he said "my earlier list wasn't from a real search,
- * so I can't vouch for those places": it wasn't told otherwise. '' when none did.
- * @param {{who:string, text:string, sources?:object[]}[]} history  oldest first
+ * Which of his answers in the conversation so far came from what he really looked up or did, for the brackets: his
+ * past lines reach his model as words only, with what his tools did for them gone.
+ *
+ * 2026-12-14, asked "What is it again?" after a list of late-night food he'd searched for with Google, he said "my
+ * earlier list wasn't from a real search, so I can't vouch for those places": it wasn't told otherwise. So his
+ * searches were marked here. 2026-12-15 the same with a task: Chrome solved the day's Whirdle ("Today's Whirdle
+ * answer is AFIRE, and I got it on the fourth guess."), and a turn later, with a task on the Mac gone wrong, he said
+ * "I never opened Chrome or solved today's Whirdle, so the "AFIRE" answer wasn't real. I'm sorry about that." He'd
+ * been told never to give what a task found with no result of it in the conversation (FACTS), and none was there to
+ * see. So what his tools did for an answer (its card's rows) is marked too. '' when nothing was.
+ * @param {{who:string, text:string, sources?:object[], cards?:object[]}[]} history  oldest first
  */
 export function lookedUpLine(history) {
-  const looked = (Array.isArray(history) ? history : []).filter((entry) => entry?.who === 'jester' && Array.isArray(entry.sources) && entry.sources.length).slice(-3);
-  if (!looked.length) return '';
-  const each = looked.map((entry) => {
+  const backed = (Array.isArray(history) ? history : []).filter((entry) => entry?.who === 'jester' && ((Array.isArray(entry.sources) && entry.sources.length) || toolRows(entry).length)).slice(-4);
+  if (!backed.length) return '';
+  const each = backed.map((entry) => {
     const words = String(entry.text).replace(/\s+/g, ' ').trim();
     const start = words.length > 90 ? `${words.slice(0, 90).replace(/\s+\S*$/, '')}…` : words;
-    const sites = [...new Set(entry.sources.map((source) => siteOf(source?.url)).filter(Boolean))].slice(0, 3);
-    return `"${start}" came from a real web search${sites.length ? ` (${sites.join(', ')})` : ''}`;
+    const sites = [...new Set((Array.isArray(entry.sources) ? entry.sources : []).map((source) => siteOf(source?.url)).filter(Boolean))].slice(0, 3);
+    const searched = Array.isArray(entry.sources) && entry.sources.length ? `a real web search${sites.length ? ` (${sites.join(', ')})` : ''}` : '';
+    const rows = toolRows(entry).slice(-3);
+    const did = rows.length ? `what you really did: ${rows.map(didRow).join('; then ')}` : '';
+    return `"${start}" came from ${[searched, did].filter(Boolean).join(', and from ')}`;
   });
   return `What your answers earlier in this conversation came from, as it really was (never say otherwise): ${each.join('; ')}.`;
 }
@@ -749,6 +776,11 @@ const SAID_BEFORE = { who: 'you', text: 'something said before' };
 /** Looking back, not asking: "remember when we…", and a question not put to him ("…, remember?", not "can you…?"). */
 const RECALLING = /^(?:when|how|what|where|who|why|whether|if|the time)\b/i;
 const QUESTION = /\?["'”’)\s]*$/;
+/**
+ * A question about what's been done ("did you turn the lights off?", "have they changed?"), never a request put as one
+ * ("can you turn the lights back on?", "could you dim them?"): only the first is answered from the record.
+ */
+const ASKED_AFTER = /^(?:(?:so|and|wait|hey|ok(?:ay)?|jester|um+|uh+)[\s,]+)*(?:did|didn['’]t|have|haven['’]t|has|hasn['’]t|had|were|was|wasn['’]t|weren['’]t)\b(?![^?]*\b(?:can|could|would|will) you\b)[^?]*\?["'”’)\s]*$/i;
 const QUESTIONED = /^["'”’)\s]*\?/;
 /** "…, remember that": asked after a pause, unlike "I can't remember that". */
 const PAUSED = /^\s*[,;:.!?—–-]/;
@@ -1075,6 +1107,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   let cutUntil = 0;
   /** Times listening has ended (reset): a line being said then was cut off with nobody there to hear it. */
   let resets = 0;
+  /** Times the conversation going on was wiped (Forget it all) or ended (another chat picked up): nothing later of it is kept. */
+  let wipes = 0;
   /** Commands he's handed on, at work or with their results being said: however long, still this conversation. */
   let acting = 0;
   /** The last thing said to him was typed: what he asks about it, he writes too. */
@@ -1682,10 +1716,39 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * `typed`: the turn was typed, so what the command did is written even if something's been said since, which it
    * interrupts nothing by; spoken, a newer turn has the floor. A conversation that's over gets nothing (`epoch`).
    */
-  async function act(text, { overheard, stale, before, said, answer = say, typed = false, context = '' }) {
+  /**
+   * What a task came to after its turn was over (they'd said something else meanwhile, or stopped it after it had done
+   * something): kept in the conversation with its card, unsaid, as a line the Mac said is (note). Until 2026-12-15 it
+   * was dropped, so Chrome could finish a job and nothing of it was left: his model, asked after, had no record of it
+   * (lookedUpLine), and that day, with no record of a Whirdle Chrome had solved, he said he'd made the answer up.
+   * @param {object[]} rows  work-cards.js toolItem rows not yet on a card
+   * @param {{report?:string, untrusted?:boolean, sources?:object[]}} [came]  the task's own outcome, as his tools had it
+   * @param {number} wiped  `wipes` when its turn began: since Forget it all, or another chat picked up, nothing is kept
+   * @param {{google?:boolean}} [more]  google: the turn read their Google account, so the line holds what it read
+   */
+  function keepLate(rows, came, wiped, { google = false } = {}) {
+    if (wiped !== wipes) return;
+    const card = toolCard(rows);
+    const last = card?.items.at(-1);
+    if (!last) return;
+    // Read off pages (sources), or marked so: other people's words, kept as such, as a line said in its turn would be
+    // (`tainted` there), and not as his line either: what it was and how it went, in his own words, is. A browser
+    // task's report is what it made of a page: kept, but as other people's words too.
+    const paged = came?.untrusted === true || (Array.isArray(came?.sources) && came.sources.length > 0);
+    const untrusted = paged || card.items.some((row) => row.tool === 'use_browser');
+    // The task's own words when it has them ("Solved it: …"); else what it was and how it went.
+    const own = !paged && typeof came?.report === 'string' && came.report.trim() ? came.report : '';
+    const line = writtenLine(own || `${last.label}: ${last.ok === false ? (last.did?.length ? `stopped part way, after it had ${didSentence(last.did)}` : 'it didn’t finish') : 'done'}.`);
+    if (!line) return;
+    memory.add('jester', line, { cards: [card], unasked: true, ...(untrusted ? { untrusted: true } : {}), ...(google ? { google: true } : {}) });
+    log('kept, unsaid: what a task came to after its turn was over');
+  }
+
+  async function act(text, { overheard, stale, before, said, answer = say, typed = false, context = '', google = () => false }) {
     acting += 1;
     const mine = epoch;
     const reset = resets;
+    const wiped = wipes;
     try {
       if (overheard && (await commands.risky(text)) && !stale()) {
         const allowed = await assistant.confirm(leaveFor(text));
@@ -1720,13 +1783,17 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         ended({ ok: false });
         throw err;
       }
-      const report = outcome ? { ok: outcome.ok !== false, report: String((outcome.ok !== false && outcome.answer) || outcome.text || ''), untrusted: outcome.untrusted === true || !!outcome.sources?.length } : { ok: false, stopped: true };
+      const report = outcome ? { ok: outcome.ok !== false, report: String((outcome.ok !== false && outcome.answer) || outcome.text || ''), untrusted: outcome.untrusted === true || !!outcome.sources?.length, ...(Array.isArray(outcome.did) ? { did: outcome.did } : {}) } : { ok: false, stopped: true };
       ended(report);
       const row = outcome ? toolItem(tool, { task: text }, report) : null;
       for (const { about, choice } of outcome?.chose || []) await ways?.set(about, choice).catch(() => undefined);
       await before;
       // What it came to is handed back however it's said, or not: work he offered is marked done by it (offers.js).
-      if (mine !== epoch || (stale() && !typed)) return outcome;
+      if (mine !== epoch || (stale() && !typed)) {
+        // A question it had for them isn't kept as asked: they never heard it, and nothing waits on its answer.
+        if (row && !outcome?.clarification) keepLate([row], report, wiped, { google: google() });
+        return outcome;
+      }
       // Arm before speaking: the user may answer over the question itself.
       // A replaced turn can still be written, but can never own a new follow-up.
       const question = reset === resets && !stale() && outcome?.clarification;
@@ -2151,7 +2218,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * simply done and what came of them said; the ones that take a while (the computer, the browser, a search, a
    * question to the user) go back to the model, which says how it went in its own words, goes on, or asks.
    */
-  async function toolTurn(first, { text, history, lines, theirs, around, stale, typed, overheard, sayFirst, answer: say, keptCard, context }) {
+  async function toolTurn(first, { text, history, lines, theirs, around, stale, typed, overheard, sayFirst, answer: say, keptCard, context, google: turnRead = () => false }) {
     // A turn that used their Google account: every line of it after holds what was read there (an email, a file),
     // kept out of what he learns of them (Google's rules for AI tools).
     let googled = false;
@@ -2187,11 +2254,15 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     /** Nothing's been said by him since they last spoke: this turn's words, or their answer to a question of his. */
     let unheard = true;
     const began = epoch;
+    const wiped = wipes;
     const over = () => began !== epoch || (stale() && !typed);
     /** "Thinking…" is up for a round of this turn, and nothing's been said since to take it down. */
     let thinkingUp = false;
     /** Their words are about their scripts; run_scripts has been called this turn; his model's been told none ran. */
-    const aboutScripts = !!scripts?.mentions?.(text);
+    // Asked after the fact ("did you turn the lights off?") with their scripts run for an earlier answer, a yes is the
+    // record's (lookedUpLine), not a claim of something done now: being told nothing ran had him say nothing changed.
+    const askedOfEarlier = ASKED_AFTER.test(String(text).trim()) && history.slice(-8).some((entry) => entry?.who === 'jester' && toolRows(entry).some((row) => row.tool === 'run_scripts' && row.ok !== false));
+    const aboutScripts = !!scripts?.mentions?.(text) && !askedOfEarlier;
     let scriptsRan = false;
     let toldUnrun = false;
     /** His model's been told it said it would and did nothing (PROMISED_UNDONE). */
@@ -2353,7 +2424,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           noteRouted(call, came);
           const row = toolItem(call.name, call.input || {}, came);
           if (row) didRows.push(row);
-          if (over()) return;
+          if (over()) return void keepLate(didRows, came, wiped, { google: googled || turnRead() });
           // Told for him that he'd started: his model is told so, or it says it again when the tool's done.
           const done = started && call === slow[0] ? { ...came, text: `${came.text} (The user has already heard that you’ve started on this: don’t say so again.)` } : came;
           results.set(call.id, done);
@@ -2364,8 +2435,11 @@ export function createConversation({ chat, speaker, memory, recollections, comma
             // They've spoken again: what he does next isn't begun in silence.
             unheard = true;
           }
-          // Stopped, or they've said something else: nothing more is said of it.
-          if (done.stopped) return void (await spoken);
+          // Stopped, or they've said something else: nothing more is said of it, but what it got done is kept.
+          if (done.stopped) {
+            if (row?.did?.length) keepLate(didRows, came, wiped, { google: googled || turnRead() });
+            return void (await spoken);
+          }
         }
         await spoken;
         if (over()) return;
@@ -2373,7 +2447,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         messages.push({ role: 'user', content: round.calls.map((call) => resultBlock(call.id, results.get(call.id))) });
         if (rounds >= MAX_ROUNDS) {
           lastLine = 'I’ve gone round on that a few times without getting there. How would you like me to go on?';
-          spoken = answer(lastLine);
+          // What his tools did on the way is still on it.
+          spoken = answer(lastLine, { cards: doneCard() });
           break;
         }
         const next = await askNext();
@@ -2638,7 +2713,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         if (!replacement) {
           const goal = `${clarification.goal}\nSearch target supplied by the user: ${text}`;
           const context = `${clarification.context}\n${JSON.stringify([{ who: 'jester', text: clarification.question }, { who: 'you', text }])}`.slice(-14000);
-          if (!stale()) await act(goal, { overheard: false, stale, answer, typed, context });
+          if (!stale()) await act(goal, { overheard: false, stale, answer, typed, google: () => turnGoogle, context });
           return;
         }
       }
@@ -2687,7 +2762,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         begun?.controller.abort();
         // After a line that held someone else's words (a calendar's titles, in a brief), a command that could do harm
         // asks first, as if it had been overheard.
-        if (!stale()) await act(text, { overheard: overheard || history.some((entry) => entry.untrusted), stale, answer, typed, context: researchContext });
+        if (!stale()) await act(text, { overheard: overheard || history.some((entry) => entry.untrusted), stale, answer, typed, google: () => turnGoogle, context: researchContext });
         return;
       }
       if (stale()) return void begun?.controller.abort();
@@ -2791,7 +2866,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         // What he began on as it was written is how his first line begins; with nothing more to it, that's all of it.
         const sayFirst = (line, card, cards = []) => (early ? early.finish(line, card, cards) : line ? say(line, { written: typed, clock, card, cards }) : Promise.resolve());
         if (typed) clock.tell(true);
-        return void (await toolTurn(reply, { text, history, lines, theirs, around, stale, typed, overheard, sayFirst, answer, keptCard, context: researchContext }));
+        return void (await toolTurn(reply, { text, history, lines, theirs, around, stale, typed, overheard, sayFirst, answer, keptCard, context: researchContext, google: () => turnGoogle }));
       }
       const given = noteIn(reply.note);
       const wanted = given && !NOTE_ASKED.test(text) ? null : given;
@@ -2899,7 +2974,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       // than theirs, so what could do harm asks first, as if overheard.
       // What they asked for is what's done: asked to open something, it isn't merely selected.
       reply.do = asAsked(reply.do, text);
-      if (reply.do) return void (await act(reply.do, { overheard: overheard || theirs || around.untrusted || history.some((entry) => entry.untrusted), stale, before: spoken, said: text, answer, typed, context: researchContext }));
+      if (reply.do) return void (await act(reply.do, { overheard: overheard || theirs || around.untrusted || history.some((entry) => entry.untrusted), stale, before: spoken, said: text, answer, typed, google: () => turnGoogle, context: researchContext }));
       await spoken;
       // Without a voiceprint anyone could carry on from here, and he'd answer his own echo: only a bare yes or no to a
       // question of his is taken then (waitOnAnswer). Typed to, nobody's talking.
@@ -3396,7 +3471,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       const line = written ? writtenLine(whole) : spokenLine(whole);
       if (!line) return Promise.resolve(true);
       // What came before, long enough ago, is over: this begins the next conversation, as their words would.
-      const ended = memory.idleFor() >= NEW_AFTER_MS ? memory.startNew() : [];
+      const ended = !acting && memory.idleFor() >= NEW_AFTER_MS ? memory.startNew() : [];
       if (ended.length) archive(ended);
       pace = 1;
       const mine = turns;
@@ -3429,7 +3504,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     note(text, { untrusted = false } = {}) {
       const line = writtenLine(text);
       if (!line) return;
-      const ended = memory.idleFor() >= NEW_AFTER_MS ? memory.startNew() : [];
+      const ended = !acting && memory.idleFor() >= NEW_AFTER_MS ? memory.startNew() : [];
       if (ended.length) archive(ended);
       memory.add('jester', line, { untrusted, unasked: true });
       keep(ended);
@@ -3523,6 +3598,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       tappedUntil = 0;
       expect(0);
       hush();
+      wipes += 1;
       memory.clear();
       recollections.forget();
       // What he was thinking about is gone: so is "Thinking…".
@@ -3576,6 +3652,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     },
     /** The conversation going on is over (another chat's been picked up): nothing more of it is said or written. */
     end() {
+      wipes += 1;
       searchClarification = null;
       passedBy = [];
       briefingOffer = null;

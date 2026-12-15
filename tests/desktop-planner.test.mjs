@@ -594,13 +594,15 @@ test('tokens: a plan and a step stay small, and a run’s prompts don’t grow',
     // 2,775 until 2026-11-22, when it gained what Atticus 2 could do and it couldn't: menu_bar (the icons at the
     // right of the menu bar) and a type's `after` (about 80 tokens; clicking a place in a picture is told only to
     // a model that sees). 2,875 until 2026-12-01, when Claude could no longer be held to the reply's schema and a
-    // line says the reply is the JSON alone (about 20 tokens).
-    assert.ok(estimateTokens(request) <= 2900, `${estimateTokens(request)} tokens`);
+    // line says the reply is the JSON alone (about 20 tokens). 2,900 until 2026-12-15, when that line said it goes as a
+    // call of the reply tool when there is one (about 30 more; the tool's schema goes beside it, cached, uncounted here).
+    assert.ok(estimateTokens(request) <= 2950, `${estimateTokens(request)} tokens`);
     assert.ok(JSON.parse(request.prompt).screen.length <= SCREEN_LIMITS.chars);
   }
   // 3,000 until 2026-11-21, and 3,200 until 2026-11-22, for the same lines; 3,300 until 2026-12-07, when place
-  // learned to name the window meant by words in its title (VS Code has one per folder: about 10 tokens).
-  for (const request of longest) assert.ok(estimateTokens(request) < 3325, `${estimateTokens(request)} tokens`);
+  // learned to name the window meant by words in its title (VS Code has one per folder: about 10 tokens); 3,325 until
+  // 2026-12-15, for the reply tool's line.
+  for (const request of longest) assert.ok(estimateTokens(request) < 3360, `${estimateTokens(request)} tokens`);
   const without = ({ prompt }) => {
     const { lastResult, memory, ...rest } = JSON.parse(prompt);
     return JSON.stringify(rest).length;
@@ -859,5 +861,5 @@ test('the assistant’s log says what kind of reply was unusable, and how a repl
   });
   assert.equal((await assistant.run('open nope')).text, 'Found.');
   assert.ok(lines.includes('assistant replan (1 of 2): app_missing'), lines.join('\n'));
-  assert.ok(lines.includes('assistant reply unusable (invalid_json): Reply with one short JSON object and nothing else.'), lines.join('\n'));
+  assert.ok(lines.includes('assistant reply unusable (invalid_json): Give one short object and nothing else, as the reply tool\'s input when you have it.'), lines.join('\n'));
 });

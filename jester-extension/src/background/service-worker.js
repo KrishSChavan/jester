@@ -2138,7 +2138,7 @@ async function handleVoiceCommand(text, explicitResume = false, {fromDesktop = f
       // opened, an episode found) still come first, costing nothing.
       const saved = config && settings.agentLikeClaude !== false ? await loadConnections().catch(() => []) : [];
       const paid = saved.find(connection => agentModel(connection) && !(connection.cooldownUntil > Date.now())) || saved.find(agentModel);
-      const agent = paid && pooledModel ? async ({goal:asked,meant:taken,previous:recent,ways:kept,trace,chose,signal}) => {
+      const agent = paid && pooledModel ? async ({goal:asked,meant:taken,previous:recent,ways:kept,trace,chose,did,signal}) => {
         run.agentic = true;
         Object.assign(run,{goal:asked,meant:taken,ways:[...kept],chose});
         if (settings.agentRealInput === false) run.syntheticOnly = true;
@@ -2147,7 +2147,7 @@ async function handleVoiceCommand(text, explicitResume = false, {fromDesktop = f
         await agentHands.begin(run);
         console.info('[jester] browser agent',JSON.stringify({provider:paid.provider,model:paid.model,carried:!!carried}));
         try {
-          const outcome = await runBrowserAgent({goal:asked,meant:taken,previous:recent,ways:kept,trace,chose,signal,saved:carried,
+          const outcome = await runBrowserAgent({goal:asked,meant:taken,previous:recent,ways:kept,trace,chose,did,signal,saved:carried,
             vision:supportsImages(paid) && settings.agentScreenshots !== false,mac:onMac,codes:desktop.codes,
             model:options => pooledModel({...options,accept:connection => connection.id === paid.id}),
             host:{
@@ -2209,8 +2209,10 @@ async function handleVoiceCommand(text, explicitResume = false, {fromDesktop = f
   if (!fromDesktop) await reply(run.tabId,{phase:'answer',text:said,ok:!!result.ok});
   else releaseBadge();
   await recordAction({source:'voice',action:'ASSISTANT',label:`Voice: ${(resume?.goal || command).slice(0,70)}`,ok:!!result.ok,detail:said});
-  // What was done, step by step, for Jester Desktop's log (assistant.js `trace`).
-  return {ok:!!result.ok,say:said,...(fromDesktop && Array.isArray(result.trace) ? {trace:result.trace} : {}),...(fromDesktop && chose.length ? {chose} : {})};
+  // What was done, step by step, for Jester Desktop's log (assistant.js `trace`); and, not done, what it got done
+  // before it stopped (`did`, done-so-far.js), so Jester's brain isn't told it did nothing (2026-12-15).
+  return {ok:!!result.ok,say:said,...(fromDesktop && Array.isArray(result.trace) ? {trace:result.trace} : {}),...(fromDesktop && chose.length ? {chose} : {}),
+    ...(fromDesktop && !result.ok && Array.isArray(result.did) && result.did.length ? {did:result.did} : {})};
 }
 
 // ---------------------------------------------------------------------------

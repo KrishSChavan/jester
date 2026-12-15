@@ -8,6 +8,7 @@ import { parseEntertainmentIntent, chooseEntertainmentAction, chooseEntertainmen
 import { parseYouTubeIntent, chooseYouTubeAction, noteModelStep } from './youtube.js';
 import { quickBrowserAction, parseBrowserIntent, chooseBrowserAction } from './browser-intent.js';
 import { chooserStep, chooserPick, findChooser, siteName } from '../common/chooser.js';
+import { addDid, shortName, siteOf } from '../common/done-so-far.js';
 export { rateLimits, spentModels } from './model-client.js';
 
 /** The smallest page a model step is sent, however tight its provider's token ceiling. */
@@ -101,6 +102,39 @@ export function actionLabel(action, elements = []) {
     case 'find_text': case 'find_elements': return `Looking for ${quoted(action.query)}`;
     default: return target ? `Reading ${name}` : 'Reading the page';
   }
+}
+
+/**
+ * A step that worked, as what a task that stops part way says it got done (done-so-far.js): "Opened hulu.com",
+ * "Clicked “Search”", "Typed into a field". Never the words typed or an option's own words, and a control by its name
+ * only when that's a short plain one. '' for a step that leaves nothing done (a scroll, a look).
+ */
+export function didLine(action, elements = []) {
+  const target = elements.find((entry) => entry?.id === action.elementId);
+  const name = shortName(target?.name !== '(unnamed)' ? target?.name : '') || (action.action === 'type' || action.action === 'clear' || action.action === 'select' ? 'a field' : 'a control');
+  switch (action.action) {
+    case 'click': return `Clicked ${name}`;
+    case 'clear': return `Cleared ${name}`;
+    case 'type': return `Typed into ${name}`;
+    case 'select': return `Chose an option in ${name}`;
+    case 'press_key': return `Pressed ${action.key === ' ' ? 'Space' : String(action.key || 'a key').slice(0, 20)}`;
+    case 'navigate': return siteOf(action.url) ? `Opened ${siteOf(action.url)}` : 'Opened a page';
+    case 'command': return `Pressed ${ACTIONS[action.actionId]?.label || 'a player control'}`;
+    case 'browser': return browserDid(action);
+    default: return '';
+  }
+}
+
+/** Chrome's tabs, windows and bookmarks, as done: what a search was for is left out. */
+const BROWSER_DID = { new: 'Opened a new tab', next: 'Went to the next tab', previous: 'Went to the previous tab', switch: 'Switched tabs',
+  reopen: 'Reopened the closed tab', window: 'Opened a new window', back: 'Went back', forward: 'Went forward', reload: 'Reloaded the page',
+  pin: 'Pinned the tab', unpin: 'Unpinned the tab', mute: 'Muted the tab', unmute: 'Unmuted the tab', duplicate: 'Duplicated the tab',
+  move: 'Moved the tab', group: 'Grouped tabs', ungroup: 'Ungrouped tabs', collapse: 'Collapsed a tab group', expand: 'Expanded a tab group',
+  bookmark: 'Bookmarked the page', search: 'Searched the web' };
+export function browserDid(action) {
+  if (action.op === 'open') return action.urls ? `Opened ${action.urls.length} tabs` : siteOf(action.url) ? `Opened ${siteOf(action.url)}` : 'Opened a page';
+  if (action.op === 'close') return action.tabIds?.length > 1 ? `Closed ${action.tabIds.length} tabs` : 'Closed a tab';
+  return BROWSER_DID[action.op] || '';
 }
 
 function siteLabel(address) {
@@ -432,9 +466,13 @@ export async function runAssistant(options) {
   // What the user chose when asked, in this run: {about, choice}, for whoever keeps their choices to remember. Only
   // there when something was chosen, so a result is otherwise what it was.
   const chose = [];
-  const result = await runAssistantSteps({ ...options, trace, chose });
+  // What got done, in plain words (done-so-far.js), for Jester Desktop to tell his brain when the task stops part way.
+  // Not enumerable, as `trace` isn't.
+  const did = [];
+  const result = await runAssistantSteps({ ...options, trace, chose, did });
   if (result && typeof result === 'object') {
     Object.defineProperty(result, 'trace', { value: trace, enumerable: false });
+    if (did.length) Object.defineProperty(result, 'did', { value: did, enumerable: false });
     if (chose.length) result.chose = chose.slice(-5);
   }
   return result;
@@ -457,6 +495,7 @@ async function runAssistantSteps({
   delay = abortableDelay,
   trace = [],
   chose = [],
+  did = [],
   agent = null
 }) {
   /** One line of the account: the newest forty, each cut short. No page text but a control's own name. */
@@ -984,7 +1023,7 @@ async function runAssistantSteps({
         // (browser-agent.js): one conversation, refs, screenshots, batches. It ends the task one way or another.
         if (typeof agent === 'function') {
           const outcome = await agent({ goal: state.goal, meant: state.meant, previous: previousCommands, ways: state.ways,
-            trace, chose, signal });
+            trace, chose, did, signal });
           if (signal?.aborted || outcome?.cancelled) return cancelled();
           if (outcome?.paused) return pause(outcome.say, outcome.reason || 'paused', outcome.retryAt || 0);
           if (outcome?.ok) return finish(outcome.say || 'Done.');
@@ -1280,6 +1319,7 @@ async function runAssistantSteps({
           typedShowField = null;
         }
         recordResult(state.memory, action, { ...lastResult, ok: confirmed });
+        if (confirmed && !isReadAction(action)) addDid(did, didLine(action, [...(readPage?.elements || []), ...(rawPage?.elements || [])]));
         noted(`${confirmed ? 'did' : 'couldn’t'}${local ? ' (no model)' : ''}: ${actionLabel(action, [...(readPage?.elements || []), ...(rawPage?.elements || [])])}${lastResult.detail ? ` (${lastResult.detail})` : ''}`);
         state.failures = confirmed ? 0 : state.failures + 1;
         const openedBefore = JSON.stringify(state.localProgress?.opened ?? null);

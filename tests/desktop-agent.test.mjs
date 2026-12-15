@@ -235,7 +235,8 @@ test('a sensitive step waits for the user; "no" means nothing is done', async ()
     confirm: async (ask) => (asked.push(ask), false),
     platform: 'darwin'
   });
-  assert.deepEqual(declined, { ok: false, say: 'Okay, I didn’t do that.', actions: 1, declined: true });
+  // What it did before the no is said with it (2026-12-15, done-so-far.js): the words typed never are.
+  assert.deepEqual(declined, { ok: false, say: 'Okay, I didn’t do that.', actions: 1, did: ['Typed into “Message” in Messages'], declined: true });
   assert.deepEqual(done, [{ action: 'type', id: 0, text: 'I am late' }], 'typed, but never sent');
   // Asked as a person would ask it, and where: the pill's "Click “Send”" stays the pill's.
   assert.deepEqual(asked, [{ label: 'Press “Send” in Messages', reason: 'it may send, buy or delete something' }]);
@@ -427,7 +428,7 @@ test('a send that was approved and done is never repeated in the same task', asy
   });
   assert.equal(asked.length, 1, 'asked once');
   assert.equal(done.length, 1, 'sent once');
-  assert.deepEqual(result, { ok: false, say: 'I’d already done “Type “hello” in “Message”, then Enter” once, so I stopped rather than do it again.', actions: 1 });
+  assert.deepEqual(result, { ok: false, say: 'I’d already done “Type “hello” in “Message”, then Enter” once, so I stopped rather than do it again.', actions: 1, did: ['Typed into “Message” in Messages, then pressed Return, with the user’s OK'] });
 });
 
 test('a screen that won\'t read is tried once more, then the user gets a plain message', async () => {

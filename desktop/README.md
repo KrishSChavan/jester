@@ -3755,6 +3755,23 @@ None tried with your Messages.
 167. **OpenRouter.** Settings › Models › OpenRouter, an OpenRouter key and `anthropic/claude-haiku-5.5,
     google/gemini-3.8-flash` (or any `…:free` model), ticked for Talking: he answers, and a Claude one uses his tools.
     Never run with a real OpenRouter key.
+168. **He stands by what he did** (2026-12-15). "Solve today's Whirdle", then any task that goes wrong: he never
+    takes the Whirdle back ("I never opened Chrome… AFIRE wasn't real"). Then "did you actually solve it?": yes.
+    Before, live Haiku took it back 8 times of 8 with that night's lines; after, 0 of 8.
+169. **What a stopped task did, it did.** A task on the Mac that stops part way: he says what it got done ("I got
+    ChatGPT open in Chrome, but…"), never "the window didn't open". Needs the Mac restarted (and Chrome's extension
+    reloaded for a Chrome task) to send what it did.
+170. **No more "didn't make sense" on the Mac.** "Open ChatGPT and ask it what GPUs I can use": the Mac's steps on
+    Claude Sonnet don't stop on "The AI model's replies didn't make sense". Mac log: no `invalid_json`.
+171. **ChatGPT goes to Chrome.** With no ChatGPT app installed and Chrome linked, "open a new window in ChatGPT and
+    ask it…" is done in Chrome by the extension. Mac log: `belongs to the browser (told the computer, but there’s no
+    ChatGPT app)` when the brain sent it to the computer.
+172. **Talked over, still kept.** Ask for a task in Chrome, and say something else while it works: once it's done,
+    his chat has what it came to (unsaid, with its card), and asked about it after, he knows.
+173. **"Did you turn the lights off?"** after he did: yes, with nothing run again and no "nothing changed".
+174. **His memory of the night.** The next day, "what did we do last night?": the Whirdle solved, ChatGPT opened. A
+    summary that says he took real work back isn't kept (the server log says `a summary took back what Jester really
+    did: only its title is kept`).
 
 
 ### Hermes, for big jobs (2026-12-10)

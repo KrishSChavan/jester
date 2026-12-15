@@ -292,10 +292,11 @@ test('a line said while a task is at work joins its conversation, however long t
     });
     await conversation.told('open my Canvas and tell me what is due');
     assert.deepEqual(ended, [], after);
-    // Done, and gone quiet, it's over: once, and whole.
+    // Done, and gone quiet, it's over: once, and whole. What the task came to after its turn was over is kept with
+    // it, unsaid (2026-12-15: dropped until then, so nothing was left of what Chrome had done).
     time += NEW_AFTER_MS;
     memory.expire();
-    assert.deepEqual(ended, [['open my Canvas and tell me what is due', 'On it.', 'what is the weather like', 'It’s sunny.']], after);
+    assert.deepEqual(ended, [['open my Canvas and tell me what is due', 'On it.', 'what is the weather like', 'It’s sunny.', 'You have two assignments due tomorrow night.']], after);
     fs.rmSync(dir, { recursive: true });
   }
 });

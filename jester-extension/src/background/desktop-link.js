@@ -14,6 +14,8 @@
  * So that worker reloads the extension once, and the next one connects.
  */
 
+import { didLines } from '../common/done-so-far.js';
+
 export const DESKTOP_HOST = 'com.jester.desktop';
 export const LINK_STATE = Object.freeze({ OFF: 'off', MISSING: 'missing', WAITING: 'waiting', LINKED: 'linked', RESTART: 'restart' });
 const RETRY_ALARM = 'jester-desktop-link';
@@ -123,7 +125,9 @@ export function createDesktopLink({ api = () => globalThis.chrome, version, sett
         const result = await task(String(message.id), String(message.text || ''), String(message.meant || ''), { skipResearch: message.skipResearch === true, ways }).catch((err) => ({ ok: false, say: String(err?.message || err) }));
         const chose = (Array.isArray(result?.chose) ? result.chose : []).filter((entry) => typeof entry?.about === 'string' && typeof entry?.choice === 'string' && entry.about && entry.choice)
           .slice(-5).map((entry) => ({ about: entry.about.slice(0, 40), choice: entry.choice.slice(0, 80) }));
-        return void post({ type: 'done', id: message.id, ok: !!result?.ok, say: String(result?.say || ''), ...(typeof result?.answer === 'string' ? { answer: result.answer.slice(0, 6000) } : {}), ...(Array.isArray(result?.sources) ? { sources: result.sources.slice(0, 24) } : {}), ...(Array.isArray(result?.trace) ? { trace: result.trace.slice(-40).map((line) => String(line).slice(0, 220)) } : {}), ...(chose.length ? { chose } : {}) });
+        // did: what a task that stopped part way got done (done-so-far.js), so Jester doesn't take it for nothing done.
+        const did = result?.ok ? [] : didLines(result?.did);
+        return void post({ type: 'done', id: message.id, ok: !!result?.ok, say: String(result?.say || ''), ...(typeof result?.answer === 'string' ? { answer: result.answer.slice(0, 6000) } : {}), ...(Array.isArray(result?.sources) ? { sources: result.sources.slice(0, 24) } : {}), ...(Array.isArray(result?.trace) ? { trace: result.trace.slice(-40).map((line) => String(line).slice(0, 220)) } : {}), ...(chose.length ? { chose } : {}), ...(did.length ? { did } : {}) });
       }
       case 'cancel':
         return cancel();

@@ -162,6 +162,12 @@ export function claudeTakesSchema(schema, depth = 0) {
  * (2026-11-13, in Chrome, twice in one task).
  */
 export function claudeSchema(schema) {
+  const plain = oneObject(schema);
+  return plain && claudeCompiles(plain) ? plain : null;
+}
+
+/** A schema as one object Claude's JSON outputs could take, however big: claudeSchema before its size is weighed. */
+function oneObject(schema) {
   const without = (value) => {
     if (Array.isArray(value)) return value.map(without);
     if (!value || typeof value !== 'object') return value;
@@ -179,7 +185,31 @@ export function claudeSchema(schema) {
     const required = anyOf.map((part) => part.required || []).reduce((all, mine) => all.filter((name) => mine.includes(name)));
     plain = { type: 'object', properties: Object.assign({}, ...anyOf.map((part) => part.properties || {})), required, additionalProperties: false, ...rest };
   }
-  return claudeTakesSchema(plain) && claudeCompiles(plain) ? plain : null;
+  return claudeTakesSchema(plain) ? plain : null;
+}
+
+/** The tool Claude gives its reply by when it's too big a schema to be held to (`asCall`). */
+export const REPLY_TOOL = 'reply';
+
+/**
+ * A reply Claude can't be held to as a schema (the desktop agent's: CLAUDE_COMPILES), as a tool for it to call with
+ * the reply as its input, or null when the schema can't be one object. Not `strict`: a strict tool's schema is
+ * compiled as the JSON outputs' is, and refused alike ("The compiled grammar is too large… reduce the number of strict
+ * tools"). Nor forced: tool_choice "tool" and "any" are a 400 on Claude Sonnet 5.5 ("not supported for this model"),
+ * and so is prefilling the reply's first "{" ("does not support assistant message prefill"). All three measured
+ * 2026-12-15. So `auto`, one call at most, and a reply written as the object alone is still read as it was.
+ *
+ * Why a call: asked for the JSON in words alone, Sonnet 5.5 put a sentence before it in 6 replies of 9 ("ChatGPT
+ * isn't installed as an app, so I'll use the website…"), or wrote its step as a tool call in words ("<invoke…>"):
+ * each reply unusable, and three of them lost "ask ChatGPT what GPUs I can use" (2026-12-15). Given the tool, it
+ * called it 27 times of 27; Haiku 5.5 called it 25 of 33 and wrote the object alone the other 8. A call's input is
+ * an object the API hands over apart from any words, so the words are never read for one: an object is still never
+ * fished out of words around it (parseModelJson), where it may be one the model went on to say it got wrong
+ * ("I mistakenly emitted multiple things; here is the proper single reply: {…}", Sonnet 5.5, the same day).
+ */
+export function replyTool(schema) {
+  const input = oneObject(schema);
+  return input ? { name: REPLY_TOOL, description: 'Your reply: the one object your instructions describe, as this call’s input.', input_schema: input } : null;
 }
 
 /**
@@ -478,7 +508,7 @@ export function readAgentReply(config, data) {
  * isn't JSON but words and calls, and `messages` carries what's been called and found so far this turn, in the
  * provider's own blocks, after the prompt. */
 export function buildModelRequest(config, { system, prompt, images = [], maxOutputTokens = MODEL_REQUEST_LIMITS.maxOutputTokens,
-  schema = AGENT_RESPONSE_SCHEMA, history = [], stream = false, plain = false, tools = null, messages = null, conversation = null }) {
+  schema = AGENT_RESPONSE_SCHEMA, history = [], stream = false, plain = false, tools = null, messages = null, conversation = null, asCall = false }) {
   const tooled = Array.isArray(tools) && tools.length > 0;
   if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 8192) {
     throw new Error('Output token limit must be between 1 and 8192.');
@@ -495,6 +525,8 @@ export function buildModelRequest(config, { system, prompt, images = [], maxOutp
   let body;
   /** The schema Claude is held to, as UNHELD would know it: '' when it isn't held to one. */
   let heldAs = '';
+  /** The reply tool Claude is given to answer by, when it is (asCall). */
+  let called = null;
   if (config.protocol === 'anthropic') {
     claudeAuth(config, headers);
     const thinks = claudeThinksByDefault(config.model);
@@ -507,10 +539,14 @@ export function buildModelRequest(config, { system, prompt, images = [], maxOutp
     const takes = fits && !UNHELD.has(heldKey(config.model, fits)) ? fits : null;
     heldAs = takes ? heldKey(config.model, takes) : '';
     const held = takes ? { format: { type: 'json_schema', schema: takes } } : {};
+    // `asCall`: whoever asked wants a reply it can't be held to given as one call of the reply tool (replyTool), not
+    // in words alone, where Claude may write a sentence before it (the desktop agent's, 2026-12-15).
+    called = asCall && !plain && !tooled && !takes ? replyTool(schema) : null;
     body = { model: config.model, max_tokens: maxOutputTokens + (thinks ? CLAUDE_THINKING_TOKENS : 0),
       // Before the system prompt in what Claude reads, so cached with it. Not `strict`: held to a grammar, its first
       // word comes later (the schema's half second, above), and a call's input is checked by whoever runs it.
-      ...(tooled ? { tools: tools.map(({ name, description, input_schema: input }) => ({ name, description, input_schema: input })) } : {}),
+      ...(tooled ? { tools: tools.map(({ name, description, input_schema: input }) => ({ name, description, input_schema: input })) }
+        : called ? { tools: [called], tool_choice: { type: 'auto', disable_parallel_tool_use: true } } : {}),
       // The same from one request to the next (a persona, an agent's rules), so it's cached: read back at a tenth
       // of the price for the next five minutes. One too short to cache (512 tokens on the 5 generation) just isn't.
       system: typeof system === 'string' && system.trim() ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }] : system,
@@ -563,7 +599,7 @@ export function buildModelRequest(config, { system, prompt, images = [], maxOutp
   // Sent as it's written, where that's worth having: see streams().
   if (stream && streams(config)) Object.assign(body, { stream: true }, config.protocol === 'anthropic' ? {} : { stream_options: { include_usage: true } });
   Object.assign(body, routing(config));
-  return { url: endpoint(config), init: { method: 'POST', headers, body: JSON.stringify(body), redirect: 'error' }, ...(heldAs ? { held: heldAs } : {}) };
+  return { url: endpoint(config), init: { method: 'POST', headers, body: JSON.stringify(body), redirect: 'error' }, ...(heldAs ? { held: heldAs } : {}), ...(called ? { called: true } : {}) };
 }
 
 /**
@@ -634,6 +670,20 @@ export function parseModelJson(raw) {
     // Its shape goes with it for whoever logs the failure: never its words, which may be the screen's.
     throw Object.assign(new ModelReplyError(), { shape: replyShape(text) });
   }
+}
+
+/**
+ * The reply Claude gave by calling the reply tool (asCall): the call's input, and any words beside it left unread.
+ * With no call, what it wrote is read as any reply is (parseModelJson): the object alone, or nothing.
+ */
+export function calledReply(data, raw) {
+  const calls = (Array.isArray(data?.content) ? data.content : []).filter((block) => block?.type === 'tool_use' && block.name === REPLY_TOOL);
+  if (!calls.length) return parseModelJson(raw);
+  // One call at most is asked for (disable_parallel_tool_use); two would be two replies, and neither is guessed at.
+  if (calls.length > 1) throw Object.assign(new ModelReplyError(), { shape: `${calls.length} calls of the reply tool` });
+  const { input } = calls[0];
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw Object.assign(new ModelReplyError(), { shape: 'a call of the reply tool with no object' });
+  return input;
 }
 
 /** Whether the provider stopped the reply at its output limit, leaving it incomplete. */
@@ -977,7 +1027,8 @@ function httpError(config, status, body) {
 /**
  * Asks a model and reads its reply as JSON. `onText(text so far)`: the reply is read as it's written, from the models
  * that send it so (streams()). `plain`: Claude isn't held to the schema, which costs it half a second before its
- * first word; should what it writes then not be JSON, it's asked once more, held to it.
+ * first word; should what it writes then not be JSON, it's asked once more, held to it. `asCall`: Claude, when the
+ * schema is too big to be held to, gives its reply as a call of the reply tool (replyTool); other models as ever.
  */
 export async function requestModel(options = {}) {
   if (!options.plain || options.tools?.length) return requestOnce(options);
@@ -993,13 +1044,13 @@ async function requestOnce({ env, config = normalizeModelConfig(env), system, pr
   fetchImpl = globalThis.fetch, timeoutMs = MODEL_REQUEST_LIMITS.maxElapsedMs,
   maxElapsedMs = MODEL_REQUEST_LIMITS.maxElapsedMs, maxRetryWaitMs = MODEL_REQUEST_LIMITS.maxRetryWaitMs,
   maxRetries = MODEL_REQUEST_LIMITS.maxRetries, maxOutputTokens = MODEL_REQUEST_LIMITS.maxOutputTokens, onRetry, images = [], schema, history,
-  onText = null, plain = false, tools = null, messages = null, conversation = null }) {
+  onText = null, plain = false, tools = null, messages = null, conversation = null, asCall = false }) {
   checkAbort(signal);
   const tooled = Array.isArray(tools) && tools.length > 0;
   const conversing = tooled && Array.isArray(conversation);
   // onText(text so far): the reply is read as it's written, from the models that send it so (streams()).
   const stream = !conversing && typeof onText === 'function' && streams(config) ? { config, onText } : null;
-  const build = () => buildModelRequest(config, { system, prompt, images, maxOutputTokens, schema, history, stream: !!stream, plain, tools, messages, conversation });
+  const build = () => buildModelRequest(config, { system, prompt, images, maxOutputTokens, schema, history, stream: !!stream, plain, tools, messages, conversation, asCall });
   let request = build();
   const bounded = (value, fallback, min, max) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
   const elapsedLimit = bounded(maxElapsedMs, MODEL_REQUEST_LIMITS.maxElapsedMs, 1, 60000);
@@ -1103,7 +1154,7 @@ async function requestOnce({ env, config = normalizeModelConfig(env), system, pr
         return { json: null, text: raw, content, calls, stopReason: data.stop_reason || '', model: config.model, usage, responseChars: raw.length,
           timings: timings(usage), rateLimits: readRateLimits(response.headers) };
       }
-      return { json: parseModelJson(raw), model: config.model, usage, responseChars: raw.length, timings: timings(usage),
+      return { json: request.called ? calledReply(data, raw) : parseModelJson(raw), model: config.model, usage, responseChars: raw.length, timings: timings(usage),
         rateLimits: readRateLimits(response.headers) };
     }
     throw new Error('The model request could not be completed.');

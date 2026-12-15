@@ -333,8 +333,9 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
      *   in conversation, what the goal was taken to mean; ways: the user's earlier answers to its questions, as lines
      *   such as "Hulu profile: Krish", which it goes by without asking again; onChose: called with {about, choice} as
      *   soon as they answer a question of this task's (createAssistant's, when none is given)
-     * @returns {Promise<{ok:boolean, text:string, trace?:object[], chose?:{about:string, choice:string}[]}|null>}
-     *   null: cancelled, nothing to say; trace (when done, and no choice of theirs decided a step): the steps, for
+     * @returns {Promise<{ok:boolean, text:string, trace?:object[], chose?:{about:string, choice:string}[], did?:string[], cancelled?:true}|null>}
+     *   null: cancelled, with nothing done; cancelled: called off after doing something, `did` saying what (no words
+     *   to say: it's still called off); did (not done): what it got done before it stopped, in plain words; trace (when done, and no choice of theirs decided a step): the steps, for
      *   learned.js; chose (when any, done or not): what the user answered to a question it asked them, for the caller
      *   to remember and give back as `ways`. A cancelled task returns none: onChose has had each as it was made
      */
@@ -395,9 +396,13 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
         });
         log('assistant:', JSON.stringify(goal), '→', result.cancelled ? 'cancelled' : result.ok ? 'done' : 'not done', JSON.stringify(result.say), `· ${result.actions} steps · ${result.calls} model calls${result.pictures ? ` · ${result.pictures} picture${result.pictures > 1 ? 's' : ''}` : ''}`);
         previous = [...previous, { said: goal.slice(0, 200), result: result.cancelled ? 'cancelled' : result.ok ? 'done' : `failed: ${result.say}`.slice(0, 200) }].slice(-REMEMBERED);
-        if (result.cancelled) return null;
+        // `did`: what a task that stopped part way got done (loop.js didFrom), carried to whoever asked for it, so
+        // "The AI model’s replies didn’t make sense" isn't taken for nothing done (2026-12-15: chatgpt.com had opened,
+        // and his brain told the user it hadn't). One called off with something done says what, and is still called off.
+        const did = !result.ok && Array.isArray(result.did) && result.did.length ? { did: result.did } : {};
+        if (result.cancelled) return did.did ? { ok: false, cancelled: true, text: '', ...did } : null;
         task.ok = !!result.ok;
-        return { ok: result.ok, text: result.say || (result.ok ? 'Done.' : 'That didn’t work.'), ...(result.ok && result.trace?.length ? { trace: result.trace } : {}), ...(result.chose?.length ? { chose: result.chose } : {}) };
+        return { ok: result.ok, text: result.say || (result.ok ? 'Done.' : 'That didn’t work.'), ...(result.ok && result.trace?.length ? { trace: result.trace } : {}), ...(result.chose?.length ? { chose: result.chose } : {}), ...did };
       } finally {
         end(task);
       }

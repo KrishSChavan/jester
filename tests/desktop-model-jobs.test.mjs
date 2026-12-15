@@ -260,3 +260,29 @@ test('Claude is held to the planner’s schema, and asked for the desktop agent�
   assert.deepEqual(sent(PLAN_SCHEMA).format.schema, taken);
   assert.deepEqual(sent(DESKTOP_SCHEMA), { effort: 'low' });
 });
+
+test('Claude gives the desktop agent’s step as a call of the reply tool, not in words alone (2026-12-15)', async () => {
+  const { buildModelRequest, normalizeModelConfig, REPLY_TOOL } = await import('../jester-extension/src/background/model-client.js');
+  const { DESKTOP_SCHEMA } = await import('../desktop/src/main/agent/prompt.js');
+  const { PLAN_SCHEMA } = await import('../desktop/src/main/agent/plan.js');
+  const body = (schema, more = {}) => JSON.parse(buildModelRequest(normalizeModelConfig({ provider: 'anthropic', model: 'claude-sonnet-5-5', key: 'k' }), { system: 'S', prompt: 'P', schema, asCall: true, ...more }).init.body);
+  const step = body(DESKTOP_SCHEMA);
+  assert.deepEqual(step.tools.map((tool) => tool.name), [REPLY_TOOL]);
+  // Not strict and not forced: Claude refuses a strict tool this big as it does the schema, and forcing a call is a 400
+  // on Sonnet 5.5.
+  assert.equal(step.tools[0].strict, undefined);
+  assert.deepEqual(step.tool_choice, { type: 'auto', disable_parallel_tool_use: true });
+  assert.deepEqual(step.output_config, { effort: 'low' });
+  const input = step.tools[0].input_schema;
+  assert.equal(input.type, 'object');
+  assert.deepEqual(Object.keys(input.properties).sort(), ['action', 'actions', 'memory', 'task']);
+  assert.ok(input.$defs.openUrl && input.$defs.finish);
+  // A schema Claude is held to is held, never a tool; so is a reply asked for plain.
+  assert.equal(body(PLAN_SCHEMA).tools, undefined);
+  assert.ok(body(PLAN_SCHEMA).output_config.format);
+  assert.equal(body(DESKTOP_SCHEMA, { plain: true }).tools, undefined);
+  // Other models are held to it as JSON, as ever.
+  const gemini = JSON.parse(buildModelRequest(normalizeModelConfig({ provider: 'google', model: 'gemini-3-flash', key: 'k' }), { system: 'S', prompt: 'P', schema: DESKTOP_SCHEMA, asCall: true }).init.body);
+  assert.equal(gemini.tools, undefined);
+  assert.deepEqual(gemini.generationConfig.responseJsonSchema, DESKTOP_SCHEMA);
+});

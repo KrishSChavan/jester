@@ -17,6 +17,7 @@
  * from it when the user keeps one there themselves.
  */
 
+import { didSentence } from '../../../jester-extension/src/common/done-so-far.js';
 import { IMPORTED_IN, PATHS, SECTIONS } from './vault.js';
 
 /** The most of the vault the model is given with what's said; of that, the most About me may take whole. */
@@ -829,6 +830,25 @@ function withoutSection(text) {
 const headline = (text) => trimmed(trimmed(plain(text)).split(' ').slice(0, 6).join(' ').slice(0, 60));
 const strings = (value) => listOf(value).filter((item) => typeof item === 'string');
 
+/**
+ * A summary that has him take something back: "Jester admitted its earlier Whirdle answer was never real", "Jester
+ * apologized and said it never opened Chrome", "Jester said it hadn't actually solved the Whirdle". Him, owning up to
+ * something that didn't happen, and nothing wider: a summary of "why language models hallucinate", of a shop that
+ * "takes back items within 30 days" or a museum that "admits visitors until 5" is no retraction (the review,
+ * 2026-12-15, when this took any "admits", "not real" or "made up" in a conversation with a search in it).
+ */
+const TAKEN_BACK = new RegExp(
+  [
+    String.raw`\b(?:jester|he|it)\b[^.;]{0,40}\b(?:admit|confess|conced|retract|apologi[sz]|correct)\w*\b[^.;]{0,80}\b(?:not|never|n['’]t|invented|made[ -]up|fabricat\w*|guess(?:ed)?)\b`,
+    String.raw`\b(?:jester|he|it)\b[^.;]{0,30}\b(?:said|says|told them)\b[^.;]{0,20}\b(?:it|he)\s+(?:had\s?n['’]t|never|did\s?n['’]t|had not|did not)\s+(?:really\s+|actually\s+)?(?:solv|open|play|do|did|search|look|run|ran|sen[dt]|turn)\w*`
+  ].join('|'),
+  'i'
+);
+/** A title, once its summary took real work back: a few words can say it too ("Whirdle answer never real"). */
+const TITLE_TAKEN_BACK = /\b(?:never|not|wasn['’]t|isn['’]t)\s+(?:really\s+|actually\s+)?(?:real|done|solved|opened|happened)\b|\bmade[ -]up\b|\bfake\b|\b(?:admit|confess|retract)\w*/i;
+/** The user's own words saying something of his was wrong, or never done: then a summary may say so. */
+const DOUBTED = /\b(?:that|it|this|you|your|the)\b(?:\s+[\p{L}\d'’]+){0,2}?(?:['’]s|\s+(?:is|was|were|are))\s+(?:not\s+(?:real|right|true|correct)|wrong|fake|false|made up|incorrect|lying)\b|\byou\s+(?:lied|made (?:it|that|this) up|did\s?n['’]t (?:really |actually )?(?:do|solve|open|send|play|search))\b|\bthat(?:['’]s| is) not what (?:happened|you did)\b/iu;
+
 /** The model's account of a conversation, checked: anything not as asked, too long, or secret is left out. */
 export function checked(json, known, entries, log) {
   const summary = typeof json?.summary === 'string' ? cut(plain(json.summary), SUMMARY_CHARS) : '';
@@ -837,6 +857,13 @@ export function checked(json, known, entries, log) {
   if (secretIn(title)) title = 'A conversation';
   const secret = secretIn(summary);
   if (secret) log('memory: left a summary out, as it held', secret);
+  // 2026-12-15 "Jester admitted its earlier Whirdle answer was never real" was kept for a week, of a Whirdle Chrome had
+  // really solved. Told otherwise (endedPrompt), a model can still write it: where his tools really did something in
+  // the conversation (workOf) and the user never said it was wrong, a summary that takes something back keeps only
+  // its title, rather than a week of a retraction that wasn't so.
+  const takenBack = !secret && TAKEN_BACK.test(summary) && entries.some((entry) => workOf(entry)) && !entries.some((entry) => yours(entry) && DOUBTED.test(String(entry?.text ?? '')));
+  if (takenBack) log('memory: a summary took back what Jester really did: only its title is kept');
+  if (takenBack && (TAKEN_BACK.test(title) || TITLE_TAKEN_BACK.test(title))) title = [titleFor(entries.find(yours)?.text)].find((words) => words && !secretIn(words) && !TAKEN_BACK.test(words) && !TITLE_TAKEN_BACK.test(words)) || 'A conversation';
   const topics = strings(json.topics)
     .map((topic) => trimmed(plain(topic).toLowerCase().replace(/^#+/, '')))
     .filter((topic) => topic && topic.length <= 40 && !secretIn(topic));
@@ -866,7 +893,7 @@ export function checked(json, known, entries, log) {
   }
   return {
     title,
-    summary: secret ? `${title}. The details are left out, as they held ${secret}.` : summary,
+    summary: secret ? `${title}. The details are left out, as they held ${secret}.` : takenBack ? `${title}.` : summary,
     topics: unique(topics).slice(0, 6),
     people: unique(people).slice(0, 8),
     add,
@@ -896,6 +923,12 @@ function endedPrompt(date, known, picked = null) {
       // 2026-11-12's "advised attending the upcoming class", read the next evening, became "a class starting in about an hour".
       'It will be read on another day, so write it in the past tense, and say when a thing was by its date or its time on the clock: ' +
       'never "upcoming", "soon", "later", "in an hour", "today", "tonight" or "tomorrow", not even to repeat what was said.',
+    // 2026-12-15: "Jester's ChatGPT window failed to open, and Jester admitted its earlier Whirdle answer was never real"
+    // was kept, and put in every prompt for a week. Chrome had solved the Whirdle, and chatgpt.com had opened: it was
+    // his own words a turn later that took both back. What his tools did is marked on his lines (transcriptOf).
+    'A line marked "Jester (after really doing it: …)" or "Jester (from a real web search)" is something Jester really did with his tools, and it went as the mark says. ' +
+      'If a later line of his takes it back, or says it never happened, wasn\'t real, or that something the mark says was done wasn\'t, that line is his mistake, not what happened. ' +
+      'Sum up what really happened: never write that Jester "admitted" it, or that it was never real, made up or didn\'t happen, unless the user said themselves that it was wrong.',
     '"topics": one to four lowercase words or short phrases, like "canvas" or "school".',
     '"people": the names of the people the user talked about. Never Jester or the user.',
     '"facts" "add": only lasting things the user said about themselves, the people in their life, their preferences, routines and plans. ' +
@@ -917,6 +950,36 @@ function saidOn(entry) {
   return Number.isFinite(ms) ? longDate(new Date(ms)) : '';
 }
 
+/** The rows of his tool cards on a line of his (work-cards.js toolItem): what his tools really did for it. */
+const workRows = (entry) =>
+  [entry?.card, ...listOf(entry?.cards)].filter((card) => card?.kind === 'tool').flatMap((card) => listOf(card.items)).filter((row) => row && typeof row === 'object');
+
+/**
+ * A row as the mark says it: where, the task in its own words (the user's ask, as his model put it), and how it went,
+ * with what a task that stopped part way got done first (done-so-far.js). Never a row's `text`: that can be a task's
+ * own report, and none of a page's words get in here.
+ */
+function rowWords(row) {
+  const label = plain(String(row?.label ?? '').replace(/[()[\]“”"]/g, ' '));
+  // Cut at 80 on the card, often mid-word: back to a whole one, and marked so.
+  const words = label.length >= 78 ? `${label.replace(/\s+\S*$/, '')}…` : label;
+  const did = didSentence(row?.did);
+  const how = row?.ok === false ? (did ? `which stopped part way, after it had: ${did}` : 'which didn’t finish') : 'which worked';
+  if (row?.tool === 'use_browser') return `in their browser, “${words}”, ${how}`;
+  if (row?.tool === 'use_computer') return `on their computer, “${words}”, ${how}`;
+  return `${words ? `“${words}”` : 'a tool of his'}, ${how}`;
+}
+
+/** What a line of his came from that really happened, for its mark: '' for words only. */
+function workOf(entry) {
+  // A line of his after their Google account was read keeps nothing of it, its tools' words included (main.js forLearning).
+  if (yours(entry) || entry?.google) return '';
+  const searched = listOf(entry?.sources).length ? 'from a real web search' : '';
+  const rows = workRows(entry).slice(-3);
+  const did = rows.length ? `after really doing it: ${rows.map(rowWords).join('; then ')}` : '';
+  return [searched, did].filter(Boolean).join(', and ');
+}
+
 /**
  * The conversation as the model reads it: the latest of it, when it's long. One said over more than one day (a chat
  * picked up again) names each day before its lines, so "Friday" is read from the day it was said.
@@ -924,7 +987,17 @@ function saidOn(entry) {
 function transcriptOf(entries) {
   // A line of his holding other people's words (a page, an email, a text someone sent) is marked so: openUltron keeps
   // what such words say out of what it learns, and so does he (endedPrompt), since they can be written to steer him.
-  const lines = entries.map((entry) => ({ text: `${yours(entry) ? 'User' : entry?.untrusted ? 'Jester (passing on what others wrote)' : 'Jester'}: ${cut(plain(entry.text), 1500)}`, day: saidOn(entry) }));
+  // 2026-12-15 a line of his that came from real work is marked too: Chrome solved the day's Whirdle ("Today's Whirdle
+  // answer is AFIRE, and I got it on the fourth guess."), a turn later he said "I never opened Chrome or solved today's
+  // Whirdle, so the AFIRE answer wasn't real", and with words only to go by, the summary kept for a week was "Jester
+  // admitted its earlier Whirdle answer was never real". The mark is what his tools did (their card's rows), and
+  // endedPrompt says that stands.
+  const who = (entry) => {
+    if (yours(entry)) return 'User';
+    const work = workOf(entry);
+    return `${entry?.untrusted ? 'Jester (passing on what others wrote)' : 'Jester'}${work ? ` (${work})` : ''}`;
+  };
+  const lines = entries.map((entry) => ({ text: `${who(entry)}: ${cut(plain(entry.text), 1500)}`, day: saidOn(entry) }));
   const dated = new Set(lines.map((line) => line.day).filter(Boolean)).size > 1;
   const kept = [];
   let total = 0;

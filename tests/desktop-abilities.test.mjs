@@ -60,11 +60,13 @@ test('a new connector is one more entry: listed when on, and where it’s turned
 
 test('the prompt never assumes, closes with what he can do, and changes only when what’s connected does', () => {
   const prompt = personaPrompt(DATE, [], { notes: true, live: {}, can: {} });
-  assert.match(prompt, /Never assume, and never make anything up\. Say as fact only what the user has told you, what the brackets hold, and general knowledge you're sure of\./);
+  assert.match(prompt, /Never assume, and never make anything up\. Say as fact only what the user has told you, what the brackets hold, what your tools have told you, and general knowledge you're sure of\./);
   // 2026-11-13: a class from the 11-11 and 11-12 conversations became "a class starting in about an hour".
   assert.match(prompt, /was true when it was said: never make it something happening now, and never work out a time, a date or a plan from it\./);
   assert.match(prompt, /Only their calendars say what's on, and only when they're connected\./);
-  assert.match(prompt, /never fill a gap with a guess\. Never say something's been done when it hasn't, and never give what a task was to find when no result of it is in the conversation: if it failed, it found nothing, so say that, or hand it over again\./);
+  assert.match(prompt, /never fill a gap with a guess\. Never say something's been done when it hasn't, and never give what a task was to find when no result of it is in the conversation or the brackets: if it failed, it found nothing, so say that, or hand it over again\./);
+  // 2026-12-15: with only the words of his earlier answers, he took back a Whirdle Chrome had really solved.
+  assert.match(prompt, /What your earlier answers came from is in the brackets: what they say you really did or looked up, you did\. So never take back an earlier answer they say came from your tools, or say it wasn't real, of your own accord: only when the user tells you it was wrong, or what you look up now shows it\./);
   // A date that's gone by is over (Claude Haiku 5.5 called yesterday's midterm "coming up on Friday").
   assert.match(prompt, /Before you call anything upcoming, check its date against the date on the user's words: one that has gone by is over, so say it was then, or ask how it went\./);
   // Not knowing what's meant, he asks rather than guesses, and never asks and does at once.

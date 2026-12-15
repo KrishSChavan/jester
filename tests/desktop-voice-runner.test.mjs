@@ -1023,7 +1023,7 @@ test('dev.log never holds words a shortcut was refused for holding a password, n
 });
 
 /** A runner with Messages installed, a linked Chrome that claims whatever `claims` says, and an assistant that notes what it's given. */
-function routed({ claims = async () => true, linked = undefined, works = true } = {}) {
+function routed({ claims = async () => true, linked = undefined, works = true, apps = [] } = {}) {
   const toChrome = [];
   const toAssistant = [];
   const logged = [];
@@ -1032,7 +1032,7 @@ function routed({ claims = async () => true, linked = undefined, works = true } 
     dispatch: async () => ({ ok: true }),
     canPost: () => true,
     run: async () => '',
-    installed: () => [...INSTALLED, { name: 'Messages', path: '/System/Applications/Messages.app' }, { name: 'Google Chrome', path: '/Applications/Google Chrome.app' }],
+    installed: () => [...INSTALLED, { name: 'Messages', path: '/System/Applications/Messages.app' }, { name: 'Google Chrome', path: '/Applications/Google Chrome.app' }, ...apps],
     platform: 'darwin',
     wait: async () => undefined,
     log: (...parts) => logged.push(parts.join(' ')),
@@ -1089,4 +1089,38 @@ test('where the conversation says a task goes is where it goes, and “keep goin
   await alone.runner.run('open my bank’s site', { talking: true, said: 'open my bank', where: 'browser' });
   assert.deepEqual(alone.toChrome, []);
   assert.equal(alone.toAssistant.length, 1);
+});
+
+test('told the computer, a site with no app of that name here is the linked Chrome’s; an app that is here stays the computer’s', async () => {
+  // 2026-12-15: handed to the computer as the "ChatGPT" app's, with no such app on the Mac. Its assistant opened
+  // chatgpt.com in Chrome by hand and stopped on replies it couldn't read; the linked Chrome reads the page itself.
+  const command = 'In ChatGPT: open up a new window and ask it what GPUs I can use for upgrading my PC';
+  const said = 'open up a new window in ChatGPT and ask it what GPUs I can use for upgrading my PC';
+  const web = routed({ claims: async () => false, linked: () => true });
+  await web.runner.run(command, { talking: true, said, where: 'computer' });
+  assert.deepEqual(web.toChrome, [[said, command]]);
+  assert.deepEqual(web.toAssistant, []);
+  assert.match(web.logged.join('\n'), /voice: belongs to the browser \(told the computer, but there’s no ChatGPT app\)/);
+  // The ChatGPT app installed: the computer's, as it was told.
+  const app = routed({ claims: async () => true, linked: () => true, apps: [{ name: 'ChatGPT', path: '/Applications/ChatGPT.app' }] });
+  await app.runner.run(command, { talking: true, said, where: 'computer' });
+  assert.deepEqual(app.toChrome, []);
+  assert.equal(app.toAssistant.length, 1);
+  // No Chrome linked, or no way to tell: the computer's, as before.
+  for (const linked of [() => false, undefined]) {
+    const alone = routed({ claims: async () => true, linked });
+    await alone.runner.run(command, { talking: true, said, where: 'computer' });
+    assert.deepEqual(alone.toChrome, []);
+    assert.equal(alone.toAssistant.length, 1);
+  }
+  // An app that isn't installed and isn't a site, or an app that is here as the place: the computer's.
+  const other = routed({ claims: async () => true, linked: () => true });
+  await other.runner.run('In Figma: make a new frame called Home', { talking: true, where: 'computer' });
+  await other.runner.run('In Notes: write down what ChatGPT said about GPUs', { talking: true, where: 'computer' });
+  assert.deepEqual(other.toChrome, []);
+  assert.equal(other.toAssistant.length, 2);
+  // Not told where: as before.
+  const free = routed({ claims: async () => false, linked: () => true });
+  await free.runner.run('click the second result', { talking: true });
+  assert.deepEqual(free.toChrome, []);
 });

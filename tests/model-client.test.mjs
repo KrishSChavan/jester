@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeModelConfig, buildModelRequest, requestModel, parseModelJson, parseRetryAfterMs,
   RateLimitError, ProviderBusyError, ModelTimeoutError, ModelTruncatedError, ModelReplyError, MODEL_REQUEST_LIMITS,
-  claudeThinksByDefault, claudeTakesSchema, claudeSchema, forgetRefusedSchemas, grammarShape } from '../jester-extension/src/background/model-client.js';
+  claudeThinksByDefault, claudeTakesSchema, claudeSchema, forgetRefusedSchemas, grammarShape, REPLY_TOOL, replyTool, calledReply } from '../jester-extension/src/background/model-client.js';
 import { AGENT_RESPONSE_SCHEMA } from '../jester-extension/src/common/agent-response-schema.js';
 
 const key = 'user-secret-api-key';
@@ -328,6 +328,70 @@ test('responses are bounded and JSON parsing does not fish an action out of pros
   assert.deepEqual(parseModelJson(`${reply}\n\`\`\``), JSON.parse(reply));
   assert.deepEqual(parseModelJson(`\`\`\`json\n${reply}`), JSON.parse(reply));
   assert.throws(() => parseModelJson(`<invoke name="find">\n<parameter name="query">Controls</parameter>\n</invoke>\n\n${reply}`), /valid JSON/);
+});
+
+test('a reply too big to hold Claude to comes as a call of the reply tool, its words beside it never read (2026-12-15)', async () => {
+  // Past what Claude compiles: 13 alternatives.
+  const big = { anyOf: Array.from({ length: 13 }, (_, i) => ({ type: 'object', properties: { [`f${i}`]: { type: 'string', maxLength: 9 } }, required: [`f${i}`], additionalProperties: false })) };
+  assert.equal(claudeSchema(big), null);
+  const tool = replyTool(big);
+  assert.equal(tool.name, REPLY_TOOL);
+  assert.equal(tool.input_schema.type, 'object');
+  assert.equal(Object.keys(tool.input_schema.properties).length, 13);
+  assert.doesNotMatch(JSON.stringify(tool.input_schema), /maxLength/);
+  assert.equal(replyTool({ type: 'string' }), null, 'only an object can be a call’s input');
+  const step = { f0: 'go' };
+  const bodies = [];
+  const answer = (content) => async (_url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return jsonResponse({ content, stop_reason: content.some((block) => block.type === 'tool_use') ? 'tool_use' : 'end_turn', usage: { input_tokens: 9, output_tokens: 9 } });
+  };
+  const ask = (content, more = {}) => requestModel({ config: config({ provider: 'anthropic', model: 'claude-sonnet-5-5' }), system: 'JSON', prompt: 'Go.', schema: big, asCall: true, maxRetries: 0, fetchImpl: answer(content), ...more });
+  // Sonnet 5.5's sentence before its step, the reply that was lost, now beside the call.
+  const sentence = { type: 'text', text: 'ChatGPT isn’t installed as an app, so I’ll use the website in Chrome.' };
+  const called = await ask([{ type: 'thinking', thinking: '' }, sentence, { type: 'tool_use', id: 't1', name: REPLY_TOOL, input: step }]);
+  assert.deepEqual(called.json, step);
+  assert.deepEqual(bodies.at(-1).tools, [tool]);
+  assert.deepEqual(bodies.at(-1).tool_choice, { type: 'auto', disable_parallel_tool_use: true });
+  // No call: the object written alone is read as ever (Haiku 5.5, 8 times of 33); with words around it, still never.
+  assert.deepEqual((await ask([{ type: 'text', text: JSON.stringify(step) }])).json, step);
+  await assert.rejects(ask([{ type: 'text', text: `${sentence.text}\n\n${JSON.stringify(step)}` }]),
+    (err) => err.code === 'invalid_json' && /words before the object/.test(err.shape));
+  await assert.rejects(ask([{ type: 'text', text: `<invoke name="find">${JSON.stringify(step)}</invoke>` }]), { code: 'invalid_json' });
+  // Two calls are two replies: neither is guessed at. A call of some other tool is no reply.
+  await assert.rejects(ask([{ type: 'tool_use', id: 'a', name: REPLY_TOOL, input: step }, { type: 'tool_use', id: 'b', name: REPLY_TOOL, input: { f1: 'x' } }]),
+    (err) => err.code === 'invalid_json' && err.shape === '2 calls of the reply tool');
+  await assert.rejects(ask([{ type: 'tool_use', id: 'a', name: 'find', input: step }]), { code: 'invalid_json' });
+  assert.throws(() => calledReply({ content: [{ type: 'tool_use', name: REPLY_TOOL, input: [] }] }, ''), (err) => err.code === 'invalid_json');
+  // Without asCall, a held schema, or another model: as before.
+  bodies.length = 0;
+  await ask([{ type: 'text', text: JSON.stringify(step) }], { asCall: false });
+  assert.equal(bodies[0].tools, undefined);
+  const small = { type: 'object', properties: { f0: { type: 'string' } }, required: ['f0'], additionalProperties: false };
+  await ask([{ type: 'text', text: JSON.stringify(step) }], { schema: small });
+  assert.equal(bodies[1].tools, undefined);
+  assert.ok(bodies[1].output_config.format);
+  let groq;
+  await requestModel({ config: config(), system: 'JSON', prompt: 'Go.', schema: big, asCall: true, fetchImpl: async (_url, init) => { groq = JSON.parse(init.body); return chat(JSON.stringify(step)); } });
+  assert.equal(groq.tools, undefined);
+});
+
+test('a schema Claude refuses to compile is asked for again as a call, when the reply is wanted as one', async () => {
+  forgetRefusedSchemas();
+  const schema = { type: 'object', properties: { f0: { type: 'string' } }, required: ['f0'], additionalProperties: false };
+  const bodies = [];
+  const result = await requestModel({ config: config({ provider: 'anthropic', model: 'claude-haiku-5-5' }), system: 'JSON', prompt: 'Go.', schema, asCall: true, maxRetries: 0,
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      if (body.output_config?.format) return jsonResponse({ type: 'error', error: { type: 'invalid_request_error', message: 'The compiled grammar is too large, which would cause performance issues.' } }, 400);
+      return jsonResponse({ content: [{ type: 'tool_use', id: 't', name: REPLY_TOOL, input: { f0: 'go' } }], stop_reason: 'tool_use' });
+    } });
+  assert.deepEqual(result.json, { f0: 'go' });
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].tools, undefined);
+  assert.deepEqual(bodies[1].tools.map((tool) => tool.name), [REPLY_TOOL]);
+  forgetRefusedSchemas();
 });
 
 test('known Groq GPT-OSS models use documented low effort and suppress returned reasoning', () => {

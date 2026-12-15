@@ -89,6 +89,7 @@ import { createHermesJobs, jobWords } from './hermes-jobs.js';
 import { createHermesKit } from './hermes-tools.js';
 import { createDayBudget, createModelDoor } from './model-door.js';
 import { PROVIDERS } from '../../../jester-extension/src/common/credentials.js';
+import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
 import { fillsDisplay, wakeHint } from './os-actions.js';
 import { createOverlays } from './overlay.js';
 import { createPointer } from './pointer.js';
@@ -2617,7 +2618,11 @@ function forLearning(entries) {
   let after = false;
   return entries.map((entry) => {
     if (entry?.google) after = true;
-    return after && entry?.who === 'jester' ? { ...entry, text: 'Jester told them about something from their Google account (an email, an event or a file). Keep nothing of it.' } : entry;
+    // What his tools did for it goes too (its cards' rows, its sources): a task's words can be an email's
+    // (vault-memory.js workOf marks his lines from them, 2026-12-15).
+    if (!(after && entry?.who === 'jester')) return entry;
+    const { card, cards, sources, ...rest } = entry;
+    return { ...rest, text: 'Jester told them about something from their Google account (an email, an event or a file). Keep nothing of it.' };
   });
 }
 
@@ -5323,11 +5328,12 @@ async function handsAsked(frame) {
       return voiceRunner.scriptsAsk(text);
     case 'run': {
       // Where the server's conversation chose to have it done, and how the user likes things done, go with it.
-      const { outcome } = await voiceRunner.run(text, { talking: true, said: frame.said, context: frame.context || {},
+      const { outcome, did } = await voiceRunner.run(text, { talking: true, said: frame.said, context: frame.context || {},
         ...(frame.where === 'computer' || frame.where === 'browser' ? { where: frame.where } : {}),
         ...(Array.isArray(frame.ways) ? { ways: frame.ways.slice(0, 12).map((line) => String(line).slice(0, 120)) } : {}) });
-      // Plain data only: what's said, its card and sources, never a function.
-      return { outcome: outcome ? JSON.parse(JSON.stringify(outcome)) : null };
+      // Plain data only: what's said, its card and sources, never a function. One called off after doing something
+      // says what it got done beside no outcome (done-so-far.js), as voice-runner.js run has it.
+      return { outcome: outcome ? JSON.parse(JSON.stringify(outcome)) : null, ...(!outcome && Array.isArray(did) && did.length ? { did: didLines(did) } : {}) };
     }
     case 'confirm':
       return assistant.confirm(String(frame.label || '').slice(0, 300));

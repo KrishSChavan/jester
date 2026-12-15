@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { belongs, linkedBrowser, routeOf } from '../desktop/src/main/route.js';
+import { belongs, linkedBrowser, routeOf, siteWithNoApp } from '../desktop/src/main/route.js';
 import { parseSequence } from '../desktop/src/main/voice-commands.js';
 
 const APPS = ['Messages', 'Notes', 'Spotify', 'Google Chrome', 'Safari', 'Slack', 'Home', 'TV', 'Visual Studio Code', 'Mail', 'FaceTime'];
@@ -67,4 +67,32 @@ test('the user’s own words count before the conversation’s rewording of them
   // "Try now", "yes": their words say nothing, so the command does.
   assert.deepEqual(routeOf('open my PSU Canvas bookmark', { said: 'Try now', apps: APPS }), { where: 'browser', why: 'web' });
   assert.deepEqual(routeOf('click the next button', { said: 'keep going', apps: APPS }), { where: '', why: '' });
+});
+
+test('a site named as the place, with no app of its name here, is the site; an app that is here, or the computer’s own kind of task, isn’t', () => {
+  // 2026-12-15: "ChatGPT" was handed to the computer as an app's, with no ChatGPT app on the Mac.
+  const web = (text, said = '', apps = APPS) => siteWithNoApp(text, { said, steps: parseSequence(text, { apps, platform: 'darwin', talking: true }), apps });
+  assert.deepEqual(web('In ChatGPT: open up a new window and ask it what GPUs I can use'), { site: 'chatgpt', named: 'ChatGPT' });
+  assert.deepEqual(web('ask chat gpt what GPUs fit my PC'), { site: 'chatgpt', named: 'chat gpt' });
+  assert.deepEqual(web('do it', 'open up a new window in ChatGPT and ask it'), { site: 'chatgpt', named: 'ChatGPT' }, 'the user’s own words count too');
+  assert.deepEqual(web('open Hulu and play Modern Family'), { site: 'hulu', named: 'Hulu' });
+  assert.equal(web('In ChatGPT: ask it what GPUs I can use', '', [...APPS, 'ChatGPT']), null, 'the app is here');
+  assert.equal(web('open ChatGPT', '', [...APPS, 'ChatGPT']), null, 'opened by name, and here');
+  assert.equal(web('play the new Gunna album on Spotify'), null, 'Spotify’s app is here');
+  assert.equal(web('In Figma: make a new frame'), null, 'no site of that name');
+  assert.equal(web('In Notes: write down what ChatGPT said'), null, 'an app that is here is the place');
+  assert.equal(web('open Notes and paste the YouTube link'), null);
+  assert.equal(web('take a screenshot of the video on YouTube'), null, 'the computer’s own kind of task');
+  assert.equal(web('text Dad what ChatGPT said'), null);
+  assert.equal(web('tell me what the Hulu page says about my plan'), null, 'a site in passing is no place');
+  assert.equal(web('open my docs folder'), null, 'an everyday word that is also a site’s name');
+  assert.equal(web('look at the photos on my drive'), null);
+  assert.deepEqual(web('open Google Docs and write a poem about the sea'), { site: 'google docs', named: 'Google Docs' });
+  // Something for later, a name or a message, or an app that's here named with a site's name before it: the computer's
+  // (the review, 2026-12-15).
+  assert.equal(web('make a note to ask ChatGPT about GPUs'), null);
+  assert.equal(web('remind me tomorrow to ask Claude about the GPU'), null);
+  assert.equal(web('create a calendar event called ask Claude about taxes'), null);
+  assert.equal(web('start Facebook Messenger and message Dan', '', [...APPS, 'Messenger']), null);
+  assert.deepEqual(web('open ChatGPT and ask it about GPUs'), { site: 'chatgpt', named: 'ChatGPT' });
 });

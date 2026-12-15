@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { classify, describeAction, menuPath, validateTurn } from '../desktop/src/main/agent/actions.js';
 import { createDesktopHost } from '../desktop/src/main/agent/host.js';
-import { runDesktopAgent } from '../desktop/src/main/agent/loop.js';
+import { redoNote, runDesktopAgent } from '../desktop/src/main/agent/loop.js';
 import { replaySteps } from '../desktop/src/main/agent/replay.js';
 import { findElements, findTarget, lookFor, screenChanges } from '../desktop/src/main/agent/screen.js';
 
@@ -869,4 +869,33 @@ test('a reply that couldn’t be read doesn’t lose what the look before it fou
   assert.match(asked[2].lastResult.detail, /^Your reply was not usable/);
   assert.deepEqual(asked[2].lastResult.found, ['[131] link "Next"'], 'until 2026-12-10 only "1 found" was left of it, and it had to look again');
   assert.equal(reads, 2, 'on the read its numbers are from: the screen wasn’t read again in between');
+});
+
+test('a step is asked for as a call of the reply tool, and a reply with words before it is told so (2026-12-15)', async () => {
+  const asked = [];
+  // Claude Sonnet 5.5's reply that lost "ask ChatGPT what GPUs I can use", as model-client.js tells it: no words of it.
+  const worded = Object.assign(new Error('The model did not return valid JSON.'), { code: 'invalid_json', shape: '303 characters, 75 characters of words before the object' });
+  const replies = [worded, { action: { action: 'finish', say: 'Opened it.', success: true } }];
+  const host = { observe: async () => ({ ok: true, snapshot: RESULTS }), execute: async () => ({ ok: true, changed: true }) };
+  const model = async (request) => {
+    asked.push(request);
+    const next = replies.shift();
+    if (next instanceof Error) throw next;
+    return { json: next };
+  };
+  const result = await runDesktopAgent({ goal: 'open chatgpt', host, model, confirm: async () => assert.fail('nothing to ask'), platform: 'darwin' });
+  assert.equal(result.say, 'Opened it.');
+  assert.ok(asked.every((request) => request.asCall === true && request.schema));
+  assert.equal(JSON.parse(asked[1].prompt).lastResult.detail, 'Your reply was not usable: You wrote words before the object: give the object alone, as the reply tool\'s input when you have it.');
+  assert.match(asked[0].system, /when you have a reply tool, one call of it with the object as its input/);
+});
+
+test('what the model is told of a reply that couldn’t be read says what was wrong with it', () => {
+  assert.match(redoNote('invalid_json', '223 characters, 78 characters of words before the object'), /^You wrote words before the object/);
+  assert.match(redoNote('invalid_json', '223 characters, 8 characters of words before the object, 9 characters of words after it'), /^You wrote words before and after the object/);
+  assert.match(redoNote('invalid_json', '90 characters, 12 characters of words after it'), /^You wrote words after the object/);
+  assert.match(redoNote('invalid_json', '2 calls of the reply tool'), /more than once/);
+  assert.match(redoNote('invalid_json', '200 characters, 2 objects, one after another'), /more than one object/);
+  assert.match(redoNote('model_output_truncated'), /cut off/);
+  assert.equal(redoNote('invalid_json'), 'Give one short object and nothing else, as the reply tool\'s input when you have it.');
 });

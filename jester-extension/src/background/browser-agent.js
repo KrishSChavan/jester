@@ -12,6 +12,7 @@
  */
 import { agentTools, checkInput, AGENT_TOOL_LIMITS } from '../common/agent-tools.js';
 import { chooserPick } from '../common/chooser.js';
+import { addDid, shortName, siteOf } from '../common/done-so-far.js';
 
 export const AGENT_LIMITS = Object.freeze({
   /** Model turns in one go before the task pauses to ask. */
@@ -88,6 +89,43 @@ export function agentActionLabel(tool, input = {}, target = '') {
   }
 }
 
+/** Tools that only look, wait or point: nothing is left done by them. */
+const LOOKS = new Set(['read_page', 'find', 'page_text', 'screenshot', 'zoom', 'wait', 'hover', 'scroll', 'scroll_to']);
+/** Keys named for what they are ("Enter", "ArrowDown", "cmd+a"), not a letter that could be one of a word typed a key at a time. */
+// A key that could be a letter of a word, a capital (Shift and it) too, is never named (the review, 2026-12-15).
+const namedKeys = (keys) => String(keys || '').trim().split(/\s+/).every((key) => key.replace(/^(?:shift\+)+/i, '').length > 1);
+const TAB_DID = { new: 'Opened a new tab', switch: 'Switched tabs', next: 'Went to the next tab', previous: 'Went to the previous tab',
+  reopen: 'Reopened the closed tab', window: 'Opened a new window', back: 'Went back', forward: 'Went forward', reload: 'Reloaded the page',
+  pin: 'Pinned the tab', unpin: 'Unpinned the tab', mute: 'Muted the tab', unmute: 'Unmuted the tab', duplicate: 'Duplicated the tab',
+  bookmark: 'Bookmarked the page', search: 'Searched the web' };
+
+/**
+ * A step that worked, as what a task that stops part way says it got done (done-so-far.js): "Opened chatgpt.com",
+ * "Clicked “New chat”", "Typed into “Message”", "Pressed Enter". Never the words typed, a value set, or what a search
+ * was for; a control by the page's name for it only when that's a short plain one; keys by name only when none could
+ * be a letter of a word. '' for a step that leaves nothing done.
+ */
+export function agentDidLine(tool, input = {}, target = '') {
+  const name = shortName(target);
+  switch (tool) {
+    case 'click': return `${input.clicks === 2 ? 'Double-clicked' : input.clicks === 3 ? 'Triple-clicked' : input.button === 'right' ? 'Right-clicked' : 'Clicked'} ${name || 'on the page'}`;
+    case 'drag': return 'Dragged on the page';
+    case 'type': return `Typed into ${name || 'the page'}`;
+    case 'key': return namedKeys(input.keys) ? `Pressed ${String(input.keys).trim().replace(/\s+/g, ' ').slice(0, 40)}${input.repeat > 1 ? ` ${input.repeat} times` : ''}` : 'Pressed keys';
+    case 'set_value': return `Set ${name || 'a field'}`;
+    case 'navigate':
+      if (input.go) return { back: 'Went back', forward: 'Went forward', reload: 'Reloaded the page' }[input.go] || '';
+      return siteOf(input.url) ? `Opened ${siteOf(input.url)}` : 'Opened a page';
+    case 'tabs':
+      if (input.op === 'open') return Array.isArray(input.urls) ? `Opened ${input.urls.length} tabs` : siteOf(input.url) ? `Opened ${siteOf(input.url)}` : 'Opened a page';
+      if (input.op === 'close') return Array.isArray(input.tabIds) && input.tabIds.length > 1 ? `Closed ${input.tabIds.length} tabs` : 'Closed a tab';
+      return TAB_DID[input.op] || '';
+    case 'media': return 'Used the player';
+    case 'enter_code': return 'Entered the code that came by text';
+    default: return '';
+  }
+}
+
 /**
  * Runs a task to its end, a pause, or a question nobody answered.
  * @param {object} options
@@ -102,10 +140,11 @@ export function agentActionLabel(tool, input = {}, target = '') {
  * @param {(request:object) => Promise<object>} options.model  model-pool's client, or requestModel
  * @param {boolean} [options.vision]  whether the model reads pictures
  * @param {object} [options.saved]  a paused task's conversation, to carry on with
+ * @param {string[]} [options.did]  filled in as it goes: what it got done, in plain words (agentDidLine)
  * @returns {Promise<{ok:boolean, say:string, paused?:boolean, reason?:string, retryAt?:number, saved?:object}>}
  */
 export async function runBrowserAgent({ goal, meant = '', previous = [], ways = [], host, model, vision = false, mac = false, codes = false,
-  signal, trace = [], chose = [], saved = null, limits = AGENT_LIMITS, now = () => new Date(), clock = () => Date.now() }) {
+  signal, trace = [], chose = [], did = [], saved = null, limits = AGENT_LIMITS, now = () => new Date(), clock = () => Date.now() }) {
   const noted = (line) => {
     trace.push(tidy(line));
     if (trace.length > 40) trace.shift();
@@ -200,6 +239,8 @@ export async function runBrowserAgent({ goal, meant = '', previous = [], ways = 
     if (!['read_page', 'find', 'page_text', 'screenshot', 'zoom', 'wait'].includes(tool)) {
       noted(`${outcome.ok ? 'did' : 'couldn’t'}: ${said}${outcome.ok ? '' : ` (${tidy(outcome.text, 140)})`}`);
     }
+    // What it got done, for a task that stops part way to say (2026-12-15: done-so-far.js).
+    if (outcome.ok && !LOOKS.has(tool)) addDid(did, agentDidLine(tool, checked, typeof outcome.target === 'string' ? outcome.target : ''));
     return outcome;
   }
 
