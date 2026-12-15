@@ -546,7 +546,11 @@ export function buildModelRequest(config, { system, prompt, images = [], maxOutp
       // Before the system prompt in what Claude reads, so cached with it. Not `strict`: held to a grammar, its first
       // word comes later (the schema's half second, above), and a call's input is checked by whoever runs it.
       ...(tooled ? { tools: tools.map(({ name, description, input_schema: input }) => ({ name, description, input_schema: input })) }
-        : called ? { tools: [called], tool_choice: { type: 'auto', disable_parallel_tool_use: true } } : {}),
+        // Streamed (onCall), its input is sent as it's written (`eager_input_streaming`): by default the API holds a
+        // call's input back until it's whole, and the desktop agent's first action came 1–2 ms before the reply had
+        // ended (2026-12-15, hands-speed). Unheld, the API doesn't check the input: what's acted on is whole JSON
+        // only (stream-steps.js), and every action is checked by actions.js before it's done.
+        : called ? { tools: [stream ? { ...called, eager_input_streaming: true } : called], tool_choice: { type: 'auto', disable_parallel_tool_use: true } } : {}),
       // The same from one request to the next (a persona, an agent's rules), so it's cached: read back at a tenth
       // of the price for the next five minutes. One too short to cache (512 tokens on the 5 generation) just isn't.
       system: typeof system === 'string' && system.trim() ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }] : system,
@@ -800,7 +804,7 @@ async function readBody(response, signal) {
  * time it grows. What comes back is the body the provider would have sent unstreamed, so everything after reads it
  * the same way. A stream that stops short of its end is the provider failing, not a reply.
  */
-async function readEvents(response, signal, { config, onText }) {
+async function readEvents(response, signal, { config, onText = null, onCall = null }) {
   const claude = config.protocol === 'anthropic';
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -838,7 +842,15 @@ async function readEvents(response, signal, { config, onText }) {
         if (delta.type === 'text_delta') {
           more = delta.text || '';
           if (block) block.text = `${block.text || ''}${more}`;
-        } else if (delta.type === 'input_json_delta') partial.set(event.index, `${partial.get(event.index) || ''}${delta.partial_json || ''}`);
+        } else if (delta.type === 'input_json_delta') {
+          const sofar = `${partial.get(event.index) || ''}${delta.partial_json || ''}`;
+          partial.set(event.index, sofar);
+          // onCall(name, input so far): a call's input as it's written, for a caller that acts on each part of it as
+          // soon as it's whole (the desktop assistant's steps, loop.js) rather than when the reply has ended.
+          if (onCall && block?.type === 'tool_use') {
+            try { onCall(block.name || '', sofar); } catch { /* a listener's trouble isn't the reply's */ }
+          }
+        }
         else if (delta.type === 'thinking_delta' && block) block.thinking = `${block.thinking || ''}${delta.thinking || ''}`;
         else if (delta.type === 'signature_delta' && block) block.signature = `${block.signature || ''}${delta.signature || ''}`;
       } else if (event.type === 'content_block_stop' && partial.has(event.index)) {
@@ -859,6 +871,7 @@ async function readEvents(response, signal, { config, onText }) {
     }
     if (!more) return;
     text += more;
+    if (!onText) return;
     try { onText(text); } catch { /* a listener's trouble isn't the reply's */ }
   };
   try {
@@ -1036,7 +1049,7 @@ export async function requestModel(options = {}) {
     return await requestOnce(options);
   } catch (error) {
     if (error?.code !== 'invalid_json' || options.signal?.aborted) throw error;
-    return requestOnce({ ...options, plain: false, onText: null });
+    return requestOnce({ ...options, plain: false, onText: null, onCall: null });
   }
 }
 
@@ -1044,12 +1057,14 @@ async function requestOnce({ env, config = normalizeModelConfig(env), system, pr
   fetchImpl = globalThis.fetch, timeoutMs = MODEL_REQUEST_LIMITS.maxElapsedMs,
   maxElapsedMs = MODEL_REQUEST_LIMITS.maxElapsedMs, maxRetryWaitMs = MODEL_REQUEST_LIMITS.maxRetryWaitMs,
   maxRetries = MODEL_REQUEST_LIMITS.maxRetries, maxOutputTokens = MODEL_REQUEST_LIMITS.maxOutputTokens, onRetry, images = [], schema, history,
-  onText = null, plain = false, tools = null, messages = null, conversation = null, asCall = false }) {
+  onText = null, onCall = null, plain = false, tools = null, messages = null, conversation = null, asCall = false }) {
   checkAbort(signal);
   const tooled = Array.isArray(tools) && tools.length > 0;
   const conversing = tooled && Array.isArray(conversation);
-  // onText(text so far): the reply is read as it's written, from the models that send it so (streams()).
-  const stream = !conversing && typeof onText === 'function' && streams(config) ? { config, onText } : null;
+  // onText(text so far): the reply is read as it's written, from the models that send it so (streams()). onCall(name,
+  // input so far): Claude's tool call's input, likewise (readEvents).
+  const listens = typeof onText === 'function' || (typeof onCall === 'function' && config.protocol === 'anthropic');
+  const stream = !conversing && listens && streams(config) ? { config, onText: typeof onText === 'function' ? onText : null, onCall: typeof onCall === 'function' ? onCall : null } : null;
   const build = () => buildModelRequest(config, { system, prompt, images, maxOutputTokens, schema, history, stream: !!stream, plain, tools, messages, conversation, asCall });
   let request = build();
   const bounded = (value, fallback, min, max) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;

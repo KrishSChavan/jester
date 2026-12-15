@@ -165,3 +165,74 @@ test('the pill doesn’t blink for each look: looks between are taken with the o
   assert.equal(opened.snapshot.window.title, 'Hermes - Google Search');
   assert.equal(carefulClock.hidden, 1, 'only the read that failed was taken again with them hidden');
 });
+
+// Steps done as the model writes them (stream-steps.js): each action of a reply the moment its object is whole.
+
+import { followReply, wholeActions } from '../desktop/src/main/agent/stream-steps.js';
+
+test('a reply still being written gives up each action as soon as its object is whole', () => {
+  const reply = '{"task":"Typing hello","actions":[{"action":"click","id":3},{"action":"type","id":3,"text":"say \\"hi\\" {now}","enter":true}],"memory":{"subgoal":"done","facts":["action: {x}"]}}';
+  const seen = [];
+  for (let end = 0; end <= reply.length; end += 1) seen.push(wholeActions(reply.slice(0, end)).length);
+  // None until the first closes, one until the second does, two after; the memory's braces and words aren't steps.
+  const firstAt = reply.indexOf('}') + 1;
+  assert.equal(seen[firstAt - 1], 0);
+  assert.equal(seen[firstAt], 1);
+  assert.equal(seen.at(-1), 2);
+  assert.deepEqual(wholeActions(reply)[1], { action: 'type', id: 3, text: 'say "hi" {now}', enter: true }, 'braces and quotes in its text are text');
+  assert.deepEqual(wholeActions('{"task":"x","action":{"action":"press","keys":"cmd+n"},"memory":{}}'), [{ action: 'press', keys: 'cmd+n' }]);
+  assert.deepEqual(wholeActions('{"action":{"action":"ask","question":"Which?","options":["A","B"]}'), [{ action: 'ask', question: 'Which?', options: ['A', 'B'] }], 'an array inside one is its own');
+  // "action" as a word in a value, or a key deeper down, is no step.
+  assert.deepEqual(wholeActions('{"task":"the action: {\\"action\\":1}","memory":{"action":{"action":"click","id":1}}}'), []);
+  assert.deepEqual(wholeActions('{"action":{"action":"cli'), []);
+  assert.deepEqual(wholeActions(''), []);
+});
+
+test('a reply followed as it grows hands each action on once, in order, and stops at a restart', () => {
+  const handed = [];
+  const follow = followReply((action, index) => handed.push([index, action.action]));
+  const reply = '{"actions":[{"action":"click","id":1},{"action":"press","keys":"enter"}]}';
+  for (let end = 1; end <= reply.length; end += 7) follow.take('reply', reply.slice(0, end));
+  follow.take('reply', reply);
+  follow.take('reply', reply);
+  assert.deepEqual(handed, [[0, 'click'], [1, 'press']]);
+  // Started over (another model asked): nothing more comes of it.
+  follow.take('reply', '{"actions":[{"action":"click","id":9}');
+  assert.equal(follow.restarted(), true);
+  assert.equal(follow.handed(), 2);
+  // Another tool's call is no reply.
+  const other = followReply(() => assert.fail('not a reply'));
+  other.take('find', '{"action":{"action":"click","id":1}}');
+});
+
+import { buildModelRequest, normalizeModelConfig, requestModel } from '../jester-extension/src/background/model-client.js';
+import { DESKTOP_SCHEMA } from '../desktop/src/main/agent/prompt.js';
+
+test('a reply tool streamed is sent as it’s written (eager_input_streaming), and onCall hears its input grow', async () => {
+  const config = normalizeModelConfig({ provider: 'anthropic', model: 'claude-sonnet-5-5', key: 'k' });
+  const streamed = JSON.parse(buildModelRequest(config, { system: 's', prompt: 'p', schema: DESKTOP_SCHEMA, asCall: true, stream: true }).init.body);
+  assert.equal(streamed.tools[0].name, 'reply');
+  assert.equal(streamed.tools[0].eager_input_streaming, true);
+  const whole = JSON.parse(buildModelRequest(config, { system: 's', prompt: 'p', schema: DESKTOP_SCHEMA, asCall: true }).init.body);
+  assert.equal('eager_input_streaming' in whole.tools[0], false, 'not when the reply is waited for whole');
+
+  // Claude's events, as the API sends them.
+  const pieces = ['{"task":"Typing","action":', '{"action":"type","id":5,', '"text":"hi"}', ',"memory":{}}'];
+  const events = [
+    { type: 'message_start', message: { usage: { input_tokens: 10 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 't', name: 'reply', input: {} } },
+    ...pieces.map((partial_json) => ({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json } })),
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 20 } },
+    { type: 'message_stop' }
+  ];
+  const sse = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('');
+  const fetchImpl = async () => new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  const heard = [];
+  const follow = followReply((action) => heard.push({ action, after: seen.length }));
+  const seen = [];
+  const reply = await requestModel({ config, system: 's', prompt: 'p', schema: DESKTOP_SCHEMA, asCall: true, fetchImpl, onCall: (name, sofar) => (seen.push(sofar), follow.take(name, sofar)) });
+  assert.equal(seen.length, 4);
+  assert.deepEqual(heard, [{ action: { action: 'type', id: 5, text: 'hi' }, after: 3 }], 'whole at the third piece, before the reply had ended');
+  assert.deepEqual(reply.json.action, { action: 'type', id: 5, text: 'hi' });
+});
