@@ -464,7 +464,7 @@ async function renderCalibration() {
 // ---------------------------------------------------------------------------
 
 /** Examples for the model field: fast models suit one-step-at-a-time work. */
-const MODEL_EXAMPLES = { google: 'gemini-2.5-flash', groq: 'openai/gpt-oss-120b', openai: 'gpt-5-mini', anthropic: 'claude-haiku-5-5', ollama: 'qwen3.5:9b', custom: '' };
+const MODEL_EXAMPLES = { google: 'gemini-2.5-flash', groq: 'openai/gpt-oss-120b', openai: 'gpt-5-mini', anthropic: 'claude-haiku-5-5', openrouter: 'anthropic/claude-haiku-5.5, google/gemini-3.8-flash', ollama: 'qwen3.5:9b', custom: '' };
 
 /** Asks the main process, which alone holds the keys; the reply lists them masked. */
 async function connections(op, extra = {}) {
@@ -561,7 +561,9 @@ function buildConnectionForm() {
     fitTalking();
     $('connection-uses-hint').textContent = provider.value === 'ollama'
       ? 'Runs on this computer: nothing it hears or reads leaves it.'
-      : `A model that talks hears what you say to him, so that goes to ${PROVIDERS[provider.value]?.label || 'its provider'} too.`;
+      : provider.value === 'openrouter'
+        ? 'Any model OpenRouter lists, by its ID, with up to three backups after commas, tried when the first is down. Claude models get his tools. A model that talks hears what you say to him, so that goes to OpenRouter and the model’s maker.'
+        : `A model that talks hears what you say to him, so that goes to ${PROVIDERS[provider.value]?.label || 'its provider'} too.`;
   };
   provider.addEventListener('change', fit);
   $('connection-talk').addEventListener('change', () => (talkingChosen = true));

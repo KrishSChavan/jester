@@ -14,7 +14,9 @@ const STORE_KEY = 'modelPacing';
 /** Free-tier ceilings until the provider reports its own. AI Studio and Groq's console show a project's actual numbers. */
 export const FREE_TIER_LIMITS = Object.freeze({
   google: Object.freeze({ rpm: 15, tpm: 250000 }),
-  groq: Object.freeze({ rpm: 30, tpm: 6000 })
+  groq: Object.freeze({ rpm: 30, tpm: 6000 }),
+  // OpenRouter's ":free" models: 20 a minute, and no token limit of its own (openrouter.ai/docs/api/reference/limits).
+  openrouter: Object.freeze({ rpm: 20, tpm: 1000000 })
 });
 
 /** What one screenshot costs at most: Gemini 3 bills a default-resolution image at 1,120 tokens. */

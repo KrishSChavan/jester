@@ -1,9 +1,13 @@
+import { OPENROUTER_URL, openRouterFree, openRouterProblem, openRouterProtocol, routedModels } from './openrouter.js';
+
 /** Provider configuration is worker-owned and deliberately outside broadcast settings. */
 export const PROVIDERS = {
   openai: { label: 'OpenAI', protocol: 'openai-responses', baseUrl: 'https://api.openai.com/v1' },
   anthropic: { label: 'Anthropic (Claude)', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' },
   google: { label: 'Google (Gemini)', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' },
   groq: { label: 'Groq', protocol: 'openai-compatible', baseUrl: 'https://api.groq.com/openai/v1' },
+  // Any model, one key: its protocol is the model's (openrouter.js).
+  openrouter: { label: 'OpenRouter (any model, one key)', protocol: 'openai-compatible', baseUrl: OPENROUTER_URL },
   ollama: { label: 'Ollama (on this computer)', protocol: 'openai-compatible', baseUrl: 'http://localhost:11434/v1' },
   custom: { label: 'Custom OpenAI-compatible API', protocol: 'openai-compatible', baseUrl: '' }
 };
@@ -86,14 +90,19 @@ export function normaliseConnection(input) {
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) throw new Error('Use HTTPS, or HTTP on localhost.');
   if (url.username || url.password || url.search || url.hash) throw new Error('API URL must not contain credentials, query parameters, or a fragment.');
-  const model = String(input.model || '').trim();
+  const router = input.provider === 'openrouter';
+  const problem = router ? openRouterProblem(input.model) : '';
+  if (problem) throw new Error(problem);
+  // OpenRouter's, the model and its backups as one tidy list: "anthropic/claude-haiku-5.5, google/gemini-3.8-flash".
+  const model = router ? routedModels(input.model).join(', ') : String(input.model || '').trim();
   if (!model || model.length > 200 || /[\r\n\x00]/.test(model)) throw new Error('Enter the model ID from your provider.');
   const key = String(input.key || '').trim();
   if ((!key && !local) || key.length > 2000 || /\s/.test(key)) throw new Error('Paste the complete API key without spaces.');
   // Free-tier connections are paced to conservative published limits until the
   // provider reports its own; Gemini reports none until a request is refused.
-  const plan = ['free', 'paid'].includes(input.plan) ? input.plan : FREE_TIER_PROVIDERS.has(input.provider) ? 'free' : 'paid';
-  return { provider: input.provider, protocol: preset.protocol, baseUrl: url.href.replace(/\/$/, ''), model, key, plan, uses: usesOf(input.uses) };
+  // OpenRouter's free models are paced to its free limits whatever was picked: the limit is the model's.
+  const plan = router && openRouterFree(model) ? 'free' : ['free', 'paid'].includes(input.plan) ? input.plan : FREE_TIER_PROVIDERS.has(input.provider) ? 'free' : 'paid';
+  return { provider: input.provider, protocol: router ? openRouterProtocol(model) : preset.protocol, baseUrl: url.href.replace(/\/$/, ''), model, key, plan, uses: usesOf(input.uses) };
 }
 const FREE_TIER_PROVIDERS = new Set(['google', 'groq']);
 export function connectionOrigin(input) {
@@ -210,7 +219,10 @@ export function coolDownConnection(id, until) {
 export async function listConnectionModels(id) {
   const config = await loadConnection(id);
   if (!config) throw new Error('Save a connection first.');
-  const headers = config.protocol === 'anthropic'
+  const router = config.provider === 'openrouter';
+  // OpenRouter lists every model it routes to (469 on 2026-12-14, 935 KB of names, prices and descriptions).
+  const most = router ? 4194304 : 262144;
+  const headers = router ? { Authorization: `Bearer ${config.key}` } : config.protocol === 'anthropic'
     ? { 'x-api-key': config.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }
     : config.protocol === 'gemini' ? { 'x-goog-api-key': config.key } : config.key ? { Authorization: `Bearer ${config.key}` } : {};
   const controller = new AbortController();
@@ -231,18 +243,18 @@ export async function listConnectionModels(id) {
             const {value,done} = await reader.read();
             if (done) break;
             text += decoder.decode(value,{stream:true});
-            if (text.length > 262144) { await reader.cancel(); throw new Error('The model list is too large. Enter a model ID manually.'); }
+            if (text.length > most) { await reader.cancel(); throw new Error('The model list is too large. Enter a model ID manually.'); }
           }
           text += decoder.decode();
         } finally { reader.releaseLock(); }
       } else if (response.text) text = await response.text();
       else text = JSON.stringify(await response.json());
-      if (text.length > 262144) throw new Error('The model list is too large. Enter a model ID manually.');
+      if (text.length > most) throw new Error('The model list is too large. Enter a model ID manually.');
       const body = JSON.parse(text);
       return (body.data || body.models || [])
         .filter((m) => config.protocol !== 'gemini' || !Array.isArray(m.supportedGenerationMethods)
           || m.supportedGenerationMethods.includes('generateContent'))
-        .map((m) => String(m.id || m.name || '').replace(/^models\//, '')).filter(Boolean).slice(0, 300);
+        .map((m) => String(m.id || m.name || '').replace(/^models\//, '')).filter(Boolean).slice(0, router ? 1000 : 300);
     })();
     return await Promise.race([request,expired]);
   } finally { clearTimeout(timeout); }

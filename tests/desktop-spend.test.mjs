@@ -84,3 +84,9 @@ test('a figure for small print', () => {
   assert.equal(dollars(0.046), '$0.05');
   assert.equal(dollars(12.3), '$12.30');
 });
+
+test('an OpenRouter reply costs what OpenRouter says it did (usage.cost), whatever the model', () => {
+  assert.equal(costOf({ provider: 'openrouter', model: 'google/gemini-3.8-flash', usage: { prompt_tokens: 900, completion_tokens: 40, cost: 0.000412 } }), 0.000412);
+  assert.equal(costOf({ provider: 'openrouter', model: 'z-ai/glm-5.3:free', usage: { cost: 0 } }), 0);
+  assert.equal(costOf({ provider: 'openrouter', model: 'x/y', usage: { prompt_tokens: 9 } }), null, 'not said: not guessed');
+});

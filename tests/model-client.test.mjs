@@ -583,3 +583,52 @@ test('a reply that isn’t JSON is described by its shape, with none of its word
   assert.doesNotMatch(shape, /hunter2|password|note/);
   assert.match(shape, /^\d+ characters, \d+ characters of words before the object, \d+ characters of words after it$/);
 });
+
+// ——— OpenRouter (the user, 2026-12-14: "use openrouter to route the different models that people plug in") ———
+
+test('OpenRouter: Claude through its Messages API with a Bearer key and his tools; the rest through chat completions; backups routed to', async () => {
+  const { supportsTools, supportsImages } = await import('../jester-extension/src/background/model-client.js');
+  const claude = normalizeModelConfig({ provider: 'openrouter', model: 'anthropic/claude-haiku-5.5, google/gemini-3.8-flash', key });
+  assert.equal(claude.protocol, 'anthropic');
+  assert.equal(claude.model, 'anthropic/claude-haiku-5.5');
+  assert.deepEqual(claude.backups, ['google/gemini-3.8-flash']);
+  assert.equal(claude.baseUrl, 'https://openrouter.ai/api/v1');
+  assert.equal(supportsTools(claude), true, 'his tool brain, unchanged');
+  assert.equal(supportsImages({ provider: 'openrouter', model: 'anthropic/claude-haiku-5.5, z-ai/glm-5.3:free' }), true);
+  assert.equal(supportsImages({ provider: 'openrouter', model: 'z-ai/glm-5.3:free' }), false);
+  assert.equal(claudeThinksByDefault('anthropic/claude-haiku-5.5'), true, 'a 5-generation Claude, by OpenRouter’s name for it');
+  const tools = [{ name: 'search_web', description: 'Look it up.', input_schema: { type: 'object', properties: { question: { type: 'string' } }, required: ['question'] } }];
+  const asked = buildModelRequest(claude, { system: 'S', prompt: 'P', plain: true, tools, messages: [] });
+  assert.equal(asked.url, 'https://openrouter.ai/api/v1/messages');
+  assert.equal(asked.init.headers.authorization, `Bearer ${key}`);
+  assert.equal(asked.init.headers['x-api-key'], undefined, 'OpenRouter takes no x-api-key');
+  assert.equal(asked.init.headers['anthropic-dangerous-direct-browser-access'], undefined);
+  assert.equal(Object.keys(asked.init.headers).some((name) => /referer|title/i.test(name)), false, 'nothing that names the app or the user');
+  const body = JSON.parse(asked.init.body);
+  assert.equal(body.model, 'anthropic/claude-haiku-5.5');
+  assert.deepEqual(body.fallbacks, [{ model: 'google/gemini-3.8-flash' }]);
+  assert.equal(body.models, undefined, 'its Messages API takes fallbacks, never with models');
+  assert.equal(body.tools[0].name, 'search_web');
+  // Any other model: asked for JSON over chat completions, with its backups as OpenRouter's models list.
+  const other = normalizeModelConfig({ provider: 'openrouter', model: 'google/gemini-3.8-flash, z-ai/glm-5.3:free, ~recursive/flint-latest:free', key });
+  assert.equal(other.protocol, 'openai-compatible');
+  assert.equal(supportsTools(other), false);
+  const plain = buildModelRequest(other, { system: 'S', prompt: 'P' });
+  assert.equal(plain.url, 'https://openrouter.ai/api/v1/chat/completions');
+  assert.equal(plain.init.headers.authorization, `Bearer ${key}`);
+  const sent = JSON.parse(plain.init.body);
+  assert.equal(sent.model, 'google/gemini-3.8-flash');
+  assert.deepEqual(sent.models, ['google/gemini-3.8-flash', 'z-ai/glm-5.3:free', '~recursive/flint-latest:free']);
+  assert.deepEqual(sent.usage, { include: true }, 'what it cost, for spend');
+  assert.equal(sent.max_tokens > 0, true);
+  assert.throws(() => buildModelRequest(other, { system: 'S', prompt: 'P', tools, messages: [] }), /can’t be given tools/);
+  // A "~anthropic/…-latest" alias is Claude too.
+  assert.equal(normalizeModelConfig({ provider: 'openrouter', model: '~anthropic/claude-fable-latest', key }).protocol, 'anthropic');
+});
+
+test('OpenRouter: out of credits (402) is said so, and a free model’s day limit is a day’s wait', async () => {
+  const ask = (status, body) => requestModel({ env: { provider: 'openrouter', model: 'z-ai/glm-5.3:free', key }, system: 'S', prompt: 'P', maxRetries: 0,
+    fetchImpl: async () => jsonResponse(body, status) });
+  await assert.rejects(ask(402, { error: { code: 402, message: 'Insufficient credits' } }), /OpenRouter is out of credits for this key/);
+  await assert.rejects(ask(429, { error: { code: 429, message: 'Rate limit exceeded: free-models-per-day' } }), (err) => err instanceof RateLimitError && err.retryable === false && /daily allowance/.test(err.message));
+});

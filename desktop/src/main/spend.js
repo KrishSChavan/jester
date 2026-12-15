@@ -61,6 +61,8 @@ export function tokensOf(usage) {
 
 /** What a reply cost in dollars, or null for a model with no price here. */
 export function costOf({ provider, model, usage }) {
+  // OpenRouter says what each reply cost, in dollars, whatever the model (its usage.cost).
+  if (provider === 'openrouter') return Number.isFinite(usage?.cost) && usage.cost >= 0 ? usage.cost : null;
   const price = PRICES[provider]?.[model];
   if (!price) return null;
   const tokens = tokensOf(usage);

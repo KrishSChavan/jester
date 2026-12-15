@@ -1,6 +1,7 @@
 /** Provider adapters. Each request uses exactly the model selected in Settings. */
 import { DEFAULT_AI_MODEL } from '../common/env.js';
 import { AGENT_RESPONSE_SCHEMA } from '../common/agent-response-schema.js';
+import { bareModel, OPENROUTER_BACKUPS, OPENROUTER_URL, openRouterProtocol, routedModels } from '../common/openrouter.js';
 
 const DEFAULTS = {
   openai: ['openai-responses', 'https://api.openai.com/v1'],
@@ -8,6 +9,8 @@ const DEFAULTS = {
   google: ['gemini', 'https://generativelanguage.googleapis.com/v1beta'],
   groq: ['openai-compatible', 'https://api.groq.com/openai/v1'],
   ollama: ['openai-compatible', 'http://localhost:11434/v1'],
+  // Its protocol is the model's: Claude through its Messages API, the rest through chat completions (openrouter.js).
+  openrouter: ['openai-compatible', OPENROUTER_URL],
   custom: ['openai-compatible', '']
 };
 const ALIASES = { claude: 'anthropic', gemini: 'google', chatgpt: 'openai' };
@@ -23,7 +26,7 @@ const CLAUDE_THINKING_TOKENS = 1500;
 const OLLAMA_KEEP_ALIVE = '30m';
 /** A caller's own keep_alive, as Ollama writes durations. */
 const KEEP_ALIVE = /^\d{1,4}[smh]$/;
-const PROVIDER_NAMES = { google: 'Gemini', anthropic: 'Claude', openai: 'OpenAI', groq: 'Groq', ollama: 'Ollama' };
+const PROVIDER_NAMES = { google: 'Gemini', anthropic: 'Claude', openai: 'OpenAI', groq: 'Groq', ollama: 'Ollama', openrouter: 'OpenRouter' };
 const limits = { tokens: 0, remaining: 0 };
 export const rateLimits = () => ({ ...limits });
 // Kept for older worker diagnostics. There is deliberately no fallback model ladder.
@@ -34,7 +37,7 @@ export function normalizeModelConfig(env = {}) {
   const provider = ALIASES[requestedProvider] || requestedProvider;
   const defaults = DEFAULTS[provider];
   if (!defaults) throw new Error('Choose a supported provider or a custom API endpoint in Settings.');
-  const requestedProtocol = env.protocol || defaults[0];
+  const requestedProtocol = provider === 'openrouter' ? openRouterProtocol(env.model || env.aiModel) : env.protocol || defaults[0];
   const protocol = PROTOCOL_ALIASES[requestedProtocol] || requestedProtocol;
   if (!['openai-responses', 'openai-compatible', 'anthropic', 'gemini'].includes(protocol)) {
     throw new Error('Unsupported model API protocol.');
@@ -50,8 +53,37 @@ export function normalizeModelConfig(env = {}) {
   }
   if (!key && !(['custom', 'ollama'].includes(provider) && local)) throw new Error('Add your model API key in Settings.');
   if (/[\r\n]/.test(key)) throw new Error('The API key contains a line break.');
-  return { provider, protocol, model, key, baseUrl: url.href.replace(/\/$/, ''),
+  // OpenRouter's: the model asked, and the backups it routes to after it.
+  const [first, ...backups] = provider === 'openrouter' ? routedModels(model) : [model];
+  return { provider, protocol, model: first, key, baseUrl: url.href.replace(/\/$/, ''),
+    ...(backups.length ? { backups: backups.slice(0, OPENROUTER_BACKUPS) } : {}),
     ...(provider === 'ollama' && KEEP_ALIVE.test(env.keepAlive) ? { keepAlive: env.keepAlive } : {}) };
+}
+
+/**
+ * How Claude's Messages API is signed into: Anthropic's own key header, or OpenRouter's Bearer key (its
+ * Anthropic-compatible /messages takes no x-api-key).
+ */
+function claudeAuth(config, headers) {
+  if (config.provider === 'openrouter') {
+    headers.authorization = `Bearer ${config.key}`;
+    return;
+  }
+  headers['x-api-key'] = config.key;
+  headers['anthropic-version'] = '2023-06-01';
+  // Required by Anthropic for intentional direct browser use with the user's key.
+  headers['anthropic-dangerous-direct-browser-access'] = 'true';
+}
+
+/**
+ * What OpenRouter's asked besides: its routing to the backups, as each of its APIs takes it, and on chat completions
+ * what the reply cost (usage.cost, which its Messages API gives anyway) for Settings' spend. Nothing for another provider.
+ */
+function routing(config) {
+  if (config.provider !== 'openrouter') return {};
+  const backups = config.backups?.length ? config.backups : [];
+  if (config.protocol === 'anthropic') return backups.length ? { fallbacks: backups.map((model) => ({ model })) } : {};
+  return { usage: { include: true }, ...(backups.length ? { models: [config.model, ...backups] } : {}) };
 }
 
 function endpoint(config) {
@@ -78,6 +110,8 @@ export function supportsImages(connection) {
   if (connection?.provider === 'anthropic') return /claude/.test(model);
   if (connection?.provider === 'openai') return /gpt-4o|gpt-4\.1|gpt-5|\bo[34]\b|o[34]-|omni/.test(model);
   if (connection?.provider === 'groq') return /llama-4|scout|maverick|vision/.test(model);
+  // OpenRouter's first model is the one asked: by its maker's name for it.
+  if (connection?.provider === 'openrouter') return /^~?(?:anthropic\/claude|google\/gemini|openai\/(?:gpt-4o|gpt-4\.1|gpt-5))|vision|-vl\b|\bvl\b|omni|llama-4|pixtral|gemma-[34]/.test(routedModels(model)[0] || '');
   return /vision|\bvl\b|-vl|llava|gemma-3|llama-4|pixtral|qwen.*vl/.test(model);
 }
 
@@ -87,7 +121,8 @@ export function supportsImages(connection) {
  * budget and cut the JSON reply off. Earlier models think only when asked.
  */
 export function claudeThinksByDefault(model) {
-  const match = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)/.exec(String(model || '').toLowerCase());
+  // "anthropic/claude-haiku-5.5" (OpenRouter's) is "claude-haiku-5.5".
+  const match = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)/.exec(bareModel(model).toLowerCase());
   return Boolean(match) && (['fable', 'mythos'].includes(match[1]) || Number(match[2]) >= 5);
 }
 
@@ -279,9 +314,7 @@ function agentRequest(config, { system, tools, conversation, maxOutputTokens }) 
   const calls = (turn) => Array.isArray(turn.calls) ? turn.calls : [];
   let body;
   if (config.protocol === 'anthropic') {
-    headers['x-api-key'] = config.key;
-    headers['anthropic-version'] = '2023-06-01';
-    headers['anthropic-dangerous-direct-browser-access'] = 'true';
+    claudeAuth(config, headers);
     const thinks = claudeThinksByDefault(config.model);
     const messages = [];
     const push = (role, content) => {
@@ -395,6 +428,7 @@ function agentRequest(config, { system, tools, conversation, maxOutputTokens }) 
       ...(config.provider === 'groq' ? { max_completion_tokens: maxOutputTokens } : { max_tokens: maxOutputTokens }) };
     if (config.provider === 'groq' && GROQ_GPT_OSS_MODELS.has(config.model)) Object.assign(body, { reasoning_effort: 'low', include_reasoning: false });
   }
+  Object.assign(body, routing(config));
   return { url: endpoint(config), init: { method: 'POST', headers, body: JSON.stringify(body), redirect: 'error' } };
 }
 
@@ -462,10 +496,7 @@ export function buildModelRequest(config, { system, prompt, images = [], maxOutp
   /** The schema Claude is held to, as UNHELD would know it: '' when it isn't held to one. */
   let heldAs = '';
   if (config.protocol === 'anthropic') {
-    headers['x-api-key'] = config.key;
-    headers['anthropic-version'] = '2023-06-01';
-    // Required by Anthropic for intentional direct browser use with the user's key.
-    headers['anthropic-dangerous-direct-browser-access'] = 'true';
+    claudeAuth(config, headers);
     const thinks = claudeThinksByDefault(config.model);
     const earlier = alternating(history, prompt);
     // The 5 generation can be held to a schema; the ones before it that can are told apart by no rule worth keeping.
@@ -531,6 +562,7 @@ export function buildModelRequest(config, { system, prompt, images = [], maxOutp
   }
   // Sent as it's written, where that's worth having: see streams().
   if (stream && streams(config)) Object.assign(body, { stream: true }, config.protocol === 'anthropic' ? {} : { stream_options: { include_usage: true } });
+  Object.assign(body, routing(config));
   return { url: endpoint(config), init: { method: 'POST', headers, body: JSON.stringify(body), redirect: 'error' }, ...(heldAs ? { held: heldAs } : {}) };
 }
 
@@ -934,7 +966,8 @@ function httpError(config, status, body) {
   } catch { /* no provider detail */ }
   if (config.key) detail = String(detail).split(config.key).join('[redacted]');
   detail = String(detail).replace(/\s+/g, ' ').slice(0, 220);
-  const message = status === 401 || status === 403 ? `${config.provider} rejected the API key. Check Settings.`
+  const message = status === 402 ? `${PROVIDER_NAMES[config.provider] || config.provider} is out of credits for this key. Add credits there, or use another model.`
+    : status === 401 || status === 403 ? `${config.provider} rejected the API key. Check Settings.`
     : status === 404 ? `The provider could not find model "${config.model}" or its API endpoint. Check Settings.`
       : `${config.provider} returned ${status}${detail ? `: ${detail}` : ''}`;
   // `type`: the provider's own name for it ("billing_error"), for a caller that covers for some failures and not others.
@@ -1027,7 +1060,8 @@ async function requestOnce({ env, config = normalizeModelConfig(env), system, pr
           continue;
         }
         if (![429, 502, 503].includes(response.status)) throw httpError(config, response.status, body);
-        const daily = response.status === 429 && /per day|\bRPD\b|\bTPD\b/i.test(body);
+        // OpenRouter's free models: "Rate limit exceeded: free-models-per-day".
+        const daily = response.status === 429 && /per[- ]day|\bRPD\b|\bTPD\b/i.test(body);
         const retryAfterMs = parseRetryAfterMs(response.headers, body);
         const error = response.status === 429 ? new RateLimitError({ provider: config.provider, retryAfterMs, daily })
           : new ProviderBusyError({ provider: config.provider, status: response.status, retryAfterMs });

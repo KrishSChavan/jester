@@ -354,3 +354,19 @@ test('a saved model does what it is set to in Jester Desktop, and one saved befo
   assert.deepEqual(again.connections.map((entry) => entry.uses), [['talk', 'act'], ['talk', 'act']]);
   assert.equal(again.connections.length, 2);
 });
+
+test('OpenRouter connections: its model IDs and up to three backups, its protocol by the first, free models paced as free', () => {
+  const claude = normaliseConnection({ provider: 'openrouter', model: ' anthropic/claude-haiku-5.5 ,google/gemini-3.8-flash ', key: secret, plan: 'paid' });
+  assert.equal(claude.model, 'anthropic/claude-haiku-5.5, google/gemini-3.8-flash');
+  assert.equal(claude.protocol, 'anthropic');
+  assert.equal(claude.baseUrl, 'https://openrouter.ai/api/v1');
+  assert.equal(claude.plan, 'paid');
+  assert.equal(connectionOrigin(claude), 'https://openrouter.ai/*');
+  const free = normaliseConnection({ provider: 'openrouter', model: 'z-ai/glm-5.3:free, google/gemma-4-31b-it:free', key: secret, plan: 'paid' });
+  assert.equal(free.protocol, 'openai-compatible');
+  assert.equal(free.plan, 'free', 'every one free: paced to OpenRouter’s free limits');
+  assert.throws(() => normaliseConnection({ provider: 'openrouter', model: 'claude-haiku-5-5', key: secret }), /isn’t an OpenRouter model ID/);
+  assert.throws(() => normaliseConnection({ provider: 'openrouter', model: 'a/b, c/d, e/f, g/h, i/j', key: secret }), /3 backup models at most/);
+  assert.throws(() => normaliseConnection({ provider: 'openrouter', model: '', key: secret }), /as OpenRouter lists it/);
+  assert.match(PROVIDERS.openrouter.label, /OpenRouter/);
+});

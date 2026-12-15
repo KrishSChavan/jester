@@ -416,7 +416,8 @@ function paintProvider() {
   if (!freeTier) document.getElementById('modelPlan').value = 'paid';
   else if (!editingConnectionId && document.getElementById('modelPlan').dataset.touched !== 'true') document.getElementById('modelPlan').value = 'free';
   document.getElementById('googleProviderHelp').hidden = !google;
-  modelIdInput.placeholder = google ? 'gemini-3.5-flash-lite' : 'Enter your provider’s model ID';
+  document.getElementById('openRouterHelp').hidden = providerSelect.value !== 'openrouter';
+  modelIdInput.placeholder = google ? 'gemini-3.5-flash-lite' : providerSelect.value === 'openrouter' ? 'anthropic/claude-haiku-5.5, google/gemini-3.8-flash' : 'Enter your provider’s model ID';
   const list = document.getElementById('modelList');
   list.replaceChildren();
   if (google) {
