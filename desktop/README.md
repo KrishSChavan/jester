@@ -3789,6 +3789,11 @@ None tried with your Messages.
     Force-quit, iOS doesn't wake it: then it's set the next time the app opens.
 180. **Stopped at the Mac, stopped on the phone.** A timer said and ringing at the Mac and on the phone: "stop" to him
     stops the phone's too, within a few seconds (a background push: iOS may be slower).
+181. **Nothing to tap over the ring.** Set a timer from the phone and leave the app: when it rings, "Your timer is
+    up" comes with no banner and no buzz (it's in Notification Center). Before, its banner sat over the alarm, and
+    tapping it opened Jester, which iOS counts as stopping the alarm. iOS also stops one for any button pressed, a
+    swipe, or using the screen while it's unlocked: the server log says how long it rang (`… pressed on the phone,
+    N s after it rang`).
 
 
 ### Hermes, for big jobs (2026-12-10)

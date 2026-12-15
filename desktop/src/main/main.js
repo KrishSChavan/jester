@@ -1511,7 +1511,7 @@ async function liveAsked(asked) {
       return { ok: true, alarms: phoneAlarms.list() };
     // Stop or Snooze on one of them, ringing there.
     case 'alarm':
-      return alarmOnPhone(String(asked.id || '').slice(0, 80), String(asked.action || ''));
+      return alarmOnPhone(String(asked.id || '').slice(0, 80), String(asked.action || ''), Number(asked.after));
     case 'token':
       return live.token(phone, String(asked.id || ''), String(asked.token || ''));
     case 'gone':
@@ -1531,10 +1531,13 @@ async function liveAsked(asked) {
  * here yet, the phone's clock being ahead, is taken off so it isn't told again); an alarm is done, or put off ten
  * minutes, which the phone has already set itself to ring for.
  */
-async function alarmOnPhone(id, action) {
+async function alarmOnPhone(id, action, after = NaN) {
   if (!id) return { ok: false, error: 'Which alarm?' };
   phoneAlarms?.fromPhone(id);
-  log(`phone alarms: “${action === 'snooze' ? 'snooze' : 'stop'}” pressed on the phone`);
+  // How long it had rung: iOS stops one for any button pressed, a swipe, or the screen used while it's unlocked, and
+  // says each as Stop; a second or two is seldom someone meaning to.
+  const rang = Number.isFinite(after) && after >= 0 && after < 24 * 3600 ? `, ${Math.round(after)} s after it rang` : '';
+  log(`phone alarms: “${action === 'snooze' ? 'snooze' : 'stop'}” pressed on the phone${rang}`);
   if (ring?.ringing?.id === id) ring.stop('the phone’s alarm');
   const task = tasks?.get(id);
   if (!task) {
@@ -1804,7 +1807,11 @@ function replied(key) {
   // One chat across devices: it goes to the device they last talked from, when they've left it.
   const to = key === 'local' && ONE_CHAT ? lastUserDevice : key;
   if (!to || !push.has(to) || devices.inFront(to)) return;
-  push.send({ title: 'Jester', text: line.text, tag: 'reply' }, { devices: [to] }).catch(() => undefined);
+  // "Your timer is up" for one his iPhone app is ringing for (phone-alarms.js): there with no sound and no banner. A
+  // banner over the ringing alarm was the first thing tapped, which opened him and made iOS stop the alarm (the
+  // user, 2026-12-15: "The alarm started and then the noise stopped").
+  const ringing = line.card?.kind === 'task' && !!phoneAlarms?.armed(line.card.id);
+  push.send({ title: 'Jester', text: line.text, tag: 'reply', ...(ringing ? { quiet: true } : {}) }, { devices: [to] }).catch(() => undefined);
 }
 
 /**

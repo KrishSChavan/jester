@@ -100,6 +100,12 @@ enum Ringer {
         UserDefaults.standard.set(kept, forKey: keptKey)
     }
 
+    /** How long ago it was to ring, in seconds: told with its Stop, for his server's log. */
+    static func since(_ alarm: String) -> Double? {
+        guard let at = kept()[alarm]?["at"] as? Double else { return nil }
+        return Date().timeIntervalSince1970 - at
+    }
+
     /** One forgotten: stopped or snoozed, it's no longer his to say is set. */
     static func forget(_ alarm: String) {
         var all = kept()
@@ -224,11 +230,13 @@ struct StopAlarmIntent: LiveActivityIntent {
     }
 
     func perform() async throws -> some IntentResult {
+        var body: [String: Any] = ["op": "alarm", "id": id, "action": "stop"]
         if #available(iOS 26.1, *) {
+            if let after = Ringer.since(alarm) { body["after"] = after }
             if let uuid = UUID(uuidString: alarm) { try? AlarmManager.shared.stop(id: uuid) }
             Ringer.forget(alarm)
         }
-        await LiveLink.shared.post(["op": "alarm", "id": id, "action": "stop"])
+        await LiveLink.shared.post(body)
         return .result()
     }
 }

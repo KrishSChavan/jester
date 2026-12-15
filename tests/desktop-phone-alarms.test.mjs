@@ -243,8 +243,13 @@ test('the server wires it: quiet when the phone rings for it, the list in its he
   assert.match(main, /alarms: phoneAlarms\.list\(\)/);
   assert.match(main, /case 'alarm':\s*return alarmOnPhone\(/);
   assert.match(main, /phoneAlarms\?\.ringEnded\(ringWas\.id, by\)/);
+  // "Your timer is up" sent on to the phone the user last talked from: silent when the phone rings for it, or its
+  // banner over the alarm is tapped and iOS stops the alarm (2026-12-15: "the noise stopped").
+  assert.match(main, /const ringing = line\.card\?\.kind === 'task' && !!phoneAlarms\?\.armed\(line\.card\.id\);\s*push\.send\(\{ title: 'Jester', text: line\.text, tag: 'reply', \.\.\.\(ringing \? \{ quiet: true \} : \{\}\) \}/);
+  assert.match(main, /“\$\{action === 'snooze' \? 'snooze' : 'stop'\}” pressed on the phone\$\{rang\}/);
   const swift = readFileSync(new URL('../desktop/native/jester-phone/Shared/Alarms.swift', import.meta.url), 'utf8');
   assert.match(swift, /\["op": "alarm", "id": id, "action": "stop"\]/);
+  assert.match(swift, /if let after = Ringer\.since\(alarm\) \{ body\["after"\] = after \}/);
   assert.match(swift, /\["op": "alarm", "id": id, "action": "snooze"\]/);
   assert.match(swift, /"jester-alarm\|\\\(id\)\|\\\(seconds\)"/, 'the same id and second, the same alarm');
   const plist = readFileSync(new URL('../desktop/native/jester-phone/PhoneInfo.plist', import.meta.url), 'utf8');
