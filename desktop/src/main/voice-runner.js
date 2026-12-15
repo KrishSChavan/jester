@@ -34,6 +34,17 @@ const FRONT_POLL_MS = 150;
 const FRONT_TRIES = 33;
 /** An app that wasn't running has to start before its window shows: three times as long (15 s). */
 const COLD_TRIES = 100;
+/**
+ * The looks after which a Mac app that's running but not in front is brought by the driver (cameToFront): about half
+ * a second in, `open -a` having had its chance (it brings a running app in about 0.2 s when it does), and once more.
+ */
+const NUDGE_AT = Object.freeze([3, 12]);
+
+/** What the driver's `frontmost` said, for a log line: the app, and any other that's active or over it. */
+function frontLine(front) {
+  if (!front?.app) return 'nothing readable';
+  return [front.app.name || 'an app', front.active?.name ? `${front.active.name} active` : '', front.top?.name ? `${front.top.name} over it` : ''].filter(Boolean).join(', ');
+}
 /** Once in front, an app just started needs a moment before it takes keys. */
 const SETTLE_MS = 400;
 /** A search's results take about this long to appear, before the assistant looks. */
@@ -279,30 +290,47 @@ export function createVoiceRunner({
    * needn't be the same: iTerm.app runs as "iTerm2". So the names it goes by are read again while it's waited for.
    * Until 2026-12-11 they weren't, and "open iTerm", with iTerm closed, opened it, watched it come forward, and
    * said "iTerm didn't come to the front". `cold`: it wasn't running, and is given longer to start.
+   *
+   * On a Mac `open -a` asks for the front, and on 2026-12-15 Spotify, running, never got it: seven times "Spotify
+   * didn't come to the front", each after 5.4 s, and the task went to Spotify's website instead. So a running app
+   * that isn't in front a moment later is brought by the driver (mac.rs activate_app, the window server's own call),
+   * and what was in front when it still isn't is logged. `pid`: the process it runs as, when it was running already.
    */
-  async function cameToFront(names, { cold = false } = {}) {
+  async function cameToFront(names, { cold = false, pid = null } = {}) {
     const wanted = new Set(names.map((name) => squashed(name)).filter(Boolean));
     const programs = new Set([...wanted, ...[...wanted].map((word) => WIN_PROGRAMS[word]).filter(Boolean)]);
     const spoken = names.map((name) => String(name).toLowerCase().trim()).filter(Boolean);
     const fits = (front) =>
       programs.has(squashed(front?.app?.name)) ||
       (!mac && spoken.some((name) => name.length >= 3 && name.split(/\s+/).every((word) => hasWord(String(front?.window?.title || '').toLowerCase(), word))));
-    /** Every name the app goes by now that it runs (apps.js appCatalog: its file's, and the one it runs under). */
+    let runningAs = pid;
+    /** Every name the app goes by now that it runs (apps.js appCatalog: its file's, and the one it runs under), and its process. */
     const learn = async () => {
       for (const entry of await readCatalog()) {
-        if (entry.running && entry.names.some((name) => wanted.has(squashed(name)))) for (const name of entry.names) programs.add(squashed(name));
+        if (!entry.running || !entry.names.some((name) => wanted.has(squashed(name)))) continue;
+        for (const name of entry.names) programs.add(squashed(name));
+        runningAs ??= entry.pid ?? null;
       }
     };
     const most = cold ? COLD_TRIES : FRONT_TRIES;
+    let front = null;
     for (let tried = 0; tried < most; tried++) {
-      const front = await driver.call('frontmost').catch(() => null);
+      front = await driver.call('frontmost').catch(() => null);
       if (fits(front)) return true;
       if (mac && tried % 3 === 0) {
         await learn().catch(() => undefined);
         if (fits(front)) return true;
       }
+      if (mac && runningAs && NUDGE_AT.includes(tried)) {
+        const nudged = await driver.call('activateApp', { pid: runningAs }).then(
+          () => '',
+          (err) => ` (${err?.message || 'it failed'})`
+        );
+        log(`open: ${names[0]} not in front yet, so the driver brought it${nudged}`);
+      }
       await wait(FRONT_POLL_MS);
     }
+    if (mac) log(`open: ${names[0]} didn’t come to the front; in front: ${frontLine(front)}`);
     return false;
   }
 
@@ -456,8 +484,8 @@ export function createVoiceRunner({
         const name = app?.names[0] || command.app;
         if (mac) {
           await run('open', ['-a', app?.path || command.app]);
-          // `cold`: it has to start, which takes longer than coming forward (cameToFront).
-          return { ...ok(app?.running ? `Switched to ${name}` : `Opening ${name}`, app?.names || [command.app]), ...(app?.running ? {} : { cold: true }) };
+          // `cold`: it has to start, which takes longer than coming forward; `pid`: running, it can be brought (cameToFront).
+          return { ...ok(app?.running ? `Switched to ${name}` : `Opening ${name}`, app?.names || [command.app]), ...(app?.running ? (app.pid ? { pid: app.pid } : {}) : { cold: true }) };
         }
         if (app?.running) {
           await driver.call('activateApp', { pid: app.pid });

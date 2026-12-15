@@ -270,6 +270,11 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
     const fresh = asked.plan ? asked.plan.steps.filter((next) => !doneSteps.has(stepKey(next))) : [];
     // The same way again would get stuck the same way.
     if (!fresh.length || JSON.stringify(fresh.map(stepKey)) === JSON.stringify(queue.map(stepKey))) return stopped(say);
+    // An app the user has, that wouldn't come forward, isn't traded for its website: 2026-12-15 "open Spotify and start
+    // my relax and chill playlist" ended in Spotify's web player in Chrome, and they wanted it done in their app.
+    if (step.action === 'open_app' && why !== 'app_missing' && fresh.some((next) => next.action === 'open_url')) {
+      return stopped(`${step.name || 'The app'} wouldn’t come to the front, so I stopped rather than use its website instead.`);
+    }
     plan = { ...asked.plan, steps: fresh };
     queue = fresh;
     await announce();

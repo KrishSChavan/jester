@@ -596,13 +596,16 @@ test('tokens: a plan and a step stay small, and a run’s prompts don’t grow',
     // a model that sees). 2,875 until 2026-12-01, when Claude could no longer be held to the reply's schema and a
     // line says the reply is the JSON alone (about 20 tokens). 2,900 until 2026-12-15, when that line said it goes as a
     // call of the reply tool when there is one (about 30 more; the tool's schema goes beside it, cached, uncounted here).
-    assert.ok(estimateTokens(request) <= 2950, `${estimateTokens(request)} tokens`);
+    // 2,950 until later that day, when "my relax playlist" was asked about and done on Spotify's website: what "my"
+    // settles, that an app named isn't swapped for its site, and that a kept answer is named for what it was for
+    // (about 70 tokens).
+    assert.ok(estimateTokens(request) <= 3025, `${estimateTokens(request)} tokens`);
     assert.ok(JSON.parse(request.prompt).screen.length <= SCREEN_LIMITS.chars);
   }
   // 3,000 until 2026-11-21, and 3,200 until 2026-11-22, for the same lines; 3,300 until 2026-12-07, when place
   // learned to name the window meant by words in its title (VS Code has one per folder: about 10 tokens); 3,325 until
-  // 2026-12-15, for the reply tool's line.
-  for (const request of longest) assert.ok(estimateTokens(request) < 3360, `${estimateTokens(request)} tokens`);
+  // 2026-12-15, for the reply tool's line; 3,360 until later that day, for "my" and the app over its site.
+  for (const request of longest) assert.ok(estimateTokens(request) < 3435, `${estimateTokens(request)} tokens`);
   const without = ({ prompt }) => {
     const { lastResult, memory, ...rest } = JSON.parse(prompt);
     return JSON.stringify(rest).length;

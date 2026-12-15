@@ -269,8 +269,8 @@ pub enum Command {
     HideApp {
         pid: i32,
     },
-    /// Bring a running app's window to the front (Windows; macOS opens apps
-    /// with `open`, which LaunchServices always lets through).
+    /// Bring a running app's window to the front. On macOS `open -a` is asked
+    /// first, and this when that hasn't brought it (mac.rs activate_app).
     ActivateApp {
         pid: i32,
     },

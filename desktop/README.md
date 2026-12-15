@@ -746,6 +746,42 @@ frames at one a second. So what Jester took is the ways of working, not the mode
   with its action first, so the loop still waits for the whole reply; `onCall` and `agent/stream-steps.js` are there
   if replies grow. Haiku isn't the quicker hands it looks.
 
+### "My relax playlist", in Spotify (2026-12-15)
+
+"He was unable to at first but then I asked him to retry and he got it but the way he did it was not what I would
+want. He should have clicked on the mac and opened the spotify app … and clicked on my relax playlist there instead
+of opening spotify.com." Also: "the way I said the prompt he should have just played mine instead of asking but now
+that I selected mine that should be the choice for next time."
+
+What the log showed: `open -a Spotify` ran with Spotify already running on the monitor and Chrome full screen on the
+laptop, and Spotify never counted as in front: seven times "Spotify didn't come to the front", 5.4 s each (and the
+same since 2026-12-05 for System Settings and VS Code, already running; only apps that had to start came forward).
+The step model then tried Finder's Go menu and Spotlight, and the second replan went to open.spotify.com, whose page
+read as no controls at all; from a picture of it the model couldn't tell "relax and chill" from the user's "Relax /
+upbeat", so it asked, and the answer was kept as `which playlist: Relax / upbeat (yours)`. His brain on the server had
+also handed the task on as "the playlist named "relax and chill" (or the closest match, such as "Relax & Chill")":
+"my" dropped, and a guess added.
+
+- `open -a` from a background job brought Spotify forward at once, and the driver read it as in front: what got in
+  the way that afternoon isn't known. So a running app that isn't in front a moment after `open -a` is brought by the
+  driver: `activateApp` on macOS is now the window server's own call (SkyLight's `_SLPSSetFrontProcessWithOptions`,
+  then the window made key and raised, as yabai, AltTab and Rectangle do), about half a second in and once more.
+  Measured: Spotify in front 0.4 s after it, and VS Code back the same way. When an app still won't come, the log
+  says what was in front (`open: Spotify didn’t come to the front; in front: …`).
+- Spotify (1.3.10, CEF) builds its accessibility tree only while it's the app in front, and no longer answers
+  `AXEnhancedUserInterface` (setting it says "not implemented"): read behind other windows it's three buttons and
+  empty groups; in front, 306 controls, "Relax / upbeat Playlist • krish" among them. So playing one of the user's
+  playlists needs Spotify in front, and then it's a click on a name.
+- An installed app the user named that wouldn't come forward is no longer traded for its website by a replan: he
+  stops and says so (executor.js). The step prompt says the same of its own steps.
+- "My" settles which: of the user's own, the one sharing the main word ("my relax playlist" is their "Relax /
+  upbeat"), with no question unless several of theirs fit or none does. A kept answer's `about` names what it was
+  for ("my relax playlist", not "which playlist"), so one playlist's answer isn't taken for another's, or replaced by
+  it. The brain's `use_computer` is told to keep whose it is and to add no guesses (server side: needs the server
+  updated).
+- The answer already kept, `which playlist: Relax / upbeat (yours)`, stands, on the Mac and on the server: next time
+  "my relax playlist" gets it without asking.
+
 ### Models: talking and actions
 
 Settings › Models gives each saved model two boxes, Talking and Actions, and
@@ -3851,6 +3887,15 @@ None tried with your Messages.
     "You moved the mouse, so I stopped and left it to you." (the log: `couldn’t: … (the user took over)`). Most of
     his clicks are presses through accessibility or clicks behind your windows, which never move the pointer: in a
     task made only of those, moving the mouse stops nothing, so you can keep working while he does.
+187. **An app already running comes forward.** With Spotify (or VS Code, or System Settings) open behind another
+     window, or Chrome full screen on the laptop, say "open Spotify": it's in front within about a second. If the log
+     says `open: Spotify not in front yet, so the driver brought it`, `open -a` alone wouldn't have; if it ever says
+     `didn’t come to the front; in front: …`, send me that line.
+188. **Your playlist, in the app.** "Open Spotify and play my relax playlist": Spotify comes forward and "Relax /
+     upbeat" plays from Spotify itself, with no question and no spotify.com. Should Spotify not come forward, he
+     stops and says so rather than going to the website.
+189. **A kept answer for that thing only.** Next time he asks you to choose (a playlist, a profile), Settings › Tools
+     and choices shows it named for what it was for, like "my relax playlist", not "which playlist".
 
 
 ### Hermes, for big jobs (2026-12-10)

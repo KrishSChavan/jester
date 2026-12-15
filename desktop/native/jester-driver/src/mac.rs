@@ -2866,10 +2866,76 @@ pub fn hide_app(pid: i32) -> Result<()> {
     }
 }
 
-/// Since macOS 14 an app can't simply take the front for another; the app
-/// asks LaunchServices instead (`open -a`), which always may.
-pub fn activate_app(_pid: i32) -> Result<()> {
-    Err("on macOS, apps are brought forward with open -a".into())
+/// SkyLight's call that puts a process in front, as clicking its Dock icon does:
+/// (process serial number, a window of its or 0, how).
+fn set_front_call() -> Option<unsafe extern "C" fn(Raw, u32, u32) -> i32> {
+    static CALL: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let call = (*CALL.get_or_init(|| {
+        let sky = unsafe { dlopen(c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight".as_ptr(), 1) };
+        if sky.is_null() {
+            return None;
+        }
+        let found = unsafe { dlsym(sky, c"_SLPSSetFrontProcessWithOptions".as_ptr()) };
+        (!found.is_null()).then_some(found as usize)
+    }))?;
+    Some(unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(Raw, u32, u32) -> i32>(call) })
+}
+
+/// The ways set_front_call brings a process forward (yabai's names): with one
+/// window, as a user's click would, or with none.
+const FRONT_USER_GENERATED: u32 = 0x200;
+const FRONT_NO_WINDOWS: u32 = 0x400;
+
+/// Tells an app one of its windows is key, as a click on it would (yabai's
+/// make-key-window: the window server's records 1 and 2).
+fn make_key(calls: &Behind, process: &[u32; 2], window: u32) {
+    for kind in [0x01u8, 0x02] {
+        let mut record = [0u8; 0xF8];
+        record[0x04] = 0xF8;
+        record[0x08] = kind;
+        record[0x3A] = 0x10;
+        record[0x3C..0x40].copy_from_slice(&window.to_le_bytes());
+        record[0x20..0x30].fill(0xFF);
+        unsafe { (calls.record)(process.as_ptr().cast(), record.as_ptr().cast()) };
+    }
+}
+
+/// A running app brought to the front, its main window with it. `open -a` is
+/// asked first (voice-runner.js): it starts an app, and gives one with no
+/// window a new one. But since macOS 14 an app can't simply hand the front to
+/// another, and on 2026-12-15 "open Spotify" was told "Spotify didn't come to
+/// the front" seven times in a row (Spotify running on the monitor, Chrome
+/// full screen on the laptop); an `open -a` from a background job brought it
+/// forward at once, so what got in the way isn't known. This is the window
+/// server's own way, which yabai, AltTab and Rectangle use: the process put
+/// in front with its window, that window made key, and raised.
+pub fn activate_app(pid: i32) -> Result<()> {
+    let calls = behind().ok_or("the window server's calls aren't there")?;
+    let front = set_front_call().ok_or("the window server's call for the front isn't there")?;
+    let mut process = [0u32; 2];
+    if unsafe { (calls.process)(pid, process.as_mut_ptr().cast()) } != 0 {
+        return Err(format!("no app is running as process {pid}"));
+    }
+    // The window it counts as its main one, brought back first if it's in the Dock; else its front-most on screen.
+    let app = with_timeout(unsafe { AXUIElement::new_application(pid) });
+    let main = ["AXMainWindow", "AXFocusedWindow"].iter().find_map(|name| attribute(&app, name).and_then(|window| window.downcast::<AXUIElement>().ok()));
+    if let Some(main) = &main {
+        if bool_attribute(main, "AXMinimized") == Some(true) {
+            set_attribute(main, "AXMinimized", CFBoolean::new(false));
+        }
+    }
+    let window = main.as_deref().and_then(window_number).or_else(|| top_window(pid)).unwrap_or(0);
+    let error = unsafe { front(process.as_ptr().cast(), window, if window != 0 { FRONT_USER_GENERATED } else { FRONT_NO_WINDOWS }) };
+    if error != 0 {
+        return Err(format!("the window server wouldn't bring it forward (error {error})"));
+    }
+    if window != 0 {
+        make_key(calls, &process, window);
+        if let Some(main) = &main {
+            perform(main, "AXRaise");
+        }
+    }
+    Ok(())
 }
 
 /// Whether an element's frame holds the point: an answer that doesn't is about
