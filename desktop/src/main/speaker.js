@@ -347,7 +347,7 @@ export function forEar(text) {
       .replace(/(?<![^.!?\s]\s[A-Z][a-z]*\s)\bSt\.?(?=\s[A-Z])/g, 'Saint')
       .replace(/\b(Jr|Sr)\.?(?=[\s,]|$)/g, (all, title, at, whole) => `${title === 'Jr' ? 'Junior' : 'Senior'}${giveBack(all, at, whole)}`)
       // A road, after its name, with or without a full stop: "E Beaver Ave" was "ee beaver AH-vay", "S Allen St" "ess
-      // allen saint", "W College Ave" "double-u college…" (2026-12-15, a list of late-night food), "Hillcrest Dr"
+      // allen saint", "W College Ave" "double-u college…" (2026-12-14, a list of late-night food), "Hillcrest Dr"
       // "doctor", "Park Ln" "el en". Then the way it runs, before the name or after the road.
       .replace(ROAD, (all, road, at, whole) => `${ROADS[road]}${giveBack(all, at, whole)}`)
       .replace(ROAD_WAY, (_, way) => `${WAYS[way]} `)

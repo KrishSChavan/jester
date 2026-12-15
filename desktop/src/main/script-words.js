@@ -148,7 +148,7 @@ export function matchWords(said, blocks) {
  * Words of a sentence's that name something of a block's: its name, an aim, a control. For "is this about my scripts?".
  * A word only some of the time (an aim's name, a remote's button, "warm") is kept marked `~`: it counts with another of
  * theirs, or with words that ask for a change ("turn the bedside off"), never alone. Everyday words aren't kept at all.
- * 2026-12-15: the vocabulary held "you", "keep", "check", "read", "which", "what's" and "college" (an aim), so "Are you
+ * 2026-12-14: the vocabulary held "you", "keep", "check", "read", "which", "what's" and "college" (an aim), so "Are you
  * sure those are the only spots?" and "Keep it." were about their scripts, and his answers about food in State College
  * were taken for claims about the lights and never said.
  */

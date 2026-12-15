@@ -522,7 +522,7 @@ test('words about their lights, answered with nothing run, aren’t said: his mo
   assert.equal(n.requests.length, 1);
 });
 
-test('food on “W College Ave” isn’t words about the “College” lights: the list is said, and “Keep it.” isn’t about them either (2026-12-15)', async () => {
+test('food on “W College Ave” isn’t words about the “College” lights: the list is said, and “Keep it.” isn’t about them either (2026-12-14)', async () => {
   const { createRemoteScripts, snapshotIn } = await import('../desktop/src/main/scripts.js');
   const snapshot = snapshotIn({ blocks: [
     { id: 'lights', manifest: { name: 'Lights', about: 'The user’s bulbs.', run: 'lights',
@@ -556,7 +556,7 @@ test('food on “W College Ave” isn’t words about the “College” lights: 
   assert.equal(runs.length, 0);
 });
 
-test('what he looked up earlier is in his brackets, so he never says it wasn’t a real search (2026-12-15)', async () => {
+test('what he looked up earlier is in his brackets, so he never says it wasn’t a real search (2026-12-14)', async () => {
   const { lookedUpLine } = await import('../desktop/src/main/conversation.js');
   const said = 'Three places are open right now: Brothers Bar & Grill on S Allen St, open until 2 AM, and Local Whiskey on E Beaver Ave.';
   const history = [
@@ -574,7 +574,33 @@ test('what he looked up earlier is in his brackets, so he never says it wasn’t
   assert.match(j.requests[0].prompt, /came from a real web search \(yelp\.com, google\.com\)/);
 });
 
-test('“add that into your memory to do that next time”: how he should work is kept with remember_choice, never refused (2026-12-15)', async () => {
+test('“Let me look that up.” with nothing called: his model’s told nothing is happening, once, and the search is done (openUltron’s nudge)', async () => {
+  const { onItOnly, PROMISED_UNDONE } = await import('../desktop/src/main/conversation.js');
+  for (const line of ['Let me look that up.', 'Sure, let me check what’s open in State College right now.', 'I’ll text her now.', 'Searching for it now.', 'One sec, I’m pulling up Hulu.', 'Okay. Let me try that again.']) assert.equal(onItOnly(line), true, line);
+  for (const line of ['Let me know if you need anything.', 'Want me to look it up?', 'I’ll check tomorrow if you like.', 'Searching properly this time: Cafe 210 West on W College Ave is open until 2 AM, and Central Reservation until 2 AM.', 'Let me think about that.', 'It’s 35 and overcast.', 'Next time I’ll search for real.']) assert.equal(onItOnly(line), false, line);
+  const j = jester({
+    script: [
+      says('Let me check what’s still open near you.'),
+      (request) => {
+        assert.deepEqual(request.messages.at(-1), { role: 'user', content: [{ type: 'text', text: PROMISED_UNDONE }] });
+        return says('', ['search_web', { question: 'restaurants open now in State College, PA' }]);
+      },
+      says('Cafe 210 West is open until 2 AM.')
+    ]
+  });
+  j.conversation.told && (await j.conversation.told('give me a list of places that are still open for food.'));
+  assert.equal(j.requests.length, 3);
+  assert.equal(j.said[0], 'Let me check what’s still open near you.', 'his lead-in, said once');
+  assert.equal(j.said.filter((line) => /Let me/.test(line)).length, 1);
+  assert.equal(j.said.at(-1), 'Cafe 210 West is open until 2 AM.');
+  assert.ok(j.logged.some((line) => /said he’d do it and called nothing/.test(line)));
+  // Told once: the same again is said as it is.
+  const k = jester({ script: [says('Let me look that up.'), says('Let me look that up.')] });
+  await k.conversation.told('what time does Target close?');
+  assert.equal(k.requests.length, 2);
+});
+
+test('“add that into your memory to do that next time”: how he should work is kept with remember_choice, never refused (2026-12-14)', async () => {
   const { askedToRemember } = await import('../desktop/src/main/conversation.js');
   assert.equal(askedToRemember('my locker is 512, add that to your memory'), true);
   assert.equal(askedToRemember('add this into your memory: the wifi box is in the closet'), true);

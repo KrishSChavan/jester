@@ -1778,7 +1778,7 @@ test('dates, fractions, years and the rest of what Kokoro read sign by sign', ()
   said('Mr. Smith, Mrs. Jones, Ms. Lee, Dr. Patel and Prof. Kim.', 'Mister Smith, Missus Jones, Miz Lee, Doctor Patel and Professor Kim.');
   said('Visit St. Louis, then Main St. Then Mt. Everest. Bob Lee Jr. is on Elm Ave. now.', 'Visit Saint Louis, then Main Street. Then Mount Everest. Bob Lee Junior is on Elm Avenue now.');
   said('The ETA is 10 min. Read the FAQ. We flew to NYC, AKA the Big Apple.', 'The E.T.A. is 10 minutes. Read the F.A.Q. We flew to New York City, also known as the Big Apple.');
-  // 2026-12-15, a list of late-night food: "Ave" was "AH-vay", "St" "saint", "E" "ee" and "W" "double-u" (sherpa's phonemes).
+  // 2026-12-14, a list of late-night food: "Ave" was "AH-vay", "St" "saint", "E" "ee" and "W" "double-u" (sherpa's phonemes).
   said('Brothers Bar & Grill on S Allen St, open until 2 AM, Local Whiskey on E Beaver Ave, and Wings on W Hamilton Ave.', 'Brothers Bar and Grill on South Allen Street, open until 2 AM, Local Whiskey on East Beaver Avenue, and Wings on West Hamilton Avenue.');
   said('Primanti Bros. on Hiester St is open. Meet at 5th Ave, N Atherton St or College Ave NW.', 'Primanti Brothers on Hiester Street is open. Meet at 5th Avenue, North Atherton Street or College Avenue Northwest.');
   said('Turn onto Hillcrest Dr. Then Park Ln and Oak Ct, by Hwy 322 or Rt 26, Ste 200.', 'Turn onto Hillcrest Drive. Then Park Lane and Oak Court, by Highway 322 or Route 26, Suite 200.');

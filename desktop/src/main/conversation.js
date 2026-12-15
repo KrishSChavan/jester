@@ -367,6 +367,25 @@ const TASK_CLAIM = /\b(?:i(?:['’]ll| will) remind you|reminder(?: is|['’]s| 
  * script's own report; with none, he'd only have its word.
  */
 export const SCRIPTS_UNRUN = 'Nothing has been run: you called no tool, so their scripts have done nothing and nothing of theirs has changed. If their words ask for something one of their scripts does, even put oddly by the speech recognizer ("turned the lights down" for "turn the lights down"), call run_scripts now. If they only asked a question or told you something, answer it again, without saying anything was done or changed.';
+/**
+ * Told to his model when it's said it would do something and called nothing: what openUltron (ultron_brain.py) does
+ * for "let me…" with no tool, since then the user waits on a search or a text that never began.
+ */
+export const PROMISED_UNDONE = 'You said you would do something, but you called no tool, so nothing has been done and nothing is happening. If they asked for it, call the tool now and write nothing else: they have heard what you said. If you can\'t do it, say so plainly instead.';
+/** A short last sentence that says he's on it ("Let me look that up.", "I'll text her now.", "Searching for it now."). */
+const ON_IT = /^(?:(?:ok(?:ay)?|sure|alright|all right|got it|right|one sec(?:ond)?|hang on|give me a (?:sec(?:ond)?|moment))\W+)*(?:let me (?:just |quickly |go ahead and )?|i(?:['’]ll| will|['’]m going to| am going to) (?:go ahead and |just |quickly |now )?|(?:i['’]m |i am )?(?=(?:search|check|look|pull|open|text|send|read|turn|set|start|run|grab|find|dim|switch)ing\b))(?:check|look|search|find|pull|open|text|send|read|set|turn|play|grab|get|try|run|start|call|message|email|add|move|dim|switch|close|dig|searching|checking|looking|pulling|opening|texting|sending|reading|turning|setting|starting|running|grabbing|finding|dimming|switching)\b/i;
+/** Not on it now: "if you want", "next time", "tomorrow". */
+const NOT_NOW = /\b(?:if|whenever|next time|later|tomorrow|tonight|once|when you|after you|want me|should i|shall i)\b/i;
+
+/**
+ * Whether what he wrote ends by saying he's starting on something now, with no call made: his lead-in, and nothing
+ * after it. Only a short last sentence, so an answer that opens "Searching properly this time: …" isn't one.
+ */
+export function onItOnly(say) {
+  const sentences = String(say ?? '').trim().match(/[^.!?…]+(?:[.!?…]+|$)/g) || [];
+  const last = sentences.at(-1)?.trim() || '';
+  return !!last && last.length <= 80 && !/\?\W*$/.test(last) && !NOT_NOW.test(last) && ON_IT.test(last);
+}
 const SUMMARY_SCHEMA = { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'], additionalProperties: false };
 
 const wordsOf = (text) => String(text).toLowerCase().match(/[a-z']+/g) || [];
@@ -621,7 +640,7 @@ const siteOf = (url) => {
 
 /**
  * Which of his answers in the conversation so far came from what he really looked up, for the brackets: his past
- * lines reach his model as words only, with what his tools did for them gone. 2026-12-15, asked "What is it again?"
+ * lines reach his model as words only, with what his tools did for them gone. 2026-12-14, asked "What is it again?"
  * after a list of late-night food he'd searched for with Google, he said "my earlier list wasn't from a real search,
  * so I can't vouch for those places": it wasn't told otherwise. '' when none did.
  * @param {{who:string, text:string, sources?:object[]}[]} history  oldest first
@@ -1951,7 +1970,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         const words = String(input.text ?? '').trim();
         if (!vaultMemory || !askedToRemember(said, words)) {
           log('not asked to remember anything: the model’s words to keep weren’t kept');
-          // 2026-12-15, "search properly, and add that into your memory to do that next time": remember was called three
+          // 2026-12-14, "search properly, and add that into your memory to do that next time": remember was called three
           // times for what's a way of working, refused each time, and he told them he couldn't keep it.
           return { ok: false, text: 'Nothing was kept word for word: remember only keeps something they told you, in their own words. If what they want kept is how you should do something from now on (look things up for real, ask first, use a certain app), keep it now with remember_choice instead, and say it’s kept. Otherwise you learn about them on your own.' };
         }
@@ -2175,6 +2194,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     const aboutScripts = !!scripts?.mentions?.(text);
     let scriptsRan = false;
     let toldUnrun = false;
+    /** His model's been told it said it would and did nothing (PROMISED_UNDONE). */
+    let toldIdle = false;
     /**
      * His model, asked what next with `messages` as they stand. null when it couldn't be asked and that's been said
      * (the turn ends there); thrown when the turn's been called off.
@@ -2218,7 +2239,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         if (round.calls.some((call) => call.name === 'run_scripts')) scriptsRan = true;
         // Words about their scripts, answered with nothing run, and an answer that speaks of them: his model's told
         // nothing ran, once, before any of it's said, and asked again. The answer has to name their thing outright
-        // ("the lights"): 2026-12-15 a list of late-night food on "E Beaver Ave" and "W College Ave" was taken for
+        // ("the lights"): 2026-12-14 a list of late-night food on "E Beaver Ave" and "W College Ave" was taken for
         // words about the lights (the aim "College"), and the list was never said.
         if (aboutScripts && !scriptsRan && !toldUnrun && !round.calls.length && round.say && (scripts.namesThing ? scripts.namesThing(round.say) : scripts.mentions(round.say))) {
           toldUnrun = true;
@@ -2228,6 +2249,20 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           if (!next) break;
           if (over()) return;
           takeRound(next);
+          continue;
+        }
+        // "Let me look that up.", and nothing called: his model's told nothing is happening, once, and asked again.
+        // What it said is still how he begins, if all it does now is the call.
+        if (!toldIdle && !round.calls.length && onItOnly(round.say)) {
+          toldIdle = true;
+          const promised = round.say;
+          log('jester: said he’d do it and called nothing: told so, and asked again');
+          messages.push({ role: 'user', content: [{ type: 'text', text: PROMISED_UNDONE }] });
+          const next = await askNext();
+          if (!next) break;
+          if (over()) return;
+          takeRound(next);
+          if (round.calls.length && !round.say) round.say = promised;
           continue;
         }
         const results = (await scriptsLater(round.calls, { said, lastHis, typed })) || new Map();
