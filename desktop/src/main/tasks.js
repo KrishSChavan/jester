@@ -172,6 +172,13 @@ const OTHER_LIST = /\b(?:shopping|grocery|groceries|packing|reading|watch|wish|p
 /** A question about the list isn't asking for something on it. */
 const QUESTION = /^(?:what|how|when|where|which|who|why|is|are|am|does|did|do i|have i|has|any)\b/i;
 /** His line offering one ("Want me to remind you?"), to which "yes" is asking. */
+/**
+ * A reminder asked for as an alarm: "set an alarm for 7", "wake me up at 6:30", "an alarm at noon to leave". Kept
+ * with `alarm`, and his iPhone app rings for it as its Clock does (phone-alarms.js, the user 2026-12-15: "make alarms
+ * on my phone make the phone ring instead of just one buzz"); any other reminder is a notification, as before.
+ */
+export const ALARM_ASKED = /\b(?:alarms?|wake(?:s)? (?:me|us)(?: up)?|wake-?up call)\b/i;
+
 const OFFERED = /\b(?:remind(?:er)?|timer|alarm|to[- ]?do|your list|task)\b[^.!]*\?/i;
 /** His own questions about one he's been asked for: whatever's said next is the answer. */
 const HIS_QUESTION = /\b(?:What should I put on your list|When should it be|When should I remind you|When should that be for|How long should the timer be)\b/;
@@ -535,10 +542,12 @@ export function createTasks({ file, clock, fs = nodeFs, now = Date.now, log = ()
   const open = () => tasks.filter((task) => !task.done);
   const byDue = (a, b) => (a.due ?? Infinity) - (b.due ?? Infinity) || a.made - b.made;
 
-  function add({ text, due, allDay = false, timer = 0, run = null }) {
+  function add({ text, due, allDay = false, timer = 0, run = null, alarm = false }) {
     const line = tidy(text);
     if (!line || open().length >= MOST_TASKS) return null;
-    const task = { id: `${now().toString(36)}${(serial++).toString(36)}`, text: line, made: now(), ...(Number.isFinite(due) ? { due, ...(allDay ? { allDay: true } : {}) } : {}), ...(timer ? { timer } : {}), ...(Array.isArray(run) && run.length ? { run: run.slice(0, 12) } : {}) };
+    // An alarm is a reminder with a time of day: a day's to-do or a timer can't be one.
+    const ringing = alarm === true && Number.isFinite(due) && !allDay && !timer;
+    const task = { id: `${now().toString(36)}${(serial++).toString(36)}`, text: line, made: now(), ...(Number.isFinite(due) ? { due, ...(allDay ? { allDay: true } : {}) } : {}), ...(timer ? { timer } : {}), ...(Array.isArray(run) && run.length ? { run: run.slice(0, 12) } : {}), ...(ringing ? { alarm: true } : {}) };
     tasks.push(task);
     // A clock with no room for it can't ring: then it isn't kept as if it would.
     if (!schedule(task)) {
@@ -761,13 +770,14 @@ export function createTasks({ file, clock, fs = nodeFs, now = Date.now, log = ()
         if (when === 'unclear') return 'When should it be for? I didn’t catch the time.';
         const twin = open().find((task) => !task.timer && task.text.toLowerCase() === which.toLowerCase() && (task.due ?? 0) === (when?.due ?? 0));
         if (twin) return `That’s already on your list${twin.due ? `, ${dueWords(twin, at)}` : ''}.`;
-        const task = add({ text: capital(which), ...(when || {}) });
+        const task = add({ text: capital(which), ...(when || {}), alarm: ALARM_ASKED.test(String(said)) });
         if (!task) return 'Your list is full, so I couldn’t add that.';
-        log(`tasks: added one${task.due ? (task.allDay ? ' for a day' : ' with a time') : ''}`);
+        log(`tasks: added one${task.due ? (task.allDay ? ' for a day' : task.alarm ? ' as an alarm' : ' with a time') : ''}`);
         if (!task.due) return `Added to your list: ${task.text}.`;
         // Asked for every morning, they get the once, and are told so.
         const once = REPEAT_WORDS.test(String(said)) ? ' Just the once, though: I can’t repeat a reminder yet.' : '';
-        return (task.allDay ? `Added to your list for ${dayWords(task.due, at).replace(/^on /, '')}: ${task.text}.` : `Okay, I’ll remind you ${dueWords(task, at)}: ${task.text}.`) + once;
+        const told = task.allDay ? `Added to your list for ${dayWords(task.due, at).replace(/^on /, '')}: ${task.text}.` : task.alarm ? `Okay, your alarm’s set ${dueWords(task, at)}${/^(?:an? )?alarm$/i.test(task.text) ? '' : `: ${task.text}`}.` : `Okay, I’ll remind you ${dueWords(task, at)}: ${task.text}.`;
+        return told + once;
       }
       if (op !== 'done' && op !== 'remove' && op !== 'move') return '';
       const pool = op === 'done' ? open().filter((task) => !task.timer) : open();

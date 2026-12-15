@@ -123,6 +123,7 @@ import { createModelFetcher, fetchWords, FIRST_SET, MODEL_FILES, modelsAt } from
 import { MODELS_DIR, SPEECH_CHOICES } from './speech/models.js';
 import { createStopButton } from './stop-button.js';
 import { createLiveActivities, DONE_KEPT_S, privateQuestion } from './live-activities.js';
+import { createPhoneAlarms } from './phone-alarms.js';
 import { createTasks } from './tasks.js';
 import { createScripts } from './scripts.js';
 import { draftManifest } from './script-draft.js';
@@ -161,7 +162,7 @@ import { createFaceWitness } from './face-witness.js';
 import { createVoiceTrainer } from './voice-training.js';
 import { createVoiceRunner, runFile } from './voice-runner.js';
 import { createWindowShot } from './window-shot.js';
-import { backToCloud, closeSafely, cloudBack, cloudGone, cloudWindow, tellCloudWindow, createEngineWindow, homeWindow, noteHomeScreen, onHomeVisibility, reopenHome, setCloudPage, showCalibration, showHome, showSettings, showTalk, talkWindow } from './windows.js';
+import { backToCloud, closeSafely, cloudBack, cloudGone, cloudWindow, tellCloudWindow, toneToCloud, createEngineWindow, homeWindow, noteHomeScreen, onHomeVisibility, reopenHome, setCloudPage, showCalibration, showHome, showSettings, showTalk, talkWindow } from './windows.js';
 import { createScriptsRemote } from './script-remote.js';
 import { createDeviceZone } from './device-zone.js';
 
@@ -319,6 +320,8 @@ let webLogin = null;
 let push = null;
 /** His iPhone's lock screen (live-activities.js): his server's only, with Apple's key. */
 let live = null;
+/** Timers and alarms his iPhone app rings for itself, as its Clock does (phone-alarms.js): his server's only. */
+let phoneAlarms = null;
 let recollections = null;
 /** The conversation going on, word for word (conversation-log.js), and what becomes of each once it's over (chat-keeper.js). */
 let conversationLog = null;
@@ -1216,11 +1219,16 @@ function toneFollows(voice) {
   if (hearing) toneListenTimer = setTimeout(() => voicePage?.listenTone?.(false), Math.max(TONE_LISTEN_MS, Number(voice.hold) || 0) + 1000);
 }
 
-/** The tone (src/voice/tone.js) to the pages with his orb: his window and the pill. No other page needs 30 a second. */
+/**
+ * The tone (src/voice/tone.js) to the pages with his orb: his window and the pill. No other page needs 30 a second.
+ * Linked to his server, his window is the server's website (windows.js toneToCloud), whose orb has no other way to
+ * hear the Mac's mic or his voice playing here.
+ */
 function sendTone(tone) {
   const message = { type: 'jester/tone', tone };
   const home = homeWindow();
   if (home) postTo(home.webContents, message);
+  toneToCloud(tone);
   for (const win of overlays?.windows() || []) postTo(win.webContents, message);
 }
 
@@ -1491,8 +1499,19 @@ async function liveFromPhone(asked) {
 async function liveAsked(asked) {
   const phone = String(asked.phone || '');
   switch (asked.op) {
-    case 'hello':
-      return live.hello(phone, { start: asked.start, enabled: asked.enabled !== false, frequent: asked.frequent === true, has: asked.has });
+    case 'hello': {
+      const said = await live.hello(phone, { start: asked.start, enabled: asked.enabled !== false, frequent: asked.frequent === true, has: asked.has });
+      // The timers and alarms it rings for (phone-alarms.js), each time it opens or comes to the front.
+      return phoneAlarms && said?.ok !== false ? { ...said, alarms: phoneAlarms.list() } : said;
+    }
+    // Its timers and alarms, asked for (woken for a timer's Live Activity), with what it has set and may ring.
+    case 'alarms':
+      if (!phoneAlarms) return { ok: false, status: 404, error: 'Alarms on the phone need his server.' };
+      phoneAlarms.reported(phone, { armed: asked.armed, allowed: String(asked.allowed || '') });
+      return { ok: true, alarms: phoneAlarms.list() };
+    // Stop or Snooze on one of them, ringing there.
+    case 'alarm':
+      return alarmOnPhone(String(asked.id || '').slice(0, 80), String(asked.action || ''));
     case 'token':
       return live.token(phone, String(asked.id || ''), String(asked.token || ''));
     case 'gone':
@@ -1505,6 +1524,28 @@ async function liveAsked(asked) {
     default:
       return { ok: false, status: 400, error: 'Not something the lock screen does.' };
   }
+}
+
+/**
+ * Stop or Snooze pressed on an alarm his iPhone app rang (phone-alarms.js): a timer is over (one whose time hasn't come
+ * here yet, the phone's clock being ahead, is taken off so it isn't told again); an alarm is done, or put off ten
+ * minutes, which the phone has already set itself to ring for.
+ */
+async function alarmOnPhone(id, action) {
+  if (!id) return { ok: false, error: 'Which alarm?' };
+  phoneAlarms?.fromPhone(id);
+  log(`phone alarms: “${action === 'snooze' ? 'snooze' : 'stop'}” pressed on the phone`);
+  if (ring?.ringing?.id === id) ring.stop('the phone’s alarm');
+  const task = tasks?.get(id);
+  if (!task) {
+    // Rung here and gone: its lock screen's "Time’s up" goes now, not in a minute.
+    livelySafe(() => liveRingEnded({ id }));
+    return { ok: true };
+  }
+  if (task.timer) tasks.remove(id);
+  else if (action === 'snooze') tasks.snooze(id, 10);
+  else tasks.done(id);
+  return { ok: true };
 }
 
 /** A button on the lock screen: a timer stopped, a reminder done or snoozed, a task stopped, a question answered. */
@@ -5831,6 +5872,7 @@ async function start() {
     onChange: (change = {}) => {
       post({ type: 'jester/tasks-changed', count: tasks.count, ...(change?.event && change.task ? { event: change.event, task: change.task } : {}) });
       livelySafe(() => liveTask(change));
+      livelySafe(() => phoneAlarms?.changed(change));
     }
   });
   // A clock file lost or set aside mustn't lose a reminder: each is put back on it.
@@ -6118,9 +6160,11 @@ async function start() {
     page: createRingPage({ muted: !!env.JESTER_FAKE_MEDIA }),
     ringMs: Number(env.JESTER_RING_MS) || undefined,
     log,
-    onChange: () => {
+    onChange: (by) => {
       // Begun, it's rung; ended, it's quiet: for the phone's pill with its Stop.
       const now = ring?.ringing || null;
+      // Answered here: the alarm his iPhone app is ringing for the same timer is stopped too.
+      if (!now && ringWas) livelySafe(() => phoneAlarms?.ringEnded(ringWas.id, by));
       // While it rings, a bare "stop" is read whoever's voice it seems (conversation.js rings). Each time: one timer
       // ringing gives way to the next, which rings for its own minute.
       conversation?.rings?.(now ? Number(env.JESTER_RING_MS) || RING_MS : 0);
@@ -6177,7 +6221,9 @@ async function start() {
     // Told to stop while he was saying it's up: that was the answer, and it doesn't then ring.
     const hushed = conversation.hushes;
     let here = null;
-    const answer = await teller.say({ ...job, payload: { text, late: tasks.ringLine(id, info.meant), card: tasks.cardFor(id), title: timer ? 'Timer' : 'Reminder', priority: 4 } }, { ...info, said: (how) => (here = how) });
+    // His iPhone app ringing for it already (phone-alarms.js): its notification there makes no sound.
+    const ringsThere = (timer || !!tasks.get(id)?.alarm) && !!phoneAlarms?.armed(id);
+    const answer = await teller.say({ ...job, payload: { text, late: tasks.ringLine(id, info.meant), card: tasks.cardFor(id), title: timer ? 'Timer' : tasks.get(id)?.alarm ? 'Alarm' : 'Reminder', priority: 4, ...(ringsThere ? { quiet: true } : {}) } }, { ...info, said: (how) => (here = how) });
     if (!answer) tasks.rang(id);
     // A timer that's up, said to them here and on time, rings until it's turned off. One they were told of late, on
     // coming back, has rung its hour out already; one sent to their phone rang there.
@@ -6197,6 +6243,9 @@ async function start() {
     await live.ready();
     livelySafe(liveReconcile);
     setInterval(liveSweep, 60_000).unref?.();
+    // Timers and alarms, rung by his iPhone app itself: it's told of them ahead of their time.
+    phoneAlarms = createPhoneAlarms({ tasks: () => tasks.list(), tokens: () => push.appTokens(), apns, log });
+    void phoneAlarms.send().catch((err) => log('phone alarms: couldn’t be sent:', err?.message || String(err)));
   }
   // Their Google accounts (google.js): everything Google's servers for AI assistants offer, through them
   // (google-mcp.js). On a server, a web client's sign-in comes back to his own address; Google's page opens in the

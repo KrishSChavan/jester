@@ -154,7 +154,17 @@ function sayTone() {
   const seconds = ((performance.now() - toneFound.at) / 1000).toFixed(1);
   globalThis.jesterWeb?.orbSays?.(toneFound.from.size ? `following the mic (${[...toneFound.from].join(', ')}), loudest ${Math.round(toneFound.loudest)} dB, ${seconds} s` : `nothing to follow for ${seconds} s: ${toneFound.analysed ? 'the analyser and the mic’s samples are silent' : 'no mic sound here'}`);
 }
+/**
+ * His website in his window on a Mac (its preload, preload/cloud.cjs): the Mac's voice page has the mic and plays his
+ * voice, and the tone of both comes from there, as it does to the Mac's own pages ('jester/tone'). This page's mic
+ * isn't his ears there, so it isn't read.
+ */
+const macTone = globalThis.jesterMacTone;
+macTone?.on?.((tone) => {
+  if (tone && typeof tone === 'object') orb.hear(tone);
+});
 function followMic(on) {
+  if (macTone) return;
   if (on && !toneTimer && globalThis.jesterWeb?.micAnalyser) {
     toneFound = { at: performance.now(), from: new Set(), loudest: -Infinity, said: false };
     toneTimer = setInterval(micTone, TONE_MS);

@@ -4,6 +4,12 @@
 <dict>
 	<key>JesterServer</key>
 	<string>$(JESTER_SERVER)</string>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>Jester rings for your timers and alarms, like the Clock app, even with your phone on silent.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSSupportsLiveActivitiesFrequentUpdates</key>

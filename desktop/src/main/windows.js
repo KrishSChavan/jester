@@ -12,6 +12,8 @@ import { MAC_PAGES, macScreenOf } from '../home/places.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PRELOAD = path.join(here, '../preload/chrome-shim.cjs');
+/** The website's window's only preload: the tone of the Mac's mic and of his voice in, for its orb (cloud.cjs). */
+const CLOUD_PRELOAD = path.join(here, '../preload/cloud.cjs');
 const HOME_PAGE = 'jester://app/home/home.html';
 /** Behind the page while it loads: the window never flashes white. */
 const HOME_GROUND = '#08060c';
@@ -265,9 +267,10 @@ export function backToCloud(screen = 'main') {
 }
 
 /**
- * His window, as his server's website. No preload: it's another site's page, and gets the `chrome` its own shim
- * (web/shim.js) gives it, over its socket. Its mic is never its own: the Mac's voice page is his ears here, and
- * Electron refuses the page any media (installMediaPermissions only allows jester:// pages).
+ * His window, as his server's website. It's another site's page, and gets the `chrome` its own shim (web/shim.js)
+ * gives it, over its socket; its one preload (cloud.cjs) only brings in the tone of what the Mac hears and plays, for
+ * its orb (toneToCloud). Its mic is never its own: the Mac's voice page is his ears here, and Electron refuses the
+ * page any media (installMediaPermissions only allows jester:// pages).
  * `bounds`: where it goes (backToCloud: where this Mac's settings were).
  */
 function showCloud({ quiet = false, screen = '', bounds = null } = {}) {
@@ -295,7 +298,7 @@ function showCloud({ quiet = false, screen = '', bounds = null } = {}) {
     backgroundColor: HOME_GROUND,
     acceptFirstMouse: true,
     ...(ICON ? { icon: path.join(here, ICON) } : {}),
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false }
+    webPreferences: { preload: CLOUD_PRELOAD, contextIsolation: true, sandbox: true, nodeIntegration: false }
   });
   // Links in it open in the browser, never in a window of Jester's that has his session.
   cloud.webContents.setWindowOpenHandler(({ url }) => {
@@ -341,6 +344,16 @@ function showCloud({ quiet = false, screen = '', bounds = null } = {}) {
  */
 export function cloudWindow() {
   return cloud && !cloud.isDestroyed() && cloud.isVisible() && !cloud.isMinimized() && cloud.isFocused() ? cloud : null;
+}
+
+/**
+ * A frame of the tone of the Mac's mic or of his voice (main.js sendTone), to the website's window while it's up, for
+ * its orb: the page itself hears nothing here, so before 2026-12-15 the orb in his window on a Mac linked to his
+ * server never moved with a voice ("the mac app orb doesn't pulse"). Not to a window nobody can see.
+ */
+export function toneToCloud(tone) {
+  if (!cloud || cloud.isDestroyed() || !cloud.isVisible() || cloud.isMinimized()) return;
+  cloud.webContents.send('jester:tone', tone);
 }
 
 /** The window says what it shows as it changes (jester/home-screen). */

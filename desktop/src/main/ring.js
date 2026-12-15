@@ -33,7 +33,8 @@ export const ringStopAsked = (text) => RING_STOP.test(String(text ?? '').replace
  * @param {object} deps
  * @param {{show:(label:string) => void, hide:() => void}} deps.page  what rings and can be clicked (ring-page.js)
  * @param {number} [deps.ringMs]
- * @param {() => void} [deps.onChange]  it began or ended: his window's cards and his menu follow
+ * @param {(by?:string) => void} [deps.onChange]  it began or ended (`by`: what ended it): his window's cards and his
+ *   menu follow, and his iPhone's alarm for it (phone-alarms.js)
  */
 export function createRing({ page, ringMs = RING_MS, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, log = () => undefined, onChange = () => undefined }) {
   /** @type {{id:string, label:string, since:number, timer:any}|null} */
@@ -47,7 +48,7 @@ export function createRing({ page, ringMs = RING_MS, now = Date.now, setTimer = 
     ringing = null;
     page.hide();
     log(`ring: stopped${by ? ` by ${by}` : ''}, after ${Math.round(rang / 1000)} s`);
-    onChange();
+    onChange(by);
     return true;
   }
 

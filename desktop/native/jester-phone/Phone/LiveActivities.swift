@@ -58,6 +58,8 @@ final class LiveActivities {
     private func watch(_ activity: Activity<JesterActivityAttributes>) {
         guard watched.insert(activity.id).inserted else { return }
         let id = activity.attributes.id
+        // A timer's: its alarm set here, as iOS may have woken the app only for this (AlarmSync.swift).
+        AlarmSync.shared.fromActivity(activity)
         Task {
             for await data in activity.pushTokenUpdates {
                 await LiveLink.shared.post(["op": "token", "id": id, "token": hexOf(data)])
@@ -85,10 +87,14 @@ final class LiveActivities {
         if let startToken {
             body["start"] = ["token": startToken, "env": Notifier.env, "bundle": Bundle.main.bundleIdentifier ?? ""]
         }
-        guard let answer = await LiveLink.shared.post(body), let end = answer["end"] as? [String], !end.isEmpty else { return }
-        for activity in mine where end.contains(activity.attributes.id) {
-            await activity.end(nil, dismissalPolicy: .immediate)
+        guard let answer = await LiveLink.shared.post(body) else { return }
+        if let end = answer["end"] as? [String], !end.isEmpty {
+            for activity in mine where end.contains(activity.attributes.id) {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
         }
+        // His timers and alarms, for this phone to ring (AlarmSync.swift).
+        if let alarms = answer["alarms"] { await AlarmSync.shared.take(alarms) }
     }
 
     /**

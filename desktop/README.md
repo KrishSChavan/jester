@@ -85,6 +85,7 @@ front window fills its display.
 | `src/main/clock.js` | His clock: things to do at a time, kept in `jobs.json`, and done on waking when they came due while the computer slept. |
 | `src/main/presence.js` | Whether the user's at the computer (here, near, away), the day's first sit-down, and how long they've sat. |
 | `src/main/ring.js`, `ring-page.js` | A timer's ringing, until it's turned off by a word, a gesture or a click; and the small pill that sounds it and has the Stop. |
+| `src/main/phone-alarms.js`, `native/jester-phone/Shared/Alarms.swift`, `Phone/AlarmSync.swift` | Timers and alarms rung by his iPhone app as the Clock rings them (AlarmKit, iOS 26.1+): the server lists them, the app sets them ahead of time, Stop and Snooze come back. |
 | `src/main/tell.js` | Telling them something when its time comes: said if they're there, held until they're back if they aren't. |
 | `src/main/briefs.js` | The morning brief, the evening wrap-up and a word before what's on the calendar: the day's facts, said by the model and checked against them, or said plainly. |
 | `src/main/google.js` | Signing in with Google, to read their Gmail and nothing else: OAuth for an installed app, with their own client from Google's file. |
@@ -3772,6 +3773,22 @@ None tried with your Messages.
 174. **His memory of the night.** The next day, "what did we do last night?": the Whirdle solved, ChatGPT opened. A
     summary that says he took real work back isn't kept (the server log says `a summary took back what Jester really
     did: only its title is kept`).
+175. **The Mac's orb moves with voices** (2026-12-15). With this Mac linked to the server and his window open, say
+    "Jester": the listening ring's ticks reach out as you speak, and his speaking ribbon swells with his voice, not
+    the gentle made-up pulse. Needs the server updated and the Mac quit and reopened (a new preload, `cloud.cjs`).
+176. **The phone asks once to ring.** After `npm run phone`, open the app: iOS asks "Allow Jester to schedule alarms
+    and timers?" once. Allow. The server log says `phone alarms: the phone rings for timers and alarms`.
+177. **A timer rings on the phone.** "Set a timer for 2 minutes", phone locked and on silent: at 2 minutes it rings
+    full screen, as the Clock does, until Stop. Its notification comes with no buzz. Stop: the server log says
+    `phone alarms: “stop” pressed on the phone`, and the timer's lock-screen card goes.
+178. **An alarm rings, with Snooze.** "Set an alarm for <two minutes from now>" ("wake me up at…" too): he says "your
+    alarm's set", and it rings on the phone with Stop and Snooze. Snooze rings again ten minutes on; Stop ticks it
+    off. "Remind me to … at …" stays a notification.
+179. **Set while the app's shut.** With the app swiped away to the background (not force-quit), set a timer at the
+    Mac: it still rings on the phone (a background push or the timer's Live Activity woke the app to set it).
+    Force-quit, iOS doesn't wake it: then it's set the next time the app opens.
+180. **Stopped at the Mac, stopped on the phone.** A timer said and ringing at the Mac and on the phone: "stop" to him
+    stops the phone's too, within a few seconds (a background push: iOS may be slower).
 
 
 ### Hermes, for big jobs (2026-12-10)

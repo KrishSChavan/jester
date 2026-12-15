@@ -129,7 +129,7 @@ export function createPush({ storage, fetchImpl = globalThis.fetch, allowed = pu
     const token = subs[device]?.apns;
     if (!token) return 'none';
     if (!apns) return 'unready';
-    const outcome = await apns.send(token, { title: payload.title, body: payload.body, tag: payload.tag, priority, ...(payload.push ? { category: payload.push.category, offer: payload.push.offer } : {}) });
+    const outcome = await apns.send(token, { title: payload.title, body: payload.body, tag: payload.tag, priority, ...(payload.push ? { category: payload.push.category, offer: payload.push.offer } : {}), ...(payload.quiet ? { quiet: true } : {}) });
     if (outcome === 'gone' && subs[device]?.apns === token) {
       delete subs[device].apns;
       if (!subs[device].endpoint) delete subs[device];
@@ -248,6 +248,13 @@ export function createPush({ storage, fetchImpl = globalThis.fetch, allowed = pu
      * @returns {Promise<{went:boolean, again:boolean, withheld:boolean}>}  as phone.js's send: went, it reached a push
      *   service whole; again, it reached none and trying again is safe; withheld, only that there's something was sent
      */
+    /** His iPhone app's tokens, one for each device that has one: for what goes only to the app (phone-alarms.js). */
+    appTokens() {
+      const seen = new Set();
+      return Object.values(subs)
+        .map((record) => record?.apns)
+        .filter((token) => token && !seen.has(token.token) && seen.add(token.token));
+    },
     async send(message, { devices = null, anyway = false } = {}) {
       const text = phoneText(message?.text);
       const off = { went: false, again: false, withheld: false };
@@ -260,7 +267,9 @@ export function createPush({ storage, fetchImpl = globalThis.fetch, allowed = pu
       for (const device of targets) lately.set(`${device}|${text}`, at);
       // An email's buttons on his iPhone's notification (Notifier.swift): its category, and the offer they answer.
       const buttons = message.push && /^[A-Z_]{3,40}$/.test(String(message.push.category || '')) ? { category: message.push.category, offer: String(message.push.offer || '').slice(0, 80) } : null;
-      const payload = { title: String(message.title || 'Jester').slice(0, 80), body: text, tag: String(message.tag || '').slice(0, 60), ...(buttons ? { push: buttons } : {}) };
+      // `quiet`: a timer or an alarm his iPhone app is ringing for itself (phone-alarms.js): there the notification
+      // makes no sound. A browser's is as it always was.
+      const payload = { title: String(message.title || 'Jester').slice(0, 80), body: text, tag: String(message.tag || '').slice(0, 60), ...(buttons ? { push: buttons } : {}), ...(message.quiet === true ? { quiet: true } : {}) };
       const outcomes = await Promise.all(targets.map((device) => postAll(device, payload, { priority: Number(message.priority) || 3 })));
       // Marked as just sent before it went, so the same words asked for twice at once go once. Where it surely
       // didn't go (the push service not reached, or refusing it), the mark comes off: until 2026-12-10 it stayed, so

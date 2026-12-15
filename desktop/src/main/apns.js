@@ -101,11 +101,14 @@ export function apnsJwt({ keyId, team = TEAM, key, at = Date.now() }) {
  * What's sent for a notification: {aps:{alert:{title, body}, sound, thread-id}, tag}. The tag is the page's too (a
  * reply's is 'reply'). Kept under Apple's 4 KB, the body cut if it must be.
  */
-export function apnsBody({ title = 'Jester', body = '', tag = '', category = '', offer = '' } = {}) {
+export function apnsBody({ title = 'Jester', body = '', tag = '', category = '', offer = '', quiet = false } = {}) {
   // `category`: the buttons iOS shows with it (Notifier.swift's, an email's Send / Reply / Not now), and `offer` what
   // they answer.
   const buttons = /^[A-Z_]{3,40}$/.test(String(category)) ? { category: String(category) } : {};
-  const make = (text) => JSON.stringify({ aps: { alert: { title: String(title || 'Jester').slice(0, 80), body: text }, sound: 'default', 'thread-id': String(tag || '') || 'jester', ...buttons }, tag: String(tag || ''), ...(buttons.category && offer ? { offer: String(offer).slice(0, 80) } : {}) });
+  // `quiet`: no sound, no buzz, not lighting the screen, only kept with the others: a timer or an alarm the phone is
+  // ringing for already (phone-alarms.js), whose notification was the one buzz the user didn't want on top.
+  const sound = quiet ? { 'interruption-level': 'passive' } : { sound: 'default' };
+  const make = (text) => JSON.stringify({ aps: { alert: { title: String(title || 'Jester').slice(0, 80), body: text }, ...sound, 'thread-id': String(tag || '') || 'jester', ...buttons }, tag: String(tag || ''), ...(buttons.category && offer ? { offer: String(offer).slice(0, 80) } : {}) });
   const text = String(body || '');
   const made = make(text);
   if (Buffer.byteLength(made) <= MOST_BYTES) return made;
@@ -142,7 +145,35 @@ export function apnsRequest(device, message, { jwt, at = Date.now() }) {
   };
   // The same tag again (a timer's ring, then its follow-up) shows as one notification, the newest.
   if (tag) headers['apns-collapse-id'] = tag;
-  return { host: HOSTS[device.env] || HOSTS.development, headers, body: apnsBody({ title: message?.title, body: message?.body, tag, category: message?.category, offer: message?.offer }) };
+  return { host: HOSTS[device.env] || HOSTS.development, headers, body: apnsBody({ title: message?.title, body: message?.body, tag, category: message?.category, offer: message?.offer, quiet: message?.quiet === true }) };
+}
+
+/** A background push not delivered in this long is no use: what it carried has changed again, or been fetched. */
+const BACKGROUND_KEEP_S = 60 * 60;
+
+/**
+ * A push that shows nothing and wakes the app for a moment (`content-available`), carrying `data` beside `aps`: the
+ * phone's alarms (phone-alarms.js), set there ahead of their time. Apple's rules for these: push type `background`,
+ * priority 5 (10 is refused), and no more than a few an hour, or iOS holds them back. Pure, so a test reads it.
+ * @param {{token:string, env:string, bundle?:string}} device
+ * @param {object} data
+ * @param {{jwt:string, at?:number}} signed
+ */
+export function backgroundRequest(device, data, { jwt, at = Date.now() }) {
+  const headers = {
+    ':method': 'POST',
+    ':path': `/3/device/${device.token}`,
+    authorization: `bearer ${jwt}`,
+    'apns-topic': device.bundle || TOPIC,
+    'apns-push-type': 'background',
+    'apns-priority': '5',
+    'apns-expiration': String(Math.floor(at / 1000) + BACKGROUND_KEEP_S),
+    // Only the newest list matters: one not yet delivered is replaced by the next.
+    'apns-collapse-id': 'jester-alarms',
+    'content-type': 'application/json'
+  };
+  const { aps: _ignored, ...rest } = data && typeof data === 'object' ? data : {};
+  return { host: HOSTS[device.env] || HOSTS.development, headers, body: JSON.stringify({ aps: { 'content-available': 1 }, ...rest }) };
 }
 
 /** A Live Activity's push not delivered in this long is no use: the lock screen has moved on. */
@@ -285,6 +316,12 @@ export function createApns({ dir, team = process.env.JESTER_APNS_TEAM || TEAM, o
       if (!key()) return 'unready';
       return deliver(apnsRequest(device, message, { jwt: jwt(), at: now() }));
     },
+    /** A background push to one app's token (backgroundRequest): said as `send` says it. */
+    async background(device, data) {
+      if (!key()) return 'unready';
+      if (!device?.token || !/^[0-9a-f]+$/i.test(device.token)) return 'gone';
+      return deliver(backgroundRequest(device, data, { jwt: jwt(), at: now() }));
+    },
     /**
      * A Live Activity's start, update or end (live-activities.js), to a push-to-start token or an activity's own.
      * Said as `send` says it.
@@ -321,7 +358,7 @@ export function createApns({ dir, team = process.env.JESTER_APNS_TEAM || TEAM, o
     if (answer.status === 200) return 'sent';
     if (answer.status === 410 || GONE.has(answer.reason)) return 'gone';
     // Why, never what: no token or words in the log.
-    log(`push: Apple refused ${headers['apns-push-type'] === 'liveactivity' ? 'a Live Activity' : 'a notification'}: ${answer.status} ${answer.reason || ''}`.trim());
+    log(`push: Apple refused ${headers['apns-push-type'] === 'liveactivity' ? 'a Live Activity' : headers['apns-push-type'] === 'background' ? 'the phone’s alarms' : 'a notification'}: ${answer.status} ${answer.reason || ''}`.trim());
     return `refused ${answer.status}${answer.reason ? ` ${answer.reason}` : ''}`;
   }
 }

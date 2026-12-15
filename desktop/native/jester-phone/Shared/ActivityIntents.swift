@@ -36,6 +36,8 @@ struct StopActivityIntent: LiveActivityIntent {
     }
 
     func perform() async throws -> some IntentResult {
+        // A timer's: its alarm on this phone (Alarms.swift), ringing or to come, ended here at once.
+        if #available(iOS 26.1, *), id.hasPrefix("timer:") { Ringer.end(id: String(id.dropFirst("timer:".count))) }
         let pressed = await LiveLink.shared.button(id: id, action: "stop")
         // A task says how stopping went, from his server; a timer's just gone.
         if pressed == .over || (pressed == .taken && id.hasPrefix("timer:")) { await endHere(id) }

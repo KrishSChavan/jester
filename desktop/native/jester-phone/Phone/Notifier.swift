@@ -19,7 +19,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         Notifier.shared.launched()
         // His lock screen's Live Activities: their tokens, wanted whether the app opened or was woken for one.
         LiveActivities.shared.begin()
+        // His timers and alarms, rung here as the Clock rings (AlarmSync.swift): iOS asked once, in front.
+        AlarmSync.shared.begin()
         return true
+    }
+
+    /**
+     * A background push from his server: the list of his timers and alarms, changed (phone-alarms.js), and any to stop
+     * ringing because they were answered elsewhere. Set here before iOS puts the app away again.
+     */
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        guard userInfo["alarms"] != nil || userInfo["stop"] != nil else { return .noData }
+        await AlarmSync.shared.take(userInfo["alarms"], stop: userInfo["stop"])
+        return .newData
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
