@@ -220,6 +220,13 @@ export function clockWords(hours, minutes, half = '') {
 const ordinal = (day) => `${day}${day % 100 >= 11 && day % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][day % 10] || 'th'}`;
 /** Whether the sentence ends after `at`: a full stop eaten with "p.m." or "Jr." that was also the sentence's is given back. */
 const endsAt = (whole, at) => /^(?:\s*$|\s+[A-Z“"‘(])/.test(whole.slice(at));
+/** A road's short name, said whole. */
+const ROADS = Object.freeze({ St: 'Street', Ave: 'Avenue', Rd: 'Road', Blvd: 'Boulevard', Dr: 'Drive', Ln: 'Lane', Ct: 'Court', Pl: 'Place', Pkwy: 'Parkway', Hwy: 'Highway', Cir: 'Circle', Ter: 'Terrace', Sq: 'Square', Expy: 'Expressway', Trl: 'Trail' });
+/** One of them after a street's name ("Beaver Ave", "5th Ave", "Hiester St."), and not "Ave Maria". */
+const ROAD = new RegExp(String.raw`(?<=\b(?:[A-Z][\w'’-]*|\d+(?:st|nd|rd|th))\s)(${Object.keys(ROADS).join('|')})\b\.?(?!\s?Maria)(?=[\s,;:!?)]|$)`, 'g');
+/** Which way a road runs, as written before its name: "E Beaver Avenue", "W College Avenue", "N Atherton Street". */
+const WAYS = Object.freeze({ N: 'North', S: 'South', E: 'East', W: 'West', NE: 'Northeast', NW: 'Northwest', SE: 'Southeast', SW: 'Southwest' });
+const ROAD_WAY = /\b(NE|NW|SE|SW|N|S|E|W)\.?\s(?=(?:[A-Z][\w'’-]*|\d+(?:st|nd|rd|th))(?:\s[A-Z][\w'’-]*){0,3}\s(?:Street|Avenue|Road|Boulevard|Drive|Lane|Court|Place|Parkway|Highway|Circle|Terrace|Square|Way|Alley|Trail|Pike|Expressway)\b)/g;
 const giveBack = (match, at, whole) => (match.endsWith('.') && endsAt(whole, at + match.length) ? '.' : '');
 
 /** "11/17", "3/4", "8/10": a date, a fraction or a score, by what's around it. */
@@ -333,12 +340,21 @@ export function forEar(text) {
       .replace(/\bMr\.?(?=\s[A-Z])/g, 'Mister')
       .replace(/\bMrs\.?(?=\s[A-Z])/g, 'Missus')
       .replace(/\bMs\.?(?=\s[A-Z])/g, 'Miz')
-      .replace(/\bDr\.?(?=\s[A-Z])/g, 'Doctor')
+      // Not "Hillcrest Dr. Turn left": a street's name before it makes it a road (below).
+      .replace(/(?<![^.!?\s]\s[A-Z][a-z]*\s)\bDr\.?(?=\s[A-Z])/g, 'Doctor')
       .replace(/\bProf\.?(?=\s[A-Z])/g, 'Professor')
       .replace(/\bMt\.?(?=\s[A-Z])/g, 'Mount')
       .replace(/(?<![^.!?\s]\s[A-Z][a-z]*\s)\bSt\.?(?=\s[A-Z])/g, 'Saint')
       .replace(/\b(Jr|Sr)\.?(?=[\s,]|$)/g, (all, title, at, whole) => `${title === 'Jr' ? 'Junior' : 'Senior'}${giveBack(all, at, whole)}`)
-      .replace(/(?<=[A-Z][a-z]*\s)(St|Ave|Rd|Blvd)\.(?=[\s,]|$)/g, (all, road, at, whole) => `${{ St: 'Street', Ave: 'Avenue', Rd: 'Road', Blvd: 'Boulevard' }[road]}${giveBack(all, at, whole)}`)
+      // A road, after its name, with or without a full stop: "E Beaver Ave" was "ee beaver AH-vay", "S Allen St" "ess
+      // allen saint", "W College Ave" "double-u college…" (2026-12-15, a list of late-night food), "Hillcrest Dr"
+      // "doctor", "Park Ln" "el en". Then the way it runs, before the name or after the road.
+      .replace(ROAD, (all, road, at, whole) => `${ROADS[road]}${giveBack(all, at, whole)}`)
+      .replace(ROAD_WAY, (_, way) => `${WAYS[way]} `)
+      .replace(/(?<=\b(?:Street|Avenue|Road|Boulevard|Drive|Lane|Court|Place|Parkway|Highway|Way)\s)(NE|NW|SE|SW)\b/g, (way) => WAYS[way])
+      .replace(/\b(?:Hwy|Rte?)\.?\s?(?=\d)/g, (road) => (road.startsWith('H') ? 'Highway ' : 'Route '))
+      .replace(/\b(?:Ste|Apt)\.?\s?(?=#?\d)/g, (room) => (room.startsWith('S') ? 'Suite ' : 'Apartment '))
+      .replace(/(?<=[A-Z][\w'’]*\s)Bros\.?(?=[\s,;:!?)]|$)/g, (all, at, whole) => `Brothers${giveBack(all, at, whole)}`)
       .replace(/\bapprox\.?(?=\s)/gi, 'about')
       .replace(/\b(tsp|tbsp)\b\.?/g, (_, spoon) => (spoon === 'tsp' ? 'teaspoon' : 'tablespoon'))
       .replace(/\b(?:AKA\b|a\.k\.a\.)/g, 'also known as')

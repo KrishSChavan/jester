@@ -211,7 +211,7 @@ const DEFINITIONS = Object.freeze([
   {
     name: 'remember',
     title: 'Remember something word for word',
-    description: 'Keep something the user asked you to remember ("remember that…", "don’t forget…"), word for word. Only when they ask; you learn the rest about them on your own.',
+    description: 'Keep something the user asked you to remember ("remember that…", "don’t forget…", "add that to your memory"), word for word: a fact of theirs, in their words. Only when they ask; you learn the rest about them on your own. How they want you to do things from now on is remember_choice’s, not this.',
     input_schema: object({ text: text('The words to keep, exactly as they said them, without the asking.') }, ['text']),
     quick: true,
     annotations: { readOnlyHint: false, destructiveHint: false },
@@ -270,8 +270,8 @@ const DEFINITIONS = Object.freeze([
     name: 'remember_choice',
     title: 'Remember how they like something done',
     description:
-      'Keep a lasting choice the user has made about how to do things, so you never ask it again: which profile or account to use on a site, which person a name means, which app or service they use for something. Call it whenever they tell you such a thing, in the same step as acting on it: when they put you right ("use my account, the Krish one"), or say it outright ("always use my profile on Hulu"). (An answer to ask_user with "about" is kept for you.) Never for a one-off choice, and never for a password or anything secret.',
-    input_schema: object({ about: text('What the choice is about, in a few words: "Hulu profile", "Dad", "texting".'), choice: text('What they chose, in their words: "Krish", "the contact Sandeep Chavan", "Messages".') }, ['about', 'choice']),
+      'Keep a lasting choice the user has made about how to do things, so you never ask it again and do it their way every time: which profile or account to use on a site, which person a name means, which app or service they use for something, or how you should go about something for them from now on ("always look it up for real when I ask what’s open", "ask me before you text Mom"). Call it whenever they tell you such a thing, or ask you to remember how to do something next time, in the same step as acting on it: when they put you right ("use my account, the Krish one"), or say it outright ("always use my profile on Hulu"). (An answer to ask_user with "about" is kept for you.) Never for a one-off choice, and never for a password or anything secret.',
+    input_schema: object({ about: text('What the choice is about, in a few words: "Hulu profile", "Dad", "texting", "places and opening hours".'), choice: text('What they chose, in their words: "Krish", "the contact Sandeep Chavan", "Messages", "always do a real web search, never answer from memory".') }, ['about', 'choice']),
     quick: true,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     on: () => true

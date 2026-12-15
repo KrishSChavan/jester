@@ -21,7 +21,7 @@ import nodeFs from 'node:fs';
 import path from 'node:path';
 import { MANIFEST_FILE, aimChoice, checkManifest, doneLine, manifestText, readManifest, slug, stepArgs } from './script-manifest.js';
 import { createScriptRunner } from './script-runner.js';
-import { blockWords, greetingOf, matchWords, mentions, sceneAsked, thingWords, wordsSaid } from './script-words.js';
+import { blockWords, greetingOf, matchWords, mentions, namesThing, sceneAsked, thingWords, wordsSaid } from './script-words.js';
 
 export const SCRIPTS_KEY = 'scripts';
 export const SCENES_KEY = 'scenes';
@@ -333,6 +333,10 @@ export function scriptsView({ list, scenes, now = Date.now }) {
     /** Whether a sentence names a script's things: then it may be one the talking model can resolve. */
     mentions(said) {
       return mentions(said, list().map((block) => block.vocabulary)) || scenes().some((scene) => sceneAsked(said, scene.name));
+    },
+    /** Whether a sentence names a script's thing outright ("the lights", "the projector", "Hulu"), or a scene by name. */
+    namesThing(said) {
+      return namesThing(said, list().map((block) => block.manifest)) || scenes().some((scene) => sceneAsked(said, scene.name));
     },
     /** What's on, for his model's brackets: each script read lately, as a line. */
     stateLines() {
@@ -700,6 +704,7 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
     prompt: seen.prompt,
     match: seen.match,
     mentions: seen.mentions,
+    namesThing: seen.namesThing,
     stateLines: seen.stateLines,
     /**
      * Steps his brain on the server chose (remote-hands.js 'scripts-run'): only what's in Controls, each step checked

@@ -144,22 +144,52 @@ export function matchWords(said, blocks) {
   return best;
 }
 
-/** Words of a sentence's that name something of a block's: its name, an aim, a control. For "is this about my scripts?". */
+/**
+ * Words of a sentence's that name something of a block's: its name, an aim, a control. For "is this about my scripts?".
+ * A word only some of the time (an aim's name, a remote's button, "warm") is kept marked `~`: it counts with another of
+ * theirs, or with words that ask for a change ("turn the bedside off"), never alone. Everyday words aren't kept at all.
+ * 2026-12-15: the vocabulary held "you", "keep", "check", "read", "which", "what's" and "college" (an aim), so "Are you
+ * sure those are the only spots?" and "Keep it." were about their scripts, and his answers about food in State College
+ * were taken for claims about the lights and never said.
+ */
 export function blockWords(manifest) {
   const vocabulary = new Set();
-  const add = (phrase) => {
-    for (const word of plainWords(phrase)) if (word.length > 2 && !GENERIC.has(word)) vocabulary.add(word.replace(/s$/, ''));
+  const add = (phrase, weak = false) => {
+    for (const word of plainWords(phrase)) {
+      const plain = word.replace(/s$/, '');
+      if (word.length <= 2 || GENERIC.has(word) || COMMON.has(plain.replace(/'$/, '')) || COMMON.has(word)) continue;
+      if (weak || DOINGS.has(word) || DOINGS.has(plain) || SOMETIMES.has(plain)) vocabulary.add(`~${plain}`);
+      else vocabulary.add(plain);
+    }
   };
   add(manifest.name);
   add(manifest.aim?.all || '');
-  for (const choice of manifest.aim?.choices || []) [choice.label, ...choice.words].forEach(add);
+  for (const choice of manifest.aim?.choices || []) [choice.label, ...choice.words].forEach((phrase) => add(phrase, true));
   for (const control of manifest.controls) {
     add(control.label);
     for (const entry of control.words) add(entry.say.replace(/\{[^}]*\}/g, ' '));
   }
+  // A word that's both (the "lights" of "Black light"): it names the thing.
+  for (const word of vocabulary) if (!word.startsWith('~') && vocabulary.has(`~${word}`)) vocabulary.delete(`~${word}`);
   return vocabulary;
 }
 const GENERIC = new Set(['turn', 'set', 'make', 'put', 'switch', 'on', 'off', 'to', 'up', 'down', 'and', 'what', 'whats', 'is', 'are', 'it', 'them', 'they', 'that', 'this', 'run', 'start', 'stop', 'open', 'show', 'status', 'all']);
+/** Words said about anything at all: never what makes a sentence about their scripts. */
+const COMMON = new Set(`you your yours can could would should will shall may might must what which who whom whose how when where why
+  any anything something nothing everything every some other another out with without into onto from about over under
+  for but not yes yeah nope now then there here again still also too very really only more most much many few less
+  than like just sure well even ever never always once twice both each either neither the and was were been being
+  have has had having does did doing done get gets got getting give gave given tell told say said let look looking
+  see saw seen seeing find found use used try tried want wanted need needed know knew think thought keep kept read
+  check checking change changed changing pick picked choose chose click clicked hit describe showing show watching
+  connection connected connect test testing wake going come came take took bit lot way thing things time times today
+  tonight tomorrow yesterday good great nice fine okay last first next new old little big his her him she they them
+  their theirs our ours its this that these those mine myself yourself while until since because though if else
+  diagnose`.split(/\s+/).filter(Boolean));
+/** A thing's own word only some of the time ("it's warm out", "watch a movie"): counted only with another of theirs. */
+const SOMETIMES = new Set(['kill', 'warm', 'cool', 'bright', 'temperature', 'movie', 'video', 'show', 'profile', 'watch', 'playing', 'lamp', 'side', 'main', 'secondary']);
+/** Words that ask a thing to change: with one of a block's sometime words ("turn the bedside off"), they're about it. */
+const ASKS = new Set(['turn', 'switch', 'set', 'make', 'put', 'dim', 'brighten', 'kill', 'mute', 'unmute', 'pause', 'unpause', 'resume', 'raise', 'lower', 'launch', 'play']);
 
 /** A control's own label that names what it does, not what it's done to: "Play", "Mute", "Power On". */
 const DOINGS = new Set(['power', 'mute', 'unmute', 'volume', 'play', 'pause', 'resume', 'stop', 'back', 'home', 'select', 'press', 'toggle', 'input', 'check', 'status', 'launch', 'search', 'remote', 'open', 'screen', 'playback', 'app', 'brightness', 'color', 'colour', 'warmth', 'white',
@@ -209,7 +239,25 @@ export function wordsSaid(said, words) {
 /** Whether a sentence names anything of these blocks'. */
 export function mentions(said, vocabularies) {
   const words = plainWords(said).map((word) => word.replace(/s$/, ''));
-  return vocabularies.some((vocabulary) => words.some((word) => vocabulary.has(word)));
+  return vocabularies.some((vocabulary) => {
+    if (words.some((word) => vocabulary.has(word))) return true;
+    const sometimes = [...new Set(words.filter((word) => vocabulary.has(`~${word}`)))];
+    return sometimes.length > 1 || (sometimes.length === 1 && words.some((word) => word !== sometimes[0] && ASKS.has(word)));
+  });
+}
+
+/**
+ * Whether a sentence names one of these blocks' things outright ("the lights", "the projector", "Hulu"): not a word it
+ * shares with everything else. For "has his model said something of their scripts?", where "the gym at State College
+ * is open" mustn't count, as the aim "College" would by mentions.
+ */
+export function namesThing(said, manifests) {
+  const words = new Set(plainWords(said).map(token));
+  return manifests.some((manifest) => {
+    const things = new Set();
+    for (const control of manifest.controls) for (const word of thingWords(manifest, control)) things.add(word);
+    return [...things].some((word) => words.has(word) && !COMMON.has(word));
+  });
 }
 
 /** Whether words put something at a time (timed-words.js): "at 11", "in 20 minutes", "tomorrow". */

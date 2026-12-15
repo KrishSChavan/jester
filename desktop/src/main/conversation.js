@@ -610,6 +610,34 @@ function quoted(...parts) {
   return inside ? `[${inside}]` : '';
 }
 
+/** Where a source came from, by its site: "yelp.com". */
+const siteOf = (url) => {
+  try {
+    return new URL(String(url)).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * Which of his answers in the conversation so far came from what he really looked up, for the brackets: his past
+ * lines reach his model as words only, with what his tools did for them gone. 2026-12-15, asked "What is it again?"
+ * after a list of late-night food he'd searched for with Google, he said "my earlier list wasn't from a real search,
+ * so I can't vouch for those places": it wasn't told otherwise. '' when none did.
+ * @param {{who:string, text:string, sources?:object[]}[]} history  oldest first
+ */
+export function lookedUpLine(history) {
+  const looked = (Array.isArray(history) ? history : []).filter((entry) => entry?.who === 'jester' && Array.isArray(entry.sources) && entry.sources.length).slice(-3);
+  if (!looked.length) return '';
+  const each = looked.map((entry) => {
+    const words = String(entry.text).replace(/\s+/g, ' ').trim();
+    const start = words.length > 90 ? `${words.slice(0, 90).replace(/\s+\S*$/, '')}…` : words;
+    const sites = [...new Set(entry.sources.map((source) => siteOf(source?.url)).filter(Boolean))].slice(0, 3);
+    return `"${start}" came from a real web search${sites.length ? ` (${sites.join(', ')})` : ''}`;
+  });
+  return `What your answers earlier in this conversation came from, as it really was (never say otherwise): ${each.join('; ')}.`;
+}
+
 /**
  * What Ollama has, for Settings. Asked from here because Ollama refuses pages.
  * `vision`, where Ollama says: whether the model reads pictures.
@@ -821,7 +849,7 @@ export function firstSaid(raw) {
  */
 export async function askModel({ request, text, history, earlier = [], context = '', situation = '', live = {}, can = {}, notes = true, tasks = false, scripts = null, mood = '', unnamed = false, aside = '', signal, date = new Date(), onFirst = null }) {
   // `aside`: how these words reached him, when it isn't plainly: overheard, his name only within them, what was said before.
-  const recalled = quoted(situation, context, moodLine(mood), aside || (unnamed ? UNNAMED_LINE : ''));
+  const recalled = quoted(situation, context, lookedUpLine(history), moodLine(mood), aside || (unnamed ? UNNAMED_LINE : ''));
   const quiet = !unnamed ? null : /^\s*(?:```(?:json)?\s*)?\{\s*"forYou"\s*:\s*false/;
   let told = false;
   const { json } = await request({
@@ -1923,7 +1951,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         const words = String(input.text ?? '').trim();
         if (!vaultMemory || !askedToRemember(said, words)) {
           log('not asked to remember anything: the model’s words to keep weren’t kept');
-          return { ok: false, text: 'The user didn’t ask you to remember anything word for word, so nothing was kept. You learn about them on your own.' };
+          // 2026-12-15, "search properly, and add that into your memory to do that next time": remember was called three
+          // times for what's a way of working, refused each time, and he told them he couldn't keep it.
+          return { ok: false, text: 'Nothing was kept word for word: remember only keeps something they told you, in their own words. If what they want kept is how you should do something from now on (look things up for real, ask first, use a certain app), keep it now with remember_choice instead, and say it’s kept. Otherwise you learn about them on your own.' };
         }
         const whyNot = await keepWords(words, [...lines, { who: 'you', text: said }]);
         return whyNot ? { ok: false, text: whyNot, say: whyNot } : { ok: true, text: 'Kept, word for word.', say: 'Got it. I’ll remember that.', card: keptCard() };
@@ -2050,7 +2080,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // What he's learned of where things like this belong (lessons.js): before their words, and checked before a call.
     lessonsNow = connections?.recall ? connections.recall(text) || [] : [];
     const learnedLine = lessonsNow.length ? connections.lessonLine?.(lessonsNow) || '' : '';
-    const recalled = quoted(known, how.length ? `How they like things done, as they've told you (go by these without asking again): ${how.join('; ')}` : '', stands ? standingLine(stands, extras) : '', learnedLine, context, moodLine(mood), aside || (unnamed ? UNNAMED_LINE : ''));
+    const recalled = quoted(known, how.length ? `How they like things done, as they've told you (go by these without asking again): ${how.join('; ')}` : '', stands ? standingLine(stands, extras) : '', learnedLine, context, lookedUpLine(history), moodLine(mood), aside || (unnamed ? UNNAMED_LINE : ''));
     const prompt = recalled ? `${recalled}\n${stamped(text, date)}` : stamped(text, date);
     const turnsSoFar = history.map((entry) => ({ role: entry.who === 'you' ? 'user' : 'assistant', content: entry.text }));
     let told = false;
@@ -2187,8 +2217,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       for (;;) {
         if (round.calls.some((call) => call.name === 'run_scripts')) scriptsRan = true;
         // Words about their scripts, answered with nothing run, and an answer that speaks of them: his model's told
-        // nothing ran, once, before any of it's said, and asked again.
-        if (aboutScripts && !scriptsRan && !toldUnrun && !round.calls.length && round.say && scripts.mentions(round.say)) {
+        // nothing ran, once, before any of it's said, and asked again. The answer has to name their thing outright
+        // ("the lights"): 2026-12-15 a list of late-night food on "E Beaver Ave" and "W College Ave" was taken for
+        // words about the lights (the aim "College"), and the list was never said.
+        if (aboutScripts && !scriptsRan && !toldUnrun && !round.calls.length && round.say && (scripts.namesThing ? scripts.namesThing(round.say) : scripts.mentions(round.say))) {
           toldUnrun = true;
           log('scripts: his model spoke of them with none run: told so, and asked again');
           messages.push({ role: 'user', content: [{ type: 'text', text: SCRIPTS_UNRUN }] });

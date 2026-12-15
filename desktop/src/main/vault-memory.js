@@ -306,8 +306,11 @@ const QUESTION = new RegExp(
 );
 /** A word of a name or a fact, with the + and # that make C++ and C# other than C. */
 const NAME_WORD = /[\p{L}\p{N}][\p{L}\p{N}+#]*/gu;
-/** Asking him to remember, and what may come round it. Not "save this": "save this page as a PDF" asks no such thing. */
-const ASK = String.raw`(?:remember|memori[sz]e|don['’]?t forget|do not forget|never forget|keep (?:(?:this|that|it) )?in mind)`;
+/**
+ * Asking him to remember, and what may come round it. Not "save this": "save this page as a PDF" asks no such thing.
+ * "Add that into your memory" is (2026-12-15: it wasn't heard as asking, and what they asked kept wasn't).
+ */
+const ASK = String.raw`(?:remember|memori[sz]e|don['’]?t forget|do not forget|never forget|keep (?:(?:this|that|it) )?in mind|(?:add|put|save|store|keep|stick|write) (?:(?:this|that|it) )?(?:in|into|in to|to|onto) (?:your )?memory|commit (?:(?:this|that|it) )?to (?:your )?memory)`;
 const LEAD_IN = String.raw`(?:hey|ok|okay|so|and|also|oh|jester|please|just|(?:can|could|would|will) you|i (?:want|need) you to|make sure(?: you| to)?)`;
 const TAIL = String.raw`(?:please|jester|okay|ok|for me|thanks|thank you)`;
 /** Their "yes", or his "Got it.": neither is anything to keep. Never "ok", which LEAD_IN has: two ways to read one word is slow. */

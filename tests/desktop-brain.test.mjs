@@ -521,3 +521,82 @@ test('words about their lights, answered with nothing run, aren’t said: his mo
   assert.deepEqual(n.said, ['It’s 9 PM.']);
   assert.equal(n.requests.length, 1);
 });
+
+test('food on “W College Ave” isn’t words about the “College” lights: the list is said, and “Keep it.” isn’t about them either (2026-12-15)', async () => {
+  const { createRemoteScripts, snapshotIn } = await import('../desktop/src/main/scripts.js');
+  const snapshot = snapshotIn({ blocks: [
+    { id: 'lights', manifest: { name: 'Lights', about: 'The user’s bulbs.', run: 'lights',
+      aim: { label: 'Which lights', all: 'lights', choices: [{ label: 'All', value: '' }, { label: 'College', value: 'College', words: ['dorm'] }, { label: 'Krish’s Bedroom', value: 'Krish’s Bedroom', words: ['bedroom', 'home'] }] },
+      controls: [
+        { id: 'off', kind: 'button', label: 'Off', args: ['off', '{aim}'], done: 'Lights off.', words: ['turn off the {aim?} lights', 'turn {aim} off'] },
+        { id: 'status', kind: 'ask', label: 'What’s on', args: ['status'], words: ['which lights are on', 'are any lights on', 'how bright are the {aim?} lights'] }
+      ] } },
+    { id: 'roku', manifest: { name: 'Roku', about: 'The projector.', run: 'roku', controls: [
+      { id: 'screen', kind: 'ask', label: 'On screen', args: ['screen'], words: ['what can you see on the projector', 'read the projector screen'] },
+      { id: 'playback', kind: 'button', label: 'Playback', args: ['play'], done: 'Playing.', words: ['keep playing on the projector', 'resume the projector'] },
+      { id: 'check', kind: 'ask', label: 'Check', args: ['check'], words: ['check the projector connection', 'what can you do with the projector'] }
+    ] } }
+  ] });
+  const runs = [];
+  const scripts = createRemoteScripts({ snapshot: () => snapshot, run: async (steps) => (runs.push(steps), { ok: true, text: 'Done.' }) });
+  const list = 'Cafe 210 West on W College Ave is open until 2 AM, and Central Reservation on E Beaver Ave until 2 AM. Want me to check any of them?';
+  const j = jester({ scripts, script: [says(list)] });
+  await j.conversation.told('I feel like there’s more spots than just that. Are you sure those are the only spots?');
+  assert.equal(j.said.join(' '), list, 'said as written: nothing about their scripts');
+  assert.equal(j.requests.length, 1);
+  const k = jester({ scripts, script: [says('Kept. I’ll search for real whenever you ask what’s open.')] });
+  await k.conversation.told('Keep it.');
+  assert.equal(k.requests.length, 1);
+  assert.equal(k.said.join(' '), 'Kept. I’ll search for real whenever you ask what’s open.');
+  // Their scripts' words still are: the aim with a word that asks, or the lights by name.
+  assert.equal(scripts.mentions('turn college off'), true);
+  assert.equal(scripts.mentions('is the gym at State College open?'), false);
+  assert.equal(scripts.namesThing('The lights at college are off.'), true);
+  assert.equal(scripts.namesThing('Cafe 210 West on W College Ave is open.'), false);
+  assert.equal(runs.length, 0);
+});
+
+test('what he looked up earlier is in his brackets, so he never says it wasn’t a real search (2026-12-15)', async () => {
+  const { lookedUpLine } = await import('../desktop/src/main/conversation.js');
+  const said = 'Three places are open right now: Brothers Bar & Grill on S Allen St, open until 2 AM, and Local Whiskey on E Beaver Ave.';
+  const history = [
+    { who: 'you', text: 'give me a list of places that are still open for food.' },
+    { who: 'jester', text: said, sources: [{ url: 'https://www.yelp.com/search?find_desc=Late', title: 'Yelp' }, { url: 'https://www.google.com/maps', title: 'Maps' }] },
+    { who: 'you', text: 'What is it again?' }
+  ];
+  const line = lookedUpLine(history);
+  assert.match(line, /^What your answers earlier in this conversation came from, as it really was \(never say otherwise\): "Three places are open right now: Brothers Bar & Grill on S Allen St, open until 2 AM, and…" came from a real web search \(yelp\.com, google\.com\)\.$/);
+  assert.equal(lookedUpLine([{ who: 'jester', text: 'Hi.' }]), '');
+  // Given to his model before their words.
+  const j = jester({ script: [says('It was Brothers Bar & Grill and Local Whiskey.')] });
+  j.entries.push(...history.slice(0, 2));
+  await j.conversation.told('What is it again?');
+  assert.match(j.requests[0].prompt, /came from a real web search \(yelp\.com, google\.com\)/);
+});
+
+test('“add that into your memory to do that next time”: how he should work is kept with remember_choice, never refused (2026-12-15)', async () => {
+  const { askedToRemember } = await import('../desktop/src/main/conversation.js');
+  assert.equal(askedToRemember('my locker is 512, add that to your memory'), true);
+  assert.equal(askedToRemember('add this into your memory: the wifi box is in the closet'), true);
+  assert.equal(askedToRemember('commit that to memory'), true);
+  const vaultMemory = { ready: () => true, keep: async () => ({ ok: true }) };
+  const j = jester({
+    vaultMemory,
+    script: [
+      says('', ['remember', { text: 'Always do a real web search when asked what is open.' }]),
+      (request) => {
+        const told = results(request)[0];
+        assert.equal(told.ok, false);
+        assert.match(told.text, /keep it now with remember_choice instead, and say it’s kept/);
+        return says('', ['remember_choice', { about: 'places and opening hours', choice: 'always do a real web search, never answer from memory' }]);
+      },
+      says('Kept: I’ll always look it up for real.')
+    ]
+  });
+  await j.conversation.told('Yeah, search properly, and add that into your memory to do that next time.');
+  assert.deepEqual(j.ways.lines(), ['places and opening hours: always do a real web search, never answer from memory']);
+  const tools = j.requests[0].tools;
+  assert.match(tools.find((tool) => tool.name === 'remember_choice').description, /how you should go about something for them from now on/);
+  assert.match(tools.find((tool) => tool.name === 'remember').description, /How they want you to do things from now on is remember_choice’s/);
+  assert.match(j.requests[0].system, /never tell them you can't remember how they like things done/);
+});
