@@ -20,6 +20,7 @@ import { secretIn } from './vault-memory.js';
 import { didFrom } from './agent/loop.js';
 import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
 import { asksFirst, matchApp, parseSequence } from './voice-commands.js';
+import { decideOwn, keptFor, libraryOwner, libraryRows, ownedPhrase, ownQuestion, rankOwn, readAnswer, SEARCH_CHOICE, searchRows, searchWords } from './own-things.js';
 import { timedWords } from './script-words.js';
 import { messageIntent } from './messages/intents.js';
 import { sourcesOf } from './research-sources.js';
@@ -62,6 +63,10 @@ const CAME_TO_NOTHING = /^No open tab matches\b/i;
 /** Spotify's results are looked for this often, this many times (~6 s), and a press confirmed as long again. */
 const PLAY_POLL_MS = 300;
 const PLAY_LOOKS = 20;
+/** Controls read off Spotify when looking through the user's own things: a long library is a few hundred. */
+const OWN_LIMIT = 800;
+/** A command overtaken by the next while it worked: nothing more is done or said for it. */
+const STALE = Object.freeze({ ok: false, text: '', stale: true });
 const INPUT = new Set(['type', 'press', 'click', 'place']);
 const NO_PASSWORDS = 'I never type into password fields.';
 /** Accessibility roles that are text fields themselves, whatever secure input says. */
@@ -158,6 +163,28 @@ export function playingNow(screen, query, wasPlaying) {
   if (!wasPlaying) return true;
   const wanted = goalWords(query);
   return wanted.length > 0 && pauses.some((element) => wanted.every((word) => hasWord(`${element.label} ${element.in || ''}`.toLowerCase(), word)));
+}
+
+const sameName = (a, b) => String(a ?? '').replace(/\s+/g, ' ').trim().toLowerCase() === String(b ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+/**
+ * A playlist's (or album's) own page, opened from the library: its Play button, named for it ("Play Relax / upbeat"),
+ * or Pause when it's what's playing. The page is told by its controls' place ("Relax / upbeat - playlist by krish");
+ * `anyPage` takes the button without that, once the page has had time to be named.
+ */
+export function pageButton(screen, name, anyPage = false) {
+  const elements = screen?.elements || [];
+  const start = `${name} - `.toLowerCase().slice(0, 50);
+  const shown = anyPage || elements.some((element) => String(element.in || '').toLowerCase().startsWith(start));
+  if (!shown) return null;
+  return elements.find((element) => element.role === 'button' && !element.disabled && (sameName(element.label, `Play ${name}`) || sameName(element.label, `Pause ${name}`))) || null;
+}
+
+/** Whether Spotify is playing it: its page's Pause, or a Pause with the player's shuffle naming it as what plays. */
+export function ownPlaying(screen, name) {
+  const buttons = (screen?.elements || []).filter((element) => element.role === 'button');
+  if (buttons.some((element) => sameName(element.label, `Pause ${name}`))) return true;
+  return buttons.some((element) => /^pause$/i.test(String(element.label || '').trim())) && buttons.some((element) => sameName(String(element.label || '').replace(/^(?:enable|disable)(?: smart)? shuffle for\s+/i, ''), name) && /shuffle for/i.test(element.label || ''));
 }
 
 /** Where each new thing is made: that app, then its New shortcut. Email is a mailto: link everywhere. */
@@ -391,6 +418,136 @@ export function createVoiceRunner({
   }
 
   /**
+   * "Play my …" on Spotify (own-things.js): theirs, from their own library, never the search's best guess. Their
+   * kept answer for it settles which; else the one that fits well and clearly, played with no question. Else, with
+   * their own lists by that name from Spotify's search added, a short question: the closest of theirs, or a search.
+   * Their answer is kept (`chose`), unless it was to search. Null when their library couldn't be read at all, with
+   * nothing pressed: the assistant may look.
+   * @param {{phrase:string, named:string, words:string[], kind:string}} own  ownedPhrase's
+   * @param {object[]} apps
+   * @param {string[]} ways  ways.js lines, as the task came with them
+   */
+  async function playOwnOnSpotify(own, apps, ways, gone = () => false) {
+    const opened = await perform({ kind: 'open', app: 'Spotify', heard: 'spotify' }, apps);
+    if (!opened.ok) return opened;
+    if (!(await cameToFront(opened.front || ['Spotify'], opened))) return bad('Spotify didn’t come to the front, so I stopped.');
+    if (gone()) return STALE;
+    const pid = (await driver.call('frontmost').catch(() => null))?.app?.pid;
+    if (!pid) return null;
+    const read = () => quietly(() => driver.call('snapshot', { pid, limit: OWN_LIMIT })).catch(() => null);
+    let rows = [];
+    for (let look = 0; look < PLAY_LOOKS && !rows.length && !gone(); look++) {
+      if (look) await wait(PLAY_POLL_MS);
+      rows = libraryRows(await read());
+    }
+    if (gone()) return STALE;
+    if (!rows.length) {
+      log('spotify, theirs: no library to read');
+      return null;
+    }
+    const owner = libraryOwner(rows);
+    const kept = keptFor(ways, own);
+    const items = rows.map((row) => ({ ...row, from: 'library' }));
+    let decided = decideOwn(rankOwn(items, own, { kept, owner }));
+    // A long library shows only some of itself: their own lists with those words, as Spotify's search finds them.
+    // Not for a name with no playlist or album said, which may be a song's ("play my way").
+    if (!decided.play && own.kind && own.words.length && owner) {
+      for (const row of await ownFromSearch(own, owner, read, gone)) if (!items.some((item) => item.name === row.name && item.by === row.by)) items.push(row);
+      if (gone()) return STALE;
+      decided = decideOwn(rankOwn(items, own, { kept, owner }));
+    }
+    log('spotify, theirs:', rows.length, 'in the library,', kept ? 'a kept answer,' : '', decided.play ? 'one fits' : own.kind ? `asking (${decided.closest.length} close)` : 'none, so a song by that name');
+    if (decided.play) return playOwn(decided.play, pid, read, gone);
+    // "Play My Way", "play my girl": a song's own name, with no playlist or album said and no list of theirs by that
+    // whole name, is searched and played as any song is, by all its words, not asked about.
+    if (!own.kind) return searchSpotify(own.heard || `my ${own.named}`, gone);
+    const { question, options } = ownQuestion(own, decided);
+    if (!assistant?.inquire) return bad(`${question}?`);
+    const answer = readAnswer(await assistant.inquire({ question, options }), options);
+    // Asked of a command since overtaken: whatever was answered is for nothing now.
+    if (gone()) return STALE;
+    if (answer.none) return ok('Left it: nothing played');
+    if (answer.choice === SEARCH_CHOICE) return searchSpotify(searchWords(own), gone);
+    // One of those offered, or one of theirs named in their own words ("the gym one"); else what they named is searched.
+    const theirs = answer.words ? ownedPhrase(`my ${answer.words}`) : null;
+    const picked = decided.closest.find((item) => item.name === answer.choice) || (theirs && decideOwn(rankOwn(items, { ...theirs, kind: theirs.kind || own.kind }, { owner })).play);
+    if (!picked) return answer.words ? searchSpotify(answer.words, gone) : ok('Left it: nothing played');
+    const played = await playOwn(picked, pid, read, gone);
+    if (played.stale) return played;
+    return { ...played, chose: [{ about: own.phrase, choice: !owner || picked.by === owner || picked.madeFor ? `${picked.name} (yours)` : picked.name }] };
+  }
+
+  /** Their own lists that Spotify's search finds for what they said: by them, with a Play button of their own. */
+  async function ownFromSearch(own, owner, read, gone) {
+    const query = searchWords(own);
+    await openUrl(SEARCHES.spotify.url(query));
+    for (let look = 0; look < PLAY_LOOKS && !gone(); look++) {
+      await wait(PLAY_POLL_MS);
+      const screen = await read();
+      if (!searchShown(screen, query)) continue;
+      const found = searchRows(screen);
+      if (found.length) return found.filter((row) => row.by === owner).map((row) => ({ ...row, from: 'search' }));
+    }
+    return [];
+  }
+
+  /**
+   * A search, when they chose it (or a song's name): its top result played, as for any song (playOnSpotify), else
+   * left to pick, for what was searched (`pickGoal`): not "my …", which would have it looked for among theirs again.
+   */
+  async function searchSpotify(query, gone = () => false) {
+    await openUrl(SEARCHES.spotify.url(query));
+    if (gone()) return STALE;
+    return (await playOnSpotify(query)) || { ...ok(`Searching Spotify for “${query}”: pick one to play`), pick: true, pickGoal: `Play ${query} on Spotify` };
+  }
+
+  /**
+   * One of their own, played: a library row opens its page, whose own Play button is pressed (measured 2026-12-15:
+   * "Relax / upbeat Playlist • krish" opens a page with "Play Relax / upbeat"); a search's row has its Play button.
+   * Read afresh first, since a question may have come between, and Spotify brought back to the front, where alone
+   * it can be read.
+   */
+  async function playOwn(item, pid, read, gone = () => false) {
+    if (mac) await driver.call('activateApp', { pid }).catch(() => undefined);
+    const same = (row) => row.name === item.name && row.by === item.by;
+    const press = (screen, id) => quietly(() => driver.call('act', { snapshot: screen.snapshot, element: id, action: 'press' }));
+    let screen = null;
+    let row = null;
+    for (let look = 0; look < PLAY_LOOKS && !row; look++) {
+      if (look) await wait(PLAY_POLL_MS);
+      screen = await read();
+      row = (item.from === 'search' ? searchRows(screen) : libraryRows(screen)).find(same) || null;
+    }
+    if (gone()) return STALE;
+    if (!row) return bad(`I couldn’t find ${item.name} in Spotify just then, so nothing was played.`);
+    let play = row;
+    try {
+      if (item.from !== 'search') {
+        await press(screen, row.id);
+        play = null;
+        for (let look = 0; look < PLAY_LOOKS && !play; look++) {
+          await wait(PLAY_POLL_MS);
+          screen = await read();
+          play = pageButton(screen, item.name, look >= 3);
+        }
+        if (!play) return bad(`I opened ${item.name} in Spotify, but couldn’t find its Play button.`);
+        if (/^pause\b/i.test(play.label)) return ok(`${item.name} is playing on Spotify`);
+      }
+      // Overtaken (a "pause" said while it looked): nothing is started after it.
+      if (gone()) return STALE;
+      await press(screen, play.id);
+    } catch (err) {
+      log('spotify, theirs:', err.message);
+      return bad(`Spotify didn’t take the press, so ${item.name} wasn’t played.`);
+    }
+    for (let look = 0; look < PLAY_LOOKS / 2; look++) {
+      await wait(PLAY_POLL_MS);
+      if (ownPlaying(await read(), item.name)) return ok(`Playing ${item.name} on Spotify`);
+    }
+    return ok(`Pressed Play on “${item.name}” in Spotify, but couldn’t see it start`);
+  }
+
+  /**
    * Which app a placement is for. One named is brought forward (opened if it
    * isn't running): moving a window is work the user sees, and what's said
    * next ("…and type hello") is for it.
@@ -462,7 +619,7 @@ export function createVoiceRunner({
     return done(sized ? said : `${said}, as near as its size allows`);
   }
 
-  async function perform(command, apps) {
+  async function perform(command, apps, { ways = [], gone = () => false } = {}) {
     switch (command.kind) {
       case 'action': {
         const outcome = await dispatch(command.action, { source: 'voice', quiet: true });
@@ -555,6 +712,8 @@ export function createVoiceRunner({
         // Spotify where it's there to search, else YouTube in the browser.
         const spotify = findApp(apps, 'Spotify');
         const service = command.service || (spotify && (mac || spotify.running) ? 'spotify' : 'youtube');
+        // "My …": theirs, from their library; null when it couldn't be read, for the assistant to look (`own`).
+        if (command.mine && service === 'spotify') return (await playOwnOnSpotify(command.mine, apps, ways, gone)) || { ...ok('Opened Spotify'), own: true };
         await openUrl(SEARCHES[service].url(command.query));
         // Spotify's top result, pressed and checked, with no model.
         const played = service === 'spotify' ? await playOnSpotify(command.query) : null;
@@ -593,26 +752,35 @@ export function createVoiceRunner({
   }
 
   /** Each step in turn; the next waits for an app the last one brought forward. `pick`: a search left to choose from. */
-  async function performSteps(steps, apps) {
+  async function performSteps(steps, apps, { ways = [], gone = () => false } = {}) {
     const done = [];
     let pick = false;
+    let pickGoal = '';
+    let own = false;
+    const chose = [];
     for (const [i, step] of steps.entries()) {
       let outcome;
       try {
-        outcome = await perform(step, apps);
+        outcome = await perform(step, apps, { ways, gone });
       } catch (err) {
         log('voice command failed:', err.message);
         outcome = bad(`Didn’t go through: ${err.message}`);
       }
-      if (!outcome.ok) return bad([...done, outcome.text].join(' · '));
+      if (outcome.stale) return outcome;
+      if (Array.isArray(outcome.chose)) chose.push(...outcome.chose);
+      if (!outcome.ok) return { ...bad([...done, outcome.text].join(' · ')), ...(chose.length ? { chose } : {}) };
       done.push(outcome.text);
       pick ||= !!outcome.pick;
+      if (outcome.pickGoal) pickGoal = outcome.pickGoal;
+      own ||= !!outcome.own;
+      // Their own thing, for the assistant to find: what's said after it is the assistant's too, done in order.
+      if (outcome.own) break;
       if (outcome.front && i < steps.length - 1) {
         if (!(await cameToFront(outcome.front, outcome))) return bad([...done, `${outcome.front[0]} didn’t come to the front, so I stopped`].join(' · '));
         await wait(SETTLE_MS);
       }
     }
-    return { ...ok(done.join(' · ')), ...(pick ? { pick } : {}) };
+    return { ...ok(done.join(' · ')), ...(pick ? { pick } : {}), ...(pickGoal ? { pickGoal } : {}), ...(own ? { own } : {}), ...(chose.length ? { chose } : {}) };
   }
 
   const assistantReady = async () => !!assistant && (await assistant.ready().catch(() => false));
@@ -858,14 +1026,22 @@ export function createVoiceRunner({
     for (const [i, step] of steps.entries()) {
       if (step.kind === 'play' && !step.service && steps.slice(0, i).some((earlier) => earlier.kind === 'open' && /spotify/i.test(earlier.app || ''))) step.service = 'spotify';
     }
-    const { pick, ...outcome } = await performSteps(steps, apps);
+    const { pick, pickGoal, own, stale, ...outcome } = await performSteps(steps, apps, { ways: how, gone: superseded });
+    if (stale || superseded()) return cancelled();
+    // Their own thing, but Spotify's library couldn't be read: the assistant looks for it, with no search opened first.
+    if (outcome.ok && own) {
+      if (assistant && !canPost()) return { steps, outcome: bad(`I couldn’t read your Spotify library. ${noInput()}`) };
+      if (await assistantReady()) return stoppedOr(steps, await assisted(text, '', [], { said, ways: how }));
+      return { steps, outcome: bad('I couldn’t read your library in Spotify, so nothing was played.') };
+    }
     // A search found the music, but its result wasn't pressed: picking one is the assistant's.
     if (outcome.ok && pick) {
       // The search is up; pressing its result is by hand.
       if (assistant && !canPost()) return { steps, outcome: ok(`${outcome.text}. ${noInput()}`) };
       if (await assistantReady()) {
         await wait(SEARCH_LOAD_MS);
-        return stoppedOr(steps, await assisted(text, '', [], { pick: true, said, ways: how }));
+        // What was searched, when it was their choice to search: not "my …", or it'd be looked for among theirs again.
+        return stoppedOr(steps, await assisted(pickGoal || text, '', [], { pick: true, said: pickGoal ? '' : said, ways: how }));
       }
       if (assistant) return { steps, outcome: ok(`${outcome.text}. To have me press Play, choose a model for actions in my Settings › Models.`) };
     }

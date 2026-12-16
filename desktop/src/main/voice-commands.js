@@ -15,7 +15,8 @@
  *   { kind: 'type', text }
  *   { kind: 'press', key, modifiers, label? }   label: what the keys do ("Undo")
  *   { kind: 'click', button, count }
- *   { kind: 'play', query, service }    service: spotify | youtube | null (the default)
+ *   { kind: 'play', query, service, mine? }    service: spotify | youtube | null (the default); mine: "my …", the
+ *                                       user's own, to be found among their things, not searched (own-things.js)
  *   { kind: 'search', query, site }     site: web | youtube | spotify
  *   { kind: 'shortcut', name }          a Shortcuts shortcut (macOS)
  *   { kind: 'place', app, heard, where, screen }   a window moved: where left | right | full |
@@ -27,6 +28,7 @@
  *   { kind: 'cancel' } · { kind: 'unknown', text }
  */
 
+import { ownedPhrase } from './own-things.js';
 import { timedWords } from './timed-words.js';
 
 const UNITS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
@@ -516,6 +518,10 @@ export function parseCommand(transcript, { apps = [], platform = 'darwin', liste
   if (setting) return setting;
 
   const play = text.match(/^play (.+?)(?: (?:on|in|from) (spotify|youtube))?$/);
+  // "Play my relax playlist": theirs, from their library, never the search's "My relax Playlist" by a stranger
+  // (2026-12-15). The query stays every word, for YouTube and a song called "My Way"; on Spotify `mine` is looked for.
+  const own = play ? ownedPhrase(play[1]) : null;
+  if (own && searchTerms(play[1])) return { kind: 'play', query: searchTerms(play[1]), service: SERVICES[play[2]] || null, mine: own };
   if (play && searchTerms(play[1])) return { kind: 'play', query: searchTerms(play[1]), service: SERVICES[play[2]] || null };
 
   const searchOn = text.match(/^search (youtube|google|spotify|the web|the internet|online) for (.+)$/);

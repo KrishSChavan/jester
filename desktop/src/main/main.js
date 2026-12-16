@@ -3495,7 +3495,9 @@ async function onVoiceCommand(text) {
   // On purpose, and for him: he answers it as he would anything else, aloud.
   if (listening) return void conversation.told(text);
   const mine = ++commandCount;
-  const { outcome } = await voiceRunner.run(text);
+  // How they like things done goes with it, and what they choose on the way is kept, as in conversation.
+  const { outcome } = await voiceRunner.run(text, { ways: ways?.lines() || [] });
+  for (const { about, choice } of outcome?.chose || []) await ways?.set(about, choice).catch(() => undefined);
   if (mine !== commandCount) return;
   // `command`: his window says so too, which a conversation's own answers (in the chat already) aren't.
   post({ type: MSG.VOICE, voice: outcome ? { phase: 'answer', text: outcome.text, ok: outcome.ok, command: true } : { active: false } });

@@ -123,6 +123,9 @@ function pinAnswers(run) {
  * otherwise one whose answer was thrown away, and the same question the next time.
  */
 function keep(run, about, answer) {
+  // "Search for one instead" is no answer to keep for which of theirs it is: kept, it would settle the next time too.
+  // Only the offer to search ("Search Spotify", "search for one instead"), not a choice whose name starts so ("Search Party").
+  if (/^search(?: (?:spotify|youtube|google|the web|online|it))?(?: for (?:it|one|that|them))?(?: instead)?$/i.test(String(answer ?? '').trim())) return;
   const kept = { about, choice: tidy(answer, WAY_LIMITS.chars - ASK_LIMITS.about - 2) };
   run.chose = [...run.chose.filter((item) => aboutKey(item.about) !== aboutKey(about)), kept];
   Promise.resolve()

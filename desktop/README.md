@@ -782,6 +782,48 @@ also handed the task on as "the playlist named "relax and chill" (or the closest
 - The answer already kept, `which playlist: Relax / upbeat (yours)`, stands, on the Mac and on the server: next time
   "my relax playlist" gets it without asking.
 
+That night: "I said play my relax playlist from spotify and it searched up my+relax+playlist in the spotify app
+instead of looking through my playlists… the keyword my should make it look at things in my profile not just in
+spotify but other things going forward too. If there is no playlist that matches with a good confidence score then
+he should let me know concisely and ask what closest playlist to play out of my profile or to search for one." The
+words were a command the matcher knows (`play … from Spotify`), so no model saw them: Spotify's search was opened
+for "my relax playlist" and its top result pressed, a stranger's "My relax Playlist" (by Jayden). The kept answer
+came with the command and was never read on that path.
+
+- "My …" is split into what it is and its telling words (`own-things.js`: "my relax and chill playlist" is a
+  playlist, words relax and chill; "my liked songs" is their Liked Songs; "my music" is still what was playing).
+  The matcher keeps it a play, marked `mine`; its search words, if it comes to a search, are without "my".
+- On Spotify it's looked for in their library: Spotify brought forward (only then can it be read), the rows down the
+  side read by name, kind and whose ("Relax / upbeat Playlist • krish", measured that night: 13 rows, the mixes
+  "Made for krish"). Whose the library is comes from whom most of its lists are by. Their kept answer for it is it;
+  else each is scored (the said words in its name, most of it; few others, the rest; another's list in their
+  library counts for less; another kind than said, nothing). A fit of 0.75 or more, clear of the next, is played
+  with no question: its row opens its page, and that page's own "Play Relax / upbeat" is pressed (measured), then
+  seen playing by its Pause or the player's "Shuffle for Relax / upbeat".
+- No sure fit: their own lists by those words from Spotify's search are added (a long library shows only some of
+  itself), and then one short question, spoken and on a card: "No “relax and chill” playlist in your library. Play
+  Chill or Relax / upbeat, or search Spotify?" (several sure: "Which of yours: …"). The one chosen is played and
+  kept under what was said ("my relax and chill playlist: Chill (yours)"), so it isn't asked again; "Search Spotify"
+  searches what they said without "my" and is never kept; no answer plays nothing. A stranger's is never offered.
+  The answer is read for what it means (`readAnswer`): "yes" is the first choice, "nope", "not now", "neither" are
+  nothing, and only words that name something are searched: a review found a bare "yes" would have played a song
+  called "Yes".
+- With no playlist, album or the like said, a name is theirs only if they said all of it ("play my daylist"): else
+  it's a song's ("My Way", "My Girl", "My Heart Will Go On"), searched by every word, "my" and all, and played as any
+  song is, with no question. Elsewhere than Spotify (YouTube) the words are searched as said.
+- Spotify's own lists in their library (a daylist, their Top Songs) count as theirs; numbers said are numbers named
+  ("daily mix five" is Daily Mix 5).
+- A command said while it looks (a "pause") overtakes it: nothing is asked or pressed after.
+- Their library can't be read at all: the assistant takes it, with no search opened first. A search they chose,
+  left for the assistant to pick from, goes to it as that search, not as "my …".
+- The voice shortcut without conversation mode now sends their kept answers with a command, and keeps new ones.
+- Every other app: the planner is told what "my" names (`mine`, with what that means, in its input: its prompt has no
+  room) and the step model's prompt says "my" things are looked for among theirs (a library, their profile or
+  account), never by a search, and none fitting well is said in a few words and asked about: the closest of theirs,
+  or a search. An offer to search ("Search Spotify") is never kept as the choice for it (`loop.js` keep); a choice
+  whose name starts with "Search" still is. Only a thing of a kind a library keeps is marked (a playlist, album,
+  podcast, audiobook, their liked songs): not "text my mom that…", "open my notes" or "play my way".
+
 ### Models: talking and actions
 
 Settings › Models gives each saved model two boxes, Talking and Actions, and
@@ -3896,6 +3938,16 @@ None tried with your Messages.
      stops and says so rather than going to the website.
 189. **A kept answer for that thing only.** Next time he asks you to choose (a playlist, a profile), Settings › Tools
      and choices shows it named for what it was for, like "my relax playlist", not "which playlist".
+190. **"My" playlist, from your library** (2026-12-15, that night). "Play my relax playlist from Spotify": Spotify
+     comes forward, Relax / upbeat opens from your library on the left and plays, with no question and no search.
+     dev.log: `spotify, theirs: 13 in the library, a kept answer, one fits`.
+191. **None of yours fits: one short question.** "Play my workout playlist" (or a name you don't have): he says
+     there's none in your library, offers the closest of yours and "Search Spotify". Pick one of yours: it plays, and
+     the next time the same words play it straight away. Say "search Spotify": it searches "workout playlist" (no
+     "my") and that answer isn't kept.
+192. **A song called "My …" still plays.** "Play My Way on Spotify": no question; "my way" is searched and played.
+193. **Yes and no to his question.** At check 191's question say "yes": the first choice plays (or the search, when
+     that's first). Say "nope": nothing plays, and nothing called "nope" is searched.
 
 
 ### Hermes, for big jobs (2026-12-10)
