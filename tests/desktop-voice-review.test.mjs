@@ -68,7 +68,7 @@ test('something said to someone else leaves what he’d offered still to be answ
   assert.deepEqual(j.expected, [20000], 'a word in answer is read for the 20 s he waits');
   await j.conversation.heard('Hang on, let me get my coffee.', { startedAt: j.advance(2000) });
   await tick(3);
-  assert.deepEqual(j.shown.at(-1), { active: true, start: true, hold: 18000 }, 'still listening for the answer');
+  assert.deepEqual(j.shown.at(-1), { active: true, start: true, hold: 18000, waiting: true }, 'still listening for the answer');
   assert.equal(j.expected.at(-1), 18000, 'and a word in answer is read again, for what’s left of it');
   await j.conversation.heard('Yes.', { startedAt: j.advance(3000), unsure: true });
   await tick(3);

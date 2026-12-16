@@ -31,6 +31,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildLocation } from './build-location.mjs';
 import { buildMessages } from './build-messages.mjs';
+import { buildDucker } from './build-ducker.mjs';
 
 const here = fileURLToPath(import.meta.url);
 const desktop = path.resolve(path.dirname(here), '..');
@@ -54,7 +55,10 @@ export const USAGE = {
   // As electron-builder.yml has it for the installed app.
   NSAppleEventsUsageDescription: 'Jester sends the texts you ask him to through Messages, and runs the scripts you add to Controls, which may work other apps.',
   // Settings › Messages: who a text is from, and who "text Trisha" means.
-  NSContactsUsageDescription: 'Jester puts names to the numbers your texts come from, and finds who you mean when you ask him to text someone.'
+  NSContactsUsageDescription: 'Jester puts names to the numbers your texts come from, and finds who you mean when you ask him to text someone.',
+  // Settings › Assistant and voice: other apps' sound turned down while he talks (ducker.js). Read and played straight
+  // back out, quieter; never kept.
+  NSAudioCaptureUsageDescription: 'Jester turns the sound of your other apps down while he talks and while he’s listening to you, then back up. It’s played straight back out, quieter, and never kept.'
 };
 
 /**
@@ -195,6 +199,12 @@ export function jesterApp({ log = (line) => console.log(line) } = {}) {
     buildMessages({ log });
   } catch (err) {
     log(`${err.message}\nUntil it's built, texts in Messages come without names, and Contacts can't be asked.`);
+  }
+  // His way of turning other apps' sound down while he talks (ducker.js): built the same way.
+  try {
+    buildDucker({ log });
+  } catch (err) {
+    log(`${err.message}\nUntil it's built, only Spotify and Music are turned down while he talks.`);
   }
   const wanted = recipe();
   const have = fs.existsSync(JESTER_APP) ? madeFrom(JESTER_APP) : null;

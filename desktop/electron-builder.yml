@@ -73,7 +73,7 @@ mac:
     NSLocationWhenInUseUsageDescription: Jester uses where this Mac is for the weather and what’s near you, once you turn it on in Settings.
     NSAppleEventsUsageDescription: Jester sends the texts you ask him to through Messages, and runs the scripts you add to Controls, which may work other apps.
     NSContactsUsageDescription: Jester puts names to the numbers your texts come from, and finds who you mean when you ask him to text someone.
-    NSAudioCaptureUsageDescription: Jester listens for his name and for what you ask him.
+    NSAudioCaptureUsageDescription: Jester turns the sound of your other apps down while he talks and while he’s listening to you, then back up. It’s played straight back out, quieter, and never kept.
 
 dmg:
   title: Jester

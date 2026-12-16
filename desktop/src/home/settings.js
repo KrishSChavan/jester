@@ -298,6 +298,21 @@ function renderPictures() {
   $('assistantBehind').checked = settings.assistantBehind !== false;
   $('behind-hint').textContent = 'When the app he’s working in isn’t in front (his own window is over it, or you’ve gone to something else), he clicks and types in it where it is: nothing comes forward and your pointer stays put. Off, he brings the app to the front first. He still does that for a drag, and for a click that showed nothing the first time.';
   $('keepUnsureSpeech').checked = settings.keepUnsureSpeech === true;
+  // Other apps turned down while he talks and hears you (ducker.js): a Mac's own.
+  const ducking = desktop?.ducking;
+  $('duck-row').hidden = !ducking;
+  if (ducking) {
+    $('duckMedia').checked = settings.duckMedia !== false;
+    $('duckMedia').disabled = !settings.enabled;
+    $('duck-hint').textContent =
+      'While he speaks, and from when he hears his name until you’ve finished, music and videos in other apps go quieter, then come back. ' +
+      ({
+        granted: 'macOS lets him turn down every app; its purple recording dot shows while he does. The sound goes straight back out and is never kept.',
+        denied: 'macOS hasn’t allowed it, so only Spotify and Music are turned down. To turn down every app, allow Jester in System Settings › Privacy & Security › Screen & System Audio Recording, under System Audio Recording Only.',
+        unknown: 'The first time something’s playing while he talks, macOS asks whether he may turn down every app (System Audio Recording Only). Until you allow it, only Spotify and Music are.',
+        missing: 'Only Spotify and Music are turned down: his helper for every app isn’t built here (npm run ducker).'
+      }[ducking.permission] || '');
+  }
   $('mailWatch').checked = settings.mailWatch !== false;
   $('mailJudge').checked = settings.mailJudge !== false;
   // What he tells them unasked, by the day: on unless turned off.
@@ -1512,6 +1527,7 @@ $('continuousAssistant').addEventListener('change', (event) => save({ continuous
 $('agentScreenshots').addEventListener('change', (event) => save({ agentScreenshots: event.target.checked }));
 $('assistantBehind').addEventListener('change', (event) => save({ assistantBehind: event.target.checked }));
 $('keepUnsureSpeech').addEventListener('change', (event) => save({ keepUnsureSpeech: event.target.checked }));
+$('duckMedia').addEventListener('change', (event) => save({ duckMedia: event.target.checked }));
 for (const id of ['briefMorning', 'briefEvening', 'checkIns', 'offerWork']) $(id).addEventListener('change', (event) => save({ [id]: event.target.checked }));
 $('eveningAt').addEventListener('change', (event) => /^\d\d:\d\d$/.test(event.target.value) && save({ eveningAt: event.target.value }));
 $('memoryConversations').addEventListener('change', (event) => save({ memoryConversations: event.target.checked }));

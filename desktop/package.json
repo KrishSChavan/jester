@@ -20,6 +20,7 @@
     "icons": "node scripts/make-icons.mjs",
     "location": "node scripts/build-location.mjs",
     "messages": "node scripts/build-messages.mjs",
+    "ducker": "node scripts/build-ducker.mjs",
     "models": "node scripts/fetch-models.mjs vad voice parakeet-110m kokoro",
     "scraping:setup": "node scripts/setup-scraping.mjs",
     "talk-check": "node scripts/talk-check.mjs",

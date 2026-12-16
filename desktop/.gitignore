@@ -6,6 +6,8 @@ app.noindex/
 native/jester-location/build/
 # His Contacts and Messages-permission module (scripts/build-messages.mjs builds it).
 native/jester-messages/build/
+# His sound-ducking helper (scripts/build-ducker.mjs builds it).
+native/jester-ducker/build/
 # Rust build output.
 native/jester-driver/target/
 # The watch's Bluetooth helper (npm run watch), and Xcode's per-user files.

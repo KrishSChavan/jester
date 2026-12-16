@@ -18,9 +18,10 @@ const RELOAD_MS = 1000;
 
 /**
  * `onTone(frame)`: the tone of his voice as it plays, or of the mic while he's listening (src/voice/tone.js), about
- * 30 frames a second, for his orb.
+ * 30 frames a second, for his orb. `onBusy(on)`: his voice has started playing, or nothing of it is playing or queued
+ * any more (other apps are turned down meanwhile: ducker.js).
  */
-export function createVoicePage({ log = () => undefined, onTone = () => undefined } = {}) {
+export function createVoicePage({ log = () => undefined, onTone = () => undefined, onBusy = () => undefined } = {}) {
   let win = null;
   let plays = 0;
   /** Whether the orb wants the mic's tone: only while he's listening to someone. */
@@ -30,11 +31,20 @@ export function createVoicePage({ log = () => undefined, onTone = () => undefine
 
   /** One sound over, or with no id every one of them. */
   const finish = (id) => {
+    const was = playing.size;
     for (const [each, sound] of [...playing]) {
       if (id !== undefined && each !== id) continue;
       clearTimeout(sound.limit);
       playing.delete(each);
       sound.resolve();
+    }
+    if (was && !playing.size) busy(false);
+  };
+  const busy = (on) => {
+    try {
+      onBusy(on);
+    } catch (err) {
+      log('voice page: onBusy:', err.message);
     }
   };
 
@@ -86,6 +96,7 @@ export function createVoicePage({ log = () => undefined, onTone = () => undefine
       const ended = new Promise((resolve) => {
         playing.set(id, { resolve, limit: setTimeout(() => finish(id), PLAY_LIMIT_MS) });
       });
+      if (playing.size === 1) busy(true);
       win.webContents.send('jester:voice-play', { id, bytes, type, queued });
       return ended;
     },

@@ -1572,7 +1572,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     openUntil = openSince + ms;
     // A question of his: its answer may be one word.
     if (ms >= ASKED_MS && knowsYou()) expect(ms);
-    show({ active: true, start: true, hold: ms });
+    // `waiting`: nobody's talking yet, he's listening on (main.js duckFollows dips other apps for it, not hushes them).
+    show({ active: true, start: true, hold: ms, waiting: true });
   }
 
   // The window is for starting an answer. Recognition may finish much later. Begun on his last words (EARLY_MS), it's
@@ -2831,7 +2832,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           openUntil = wasOpen.until;
           // A one-word answer to it is read again, whoever's voice it seems, for as long as he's still waiting.
           if (question || briefingOffer || workOffer) expect(openUntil - now());
-          show({ active: true, start: true, hold: openUntil - now() });
+          show({ active: true, start: true, hold: openUntil - now(), waiting: true });
         } else show({ active: false });
         return;
       }
@@ -3270,7 +3271,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       if (startedAt === wokenStartedAt) wokenEarly = false;
       if (talking || acting || pending || assistant.asking || assistant.running) return;
       const left = openUntil - now();
-      show(left > 0 ? { active: true, start: true, hold: left } : { active: false });
+      show(left > 0 ? { active: true, start: true, hold: left, waiting: true } : { active: false });
     },
     /** They went on talking after the pause: what was begun then is dropped. */
     wentOn() {

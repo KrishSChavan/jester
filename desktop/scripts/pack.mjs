@@ -60,6 +60,7 @@ if (!skipNative) {
     run(process.execPath, ['scripts/build-watch.mjs'], 'Building the Apple Watch bridge (Swift)');
     run(process.execPath, ['scripts/build-location.mjs'], 'Building the Location Services module (clang)');
     run(process.execPath, ['scripts/build-messages.mjs'], 'Building the Contacts and Messages module (clang)');
+    run(process.execPath, ['scripts/build-ducker.mjs'], 'Building the sound-ducking helper (Swift)');
   }
 }
 fs.rmSync(bin, { recursive: true, force: true });
@@ -70,6 +71,7 @@ if (mac) {
   collect(path.join(root, 'native/jester-watch/build/jester-watch-bridge'), 'jester-watch-bridge', { optional: true });
   collect(path.join(root, 'native/jester-location/build/jester-location.node'), 'jester-location.node');
   collect(path.join(root, 'native/jester-messages/build/jester-messages.node'), 'jester-messages.node');
+  collect(path.join(root, 'native/jester-ducker/build/jester-ducker'), 'jester-ducker', { optional: true });
 } else {
   collect(path.join(root, 'native/jester-driver/target/release/jester-driver.exe'), 'jester-driver.exe');
 }

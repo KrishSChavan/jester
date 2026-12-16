@@ -149,6 +149,22 @@ let training = false;
 let teaching = false;
 /** Playback is active: only then do the extra low-latency speaker/text checks. */
 let speaking = false;
+/**
+ * Other apps are making sound (main.js, from ducker.js): music or a film under the user's voice. Measured 2026-12-16
+ * with made-up mixes: a sentence that scores 0.88 alone scores about 0.54 with music 5 dB under it, and a "yes, go
+ * ahead" falls to a stranger's 0.31. So with his name heard over it, a voice down to BACKDROP_FLOOR is taken as maybe
+ * the user's (which needs his name, and it has it). Not lower: someone else saying "Jester" over a video scored 0.24.
+ */
+let backdrop = false;
+const BACKDROP_FLOOR = 0.3;
+/**
+ * His name heard part-way into a long sound while other apps play (a film's dialogue held the detector open a minute,
+ * 2026-12-16): what's kept of it is from this long before the stretch his name was heard in, so "play the next one,
+ * Jester" keeps its start and the minute before it isn't read. Only when it had gone on longer than ANCHOR_PAST_S
+ * before that stretch: a long request said in a quiet room is never cut.
+ */
+const ANCHOR_BEFORE_S = 2;
+const ANCHOR_PAST_S = 6;
 /** When his playback last ended, and until when an answer to a question of his is awaited (ANSWER_FLOOR). */
 let quietSince = 0;
 let awaitUntil = 0;
@@ -157,7 +173,7 @@ function freshState(listening = false) {
   // `windows` is everything since `begin`; `speechAt` the window where speech was first detected.
   // `ahead`: what was read at a pause that may be the end (readAhead), until they go on talking.
   // `lookAt`: how much must have been said before the next look for his name; `woke`: it's been heard in this one.
-  return { carry: new Float32Array(0), windows: [], speechAt: -1, startedAt: null, activityAt: 0, interruptAt: 0, interrupting: false, interruptVerified: false, vadWindows: 0, lastPartialAt: 0, partialBusy: false, done: false, listening, lookAt: LOOK_FIRST_S * SAMPLE_RATE, lookMs: 0, woke: false, peeking: false, ahead: null };
+  return { carry: new Float32Array(0), windows: [], speechAt: -1, startedAt: null, activityAt: 0, interruptAt: 0, interrupting: false, interruptVerified: false, vadWindows: 0, lastPartialAt: 0, partialBusy: false, done: false, listening, lookAt: LOOK_FIRST_S * SAMPLE_RATE, lookMs: 0, woke: false, peeking: false, ahead: null, anchorMs: 0, wakeScore: null };
 }
 
 /** The utterance: from just before speech was detected to now. */
@@ -165,6 +181,11 @@ function utterance() {
   if (state.speechAt < 0) return new Float32Array(0);
   const from = Math.max(0, state.speechAt - Math.round((PREROLL_S * SAMPLE_RATE) / WINDOW));
   return concat(state.windows.slice(from));
+}
+
+/** How an utterance's voice is judged (judge): with his name heard in it, by how the stretch with his name scored too. */
+function judgingOf(during) {
+  return { named: during.woke, wakeScore: during.wakeScore };
 }
 
 function concat(chunks) {
@@ -256,16 +277,16 @@ function keepUnsure(samples, facts) {
 }
 
 /** Decodes off the audio's path, so nothing said meanwhile is lost. Falling behind keeps only the newest. */
-async function overheard(samples, ahead = null, startedAt = null, endedAt = null) {
+async function overheard(samples, ahead = null, startedAt = null, endedAt = null, judging = {}) {
   const during = listens;
   if (decoding) {
-    waiting = { samples, ahead, startedAt, endedAt, during };
+    waiting = { samples, ahead, startedAt, endedAt, during, judging };
     return;
   }
   decoding = true;
   try {
-    for (let next = { samples, ahead, startedAt, endedAt, during }; next; ) {
-      await hear(next.samples, next.ahead, next.startedAt, next.during, next.endedAt);
+    for (let next = { samples, ahead, startedAt, endedAt, during, judging }; next; ) {
+      await hear(next.samples, next.ahead, next.startedAt, next.during, next.endedAt, next.judging);
       next = waiting;
       waiting = null;
     }
@@ -275,7 +296,7 @@ async function overheard(samples, ahead = null, startedAt = null, endedAt = null
 }
 
 /** Who it was, then, if that's someone to listen to, what they said: a stranger's words aren't read. */
-async function judge(samples, startedAt = null, talked = null) {
+async function judge(samples, startedAt = null, talked = null, { named = false, wakeScore = null } = {}) {
   const seconds = samples.length / SAMPLE_RATE;
   const voice = voiceprint || teaching || training ? voiceOf(samples) : null;
   const { score, enrolled } = voiceprint ? (voice ? scored(voice, voiceprint, learned, trained) : { score: 0, enrolled: 0 }) : { score: null, enrolled: null };
@@ -284,6 +305,11 @@ async function judge(samples, startedAt = null, talked = null) {
   // was what was gone by, no clip was ever under 0.9 s, and the lower bar never applied to anything.
   const spoke = Number.isFinite(talked) ? talked : Math.max(0, seconds - PREROLL_S);
   let who = voiceprint && !teaching ? judged(score, spoke) : 'you';
+  // His name heard in it over other sound: judged by the stretch his name was in (look), which is the user's own
+  // voice, rather than by the whole of it, which a film's talking before it drags down (0.12-0.28 for the user, measured
+  // 2026-12-16). Maybe theirs, then, which needs his name, and it has it.
+  if (who === 'stranger' && named && backdrop && Number.isFinite(wakeScore) && (wakeScore >= BACKDROP_FLOOR || judged(wakeScore, LOOK_S) !== 'stranger')) who = 'maybe';
+  else if (who === 'stranger' && named && backdrop && score >= BACKDROP_FLOOR) who = 'maybe';
   // A short answer to what he's just asked, ended once he'd stopped: read, and whoever asked says what it's worth.
   const answer = who === 'stranger' && !speaking && seconds <= ANSWER_SECONDS && score >= ANSWER_FLOOR && Number.isFinite(startedAt) && startedAt <= awaitUntil && startedAt >= quietSince - ANSWER_EARLY_MS;
   if (answer) who = 'maybe';
@@ -295,10 +321,10 @@ async function judge(samples, startedAt = null, talked = null) {
  * An utterance that's over, told. `ahead`: it was read at its last pause (readAhead), and nothing was said after.
  * `endedAt`: when its last word did, about (the pause that ended it taken off).
  */
-async function hear(samples, ahead, startedAt, during, endedAt = null) {
+async function hear(samples, ahead, startedAt, during, endedAt = null, judging = {}) {
   const began = performance.now();
   const early = ahead ? await ahead.catch(() => null) : null;
-  const { seconds, spoke, voice, score, enrolled, who, text, decodeMs } = early || (await judge(samples, startedAt, Number.isFinite(startedAt) && Number.isFinite(endedAt) ? (endedAt - startedAt) / 1000 : null));
+  const { seconds, spoke, voice, score, enrolled, who, text, decodeMs } = early || (await judge(samples, startedAt, Number.isFinite(startedAt) && Number.isFinite(endedAt) ? (endedAt - startedAt) / 1000 : null, judging));
   if (during !== listens) return;
   const round = (value) => Math.round(value * 1000) / 1000;
   if (who === 'stranger') {
@@ -327,12 +353,14 @@ function endOverheard({ cut = false } = {}) {
   // When the last word was, by the audio itself rather than the clock (a decode can hold up what comes after it):
   // from when speech began, what's been heard since, less the pause that ended it, unless it was cut off at its length.
   const heardSince = (state.windows.length - Math.max(0, state.speechAt)) * WINDOW;
-  const cutOff = heardSince >= MAX_HEARD_S * SAMPLE_RATE;
+  const cutOff = heardSince + (state.anchorMs * SAMPLE_RATE) / 1000 >= MAX_HEARD_S * SAMPLE_RATE;
   // Ended by a tap (`cut`), it ended on its last word, with no pause after it.
   const spoken = Math.max(MIN_SPEECH_S * SAMPLE_RATE, heardSince + MIN_SPEECH_S * SAMPLE_RATE - (cutOff || cut ? 0 : END_SILENCE_S * SAMPLE_RATE));
-  const endedAt = Number.isFinite(startedAt) ? Math.round(startedAt + (spoken / SAMPLE_RATE) * 1000) : null;
+  // Kept from where his name was heard (anchor): the part let go was said before what's measured here.
+  const endedAt = Number.isFinite(startedAt) ? Math.round(startedAt + state.anchorMs + (spoken / SAMPLE_RATE) * 1000) : null;
+  const judging = judgingOf(state);
   state = freshState(true);
-  if (samples.length) overheard(samples, ahead, startedAt, endedAt).catch((err) => send({ type: 'error', startedAt, detail: String(err?.message || err) }));
+  if (samples.length) overheard(samples, ahead, startedAt, endedAt, judging).catch((err) => send({ type: 'error', startedAt, detail: String(err?.message || err) }));
 }
 
 /**
@@ -346,7 +374,7 @@ function readAhead() {
   if (!samples.length) return;
   // So far: from when speech began, less the pause it's being read at.
   const talked = Math.max(MIN_SPEECH_S, ((during.windows.length - Math.max(0, during.speechAt)) * WINDOW) / SAMPLE_RATE + MIN_SPEECH_S - EARLY_SILENCE_S);
-  const read = judge(samples, during.startedAt, talked);
+  const read = judge(samples, during.startedAt, talked, judgingOf(during));
   during.ahead = read;
   read
     .then((got) => {
@@ -368,21 +396,53 @@ async function look() {
   during.peeking = true;
   try {
     const all = utterance();
+    // Where the stretch looked at begins, in the utterance's windows.
+    const lookFrom = during.windows.length - Math.ceil((LOOK_S * SAMPLE_RATE) / WINDOW);
     const whole = all.length <= LOOK_S * SAMPLE_RATE;
     const samples = whole ? all : all.subarray(all.length - LOOK_S * SAMPLE_RATE);
+    let score = null;
     if (voiceprint) {
-      // Only his name wakes him early, so maybe the user's will do.
+      // Only his name wakes him early, so maybe the user's will do: over music, nearly theirs will (BACKDROP_FLOOR).
       const voice = voiceOf(samples);
-      if (judged(voice ? scored(voice, voiceprint, learned, trained).score : 0, samples.length / SAMPLE_RATE) === 'stranger') return;
+      score = voice ? scored(voice, voiceprint, learned, trained).score : 0;
+      if (judged(score, samples.length / SAMPLE_RATE) === 'stranger' && !(backdrop && score >= BACKDROP_FLOOR)) return;
     }
     const { text } = await decode(samples);
     if (state !== during || during.woke || !(named(text) || (whole && wakesEarly(text)))) return;
     during.woke = true;
+    during.wakeScore = score;
+    // Read at a pause before his name was found: judged without it, so read again when it's over (hear).
+    if (during.ahead) {
+      during.ahead = null;
+      send({ type: 'resumed' });
+    }
+    if (!whole && backdrop) anchor(during, lookFrom);
     send({ type: 'wake', startedAt: during.startedAt });
   } finally {
     during.peeking = false;
     during.lookMs = performance.now() - began;
   }
+}
+
+/**
+ * His name heard part-way into a long sound, over other apps: what came well before it is let go (ANCHOR_BEFORE_S).
+ * `startedAt` stays as it was, which is how the conversation knows this utterance; `anchorMs` is how much later what's
+ * kept begins, for when its last word was (endOverheard) and how long it's gone on (keepListening).
+ */
+function anchor(during, lookFrom) {
+  const preroll = Math.round((PREROLL_S * SAMPLE_RATE) / WINDOW);
+  if ((lookFrom - during.speechAt) * WINDOW < ANCHOR_PAST_S * SAMPLE_RATE) return;
+  const keepFrom = lookFrom - Math.ceil((ANCHOR_BEFORE_S * SAMPLE_RATE) / WINDOW);
+  // utterance() keeps a second before speechAt: speechAt moved to a second after where it's to begin.
+  const speechAt = keepFrom + preroll;
+  if (speechAt <= during.speechAt) return;
+  const moved = speechAt - during.speechAt;
+  during.speechAt = speechAt;
+  during.anchorMs += Math.round((moved * WINDOW * 1000) / SAMPLE_RATE);
+  // What's measured from speechAt goes on from where it had got to.
+  during.activityAt = Math.max(0, during.activityAt - moved * WINDOW);
+  during.interruptAt = Math.max(0, during.interruptAt - moved * WINDOW);
+  during.lookAt = Math.max(0, during.lookAt - moved * WINDOW);
 }
 
 /**
@@ -425,7 +485,8 @@ function keepListening() {
   sinceRestart += 1;
   if (state.speechAt >= 0) {
     const said = (state.windows.length - state.speechAt) * WINDOW;
-    if (said >= MAX_HEARD_S * SAMPLE_RATE) return endOverheard();
+    // Its length from when it really began: what anchor let go counts too.
+    if (said + (state.anchorMs * SAMPLE_RATE) / 1000 >= MAX_HEARD_S * SAMPLE_RATE) return endOverheard();
     if (said - state.activityAt >= ACTIVITY_S * SAMPLE_RATE) {
       state.activityAt = said;
       send({ type: 'activity', startedAt: state.startedAt });
@@ -556,6 +617,9 @@ port.on('message', async ({ data }) => {
         break;
       case 'training':
         training = !!data.on;
+        break;
+      case 'backdrop':
+        backdrop = data.on === true;
         break;
       case 'speaking':
         if (speaking && data.on !== true) quietSince = Date.now();

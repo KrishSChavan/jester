@@ -65,6 +65,8 @@ export function startSpeech({ log = () => undefined } = {}) {
   /** What training mode taught of it (voice-training.js), and whether it's on: every utterance's voice comes out then. */
   let trained = null;
   let training = false;
+  /** Other apps are making sound (ducker.js): his name heard over it is let through on a lower bar (service.js). */
+  let backdrop = false;
   /** Told of an utterance that wasn't the user's, with its voice, while training: the camera may say it was. */
   let stranger = null;
   /** Told when an utterance ends as nobody's: a stranger's voice, or no words at all. */
@@ -167,6 +169,7 @@ export function startSpeech({ log = () => undefined } = {}) {
     child.postMessage({ type: 'keep', dir: keepDir });
     child.postMessage({ type: 'teaching', on: teaching });
     child.postMessage({ type: 'training', on: training });
+    child.postMessage({ type: 'backdrop', on: backdrop });
     child.postMessage({ type: 'speaking', on: speaking });
     return child;
   }
@@ -322,6 +325,13 @@ export function startSpeech({ log = () => undefined } = {}) {
       if (!print) trained = null;
       else if (taught !== undefined) trained = taught?.centroid ? { centroid: Array.from(taught.centroid), exemplars: (taught.exemplars || []).map((voice) => Array.from(voice)) } : null;
       service?.postMessage({ type: 'voiceprint', print, learned, trained });
+    },
+    /** Other apps are playing sound, or have stopped: what's heard with his name is judged knowing the music's there. */
+    setBackdrop(on) {
+      const next = on === true;
+      if (next === backdrop) return;
+      backdrop = next;
+      service?.postMessage({ type: 'backdrop', on: backdrop });
     },
     /** Training mode: while on, every utterance comes out with its voice, a stranger's (undecoded) too. */
     setTraining(on) {

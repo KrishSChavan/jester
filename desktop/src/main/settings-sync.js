@@ -32,7 +32,9 @@ export const DEVICE_SETTINGS = Object.freeze([
   'messagesEnabled', 'messagesAnnounce', 'messagesRead', 'messagesCodes', 'messagesCodesAuto', 'messagesFilterSpam', 'messagesUnknown',
   'messagesConfirm', 'messagesDnd', 'messagesAi', 'messagesMuted',
   // Training mode watches with its camera; the speech model is the one it has; its vault is a folder there.
-  'voiceTraining', 'speechModel', 'vaultPath', 'vault', 'memoryVault'
+  'voiceTraining', 'speechModel', 'vaultPath', 'vault', 'memoryVault',
+  // Its other apps' sound, turned down while he talks (ducker.js).
+  'duckMedia'
 ]);
 
 const DEVICE = new Set(DEVICE_SETTINGS);

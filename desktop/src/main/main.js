@@ -42,7 +42,7 @@ import path from 'node:path';
 import { format } from 'node:util';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn as spawnChild } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { ACTIONS, ENGINE, MSG, saveSettings, wakeGlyphs } from '../../../jester-extension/src/common/constants.js';
 import { createDesktopHost } from './agent/host.js';
@@ -138,7 +138,7 @@ import { createTray } from './tray.js';
 import { bridgePath, createWatch } from './watch.js';
 import { createWeather, placeName, unitsFor, weatherCard, weatherLines } from './weather.js';
 import { calendarDayOf, COMPUTER_TOOLS, eventCards } from './work-cards.js';
-import { createArtwork, createNowPlaying, MEDIA_ACTIONS } from './now-playing.js';
+import { createArtwork, createNowPlaying, MEDIA_ACTIONS, NOW_PLAYING_JXA } from './now-playing.js';
 import { createWhereabouts } from './whereabouts.js';
 import { createDeviceLocate } from './device-location.js';
 import { createDevices } from './devices.js';
@@ -156,6 +156,7 @@ import { createChatLearner } from './chat-learn.js';
 import { createVaultIndex } from './vault-index.js';
 import { createVaultMemory, secretIn } from './vault-memory.js';
 import { createVoicePage } from './voice-page.js';
+import { createDucker, DUCK_LEVELS, duckerPath } from './ducker.js';
 import { kokoroThreads, VOICES, voiceNamed } from './voice/voices.js';
 import { averageVoice, TEACHING_LINES, TEACHING_SECONDS, withLearned } from './voiceprint.js';
 import { createFaceWitness } from './face-witness.js';
@@ -305,6 +306,8 @@ let voiceRunner = null;
 let machine = null;
 /** What's playing in Spotify or Music on this Mac, and its buttons (now-playing.js): the phone's music card. */
 let nowPlaying = null;
+/** Other apps turned down while he talks and while he's hearing you (ducker.js): this Mac's own, never a server's. */
+let ducker = null;
 /** Music's album pictures, looked up once each where the phone's card is made (now-playing.js). */
 const artwork = createArtwork({ log });
 /** The user's own scripts, in Controls (scripts.js). */
@@ -770,6 +773,8 @@ function desktopState() {
       teaching: teaching ? { line: TEACHING_LINES[teaching.takes.length], done: teaching.takes.length, of: TEACHING_LINES.length } : null
     },
     face: faceState(),
+    // Other apps turned down while he talks: whether macOS lets him (ducker.js). A Mac's own; none on a server.
+    ducking: ducker ? { permission: ducker.permission, on: settings?.duckMedia !== false } : null,
     chrome: {
       linked: !!chromeLink?.linked,
       version: chromeLink?.version || '',
@@ -859,6 +864,8 @@ async function refresh() {
     faceWitness?.setPrint(faceprint);
   }
   syncTraining();
+  // Other apps turned down while he talks and hears you, unless they've turned that off (Settings › Assistant and voice).
+  ducker?.setEnabled(settings.duckMedia !== false);
   // Voices he wasn't sure of, kept for tuning only when the user's said to (Settings › Assistant and voice).
   speech?.setKeeping(settings.keepUnsureSpeech === true ? path.join(app.getPath('userData'), 'heard') : '');
   askForWhatsOn(before);
@@ -1180,6 +1187,7 @@ const TASK_OVER = { type: MSG.VOICE, voice: { phase: 'thinking', done: true } };
  */
 function showConversation(voice, key = 'local') {
   toneFollows(voice);
+  duckFollows(voice);
   if (voice.phase === 'speaking') speech?.setSpeaking(!voice.done);
   else if (voice.active === false || voice.start) speech?.setSpeaking(false);
   const message = { type: MSG.VOICE, voice: { position: 'bottom-center', ...voice } };
@@ -1220,6 +1228,76 @@ function toneFollows(voice) {
 }
 
 /**
+ * Other apps turned down (ducker.js) for a turn of the conversation, from his frames, as toneFollows reads them: here
+ * the conversation's own, or, linked to his server, the ones it sends this Mac (showCloudPill). Deep from his name
+ * until what's said is over, so the end of it is heard over a film; less while he thinks; a dip while he listens on
+ * for a follow-up. His voice playing holds it down by itself (voiceBusy), so the turn's hold is let go at the end.
+ */
+const DUCK_THINKING_MS = 15000;
+const DUCK_LISTEN_MS = 8000;
+/** A follow-up window's dip lasts no longer than this: the music isn't held down for the whole of it. */
+const DUCK_WAITING_MS = 6000;
+function duckFollows(voice, { cloud = false } = {}) {
+  if (!ducker || !voice) return;
+  const hold = Number(voice.hold) || 0;
+  if (voice.phase === 'thinking' || voice.phase === 'speaking') {
+    if (voice.done) return ducker.drop('turn');
+    return ducker.hold('turn', { gain: DUCK_LEVELS.speaking, ms: voice.phase === 'speaking' ? 60000 : DUCK_THINKING_MS });
+  }
+  if (voice.active === false) return ducker.drop('turn');
+  const words = !!voice.transcript?.text;
+  if (voice.active !== true && !words) return;
+  // Listening on after he's spoken, nobody yet talking: a dip. His name, or words coming: right down.
+  // (A server from before `waiting` sends the window as a long hold with no name: guessed at, for its frames only.)
+  const waiting = !voice.called && !words && (voice.waiting === true || (cloud && voice.waiting === undefined && voice.start === true && hold >= 12000));
+  if (waiting) return ducker.hold('turn', { gain: DUCK_LEVELS.waiting, ms: Math.min(DUCK_WAITING_MS, hold || DUCK_WAITING_MS) });
+  ducker.hold('turn', { gain: DUCK_LEVELS.hearing, ms: Math.max(DUCK_LISTEN_MS, hold) + 1000 });
+}
+
+/** A small file for what ducker.js turned down by Spotify's or Music's own volume, while it's down. */
+function duckedMusicKeep(file) {
+  return {
+    load() {
+      try {
+        return JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch {
+        return null;
+      }
+    },
+    save(value) {
+      try {
+        if (value) fs.writeFileSync(file, JSON.stringify(value));
+        else fs.rmSync(file, { force: true });
+      } catch (err) {
+        log('ducking: couldn’t keep the music’s volume:', err.message);
+      }
+    }
+  };
+}
+
+/** His voice is playing, or has stopped: other apps down till it's done, and a moment after (ducker.js TAIL_MS). */
+function voiceBusy(on) {
+  if (!ducker) return;
+  if (on) ducker.hold('voice', { gain: DUCK_LEVELS.speaking, ms: 120000 });
+  else ducker.drop('voice');
+}
+
+/** The computer's own voice (his when Kokoro isn't there) turns other apps down the same way. */
+function duckedSystemVoice(voice) {
+  return {
+    ...voice,
+    say(text) {
+      ducker?.hold('system', { gain: DUCK_LEVELS.speaking, ms: 120000 });
+      return Promise.resolve(voice.say(text)).finally(() => ducker?.drop('system'));
+    },
+    stop() {
+      ducker?.drop('system', { tailMs: 0 });
+      return voice.stop();
+    }
+  };
+}
+
+/**
  * The tone (src/voice/tone.js) to the pages with his orb: his window and the pill. No other page needs 30 a second.
  * Linked to his server, his window is the server's website (windows.js toneToCloud), whose orb has no other way to
  * hear the Mac's mic or his voice playing here.
@@ -1243,6 +1321,7 @@ function showCloudPill(voice) {
   // Him at work here: a text that comes waits till he's done (tellOfMessages).
   if (voice.active !== false && voice.done !== true) cloudVoiceAt = Date.now();
   toneFollows(voice);
+  duckFollows(voice, { cloud: true });
   const ending = voice.active === false || voice.done === true;
   if (cloudWindow() && !ending) return;
   post({ type: MSG.VOICE, voice: { position: 'bottom-center', ...voice } });
@@ -1254,6 +1333,7 @@ function showCloudPill(voice) {
  */
 function endCloudPill() {
   toneFollows({ active: false });
+  duckFollows({ active: false });
   const endings = assistant?.running ? [{ phase: 'speaking', done: true }] : [{ phase: 'speaking', done: true }, { phase: 'thinking', done: true }, { active: false }];
   for (const ending of endings) post({ type: MSG.VOICE, voice: { position: 'bottom-center', ...ending } });
 }
@@ -5718,6 +5798,23 @@ async function start() {
   // his server's (handsAsked 'setting'): nothing on the screen is touched, so the screen saver's no matter.
   machine = createSystemSettings({ platform: process.platform, run: runTool, driver: input, log });
   nowPlaying = createNowPlaying({ platform: process.platform, run: runTool, log });
+  if (!SERVER && process.platform === 'darwin') {
+    ducker = createDucker({
+      binary: duckerPath({ resourcesPath: BIN }),
+      spawnImpl: spawnChild,
+      // Every process of his: his voice is played by one of them (Chromium's audio service).
+      pids: () => app.getAppMetrics().map((metric) => metric.pid),
+      media: nowPlaying,
+      // Spotify's or Music's own volume, while it's turned down instead: kept, so a crash doesn't leave it down.
+      keep: duckedMusicKeep(path.join(app.getPath('userData'), 'ducked-music.json')),
+      restoreSync: (which, volume) => execFileSync('osascript', ['-l', 'JavaScript', '-e', NOW_PLAYING_JXA, 'volume', which, String(volume)], { timeout: 3000, stdio: 'ignore' }),
+      // With something else playing, the voice heard with his name is let through on a lower bar (speech/service.js).
+      onPlaying: (on) => speech?.setBackdrop(on),
+      onChange: () => post(desktopState()),
+      log
+    });
+    ducker.setEnabled(settings?.duckMedia !== false);
+  }
   voiceRunner = createVoiceRunner({
     driver: input,
     dispatch,
@@ -5786,7 +5883,7 @@ async function start() {
     });
   }
   // On a server, the browser being talked to is the voice page (web-gateway.js).
-  voicePage = SERVER ? createRemoteVoicePage(webGateway, { log }) : createVoicePage({ log, onTone: sendTone });
+  voicePage = SERVER ? createRemoteVoicePage(webGateway, { log }) : createVoicePage({ log, onTone: sendTone, onBusy: voiceBusy });
   kokoro = startKokoro({
     fork: (file) => utilityProcess.fork(file, [], { serviceName: 'Jester voice', stdio: 'pipe' }),
     voice: () => settings?.jesterVoice,
@@ -5803,7 +5900,7 @@ async function start() {
     voice: env.JESTER_FAKE_MEDIA ? null : ownVoice,
     play: (bytes, type, options) => voicePage.play(bytes, type, options),
     stopPlaying: () => voicePage.stop(),
-    system: systemVoice({ muted: !!env.JESTER_FAKE_MEDIA }),
+    system: duckedSystemVoice(systemVoice({ muted: !!env.JESTER_FAKE_MEDIA })),
     log
   });
   talking = createModelJob({ job: 'talk', local: localModel, keepAlive: LOCAL_KEEP_ALIVE, log, ...modelHooks, onSelected: ({ provider, model }) => log('talking through:', provider, model) });
@@ -6498,6 +6595,8 @@ if (!app.requestSingleInstanceLock()) {
     hermesDoor?.stop();
     vaultIndex?.close();
     kokoro?.stop();
+    // Other apps' sound given back, and its helper ended (it gives it back by itself too, once Jester's gone).
+    void ducker?.stop();
     calendars?.stop();
     presence?.stop();
     clock?.stop();

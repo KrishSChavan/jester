@@ -3953,6 +3953,21 @@ None tried with your Messages.
      keyboard in one smooth move and sits just above the keys. It never drops a little first, and the screen never
      jumps or shifts once the keyboard is up. Tap Done or swipe the box down: it goes down with the keyboard and
      doesn't pop up at the end. In Settings, tap a field low on the page: it's scrolled up into sight.
+195. **Other apps go quieter while he talks** (2026-12-16; Jester restarted on this code, Settings › Assistant and voice ›
+     "Turn other sound down while he talks" on). Play music in Spotify, then ask him something. The first time,
+     macOS asks whether Jester may record system audio ("System Audio Recording Only"): allow it. While he answers,
+     the music is clearly quieter and his voice is not; about a second after his last word it glides back up. The
+     purple recording dot shows only while it's down. Also try a video in Safari or Chrome and a film in IINA.
+196. **Quieter from his name until you've finished.** With a video talking, say "Jester, what time is it?": the
+     video drops right down as he hears his name, he answers, and it comes back after. In dev.log, the line for what
+     you said ends within about a second of your last word, not when the video happens to pause.
+197. **Nothing turned down when nothing's playing; refused, Spotify only.** With nothing playing, talk to him: no
+     purple dot at all. Then turn System Audio Recording off for Jester in System Settings: within about five
+     seconds, Settings' hint says only Spotify and Music are turned down, and with Spotify playing, its own volume
+     drops while he talks and is back where it was after. Quit Jester mid-answer: Spotify's volume is back.
+198. **Headphones and AirPods.** With AirPods on and music playing, talk to him: the music dips, and still sounds
+     like music (not call quality), with no orange mic dot from the AirPods. Take them out mid-answer: the sound
+     moves to the speakers and still comes back up after he's done.
 
 
 ### Hermes, for big jobs (2026-12-10)
