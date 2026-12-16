@@ -3948,6 +3948,11 @@ None tried with your Messages.
 192. **A song called "My …" still plays.** "Play My Way on Spotify": no question; "my way" is searched and played.
 193. **Yes and no to his question.** At check 191's question say "yes": the first choice plays (or the search, when
      that's first). Say "nope": nothing plays, and nothing called "nope" is searched.
+194. **Swiping up to type, on the iPhone** (2026-12-15; needs the server updated and the app reinstalled with
+     `npm run phone`, in that order). Swipe up from the orb a few times, quickly and slowly: the box rises with the
+     keyboard in one smooth move and sits just above the keys. It never drops a little first, and the screen never
+     jumps or shifts once the keyboard is up. Tap Done or swipe the box down: it goes down with the keyboard and
+     doesn't pop up at the end. In Settings, tap a field low on the page: it's scrolled up into sight.
 
 
 ### Hermes, for big jobs (2026-12-10)
