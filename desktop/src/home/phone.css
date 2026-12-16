@@ -1144,15 +1144,12 @@ html.phone #main .bottom .send {
   height: 36px;
 }
 
-/* The keyboard up: his screen is what's left above it (phone.js), the room for the home indicator under it too. */
+/* The keyboard up: his screen is what's left above it (phone.js), reaching under it by the home indicator's room,
+   so the box sits just over the keys with no change to its own padding (a change that jumped, 2026-12-15). */
 html.phone.keyboard #screens {
   top: var(--vv-top, 0px);
   bottom: auto;
   height: var(--vv-height, 100%);
-}
-
-html.phone.keyboard #main .bottom {
-  padding-bottom: 8px;
 }
 
 /* Opening: what's new on this screen comes in with the rest, after the orb's dot of light. */

@@ -30,6 +30,8 @@
    *   island         the phone has a Dynamic Island, so his notes come out of it (home/toasts.js)
    *   insets         {top, bottom}: the status bar's and the home indicator's room, in CSS pixels, as the page
    *                  draws under both
+   *   keyboard       'own' when the app keeps WebKit from making room for the keyboard itself: the page moves for
+   *                  it from the app's `jester-keyboard` alone (home/phone.js)
    *   haptic(style)  a tap felt: light, medium, heavy, soft, rigid, success, warning, error or selection
    *   push.state()   what iOS says of his notifications: {status, token?, env, bundle}
    *   push.enable()  iOS asked (the first time only; after that its answer is kept) and the token got
@@ -108,6 +110,8 @@
     voice,
     island: told.island === true || (told.island === undefined && insets.top >= ISLAND_TOP),
     insets,
+    // 'own': the app keeps WebKit out of the keyboard (Browser.swift): the page moves for it from jester-keyboard only.
+    keyboard: told.keyboard === 'own' ? 'own' : '',
     haptic(style) {
       if (!STYLES.includes(style)) return;
       Promise.resolve(ask({ t: 'haptic', style })).catch(() => undefined);

@@ -956,52 +956,120 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
   // From visualViewport, which iOS tells once the keyboard's there; and in the iPhone app, from the app the moment it
   // starts to move, with how high and how long (jester-keyboard, Browser.swift), so his screen shrinks with it, the
   // box riding up on top, rather than jumping once it's up.
+  //
+  // The user, 2026-12-15: the swipe up to the keyboard was "not very clean and glitchy at times". Two things did it.
+  // WebKit made room for the keyboard its own way as well (scrolling the page to the box, shrinking the viewport),
+  // and its word came partway through the app's, moving the screen again; the app now keeps WebKit out of it
+  // (jesterPhone.keyboard 'own') and only the app's word is read there. And the box's room under it (for the home
+  // indicator) was swapped for a smaller one the moment the keyboard started up, and back only once it was down: the
+  // box dropped before it rose, and popped up after it fell. Now nothing is swapped: the screen reaches that much
+  // under the keyboard instead, in the one height that moves with it.
 
   const view = globalThis.visualViewport;
+  const ownKeyboard = globalThis.jesterPhone?.keyboard === 'own';
   let moving = 0;
+  /** How much of the page the keyboard covers, as the app last said. */
+  let keyboardPx = 0;
+  const typingNow = () => !!document.activeElement?.matches?.('textarea, input, [contenteditable]');
+  /** The home indicator's room, measured: under the keyboard, all but a few px of what's below the box tucks away. */
+  let tuckPx = null;
+  function tuck(covered) {
+    if (tuckPx === null) {
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;left:0;bottom:0;width:0;height:var(--safe-bottom,0px);visibility:hidden;pointer-events:none';
+      document.body.append(probe);
+      tuckPx = Math.max(0, probe.offsetHeight) + 4;
+      probe.remove();
+    }
+    return Math.min(tuckPx, Math.max(0, covered));
+  }
+  function fitTo(height, top = 0) {
+    html.style.setProperty('--vv-top', `${Math.round(top)}px`);
+    html.style.setProperty('--vv-height', `${Math.round(height)}px`);
+  }
+  function letGo() {
+    html.style.removeProperty('--vv-top');
+    html.style.removeProperty('--vv-height');
+  }
   function fitKeyboard() {
+    if (ownKeyboard) {
+      const open = typingNow() && keyboardPx > 120;
+      html.classList.toggle('keyboard', open);
+      if (open) fitTo(innerHeight - keyboardPx + tuck(keyboardPx));
+      else if (!moving) letGo();
+      fitReply();
+      return;
+    }
     if (!view) return;
-    const typing = !!document.activeElement?.matches?.('textarea, input, [contenteditable]');
-    const open = typing && innerHeight - view.height > 120;
+    const covered = innerHeight - view.height;
+    const open = typingNow() && covered > 120;
     html.classList.toggle('keyboard', open);
-    if (open) {
-      html.style.setProperty('--vv-top', `${Math.round(view.offsetTop)}px`);
-      html.style.setProperty('--vv-height', `${Math.round(view.height)}px`);
-    } else if (!html.classList.contains('keyboard-moving')) {
-      html.style.removeProperty('--vv-top');
-      html.style.removeProperty('--vv-height');
+    if (open) fitTo(view.height + tuck(covered), view.offsetTop);
+    else if (!moving) {
+      letGo();
       // iOS can leave the page scrolled where it put the box: back, with the keyboard gone.
       if (scrollY) scrollTo(0, 0);
     }
     fitReply();
   }
+  /**
+   * In the app WebKit no longer scrolls what's focused into sight over the keyboard: a field low on another screen
+   * (Settings, a chat's) is scrolled up in its own list. The box on his screen rides up with the screen itself.
+   */
+  function revealFocused() {
+    const el = document.activeElement;
+    if (!ownKeyboard || !html.classList.contains('keyboard') || !el?.matches?.('textarea, input, [contenteditable]')) return;
+    if (el.closest('#main .bottom')) return;
+    let scroller = el.parentElement;
+    while (scroller && scroller !== document.body) {
+      const y = getComputedStyle(scroller).overflowY;
+      if ((y === 'auto' || y === 'scroll') && scroller.scrollHeight > scroller.clientHeight) break;
+      scroller = scroller.parentElement;
+    }
+    if (!scroller || scroller === document.body) return;
+    const room = scroller.getBoundingClientRect();
+    const at = el.getBoundingClientRect();
+    const floor = Math.min(room.bottom, innerHeight - keyboardPx) - 16;
+    const by = at.bottom > floor ? at.bottom - floor : at.top < room.top + 16 ? at.top - room.top - 16 : 0;
+    if (by) scroller.scrollBy({ top: by, behavior: calm() ? 'auto' : 'smooth' });
+  }
   addEventListener('jester-keyboard', (event) => {
-    const height = Number(event.detail?.height) || 0;
+    const height = Math.max(0, Number(event.detail?.height) || 0);
     const ms = Math.round((Number(event.detail?.duration) || 0.25) * 1000);
+    keyboardPx = height;
     html.style.setProperty('--kb-ms', `${ms}ms`);
     html.classList.add('keyboard-moving');
     clearTimeout(moving);
     moving = setTimeout(() => {
+      moving = 0;
       html.classList.remove('keyboard-moving');
       fitKeyboard();
+      revealFocused();
     }, ms + 80);
-    if (height > 120 && document.activeElement?.matches?.('textarea, input, [contenteditable]')) {
+    if (height > 120 && typingNow()) {
       html.classList.add('keyboard');
-      html.style.setProperty('--vv-top', '0px');
-      html.style.setProperty('--vv-height', `${Math.round(innerHeight - height)}px`);
+      fitTo(innerHeight - height + tuck(height));
     } else {
       // Going down: to the whole height, over the keyboard's own time, and only then nothing set.
-      html.style.setProperty('--vv-top', '0px');
-      html.style.setProperty('--vv-height', `${innerHeight}px`);
+      fitTo(innerHeight);
     }
     fitReply();
   });
-  view?.addEventListener('resize', fitKeyboard);
-  view?.addEventListener('scroll', fitKeyboard);
-  document.addEventListener('focusin', () => setTimeout(fitKeyboard, 60));
-  document.addEventListener('focusout', () => setTimeout(fitKeyboard, 60));
+  // In the app the viewport no longer moves for the keyboard; whatever it tells, the app's word is the one.
+  if (!ownKeyboard) {
+    view?.addEventListener('resize', fitKeyboard);
+    view?.addEventListener('scroll', fitKeyboard);
+  }
+  document.addEventListener('focusin', () => setTimeout(() => {
+    if (moving) return;
+    fitKeyboard();
+    revealFocused();
+  }, 60));
+  document.addEventListener('focusout', () => setTimeout(() => moving || fitKeyboard(), 60));
   addEventListener('resize', () => {
     if (landed) orb.resize(PHONE_ORB_PX);
+    // Turned: the home indicator's room is measured again.
+    if (!html.classList.contains('keyboard')) tuckPx = null;
     fitReply();
   });
 

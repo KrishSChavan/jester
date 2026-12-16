@@ -43,3 +43,19 @@ test('round 4: the box follows the finger, words and arrows under the orb, the o
   assert.match(swift, /keyboardWillChangeFrameNotification/);
   assert.match(swift, /tell\("jester-keyboard"/);
 });
+
+test('2026-12-15: the keyboard moves his screen one way, in one height, with nothing swapped mid-move', async () => {
+  const phone = await read('home/phone.js');
+  // In the app WebKit is kept out of it, and the page reads only the app's word.
+  assert.match(phone, /const ownKeyboard = globalThis\.jesterPhone\?\.keyboard === 'own';/);
+  assert.match(phone, /if \(!ownKeyboard\) \{\s*view\?\.addEventListener\('resize', fitKeyboard\);/);
+  // The screen reaches under the keyboard by the home indicator's room instead of the box's padding changing.
+  assert.match(phone, /fitTo\(innerHeight - height \+ tuck\(height\)\)/);
+  const css = await read('home/phone.css');
+  assert.doesNotMatch(css, /html\.phone\.keyboard #main \.bottom \{\s*padding-bottom/);
+  const swift = await readFile(new URL('../desktop/native/jester-phone/Phone/Browser.swift', import.meta.url), 'utf8');
+  assert.match(swift, /NotificationCenter\.default\.removeObserver\(web, name: name, object: nil\)/);
+  assert.match(swift, /"keyboard": "own"/);
+  const page = await readFile(new URL('../desktop/native/jester-phone/Phone/page.js', import.meta.url), 'utf8');
+  assert.match(page, /keyboard: told\.keyboard === 'own' \? 'own' : ''/);
+});

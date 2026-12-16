@@ -60,7 +60,7 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         let content = config.userContentController
         if let file = Bundle.main.url(forResource: "page", withExtension: "js"), let source = try? String(contentsOf: file, encoding: .utf8) {
             // What only the app knows, for page.js to read first: the phone's island and its room at the edges.
-            let told = Self.json(["version": version, "island": Self.island(Self.windowInsets.top), "insets": ["top": Self.windowInsets.top, "bottom": Self.windowInsets.bottom], "voice": VoiceMaker.shared.pageState])
+            let told = Self.json(["version": version, "island": Self.island(Self.windowInsets.top), "insets": ["top": Self.windowInsets.top, "bottom": Self.windowInsets.bottom], "voice": VoiceMaker.shared.pageState, "keyboard": "own"])
             content.addUserScript(WKUserScript(source: "globalThis.jesterPhoneNative = \(told);\n\(source)", injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
         }
         content.addScriptMessageHandler(Relay(to: self), contentWorld: .page, name: "jester")
@@ -78,6 +78,13 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         // its edges (his page scrolls inside itself, where it scrolls at all).
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.bounces = false
+        // The keyboard is the page's to make room for, from what keyboardMoves tells it, and only the page's: WebKit
+        // making room as well (scrolling the page up to the box, shrinking its viewport) came partway through the
+        // page's own move and shifted his screen again (the user, 2026-12-15: "glitchy at times"). Unhooked as
+        // Capacitor's keyboard plugin does; the page is told so (`keyboard: own`, page.js).
+        for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification, UIResponder.keyboardWillShowNotification, UIResponder.keyboardDidShowNotification, UIResponder.keyboardWillHideNotification] {
+            NotificationCenter.default.removeObserver(web, name: name, object: nil)
+        }
         // Safari on the Mac can look inside (Develop › this iPhone), as it can at his website in Safari.
         web.isInspectable = true
         self.web = web
