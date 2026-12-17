@@ -1208,11 +1208,8 @@ fn desktop_groups(app: &AXUIElement) -> Vec<(CFRetained<AXUIElement>, CFRetained
 /// with it, when Finder shows the name without), where it is, and where that is on its screen (`place`), for "the
 /// documents on the right side". Things with no name (macOS 26's desktop widgets) aren't listed.
 fn desktop_item(icon: &AXUIElement, id: usize, screen: (f64, f64, f64, f64)) -> Option<Value> {
-    let shown = string_attribute(icon, "AXTitle").or_else(|| string_attribute(icon, "AXFilename"))?;
-    let url = attribute(icon, "AXURL").and_then(|value| value.downcast::<objc2_core_foundation::CFURL>().ok());
-    let folder = url.as_ref().is_some_and(|url| url.has_directory_path());
-    let file_name = url.as_ref().and_then(|url| url.last_path_component()).map(|name| name.to_string()).filter(|name| name.starts_with(&shown));
-    let mut item = json!({ "id": id, "role": if folder { "folder" } else { "file" }, "label": clip(&file_name.unwrap_or(shown), 120), "depth": 1 });
+    let (label, folder) = icon_name(icon)?;
+    let mut item = json!({ "id": id, "role": if folder { "folder" } else { "file" }, "label": label, "depth": 1 });
     if let Some(frame) = frame_rect(icon) {
         let (x, y, w, h) = frame;
         item["frame"] = json!({ "x": x.round(), "y": y.round(), "w": w.round(), "h": h.round() });
@@ -1223,6 +1220,129 @@ fn desktop_item(icon: &AXUIElement, id: usize, screen: (f64, f64, f64, f64)) -> 
     }
     Some(item)
 }
+
+/// A desktop icon's name as a snapshot lists it (the file's own, its extension with it, when Finder shows the name
+/// without), and whether it's a folder. None for what has no name (macOS 26's desktop widgets).
+fn icon_name(icon: &AXUIElement) -> Option<(String, bool)> {
+    let shown = string_attribute(icon, "AXTitle").or_else(|| string_attribute(icon, "AXFilename"))?;
+    let url = attribute(icon, "AXURL").and_then(|value| value.downcast::<objc2_core_foundation::CFURL>().ok());
+    let folder = url.as_ref().is_some_and(|url| url.has_directory_path());
+    let file_name = url.as_ref().and_then(|url| url.last_path_component()).map(|name| name.to_string()).filter(|name| name.starts_with(&shown));
+    Some((clip(&file_name.unwrap_or(shown), 120), folder))
+}
+
+// ---- desktopAt and the desktop's visible frame (the arranger): begin ----
+/// The Dock's process, the one last found looked at first (as finder_pid).
+fn dock_pid() -> Option<i32> {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    static LAST: AtomicI32 = AtomicI32::new(0);
+    let is_dock = |pid: i32| NSRunningApplication::runningApplicationWithProcessIdentifier(pid).and_then(|app| app.bundleIdentifier()).is_some_and(|id| id.to_string() == "com.apple.dock");
+    let last = LAST.load(Ordering::Relaxed);
+    if last > 0 && is_dock(last) {
+        return Some(last);
+    }
+    let found = all_pids().ok()?.into_iter().find(|&pid| is_dock(pid))?;
+    LAST.store(found, Ordering::Relaxed);
+    Some(found)
+}
+
+/// `--visible-frame`: the main screen (the one the menu bar starts on, NSScreen.screens' first, CGMainDisplayID's)
+/// as AppKit has it, its whole frame and its visibleFrame (less the menu bar and the Dock), bottom-left origin, a
+/// line of JSON: {"frame":[x,y,w,h],"visible":[x,y,w,h]}. NSScreen is the main thread's, and the driver's main
+/// thread reads stdin, so it's asked of a moment's process of its own (visible_screen). Read only.
+pub fn print_visible_frame() -> i32 {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    let Some(mtm) = MainThreadMarker::new() else { return 1 };
+    let Some(first) = NSScreen::screens(mtm).firstObject() else { return 1 };
+    let (frame, visible) = (first.frame(), first.visibleFrame());
+    let rect = |r: CGRect| json!([r.origin.x, r.origin.y, r.size.width, r.size.height]);
+    watch_line(&json!({ "frame": rect(frame), "visible": rect(visible) }));
+    0
+}
+
+/// NSScreen's visibleFrame for the main screen, in the driver's top-left points (protocol.rs appkit_visible), from
+/// `--visible-frame`, kept a moment (an arrangement reads the desktop after every drop). None when it can't be had.
+fn appkit_visible_screen() -> Option<(f64, f64, f64, f64)> {
+    type Kept = Option<(Instant, (f64, f64, f64, f64))>;
+    static KEPT: Mutex<Kept> = Mutex::new(None);
+    if let Some((at, frame)) = *KEPT.lock().ok()? {
+        if at.elapsed() < Duration::from_secs(3) {
+            return Some(frame);
+        }
+    }
+    let out = std::process::Command::new(std::env::current_exe().ok()?).arg("--visible-frame").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let reply: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let four = |key: &str| -> Option<(f64, f64, f64, f64)> {
+        let parts: Vec<f64> = reply[key].as_array()?.iter().filter_map(Value::as_f64).collect();
+        (parts.len() == 4).then(|| (parts[0], parts[1], parts[2], parts[3]))
+    };
+    let frame = crate::protocol::appkit_visible(four("frame")?, four("visible")?)?;
+    *KEPT.lock().ok()? = Some((Instant::now(), frame));
+    Some(frame)
+}
+
+/// The main screen less the menu bar and the Dock: NSScreen's visibleFrame (appkit_visible_screen); failing that,
+/// worked out live (protocol.rs visible_frame): the menu bar from the window server's list (its layer, 24, at the
+/// screen's top), the Dock from its own accessibility (its list of icons).
+fn visible_screen(screen: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    if let Some(frame) = appkit_visible_screen() {
+        return frame;
+    }
+    let (sx, sy, sw, _) = screen;
+    let menu_bottom = on_screen_windows()
+        .ok()
+        .and_then(|windows| windows.iter().filter(|window| window.layer == 24).filter_map(|window| window.bounds).filter(|&(x, y, w, _)| (y - sy).abs() < 1.0 && x < sx + sw && x + w > sx && w >= sw * 0.5).map(|(_, y, _, h)| y + h).reduce(f64::max));
+    let dock = dock_pid().and_then(|pid| {
+        let app = with_timeout(unsafe { AXUIElement::new_application(pid) });
+        children(&app).into_iter().find(|kid| string_attribute(kid, "AXRole").as_deref() == Some("AXList")).and_then(|list| frame_rect(&list))
+    });
+    crate::protocol::visible_frame(screen, menu_bottom, dock)
+}
+
+/// The desktop's group of icons (AXIsDesktop, or the one in the scroll area described "desktop"; desktop_groups).
+fn is_desktop_group(element: &AXUIElement) -> bool {
+    string_attribute(element, "AXRole").as_deref() == Some("AXGroup")
+        && (attribute(element, "AXIsDesktop").and_then(|value| number_value(&value)).is_some_and(|flag| flag != 0.0)
+            || parent(element).is_some_and(|area| string_attribute(&area, "AXRole").as_deref() == Some("AXScrollArea") && string_attribute(&area, "AXDescription").is_some_and(|words| words.eq_ignore_ascii_case("desktop"))))
+}
+
+/// Whether a point is the desktop itself, as a mouse there would reach it, and the desktop icon there if any: macOS's
+/// own hit test (the window a click would go to: click-through overlays aren't it, the Dock, a menu, a widget or any
+/// window is). For the arranger, which drops an icon only where the desktop is, and on no other icon: dropped on a
+/// folder a file goes into it, on an app it opens, in a Finder window it moves there. Read only.
+pub fn desktop_at(x: f64, y: f64) -> Result<Value> {
+    if !unsafe { AXIsProcessTrusted() } {
+        return Err("Accessibility permission has not been granted".into());
+    }
+    let element = match element_under(x, y, &mut None) {
+        Ok(element) => element,
+        Err(_) => return Ok(json!({ "desktop": false, "over": null, "icon": null })),
+    };
+    let owner = pid(&element);
+    if !owner.is_some_and(is_finder) || !on_desktop(&element) {
+        let app = owner.map(app_info).and_then(|app| app["name"].as_str().map(str::to_string));
+        let window = window_title(&element).filter(|title| !title.is_empty());
+        return Ok(json!({ "desktop": false, "over": app, "window": window, "icon": null }));
+    }
+    // The icon under it: the element, or what it's in, that sits in the desktop's group.
+    let mut at = Some(element.clone());
+    let mut icon = None;
+    for _ in 0..6 {
+        let Some(here) = at else { break };
+        let Some(up) = parent(&here) else { break };
+        if is_desktop_group(&up) {
+            icon = icon_name(&here).map(|(name, _)| name);
+            break;
+        }
+        at = Some(up);
+    }
+    Ok(json!({ "desktop": true, "icon": icon }))
+}
+// ---- desktopAt: end ----
 
 /// Whether a Finder element is its desktop, or in it (an icon, the icons' group): walked up to the desktop's scroll
 /// area, or to anything that isn't, a window or the app.
@@ -1270,11 +1390,14 @@ fn desktop_snapshot(limit: usize, peek: bool) -> Result<Value> {
     }
     let number = (!peek).then(|| list(handles, root));
     let (x, y, w, h) = screen;
+    // Where icons can go on the main screen: less the menu bar and the Dock (the arranger's).
+    let (vx, vy, vw, vh) = visible_screen(screen);
     Ok(json!({
         "snapshot": number,
         "desktop": true,
         "app": app_info(pid),
         "window": { "title": "Desktop", "frame": { "x": x, "y": y, "w": w, "h": h }, "id": null },
+        "visible": { "x": vx, "y": vy, "w": vw, "h": vh },
         "elements": elements,
         "truncated": truncated,
         "unbuilt": false,
@@ -1760,20 +1883,23 @@ pub fn select_many(snapshot: u64, ids: &[usize]) -> Result<Value> {
     crate::protocol::one_parent(&parents.iter().map(|parent| parent.as_deref().map(identity)).collect::<Vec<_>>())?;
     let container = parents[0].clone().ok_or("they aren't in anything that selects")?;
     let wanted = CFArray::from_retained_objects(&members);
+    // (wanted members selected, everything selected): a container may add to its selection rather than replace it.
     let held = |name: &str| {
-        attribute(&container, name).and_then(|value| value.downcast::<CFArray>().ok()).map_or(0, |array| {
+        attribute(&container, name).and_then(|value| value.downcast::<CFArray>().ok()).map_or((0, 0), |array| {
             let array: CFRetained<CFArray<AXUIElement>> = unsafe { CFRetained::cast_unchecked(array) };
-            members.iter().filter(|member| (0..array.len()).filter_map(|i| array.get(i)).any(|selected| same(&selected, member))).count()
+            (members.iter().filter(|member| (0..array.len()).filter_map(|i| array.get(i)).any(|selected| same(&selected, member))).count(), array.len())
         })
     };
     for name in SELECTION_ATTRIBUTES {
         if !settable(&container, name) || !matches!(set_attribute(&container, name, &wanted), AXError::Success | AXError::CannotComplete) {
             continue;
         }
-        if settles(|| held(name) == members.len()) {
-            return Ok(json!({ "selected": members.len(), "via": name }));
+        if settles(|| held(name).0 == members.len()) {
+            // `total`: how many are selected in all, these and any others still selected with them (the arranger drags
+            // one only when it's the one selected: a selection of several is dragged as one).
+            return Ok(json!({ "selected": members.len(), "total": held(name).1, "via": name }));
         }
-        let got = held(name);
+        let (got, _) = held(name);
         if got > 0 {
             return Err(format!("only {got} of the {} could be selected", members.len()));
         }
@@ -2239,7 +2365,22 @@ pub fn menu(pid: i32, path: &[String], press: bool, exact: bool) -> Result<Value
             }
         }
     }
-    Ok(json!({ "path": found, "enabled": enabled, "pressed": press }))
+    let mut reply = json!({ "path": found, "enabled": enabled, "pressed": press });
+    // ---- menu items' marks (the arranger reads Finder's View › Sort By): begin ----
+    // Only looked up, a title that opens a menu lists what's in it and which are ticked (AXMenuItemMarkChar): how a
+    // choice such as Sort By stands, read without opening anything.
+    if !press {
+        if let Some(items) = menu_items(&current).filter(|items| !items.is_empty()) {
+            let listed: Vec<Value> = items
+                .iter()
+                .map(|item| json!({ "title": title(item), "marked": string_attribute(item, "AXMenuItemMarkChar").is_some_and(|mark| !mark.trim().is_empty()), "enabled": bool_attribute(item, "AXEnabled").unwrap_or(true) }))
+                .filter(|item| item["title"].as_str().is_some_and(|title| !title.is_empty()))
+                .collect();
+            reply["items"] = json!(listed);
+        }
+    }
+    // ---- menu items' marks: end ----
+    Ok(reply)
 }
 
 fn ax_point(x: f64, y: f64) -> Option<CFRetained<AXValue>> {
@@ -3190,6 +3331,113 @@ pub fn hide_app(pid: i32) -> Result<()> {
         Err("the app can't be hidden".into())
     }
 }
+
+// ---- minimizeWindows: begin (the voice's "minimize all my windows": to the Dock, not hidden) ----
+
+/// An app's windows as it lists them (AXWindows), or why they couldn't be read.
+fn listed_windows(app: &AXUIElement) -> std::result::Result<Vec<CFRetained<AXUIElement>>, AXError> {
+    let mut value: *const CFType = std::ptr::null();
+    let error = unsafe { app.copy_attribute_value(&CFString::from_str("AXWindows"), NonNull::from(&mut value)) };
+    if error != AXError::Success || value.is_null() {
+        return Err(error);
+    }
+    let value = unsafe { CFRetained::from_raw(NonNull::new_unchecked(value as *mut CFType)) };
+    let Ok(listed) = value.downcast::<CFArray>() else { return Ok(Vec::new()) };
+    let listed: CFRetained<CFArray<AXUIElement>> = unsafe { CFRetained::cast_unchecked(listed) };
+    Ok((0..listed.len()).filter_map(|i| listed.get(i)).collect())
+}
+
+/// Whether a window's minimize button works: its yellow button there and enabled, or, with no button to read (a
+/// window drawing its own title bar), AXMinimized settable.
+fn minimizable(window: &AXUIElement) -> bool {
+    match attribute(window, "AXMinimizeButton").and_then(|button| button.downcast::<AXUIElement>().ok()) {
+        Some(button) => bool_attribute(&button, "AXEnabled") != Some(false),
+        None => settable(window, "AXMinimized"),
+    }
+}
+
+/// How long one minimizeWindows works before answering with what it's done (`unfinished`: there's more): well
+/// inside the voice's wait for an answer, so an app slow with many windows is asked again rather than given up on,
+/// and never leaves a stale request on this thread holding up the next app's.
+const MINIMIZE_BUDGET: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Every standard window of `pid` (or, with `all`, of every app in the Dock on screen but `exclude`) put in the
+/// Dock, as its minimize button would: {minimized, skipped: [{app, pid, title, why}], apps: [{pid, app, minimized}],
+/// unfinished}. Out of time (MINIMIZE_BUDGET), it stops between windows and says `unfinished`; asked again, the
+/// windows already in the Dock are passed over.
+/// Sheets, panels, dialogs and windows already in the Dock are passed over without a word (protocol.rs
+/// minimize_verdict). Never hides an app, and never touches Finder's desktop, which isn't one of its AXWindows.
+pub fn minimize_windows(pid: Option<i32>, all: bool, exclude: &[i32]) -> Result<Value> {
+    use crate::protocol::{minimize_targets, minimize_verdict, MinimizeVerdict};
+    if !unsafe { AXIsProcessTrusted() } {
+        return Err("Accessibility permission has not been granted".into());
+    }
+    unsafe { AXUIElement::new_system_wide().set_messaging_timeout(AX_TIMEOUT_S) };
+    let running_now: Vec<(i32, bool, bool)> = if all {
+        all_pids()?
+            .into_iter()
+            .filter_map(|pid| {
+                let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+                (!app.isTerminated()).then(|| (pid, app.activationPolicy() == NSApplicationActivationPolicy::Regular, app.isHidden()))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let targets = minimize_targets(&running_now, pid, all, exclude)?;
+    let (mut minimized, mut skipped, mut apps) = (0usize, Vec::new(), Vec::new());
+    let started = std::time::Instant::now();
+    let mut unfinished = false;
+    'apps: for pid in targets {
+        if started.elapsed() > MINIMIZE_BUDGET {
+            unfinished = true;
+            break;
+        }
+        let name = if all { NSRunningApplication::runningApplicationWithProcessIdentifier(pid).and_then(|app| app.localizedName()) } else { running(pid)?.localizedName() }
+            .map(|name| name.to_string());
+        let app = with_timeout(unsafe { AXUIElement::new_application(pid) });
+        let windows = match listed_windows(&app) {
+            Ok(windows) => windows,
+            Err(AXError::CannotComplete) => {
+                skipped.push(json!({ "app": name, "pid": pid, "title": null, "why": "it isn’t answering" }));
+                continue;
+            }
+            // No windows (AXNoValue), or none it lists.
+            Err(_) => Vec::new(),
+        };
+        let mut done = 0usize;
+        for window in windows {
+            if started.elapsed() > MINIMIZE_BUDGET {
+                unfinished = true;
+                minimized += done;
+                apps.push(json!({ "pid": pid, "app": name, "minimized": done }));
+                break 'apps;
+            }
+            let standard = string_attribute(&window, "AXSubrole").as_deref() == Some("AXStandardWindow");
+            let in_dock = bool_attribute(&window, "AXMinimized") == Some(true);
+            let fullscreen = standard && !in_dock && bool_attribute(&window, "AXFullScreen") == Some(true);
+            let verdict = minimize_verdict(standard, in_dock, fullscreen, !standard || in_dock || fullscreen || minimizable(&window));
+            let why = match verdict {
+                MinimizeVerdict::Pass => continue,
+                MinimizeVerdict::Stays(why) => Some(why),
+                MinimizeVerdict::Minimize => match set_attribute(&window, "AXMinimized", CFBoolean::new(true)) {
+                    AXError::Success => None,
+                    // Answered late, which still applies what it was sent (as with written values).
+                    _ if settles(|| bool_attribute(&window, "AXMinimized") == Some(true)) => None,
+                    _ => Some("it wouldn’t go"),
+                },
+            };
+            match why {
+                None => done += 1,
+                Some(why) => skipped.push(json!({ "app": name, "pid": pid, "title": string_attribute(&window, "AXTitle"), "why": why })),
+            }
+        }
+        minimized += done;
+        apps.push(json!({ "pid": pid, "app": name, "minimized": done }));
+    }
+    Ok(json!({ "minimized": minimized, "skipped": skipped, "apps": apps, "unfinished": unfinished }))
+}
+// ---- minimizeWindows: end ----
 
 /// SkyLight's call that puts a process in front, as clicking its Dock icon does:
 /// (process serial number, a window of its or 0, how).

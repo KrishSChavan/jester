@@ -291,6 +291,16 @@ pub enum Command {
         x: f64,
         y: f64,
     },
+    // ---- desktopAt (the arranger's hit test): begin ----
+    /// Whether a point is the desktop itself, as a mouse there would reach it: Finder's desktop (no window, no
+    /// Dock, no widget, no menu over it), and the desktop icon there if any (`icon`, by its name). Read only.
+    // Read on macOS alone: Windows answers that its desktop's icons can't be moved yet.
+    #[cfg_attr(windows, allow(dead_code))]
+    DesktopAt {
+        x: f64,
+        y: f64,
+    },
+    // ---- desktopAt: end ----
     /// The window `WindowAt` found, to here. Quick enough to follow a hand.
     MoveWindow {
         x: f64,
@@ -300,6 +310,19 @@ pub enum Command {
     HideApp {
         pid: i32,
     },
+    // ---- minimizeWindows: begin (the voice's "minimize all my windows"; see minimize_verdict below) ----
+    /// Put windows in the Dock (macOS) or on the taskbar (Windows), as their
+    /// minimize buttons would: those of the app `pid`, or with `all` those of
+    /// every app in the Dock but the ones in `exclude`. Sheets, panels and
+    /// windows already minimized are passed over; a window that stays says why.
+    MinimizeWindows {
+        pid: Option<i32>,
+        #[serde(default)]
+        all: bool,
+        #[serde(default)]
+        exclude: Vec<i32>,
+    },
+    // ---- minimizeWindows: end ----
     /// Bring a running app's window to the front. On macOS `open -a` is asked
     /// first, and this when that hasn't brought it (mac.rs activate_app).
     ActivateApp {
@@ -332,10 +355,88 @@ impl Command {
                 | Command::Window { .. }
                 | Command::PlaceWindow { .. }
                 | Command::WindowAt { .. }
+                | Command::DesktopAt { .. }
                 | Command::MoveWindow { .. }
+                | Command::MinimizeWindows { .. }
         )
     }
 }
+
+// ---- minimizeWindows: begin ----
+/// What becomes of one window when windows are put in the Dock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MinimizeVerdict {
+    /// Minimized, as its button would.
+    Minimize,
+    /// Passed over without a word: already in the Dock, or no window of its
+    /// own (a sheet goes with its window; a panel, a dialog, a palette).
+    Pass,
+    /// Left on screen, for this reason, in plain words.
+    Stays(&'static str),
+}
+
+/// One window's fate: `standard` is a document window (macOS
+/// AXStandardWindow; Windows: an Alt-Tab window), `minimizable` has a minimize
+/// button that works.
+pub fn minimize_verdict(standard: bool, minimized: bool, fullscreen: bool, minimizable: bool) -> MinimizeVerdict {
+    if minimized || !standard {
+        MinimizeVerdict::Pass
+    } else if fullscreen {
+        MinimizeVerdict::Stays("it’s full screen")
+    } else if !minimizable {
+        MinimizeVerdict::Stays("it has no minimize button")
+    } else {
+        MinimizeVerdict::Minimize
+    }
+}
+
+/// Whose windows MinimizeWindows works on, from the apps running as (pid,
+/// in the Dock, hidden): `pid`'s alone, or with `all` every app in the Dock
+/// that isn't hidden or in `exclude`. Neither: an error.
+pub fn minimize_targets(running: &[(i32, bool, bool)], pid: Option<i32>, all: bool, exclude: &[i32]) -> Result<Vec<i32>, String> {
+    match (pid, all) {
+        (Some(pid), false) => Ok(vec![pid]),
+        (_, true) => Ok(running
+            .iter()
+            .filter(|(pid, regular, hidden)| *regular && !*hidden && !exclude.contains(pid))
+            .map(|(pid, _, _)| *pid)
+            .collect()),
+        (None, false) => Err("say whose windows: an app's pid, or all".into()),
+    }
+}
+
+#[cfg(test)]
+mod minimize_tests {
+    use super::*;
+
+    #[test]
+    fn only_document_windows_on_screen_are_minimized() {
+        assert_eq!(minimize_verdict(true, false, false, true), MinimizeVerdict::Minimize);
+        assert_eq!(minimize_verdict(true, true, false, true), MinimizeVerdict::Pass, "already in the Dock");
+        assert_eq!(minimize_verdict(false, false, false, true), MinimizeVerdict::Pass, "a panel or a dialog");
+        assert_eq!(minimize_verdict(true, false, true, true), MinimizeVerdict::Stays("it’s full screen"));
+        assert_eq!(minimize_verdict(true, false, false, false), MinimizeVerdict::Stays("it has no minimize button"));
+    }
+
+    #[test]
+    fn all_is_every_app_in_the_dock_on_screen_but_those_left_out() {
+        let running = [(1, true, false), (2, true, true), (3, false, false), (4, true, false), (5, true, false)];
+        assert_eq!(minimize_targets(&running, None, true, &[5]).unwrap(), vec![1, 4]);
+        assert_eq!(minimize_targets(&running, Some(2), false, &[]).unwrap(), vec![2], "one app's, hidden or not");
+        assert_eq!(minimize_targets(&running, Some(9), true, &[]).unwrap(), vec![1, 4, 5], "all wins over a pid");
+        assert!(minimize_targets(&running, None, false, &[]).is_err());
+    }
+
+    #[test]
+    fn the_command_reads_from_the_wire() {
+        let command: Command = serde_json::from_str(r#"{"cmd":"minimizeWindows","all":true,"exclude":[7,8]}"#).unwrap();
+        assert!(command.is_query());
+        assert!(matches!(command, Command::MinimizeWindows { pid: None, all: true, ref exclude } if exclude == &vec![7, 8]));
+        let one: Command = serde_json::from_str(r#"{"cmd":"minimizeWindows","pid":42}"#).unwrap();
+        assert!(matches!(one, Command::MinimizeWindows { pid: Some(42), all: false, .. }));
+    }
+}
+// ---- minimizeWindows: end ----
 
 /// A title as titles are compared: case, ellipses, dashes and spacing don't
 /// count ("Save As…" is "save as", and macOS's "Wi‑Fi" is "wi-fi").
@@ -773,9 +874,70 @@ pub fn place_in((x, y, w, h): Frame, (sx, sy, sw, sh): Frame) -> &'static str {
     PLACES[third(x + w / 2.0, sx, sw)][third(y + h / 2.0, sy, sh)]
 }
 
+// ---- desktop's visible frame (the arranger): begin ----
+/// The least a menu bar is taken to take, when none is listed (hidden until the pointer reaches the top).
+const MENU_BAR_LEAST: f64 = 24.0;
+
+/// The part of a screen icons can be put in, as NSScreen's visibleFrame is, in top-left points: the screen less the
+/// menu bar (`menu_bottom`, where the menu bar ends, when one is listed) and less the Dock (`dock`, its frame), on
+/// whichever edge it is on. A Dock wider than tall is at the bottom; taller than wide, on the side nearer its middle.
+/// Measured on the user's Mac, 2026-12-17: screen 1512 × 982, menu bar to 33, Dock list 30,921 1452 × 51; NSScreen
+/// said 34 to 924 (its own Dock edge, a little under the list's).
+#[cfg_attr(windows, allow(dead_code))]
+pub fn visible_frame((sx, sy, sw, sh): Frame, menu_bottom: Option<f64>, dock: Option<Frame>) -> Frame {
+    let (mut left, mut top, mut right, mut bottom) = (sx, sy, sx + sw, sy + sh);
+    top = top.max(menu_bottom.unwrap_or(sy + MENU_BAR_LEAST)).min(bottom);
+    if let Some((dx, dy, dw, dh)) = dock.filter(|&(dx, dy, dw, dh)| dw > 0.0 && dh > 0.0 && dx < right && dx + dw > left && dy < bottom && dy + dh > top) {
+        if dw >= dh {
+            bottom = bottom.min(dy).max(top);
+        } else if dx + dw / 2.0 < sx + sw / 2.0 {
+            left = left.max(dx + dw).min(right);
+        } else {
+            right = right.min(dx).max(left);
+        }
+    }
+    (left, top, right - left, bottom - top)
+}
+/// NSScreen's visibleFrame for the main screen, from AppKit's bottom-left origin (y up, from the main screen's
+/// bottom) to the driver's top-left points (y down, from its top): `frame` is that screen's whole frame, which
+/// starts at (0, 0) in both. None for a frame that makes no sense. Measured on the user's Mac, 2026-12-17: frame
+/// (0, 0, 1512, 982), visibleFrame (0, 59, 1512, 889) is (0, 34, 1512, 889): under the menu bar, over the Dock.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn appkit_visible((_, fy, fw, fh): Frame, (vx, vy, vw, vh): Frame) -> Option<Frame> {
+    if !(fw > 0.0 && fh > 0.0 && vw > 0.0 && vh > 0.0) {
+        return None;
+    }
+    let top = fy + fh - (vy + vh);
+    Some((vx, top, vw, vh))
+}
+// ---- desktop's visible frame: end ----
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appkit_s_visible_frame_is_turned_top_left() {
+        // The user's Mac: menu bar 34 high, the Dock 59 from the bottom.
+        assert_eq!(appkit_visible((0.0, 0.0, 1512.0, 982.0), (0.0, 59.0, 1512.0, 889.0)), Some((0.0, 34.0, 1512.0, 889.0)));
+        // The Dock on the left: the visible part starts past it.
+        assert_eq!(appkit_visible((0.0, 0.0, 1512.0, 982.0), (60.0, 0.0, 1452.0, 948.0)), Some((60.0, 34.0, 1452.0, 948.0)));
+        assert_eq!(appkit_visible((0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 10.0, 10.0)), None);
+    }
+
+    #[test]
+    fn the_visible_frame_leaves_out_the_menu_bar_and_the_dock() {
+        let screen = (0.0, 0.0, 1512.0, 982.0);
+        assert_eq!(visible_frame(screen, Some(33.0), Some((30.0, 921.0, 1452.0, 51.0))), (0.0, 33.0, 1512.0, 888.0));
+        // A Dock on the left, and on the right.
+        assert_eq!(visible_frame(screen, Some(33.0), Some((0.0, 200.0, 60.0, 500.0))), (60.0, 33.0, 1452.0, 949.0));
+        assert_eq!(visible_frame(screen, Some(33.0), Some((1452.0, 200.0, 60.0, 500.0))), (0.0, 33.0, 1452.0, 949.0));
+        // Hidden (its list off the screen) or none: the whole height under the menu bar.
+        assert_eq!(visible_frame(screen, Some(33.0), Some((30.0, 982.0, 1452.0, 51.0))), (0.0, 33.0, 1512.0, 949.0));
+        assert_eq!(visible_frame(screen, None, None), (0.0, 24.0, 1512.0, 958.0));
+        // A second screen to the left, with its own origin.
+        assert_eq!(visible_frame((-1920.0, -67.0, 1920.0, 1080.0), Some(-42.0), None), (-1920.0, -42.0, 1920.0, 1055.0));
+    }
 
     #[test]
     fn a_place_on_screen_is_its_third_across_then_down() {

@@ -4043,6 +4043,15 @@ None tried with your Messages.
      in front, then the files on the right side of the desktop are highlighted, with nothing opened or moved.
      "Highlight the files on my desktop" with an editor in front works too, without hiding anything. "Minimize
      Spotify" still hides only Spotify; "show me the desktop" is still macOS's Show Desktop (say it again to undo).
+224. **Minimize really minimizes** (2026-12-17). Say "minimize all of my windows": every window (not Jester's) goes
+     into the Dock, Finder's last, and the desktop is in front; he says how many. "Hide everything" / "clear my
+     screen" hide apps instead (no Dock). "Minimize Spotify" puts Spotify's windows in the Dock; "hide Spotify"
+     hides it. A full-screen window that won't minimize is hidden and named.
+225. **Desktop icons dragged into place.** With a few icons selected (or named), say "place them all from left to
+     right at the bottom": the pill says "Moving your desktop icons — hands off the mouse for a moment", Sort By is
+     turned to None first (he says so), and each icon is dragged one by one into a row above the Dock; the pointer
+     goes back where it was. Move the mouse mid-way: he stops and says how many he'd moved. Nothing ever lands in a
+     folder or a window (he stops if a spot isn't bare desktop).
 
 
 ### Hermes, for big jobs (2026-12-10)

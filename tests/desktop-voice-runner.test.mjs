@@ -80,7 +80,8 @@ test('on a Mac, apps open through LaunchServices and quit when asked', async () 
 
   assert.deepEqual(await said('Quit Slack.'), { ok: true, text: 'Quitting Slack' });
   assert.deepEqual(await said('Quit Notes.'), { ok: false, text: 'Notes isn’t open.' });
-  assert.deepEqual(await said('Minimize Spotify.'), { ok: true, text: 'Hid Spotify' });
+  // "Minimize Spotify" puts its windows in the Dock (desktop-minimize-real.test.mjs); "hide" hides it.
+  assert.deepEqual(await said('Hide Spotify.'), { ok: true, text: 'Hid Spotify' });
   assert.deepEqual(input(), [
     ['quitApp', { pid: 43 }],
     ['hideApp', { pid: 42 }]

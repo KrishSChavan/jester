@@ -566,6 +566,54 @@ pub fn hide_app(pid: i32) -> Result<()> {
     Ok(())
 }
 
+// ---- minimizeWindows: begin (the voice's "minimize all my windows") ----
+
+/// The Alt-Tab windows of `pid` (or, with `all`, of every app but `exclude`) put on the taskbar, as their
+/// minimize buttons would: {minimized, skipped: [{app, pid, title, why}], apps: [{pid, app, minimized}]}. Asked
+/// without waiting (ShowWindowAsync), so an app that's stopped answering holds nothing up; one that has is said.
+pub fn minimize_windows(pid: Option<i32>, all: bool, exclude: &[i32]) -> Result<Value> {
+    use crate::protocol::{minimize_targets, minimize_verdict, MinimizeVerdict};
+    use windows::Win32::UI::WindowsAndMessaging::{IsHungAppWindow, ShowWindowAsync, WS_MINIMIZEBOX};
+    let listed = app_windows();
+    let mut running: Vec<(i32, bool, bool)> = Vec::new();
+    for (_, owner) in &listed {
+        if !running.iter().any(|(pid, _, _)| *pid == *owner as i32) {
+            running.push((*owner as i32, true, false));
+        }
+    }
+    let targets = minimize_targets(&running, pid, all, exclude)?;
+    let (mut minimized, mut skipped, mut apps) = (0usize, Vec::new(), Vec::new());
+    for target in targets {
+        let name = exe_stem(&exe_name(target as u32).0);
+        let mut done = 0usize;
+        for (window, _) in listed.iter().filter(|(_, owner)| *owner as i32 == target) {
+            let window = *window;
+            let style = unsafe { GetWindowLongW(window, GWL_STYLE) } as u32;
+            let verdict = minimize_verdict(true, unsafe { IsIconic(window) }.as_bool(), false, style & WS_MINIMIZEBOX.0 != 0);
+            let why = match verdict {
+                MinimizeVerdict::Pass => continue,
+                MinimizeVerdict::Stays(why) => Some(why),
+                MinimizeVerdict::Minimize if unsafe { IsHungAppWindow(window) }.as_bool() => Some("it isn’t answering"),
+                MinimizeVerdict::Minimize => (!unsafe { ShowWindowAsync(window, SW_MINIMIZE) }.as_bool() && !unsafe { IsIconic(window) }.as_bool()).then_some("it wouldn’t go"),
+            };
+            match why {
+                None => done += 1,
+                Some(why) => skipped.push(json!({ "app": name, "pid": target, "title": minimized_title(window), "why": why })),
+            }
+        }
+        minimized += done;
+        apps.push(json!({ "pid": target, "app": name, "minimized": done }));
+    }
+    Ok(json!({ "minimized": minimized, "skipped": skipped, "apps": apps }))
+}
+/// A window's title, for saying which one stayed.
+fn minimized_title(window: HWND) -> Option<String> {
+    let mut title = [0u16; 256];
+    let length = unsafe { GetWindowTextW(window, &mut title) };
+    (length > 0).then(|| String::from_utf16_lossy(&title[..length as usize]))
+}
+// ---- minimizeWindows: end ----
+
 pub fn activate_app(pid: i32) -> Result<()> {
     let window = windows_of(pid)?[0];
     if unsafe { IsIconic(window) }.as_bool() {

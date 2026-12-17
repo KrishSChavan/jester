@@ -172,7 +172,9 @@ fn run_input(input: &mut platform::Input, poster: &mut Poster, command: Command)
         | Command::Window { .. }
         | Command::PlaceWindow { .. }
         | Command::WindowAt { .. }
+        | Command::DesktopAt { .. }
         | Command::MoveWindow { .. }
+        | Command::MinimizeWindows { .. }
         | Command::Quit => unreachable!(),
     };
     result.map(|mut body| {
@@ -265,8 +267,22 @@ fn run_query(command: Command, dry_run: bool) -> Result<Map<String, Value>> {
             "title": "dry run", "frame": { "x": x - 100.0, "y": y - 40.0, "w": 800.0, "h": 600.0 },
         }))),
         Command::WindowAt { x, y } => platform::window_at(x, y).map(object),
+        // ---- desktopAt: begin (read only, so a dry run reads it too) ----
+        #[cfg(target_os = "macos")]
+        Command::DesktopAt { x, y } => platform::desktop_at(x, y).map(object),
+        #[cfg(not(target_os = "macos"))]
+        Command::DesktopAt { .. } => Err("the desktop's icons can't be moved on Windows yet".into()),
+        // ---- desktopAt: end ----
         Command::MoveWindow { x, y } if dry_run => Ok(object(json!({ "events": [{ "event": "moveWindow", "x": x, "y": y }] }))),
         Command::MoveWindow { x, y } => platform::move_window_to(x, y).map(|_| Map::new()),
+        // ---- minimizeWindows: begin ----
+        Command::MinimizeWindows { pid: None, all: false, .. } => Err("say whose windows: an app's pid, or all".into()),
+        Command::MinimizeWindows { pid, all, exclude } if dry_run => Ok(object(json!({
+            "events": [{ "event": "minimizeWindows", "pid": pid, "all": all, "exclude": exclude }],
+            "minimized": 0, "skipped": [],
+        }))),
+        Command::MinimizeWindows { pid, all, exclude } => platform::minimize_windows(pid, all, &exclude).map(object),
+        // ---- minimizeWindows: end ----
         _ => unreachable!(),
     }
 }
@@ -282,6 +298,11 @@ fn main() {
     }
     if args.iter().any(|arg| arg == "--watch-keys") {
         std::process::exit(platform::watch_keys());
+    }
+    // The main screen's visible frame, read on this process's own main thread (mac.rs print_visible_frame).
+    #[cfg(target_os = "macos")]
+    if args.iter().any(|arg| arg == "--visible-frame") {
+        std::process::exit(platform::print_visible_frame());
     }
     let dry_run = args.iter().any(|arg| arg == "--dry-run");
     let out = Arc::new(Mutex::new(std::io::stdout()));
@@ -373,6 +394,17 @@ mod tests {
         let refused = run_input(&mut input, &mut poster, Command::Click { x: Some(1.0), y: Some(1.0), button: protocol::Button::Left, count: 1, modifiers: vec!["hyper".into()] });
         assert!(refused.unwrap_err().contains("unknown modifier"));
     }
+
+    // ---- minimizeWindows: begin ----
+    #[test]
+    fn minimizing_in_a_dry_run_only_says_so() {
+        let body = run_query(Command::MinimizeWindows { pid: None, all: true, exclude: vec![7] }, true).unwrap();
+        assert_eq!(body["events"][0]["event"], "minimizeWindows");
+        assert_eq!(body["events"][0]["exclude"], json!([7]));
+        assert_eq!(body["minimized"], 0);
+        assert!(run_query(Command::MinimizeWindows { pid: None, all: false, exclude: vec![] }, true).is_err());
+    }
+    // ---- minimizeWindows: end ----
 
     #[test]
     fn selecting_many_in_a_dry_run_only_says_so() {

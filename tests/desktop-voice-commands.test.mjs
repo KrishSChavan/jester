@@ -21,7 +21,7 @@ test('what the recognizer actually wrote becomes the command meant (phase 0 tran
   assert.deepEqual(parse('Press Cmd shift four'), { kind: 'press', key: '4', modifiers: ['cmd', 'shift'] });
   assert.deepEqual(parse('Open Visual Studio Code.'), { kind: 'open', app: 'Visual Studio Code', heard: 'visual studio code' });
   assert.deepEqual(parse('Scroll down.'), { kind: 'action', action: 'SCROLL_DOWN' });
-  assert.deepEqual(parse('Minimize safari.'), { kind: 'minimize', app: 'Safari', heard: 'safari' });
+  assert.deepEqual(parse('Minimize safari.'), { kind: 'minimize', app: 'Safari', heard: 'safari', how: 'minimize' });
   // Said which way on a Mac: the key only flips it, so "unmute" muted what wasn't (2026-12-05).
   assert.deepEqual(parse('Mute.'), { kind: 'setting', setting: 'mute', to: 'on' });
   assert.deepEqual(parse('Unmute.'), { kind: 'setting', setting: 'mute', to: 'off' });

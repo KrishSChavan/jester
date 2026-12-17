@@ -19,6 +19,7 @@ import { addDid, shortName, siteOf } from '../../../../jester-extension/src/comm
 import { parseShortcut } from '../os-actions.js';
 import { secretIn } from '../vault-memory.js';
 import { ASK_LIMITS, askLabel, ASKS_SECRET, classify, describeAction, menuPath, PICTURES_PER_TASK, PLAYS, QUESTIONS_PER_TASK, quoted, READ_ACTIONS, shellLine, shellTyped, stillMeant, taskCaption, validateGuideTurn, validateTurn } from './actions.js';
+import { ARRANGE_PILL, arrangeWords } from './arranger.js';
 import { whoIsAsked, whoKept, whoMeant } from './fork.js';
 import { DESKTOP_SCHEMA, GUIDE_SCHEMA, guidePrompt, systemPrompt } from './prompt.js';
 import { elementById, plain, SCREEN_LIMITS, screenText } from './screen.js';
@@ -554,6 +555,11 @@ async function screenChars(run, rest) {
  */
 /** A goal about the desktop's files ("the documents on my desktop"): the model is told it can look at them. */
 const DESKTOP_WORDS = /\bdesk ?tops?\b/i;
+/**
+ * Where else the desktop may have been said, for a goal that doesn't say it: what it was taken to mean, and the command
+ * just before ("highlight the documents on my desktop", then "place them all from left to right at the bottom").
+ */
+export const desktopContext = (meant = '', previous = []) => [meant, Array.isArray(previous) ? previous.at(-1)?.said : ''].filter(Boolean).join(' ');
 
 export function createRun({ goal, previous = [], host, model, confirm, inquire = null, ways = [], onChose = () => undefined, onStep = () => undefined, signal, platform = process.platform, limits = DESKTOP_LIMITS, now = Date.now, note = '', meant = '', see = false, codes = false, verify, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   const run = {
@@ -577,7 +583,7 @@ export function createRun({ goal, previous = [], host, model, confirm, inquire =
     see,
     // `codes`: a code that comes by text can be typed for a sign-in (enter_code): told of only when it can. The
     // desktop's files (its `desktop` look) only when the goal speaks of the desktop.
-    system: systemPrompt(platform, { see, codes, desktop: DESKTOP_WORDS.test(`${goal} ${meant}`) }),
+    system: systemPrompt(platform, { see, codes, desktop: DESKTOP_WORDS.test(`${goal} ${desktopContext(meant, previous)}`) }),
     lastResult: null,
     /** The last step that changed something, for when the screen can't be read to check it. */
     lastDone: '',
@@ -706,7 +712,8 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
   }
   // Items picked by their numbers on this screen (the files on the right of the desktop, today's): which they'd be
   // another day is anyone's guess, so as with a place in a picture, nothing is learned.
-  if (action.action === 'select') run.pointed = true;
+  // Icons moved to places on today's screen (arrange) are no way to learn either.
+  if (action.action === 'select' || action.action === 'arrange') run.pointed = true;
   // Which profile or account is the user's to say, before anything's pressed: the step may come back as another.
   const who = await whoFirst(run, action, seen);
   if (who.stop) return { stop: who.stop };
@@ -826,7 +833,8 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
     remember(memory, label, run.lastResult, false);
     return { halted: true };
   }
-  onStep({ phase: 'acting', label });
+  // While desktop icons are dragged, the mouse is Jester's: the pill says so (arranger.js).
+  onStep({ phase: 'acting', label: action.action === 'arrange' ? ARRANGE_PILL : label });
   let result;
   try {
     // The last of a group is checked: what it changed, read once, is the next step's screen.
@@ -844,6 +852,12 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
     return { stop: run.end(false, result.detail, { takeover: true }) };
   }
   run.actions += 1;
+  // Desktop icons moved part way, and stopped for a reason (one gone into a folder, something in the way): that's the
+  // end of the task, said as it is, with which were moved and which weren't (arranger.js).
+  if (result.final) {
+    onStep({ phase: 'acted', label, ok: false, detail: tidy(result.detail, 160) });
+    return { stop: run.end(false, result.detail) };
+  }
   // macOS's own dialog is in the way (host.js): the task is over until the user's answered it, and says so.
   if (result.asking) {
     onStep({ phase: 'acted', label, ok: false, detail: tidy(result.detail, 160) });
@@ -1215,6 +1229,10 @@ function didLineOf(step, platform) {
     case 'select': {
       const count = Array.isArray(action.ids) ? action.ids.length : 0;
       return inApp(count === 1 ? 'Selected an item' : `Selected ${count || 'several'} items`, app);
+    }
+    case 'arrange': {
+      const count = Array.isArray(action.ids) ? action.ids.length : 0;
+      return `Moved ${count === 1 ? 'a desktop icon' : `${count || 'some'} desktop icons`} ${arrangeWords(action.layout, action.where)}`;
     }
     case 'place':
       return describeAction({ ...action, window: undefined }, { app: { name: app } }, platform);

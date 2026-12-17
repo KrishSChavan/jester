@@ -5,6 +5,7 @@
  */
 
 import { MEMORY_LIMITS } from '../../../../jester-extension/src/common/task-memory.js';
+import { ARRANGE_LAYOUTS, ARRANGE_ORDERS, ARRANGE_WHERE } from './arranger.js';
 import { ASK_LIMITS, CAPTION_CHARS, MAX_GROUP, MEDIA_KEYS, PICTURE_MAX, PICTURES_PER_TASK, PLACES, POINT_SAY_CHARS, QUESTIONS_PER_TASK, SCREENS, SELECT_MOST, TYPE_MODES } from './actions.js';
 
 /**
@@ -36,7 +37,7 @@ scroll_to: text (scrolls until something with those words is on screen)
 menu: path (a command in the app's menu bar, like "Edit > Find > Find…")
 ${mac ? 'menu_bar: name (an icon at the right of the menu bar, from any app: "Wi-Fi", "Battery", "Control Center", an app\'s own; what it opens is the next screen, and a wrong name comes back with the names there are)\n' : ''}drag: from, to (ids: one control onto another)
 select: ids (highlights several at once, as ${primary}-clicking each)
-${mac && desktop ? 'desktop: the next screen is the files on the desktop, each with its place ("right top"); windows stay as they are. Files on the desktop: look at the desktop, then select.\n' : ''}place: where ${PLACES.join('|')}, screen? ${SCREENS.join('|')}, app?, window? (moves a window; default the app in front; window: words in its title, when the app has several)
+${mac && desktop ? 'desktop: the next screen is the files on the desktop, each with its place ("right top"); windows stay as they are. Files on the desktop: look at the desktop, then select.\n' : ''}${mac && desktop ? `arrange: ids, layout ${ARRANGE_LAYOUTS.join('|')}, where ${ARRANGE_WHERE.join('|')}, order? ${ARRANGE_ORDERS.join('|')} (from a desktop look: drags those icons there with the mouse, one by one, checking each drop; never say icons can't be placed)\n` : ''}place: where ${PLACES.join('|')}, screen? ${SCREENS.join('|')}, app?, window? (moves a window; default the app in front; window: words in its title, when the app has several)
 open_app: name (opens the app, or brings it forward)
 open_url: url (an https link, in the default browser)
 media: key ${Object.keys(MEDIA_KEYS).join('|')}
@@ -74,7 +75,7 @@ export const DESKTOP_SCHEMA = {
     object({ task: string, actions: { type: 'array', items: ref('control'), minItems: 1, maxItems: MAX_GROUP }, memory: ref('memory') }, ['actions'])
   ],
   $defs: {
-    action: { anyOf: [...controls, 'scrollTo', 'menu', 'menuBar', 'drag', 'select', 'desktop', 'place', 'openApp', 'openUrl', 'media', 'find', 'wait', 'screenshot', 'enterCode', 'ask', 'finish'].map(ref) },
+    action: { anyOf: [...controls, 'scrollTo', 'menu', 'menuBar', 'drag', 'select', 'desktop', 'arrange', 'place', 'openApp', 'openUrl', 'media', 'find', 'wait', 'screenshot', 'enterCode', 'ask', 'finish'].map(ref) },
     control: { anyOf: controls.map(ref) },
     // Gemini's schema takes enums of strings only: a count is bounded instead (actions.js checks it's 1 or 2).
     // An id, or x and y (with what) for a spot in a picture: actions.js checks it's one or the other.
@@ -88,6 +89,7 @@ export const DESKTOP_SCHEMA = {
     drag: action(['drag'], { from: id, to: id }, ['from', 'to']),
     select: action(['select'], { ids: { type: 'array', items: id, minItems: 1, maxItems: SELECT_MOST } }, ['ids']),
     desktop: action(['desktop']),
+    arrange: action(['arrange'], { ids: { type: 'array', items: id, minItems: 1, maxItems: SELECT_MOST }, layout: { type: 'string', enum: [...ARRANGE_LAYOUTS] }, where: { type: 'string', enum: [...ARRANGE_WHERE] }, order: { type: 'string', enum: [...ARRANGE_ORDERS] } }, ['ids', 'layout', 'where']),
     place: action(['place'], { where: { type: 'string', enum: [...PLACES] }, screen: { type: 'string', enum: [...SCREENS] }, app: string, window: string }, ['where']),
     openApp: action(['open_app'], { name: string }, ['name']),
     openUrl: action(['open_url'], { url: string }, ['url']),

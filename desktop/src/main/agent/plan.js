@@ -16,6 +16,7 @@ import { isRecord } from '../../../../jester-extension/src/common/agent-actions.
 import { aboutTheScreen } from '../learned.js';
 import { ownedIn } from '../own-things.js';
 import { MEDIA_KEYS, PLACES, SCREENS, text, validateAction } from './actions.js';
+import { arrangesDesktop } from './arranger.js';
 import { hasWord, plain } from './screen.js';
 
 export const PLAN_LIMITS = Object.freeze({ steps: 8, label: 48, what: 200, say: 160, until: 60, text: 2000, target: 60, nth: 10 });
@@ -141,8 +142,12 @@ export const reactivePlan = () => ({ task: '', say: '', reactive: true, steps: [
 /** A search found the music and its result wasn't pressed: all that's left needs eyes. */
 export const pickPlan = () => ({ task: '', say: 'It’s playing.', reactive: true, steps: [{ label: 'Press Play', action: 'look', what: 'Press Play on the result the user asked for', until: 'Pause' }] });
 
-/** Whether a goal is worth planning: not one about what's on screen, or what a saved way left half done. */
-export const shouldPlan = (goal, { note = '', pick = false } = {}) => !note && !pick && !aboutTheScreen(goal) && !ON_SCREEN_VERB.test(goal);
+/**
+ * Whether a goal is worth planning: not one about what's on screen, or what a saved way left half done, or moving
+ * desktop icons (arranger.js). One whose desktop was said only before ("place them all along the bottom") is planned
+ * as a look, which has arrange (loop.js desktopContext).
+ */
+export const shouldPlan = (goal, { note = '', pick = false } = {}) => !note && !pick && !aboutTheScreen(goal) && !ON_SCREEN_VERB.test(goal) && !arrangesDesktop(goal);
 
 /** How a command ended, and nothing of what was said about it (a model's words can carry screen text). */
 const ended = (result) => (/^(?:done|cancelled)\b/.test(result) ? result.match(/^\w+/)[0] : 'failed');

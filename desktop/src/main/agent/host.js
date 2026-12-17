@@ -39,6 +39,7 @@
 
 import { parseShortcut } from '../os-actions.js';
 import { MEDIA_KEYS, browserApp, menuPath } from './actions.js';
+import { runArrangement } from './arranger.js';
 import { pictureRefusal } from './marks.js';
 import { createReadAhead } from './read-ahead.js';
 import { elementById, findElements, findTarget, lookFor, plain, screenChanges, screenShape } from './screen.js';
@@ -1501,6 +1502,24 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
       }
       case 'select':
         return select(snapshot, action.ids);
+      case 'arrange':
+        // The desktop's icons dragged into a row, a column or a grid, by rule (arranger.js): the mouse is Jester's
+        // meanwhile, and the user's the moment they move it.
+        if (platform !== 'darwin') return { ok: false, detail: 'Desktop icons can be moved on a Mac only, for now.' };
+        return runArrangement({
+          snapshot,
+          action,
+          driver,
+          read: () => read({ desktop: true }),
+          focused: focusedNow,
+          handsOff,
+          pointerAt: (at) => {
+            placed = { x: at.x, y: at.y };
+          },
+          quietly,
+          wait,
+          signal
+        });
       case 'desktop': {
         // Read now, so the next step's numbers are the desktop's. The user's windows stay as they are.
         let seen;

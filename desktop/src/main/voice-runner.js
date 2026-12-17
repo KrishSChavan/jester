@@ -98,6 +98,21 @@ const FINDER_BUNDLE = 'com.apple.finder';
 /** A moment for Finder to come forward before its windows are looked at. */
 const FINDER_MS = 300;
 const CLEARED = 'Cleared your screen: every window’s hidden';
+/** Words about putting windows away, in what the conversation made of the user's (ownLead). */
+const WINDOW_WORDS = /\b(?:minimi[sz]\w*|hid(?:e|es|ing)|clear(?:s|ed|ing)?|put(?:ting)? away|windows?)\b/i;
+/**
+ * Putting every window away, as a thing to do: "clear the screen", "after minimizing every open window", "hide all
+ * open windows". Not a window only named ("open a new Finder window"), one said to be away already ("now that the
+ * windows are minimized"), or one window of one app ("minimize the Spotify window").
+ */
+const CLEARING =
+  /\b(?:minimi[sz](?:e|es|ed|ing)|hid(?:e|es|ing)|clear(?:s|ed|ing)?|put(?:ting)? away)\s+(?:off\s+)?(?:(?:all|every|each|the|my|of|open|opened|running|other|your|whole|these|those)\s+)*(?:windows?|apps?|applications?|programs?|everything|screen|desktop)\b/i;
+/** How long the user's own words for the windows are theirs to do once: later calls of the same turn are the conversation's. */
+const LEAD_MS = 5 * 60_000;
+/** Times one app's windows are asked for again when the driver answered with only some done (minimizeOf). */
+const MINIMIZE_ROUNDS = 4;
+/** Words any sentence about clearing the screen may have, which say nothing of what was asked after it. */
+const ABOUT_THE_SCREEN = new Set(['desktop', 'screen', 'visible', 'shows', 'showing', 'open', 'opened', 'apps', 'everything', 'every', 'all']);
 const NO_PASSWORDS = 'I never type into password fields.';
 /** Accessibility roles that are text fields themselves, whatever secure input says. */
 const AX_TEXT_ROLES = new Set(['AXTextField', 'AXTextArea', 'AXComboBox', 'AXSearchField']);
@@ -321,6 +336,8 @@ export function createVoiceRunner({
   let quick = null;
   /** The way the last scroll went, for "another page". */
   let lastWay = '';
+  /** The user's words whose windows were last put away for a reworded command (ownLead): {said, at}, once a turn. */
+  let led = null;
   let generation = 0;
   /** Notes how a task for the assistant or Chrome ended, and gives the outcome back. `where`: where it was told to be done. */
   const ended = (outcome, text, said, where = '') => {
@@ -392,7 +409,8 @@ export function createVoiceRunner({
 
   const needsInput = (command) =>
     INPUT.has(command.kind) ||
-    (command.kind === 'minimize' && !command.app && (!command.all || !mac)) ||
+    // The window in front is a key (⌘M); minimized, not hidden, needs Accessibility on a Mac; Windows' Win+D is a key.
+    (command.kind === 'minimize' && (command.all ? !mac || command.how !== 'hide' : command.app ? mac && command.how !== 'hide' : true)) ||
     (command.kind === 'new' && command.item !== 'email') ||
     (!mac && ['volume', 'open'].includes(command.kind)) ||
     (!mac && command.kind === 'setting' && ['volume', 'mute'].includes(command.setting));
@@ -798,10 +816,13 @@ export function createVoiceRunner({
         return ok(`Quitting ${app.names[0]}`);
       }
       case 'minimize': {
-        if (command.all) return clearScreen();
+        // The user's verb: "minimize" to the Dock, "hide" (or "clear my screen") hidden.
+        if (command.all) return command.how === 'hide' ? clearScreen() : minimizeAll();
         if (command.app) {
           const app = findApp(apps, command.app);
           if (!app?.running) return bad(`${app?.names[0] || command.heard} isn’t open.`);
+          if (isJester({ ...app, name: app.names[0] })) return bad('I can’t put myself away: say “go to sleep” to pause me.');
+          if (command.how !== 'hide') return minimizeApp(app);
           await driver.call('hideApp', { pid: app.pid });
           return ok(`${mac ? 'Hid' : 'Minimized'} ${app.names[0]}`);
         }
@@ -870,8 +891,93 @@ export function createVoiceRunner({
     /^jester$/i.test(String(app.name || '')) ||
     (typeof app.path === 'string' && app.path.startsWith(CHECKOUT + sep));
 
+  // ---- Minimized, not hidden ("minimize all my windows", "minimize Spotify"): begin ----
+  const DOCK = mac ? 'the Dock' : 'the taskbar';
+  const windowsWord = (count) => `${count} window${count === 1 ? '' : 's'}`;
   /**
-   * Every window put away, for the desktop ("minimize all my windows", "clear my screen"). On a Mac every app but
+   * One app's windows to the Dock (driver minimizeWindows): {minimized, skipped: [{why}]}, or {error}. The driver
+   * answers within its time with what it did (`unfinished`: more to do), so an app with many windows is asked again
+   * while it's still getting through them, and a slow one never leaves a request behind to hold up the next app's.
+   */
+  async function minimizeOf(pid) {
+    let minimized = 0;
+    for (let round = 0; round < MINIMIZE_ROUNDS; round++) {
+      const done = await driver.call('minimizeWindows', { pid }).catch((err) => ({ minimized: 0, skipped: [], error: err.message }));
+      minimized += done.minimized || 0;
+      // The last round's skipped: each round looks at every window again.
+      if (done.error || !done.unfinished) return { ...done, minimized };
+      if (!done.minimized) break;
+    }
+    return { minimized, skipped: [{ why: 'it was slow to answer' }] };
+  }
+
+  /** "Minimize Spotify": its windows in the Dock, as their yellow buttons would; never hidden. */
+  async function minimizeApp(app) {
+    const name = app.names[0];
+    const done = await minimizeOf(app.pid);
+    if (done.error) return bad(`${name}’s windows wouldn’t minimize: ${done.error}`);
+    const why = done.skipped?.[0]?.why;
+    if (!done.minimized) return why ? bad(`${name}’s window wouldn’t minimize: ${why}.`) : ok(`${name} has no window open to minimize`);
+    return ok(`Minimized ${name}${done.minimized > 1 ? ` (${windowsWord(done.minimized)})` : ''}${why ? `; one stayed: ${why}` : ''}`);
+  }
+
+  /**
+   * Every window in the Dock, for the desktop ("minimize all my windows", "minimize the screen"): every app's but
+   * Jester's (its process, Jester.app, this checkout's Electron), each as its minimize button would, app by app so
+   * one that's stopped answering holds up only itself. An app whose window wouldn't go (full screen, no button) is
+   * hidden instead, so the desktop is clear, and said; never Finder, whose hiding takes the desktop's icons with it.
+   * Then Finder in front, and its own windows minimized after it's come, as clearScreen does. Never kept for "again".
+   */
+  async function minimizeAll() {
+    const running = await driver.call('apps').then((reply) => reply.apps || []);
+    const finder = mac ? running.find((app) => app.bundleId === FINDER_BUNDLE || app.name === 'Finder') : null;
+    let minimized = 0;
+    const hid = [];
+    const stayed = [];
+    const tried = [];
+    const account = async (app, done, { hide = true } = {}) => {
+      const name = app.name || 'an app';
+      minimized += done.minimized || 0;
+      const why = done.error ? 'it isn’t answering' : done.skipped?.[0]?.why;
+      if (done.error) log('couldn’t minimize', name, done.error);
+      if (!why) return;
+      const hidden = hide && mac && (await driver.call('hideApp', { pid: app.pid }).then(() => true, (err) => (log('couldn’t hide', name, err.message), false)));
+      (hidden ? hid : stayed).push(`${name} (${why})`);
+    };
+    for (const app of running) {
+      if (isJester(app) || app === finder || app.hidden) continue;
+      tried.push(app);
+      await account(app, await minimizeOf(app.pid));
+    }
+    if (mac) {
+      await finderForward(finder);
+      // Finder's windows after it's in front: bringing it forward would bring one back out of the Dock. Hidden
+      // before, it's shown now ("hide Finder" then "minimize all my windows"), so asked afresh.
+      const shown = finder?.pid && (!finder.hidden || (await driver.call('apps').then((reply) => (reply.apps || []).some((app) => app.pid === finder.pid && !app.hidden), () => true)));
+      if (shown) {
+        await wait(FINDER_MS);
+        tried.push(finder);
+        await account(finder, await minimizeOf(finder.pid), { hide: false });
+      }
+    }
+    const said = minimized ? [`Minimized ${windowsWord(minimized)} to ${DOCK}`] : [];
+    if (hid.length) said.push(`${hid.join(', ')} wouldn’t minimize, so I hid ${hid.length === 1 ? 'it' : 'them'}`);
+    if (stayed.length) said.push(`${stayed.join(', ')} stayed on screen`);
+    if (!minimized && !hid.length && stayed.length) return bad(`None of your windows would minimize: ${stayed.join(', ')}.`);
+    if (!minimized && !hid.length) return ok(tried.length ? 'There were no windows open to minimize' : 'Nothing’s open to minimize');
+    return ok(said.join('; '));
+  }
+  // ---- Minimized, not hidden: end ----
+
+  /** Finder in front, so the desktop is the front app's, with nothing over it (clearScreen, minimizeAll). */
+  async function finderForward(finder) {
+    // Activated, not `open`ed: a reopen gives Finder a new window when it has none.
+    const came = finder?.pid ? await driver.call('activateApp', { pid: finder.pid }).then(() => true, (err) => (log('Finder didn’t come forward:', err.message), false)) : false;
+    if (!came) await run('osascript', ['-e', `tell application id "${FINDER_BUNDLE}" to activate`]).catch((err) => log('Finder didn’t come forward:', err.message));
+  }
+
+  /**
+   * Every window put away, for the desktop ("hide everything", "clear my screen"). On a Mac every app but
    * Jester is hidden, and Finder brought forward, so the desktop and its icons are what's in front; Finder's own
    * windows go to the Dock (⌥⌘M). On Windows, Win+D. Never kept for "again".
    */
@@ -887,10 +993,7 @@ export function createVoiceRunner({
       if (isJester(app) || app === finder || app.hidden) continue;
       await driver.call('hideApp', { pid: app.pid }).catch((err) => (log('couldn’t hide', app.name, err.message), stayed.push(app.name || 'an app')));
     }
-    // Finder in front: the desktop is the front app's then, with nothing over it. Activated, not `open`ed: a reopen
-    // gives Finder a new window when it has none.
-    const came = finder?.pid ? await driver.call('activateApp', { pid: finder.pid }).then(() => true, (err) => (log('Finder didn’t come forward:', err.message), false)) : false;
-    if (!came) await run('osascript', ['-e', `tell application id "${FINDER_BUNDLE}" to activate`]).catch((err) => log('Finder didn’t come forward:', err.message));
+    await finderForward(finder);
     // Finder's own windows, if it has any on screen: minimized, as hiding Finder would hide the desktop's icons too.
     if (canPost()) {
       await wait(FINDER_MS);
@@ -1073,15 +1176,22 @@ export function createVoiceRunner({
     const apps = catalog && Date.now() - catalog.at < CATALOG_MS ? await catalog.apps : await readCatalog();
     if (superseded()) return cancelled();
     catalog = null;
-    const steps = parseSequence(text, { ...context, apps: apps.flatMap((app) => app.names), platform });
+    const steps = ownVerbs(said, text, parseSequence(text, { ...context, apps: apps.flatMap((app) => app.names), platform }), apps);
     log('voice:', JSON.stringify(text), '→', JSON.stringify(steps));
     if (steps.some((step) => step.kind === 'cancel')) return { steps, outcome: null };
     // "Minimize all my windows and highlight the documents on my desktop": the windows put away now, and the rest
     // handed on as its own sentence, to whoever it belongs to (2026-12-17: the whole was one minimize, "isn't open").
-    const split = depth === 0 ? clearedThen(steps) : null;
+    // Reworded by the conversation, the user's own words decide minimize or hide (ownLead).
+    const theirLead = depth === 0 ? ownLead(said, text, apps) : null;
+    if (theirLead) log('voice: their own words for the windows:', JSON.stringify(theirLead.lead), theirLead.rest ? `then ${JSON.stringify(theirLead.rest)}` : '');
+    const split = theirLead || (depth === 0 ? clearedThen(steps) : null);
     if (split) {
       const { lead, rest: words } = split;
       if (lead.some(needsInput) && !canPost()) return { steps, outcome: bad(noInput()) };
+      if (!words) {
+        const cleared = await performSteps(lead, apps);
+        return cleared.stale || superseded() ? cancelled() : { steps: lead, outcome: cleared };
+      }
       // The rest checked first: every window hidden, and then nothing able to do what they were hidden for, leaves
       // the user only the hiding (no Accessibility, no model for actions).
       const stuck = await cantGoOn(words, apps);
@@ -1295,6 +1405,66 @@ export function createVoiceRunner({
   function freshApps() {
     if (!catalog || Date.now() - catalog.at >= CATALOG_MS) catalog = { at: Date.now(), apps: readCatalog() };
     return catalog.apps;
+  }
+
+  /**
+   * The user's own words for putting windows away, when the conversation reworded them. On 2026-12-17 "clear my
+   * screen and then highlight…" came as "Clear the screen by minimizing or hiding open windows so the desktop is
+   * visible, then select…": one sentence the matcher couldn't cut, which the task model made up a way to do. Their
+   * verb decides minimize or hide; what's after is the conversation's when it can be cut from its words (it may say
+   * what "them" meant), else theirs while its words still carry it. Words of theirs the conversation's don't carry
+   * were handed on some other way (a second use_computer of its own), so only the windows are done here, never the
+   * rest twice. Null unless their words begin by putting every window away and the conversation's ask for that
+   * too (CLEARING: not a window merely named), and only once a turn: a later call that asks again (to check, to try
+   * once more) is the conversation's own, as it put it, with their verb kept (ownVerbs).
+   * @returns {{lead:object[], rest:string}|null}  rest '' when only the windows are this command's
+   */
+  function ownLead(said, text, apps) {
+    if (!said || gist(said) === gist(text) || !CLEARING.test(text)) return null;
+    if (led && led.said === gist(said) && now() - led.at < LEAD_MS) return null;
+    const names = apps.flatMap((app) => app.names);
+    const steps = parseSequence(said, { apps: names, platform, talking: true });
+    const every = (lead) => lead.length && lead.every((step) => step.kind === 'minimize' && step.all);
+    let split = null;
+    if (every(steps)) split = { lead: steps, rest: '' };
+    else {
+      const theirs = clearedThen(steps);
+      if (!theirs || !every(theirs.lead)) return null;
+      const carried = goalWords(theirs.rest).filter((word) => !ABOUT_THE_SCREEN.has(word) && !WINDOW_WORDS.test(word)).some((word) => hasWord(text.toLowerCase(), word));
+      split = { lead: theirs.lead, rest: restOfTheirs(text, names) || (carried ? theirs.rest : '') };
+    }
+    led = { said: gist(said), at: now() };
+    return split;
+  }
+
+  /**
+   * The conversation's steps with the user's own verb for windows: "minimize all my windows and open Notes" put as
+   * "Hide all open windows, then open Notes" minimizes them, and "hide Spotify" put as "minimize Spotify" hides it.
+   * Only how, never what: every window for every window, an app's for an app's, the brain's choice of app kept.
+   */
+  function ownVerbs(said, text, steps, apps) {
+    if (!said || gist(said) === gist(text) || !steps.some((step) => step.kind === 'minimize' && (step.all || step.app))) return steps;
+    const theirs = parseSequence(said, { apps: apps.flatMap((app) => app.names), platform, talking: true }).filter((step) => step.kind === 'minimize');
+    if (!theirs.length) return steps;
+    return steps.map((step) => {
+      if (step.kind !== 'minimize' || (!step.all && !step.app)) return step;
+      const same = step.all ? theirs.find((their) => their.all) : theirs.find((their) => their.app === step.app) || theirs.find((their) => !their.all);
+      if (!same?.how || same.how === step.how) return step;
+      log('voice: their own verb for the windows:', same.how);
+      return { ...step, how: same.how };
+    });
+  }
+
+  /** What the conversation's words ask after the windows: cut as the matcher cuts, or after the part about them. */
+  function restOfTheirs(text, names) {
+    const split = clearedThen(parseSequence(text, { apps: names, platform, talking: true }));
+    if (split) return split.rest;
+    // All of what's after the clearing, windows named in it or not ("…, then open a new Finder window and select…").
+    for (const join of text.matchAll(/,?\s+(?:and\s+then|then|and)\s+/gi)) {
+      const after = text.slice(join.index + join[0].length).trim();
+      if (CLEARING.test(text.slice(0, join.index))) return after;
+    }
+    return '';
   }
 
   /** The words after windows put away (clearedThen), which runSentence does as a sentence of their own; else null. */

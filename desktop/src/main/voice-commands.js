@@ -10,8 +10,11 @@
  *   { kind: 'volume', level }           0–100
  *   { kind: 'setting', setting, to, by? }   the computer's own (system-settings.js): brightness, volume, mute,
  *                                       dark mode, Night Shift, screen, screen saver, lock, battery
- *   { kind: 'open' | 'quit' | 'minimize', app, heard }
- *   { kind: 'minimize', all: true }     every window put away, for the desktop
+ *   { kind: 'open' | 'quit', app, heard }
+ *   { kind: 'minimize', app, heard, how }   how 'minimize': the app's windows to the Dock ("minimize Spotify"); 'hide':
+ *                                       the app hidden ("hide Spotify"); app null: the window in front ("minimize this")
+ *   { kind: 'minimize', all: true, how }   every window put away, for the desktop: to the Dock ("minimize all my
+ *                                       windows"), or hidden ("hide everything", "clear my screen")
  *   { kind: 'new', item }               note, email, message, reminder, event, document
  *   { kind: 'type', text }
  *   { kind: 'press', key, modifiers, label? }   label: what the keys do ("Undo")
@@ -638,17 +641,22 @@ export function parseCommand(transcript, { apps = [], platform = 'darwin', liste
   const shortcut = text.match(/^run (?:the |my )?shortcut (?:called |named )?(.+)$/);
   if (shortcut && platform === 'darwin') return { kind: 'shortcut', name: shortcut[1] };
 
-  if (ALL_WINDOWS.test(text)) return { kind: 'minimize', all: true };
-  const minimize = text.match(/^minimi[sz]e(?: (?:this |the )?window| it| this| that)?(?: (.+))?$/);
+  // The user's own verb decides: "minimize" puts windows in the Dock, "hide" (and "clear my screen") hides apps.
+  const everything = text.match(ALL_WINDOWS);
+  if (everything) return { kind: 'minimize', all: true, how: /^minimi/.test(everything[1] || '') ? 'minimize' : 'hide' };
+  const minimize = text.match(/^(minimi[sz]e)(?: (?:this |the )?window| it| this| that)?(?: (.+))?$/) || text.match(/^(hide) (.+)$/);
   if (minimize) {
-    const heard = minimize[1];
-    if (!heard) return { kind: 'minimize', app: null, heard: null };
+    const how = minimize[1] === 'hide' ? 'hide' : 'minimize';
+    const heard = minimize[2];
+    if (!heard) return { kind: 'minimize', app: null, heard: null, how };
     // Only an app's name: "minimize all of my windows and highlight…" took every word after it as one (2026-12-17),
     // and said that "isn't open". Words that name no app are something else, cut where the rest is (parseSequence).
     // A near spelling only for a bare name: "the screen" is near Screenshot, "my apps" near Maps.
     const named = heard.replace(/ (?:window|windows|app|application)$/, '');
-    const app = matchAppStrictly(named, apps) || (NOT_A_NAME.test(named) ? null : matchApp(named, apps));
-    return app ? { kind: 'minimize', app, heard } : { kind: 'unknown', text: original };
+    // "Hide" takes a near spelling of one word only: "hide hidden files" isn't Hidden Bar, "hide it" isn't iTerm.
+    const near = !NOT_A_NAME.test(named) && (how !== 'hide' || !named.includes(' '));
+    const app = matchAppStrictly(named, apps) || (near ? matchApp(named, apps) : null);
+    return app ? { kind: 'minimize', app, heard, how } : { kind: 'unknown', text: original };
   }
 
   // Before "open": "open Chrome on my monitor" opens it there.
@@ -673,11 +681,12 @@ export function parseCommand(transcript, { apps = [], platform = 'darwin', liste
 
 /**
  * Every window put away, for the desktop: "minimize all (of) my windows", "hide all open windows", "minimize the
- * apps", "minimize everything on my screen", "clear my screen". On a Mac every app is hidden but Jester and Finder
- * comes forward (voice-runner.js). Not "show desktop": that's the system's own, which saying it again undoes.
+ * apps", "minimize everything on my screen", "clear my screen". Its verb (the first group) says how: "minimize" puts
+ * every window but Jester's in the Dock, "hide", "put away" and "clear" hide every app; either way Finder comes
+ * forward (voice-runner.js). Not "show desktop": that's the system's own, which saying it again undoes.
  */
 const ALL_WINDOWS = new RegExp(
-  '^(?:(?:minimi[sz]e|hide|put away) (?:' +
+  '^(?:(minimi[sz]e|hide|put away) (?:' +
     // "Every window" and "all my windows", but "the window" is only the one in front.
     '(?:every|each)(?: (?:open|opened|running))? (?:window|app|application|program)' +
     '|(?:(?:all|every|each)(?: of)?(?: (?:my|the|these|those|your))?|my|the|these|those|your)' +
@@ -687,7 +696,7 @@ const ALL_WINDOWS = new RegExp(
     '|clear (?:off )?(?:my |the )?(?:whole )?(?:screen|desktop))$'
 );
 /** Words that are no app's name, whatever app they're near: "the screen" isn't Screenshot. */
-const NOT_A_NAME = /^(?:the|my|all|every|each|these|those|this|that|your|our|some|any|other)\b|\b(?:windows?|apps?|applications?|programs?|screens?|desktop|everything|stuff|things?|rest)$/;
+const NOT_A_NAME = /^(?:the|my|all|every|each|these|those|this|that|it|them|your|our|some|any|other)\b|\b(?:windows?|apps?|applications?|programs?|screens?|desktop|everything|stuff|things?|rest|files?|folders?|icons?|items?|documents?)$/;
 
 /**
  * Leading steps that put windows away, then words to hand on as their own sentence: "minimize all my windows and

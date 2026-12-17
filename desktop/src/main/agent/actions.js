@@ -10,6 +10,7 @@
 
 import { isRecord } from '../../../../jester-extension/src/common/agent-actions.js';
 import { describePlan, parseShortcut } from '../os-actions.js';
+import { ARRANGE_LAYOUTS, ARRANGE_ORDERS, ARRANGE_WHERE, arrangeWords } from './arranger.js';
 import { elementById, markBreaks, plain } from './screen.js';
 
 /** Letters from other alphabets drawn just like Latin ones ("Ѕеnd" in Cyrillic), as the Latin they look like. */
@@ -43,6 +44,7 @@ const FIELDS = {
   drag: ['from', 'to'],
   select: ['ids'],
   desktop: [],
+  arrange: ['ids', 'layout', 'where', 'order'],
   place: ['where', 'screen', 'app', 'window'],
   open_app: ['name'],
   open_url: ['url'],
@@ -187,6 +189,18 @@ export function validateAction(input) {
     action.ids.forEach((id) => controlId(id, 'each of ids'));
     // Each once, in the order given: a number said twice is still one item.
     action.ids = [...new Set(action.ids)];
+  }
+  if (action.action === 'arrange') {
+    if (!Array.isArray(action.ids) || !action.ids.length || action.ids.length > SELECT_MOST) throw new Error(`arrange takes ids: 1 to ${SELECT_MOST} numbers from the desktop.`);
+    action.ids.forEach((id) => controlId(id, 'each of ids'));
+    action.ids = [...new Set(action.ids)];
+    oneOf(action.layout, 'layout', ARRANGE_LAYOUTS);
+    oneOf(action.where, 'where', ARRANGE_WHERE);
+    if (action.layout === undefined || action.where === undefined) throw new Error(`arrange needs layout (${ARRANGE_LAYOUTS.join(', ')}) and where (${ARRANGE_WHERE.join(', ')}).`);
+    // A row lies along the top or bottom, a column down a side; a grid fills from any edge.
+    if (action.layout === 'row' && !['top', 'bottom'].includes(action.where)) throw new Error('A row goes along the top or the bottom; a column goes down a side.');
+    if (action.layout === 'column' && !['left', 'right'].includes(action.where)) throw new Error('A column goes down the left or the right side; a row goes along the top or bottom.');
+    oneOf(action.order, 'order', ARRANGE_ORDERS);
   }
   if (action.action === 'place') {
     oneOf(action.where, 'where', PLACES);
@@ -346,6 +360,10 @@ export function describeAction(action, screen = null, platform = 'darwin') {
     }
     case 'desktop':
       return 'Look at the desktop';
+    case 'arrange': {
+      const count = Array.isArray(action.ids) ? action.ids.length : 0;
+      return `Move ${count === 1 ? '1 desktop icon' : `${count} desktop icons`} ${arrangeWords(action.layout, action.where)}`;
+    }
     case 'place':
       return `Put ${action.app || screen?.app?.name || 'the window'}${action.window ? ` ${quoted(action.window)}` : ''} ${PLACE_WORDS[action.where]}${action.where === 'fullscreen' ? '' : SCREEN_WORDS[action.screen || 'current']}`;
     case 'open_app':
@@ -826,6 +844,9 @@ export function classify(action, { screen = null, goal = '', platform = globalTh
   if (READ_ACTIONS.has(action.action) || action.action === 'finish' || action.action === 'scroll_to') return { category: 'read' };
   // Selecting is only choosing what a later step works on (the user's rule, 2026-12-17): never asked about, in any
   // app. What's then done to what's selected (Delete, a drag to the Bin, Open) is judged as its own step.
+  // Moving desktop icons changes only where they are (the user, 2026-12-17): never asked about. Off the desktop it isn't
+  // what it's for, and isn't done; its own checks (arranger.js) keep each drop off folders, apps, windows and the Dock.
+  if (action.action === 'arrange') return screen && !screen.desktop ? { category: 'blocked', reason: 'arrange moves the desktop’s icons: look at the desktop first, then arrange with its numbers.' } : { category: 'browse' };
   if (action.action === 'select') {
     const password = (Array.isArray(action.ids) ? action.ids : []).some((id) => elementById(screen, id)?.role === 'password');
     return password ? { category: 'blocked', reason: 'Jester never types into password fields.' } : { category: 'browse' };
