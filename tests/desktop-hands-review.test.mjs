@@ -490,3 +490,19 @@ test('a plus is a key: “cmd++” and “cmd+plus” are shortcuts, shown as th
   assert.equal(describePlan(parseShortcut('cmd+minus'), 'darwin'), '⌘-');
   assert.equal(describePlan(parseShortcut('cmd+,'), 'darwin'), '⌘,', 'the pill said ⌘COMMA');
 });
+
+test('the real assistant reads the screen ahead for voice-runner, through its own host and driver', async () => {
+  const calls = [];
+  const assistant = createAssistant({
+    ...base,
+    driver: { call: (cmd) => { calls.push(cmd); return Promise.resolve({}); } },
+    activate: async () => undefined,
+    listen: () => undefined,
+    prompt: { show: () => undefined, hide: () => undefined },
+    armMs: 0
+  });
+  assert.equal(typeof assistant.readAhead, 'function');
+  assistant.readAhead({ force: true });
+  for (let i = 0; i < 20 && !calls.length; i += 1) await tick();
+  assert.ok(calls.length > 0, 'the read ahead reached the driver');
+});

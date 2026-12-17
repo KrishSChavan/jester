@@ -322,6 +322,16 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
     /** Whether a model is set up to take commands. */
     ready: () => model.ready(),
 
+    /**
+     * A task is about to start (voice-runner.js): the screen is read now (agent/read-ahead.js keeps it a second, used
+     * only if nothing changed), and the way to the actions model is opened meanwhile (model-jobs.js preconnect: free,
+     * no key sent, at most once a minute).
+     */
+    readAhead(options = {}) {
+      host.readAhead(options);
+      Promise.resolve(model.preconnect?.()).catch((err) => log('couldn’t open the way to the actions model:', err.message));
+    },
+
     /** Research owns the usual stop button and approvals, without observing the
      * desktop. A failed read can enter UI control only after an explicit yes. */
     // Only with something to read pages with (webReady): otherwise a search opens in the browser, as before.

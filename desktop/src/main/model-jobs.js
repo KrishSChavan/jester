@@ -25,7 +25,7 @@
  */
 
 import { createPooledModelClient } from '../../../jester-extension/src/background/model-pool.js';
-import { requestModel, supportsImages, supportsTools } from '../../../jester-extension/src/background/model-client.js';
+import { preconnect, requestModel, supportsImages, supportsTools } from '../../../jester-extension/src/background/model-client.js';
 import { loadConnections, normaliseConnection } from '../../../jester-extension/src/common/credentials.js';
 
 /** This computer's model does both, unless Settings says otherwise. */
@@ -42,6 +42,13 @@ const down = (err) => err?.code === 'model_timeout' || err?.code === 'provider_b
 /** How long a saved model is left alone after failing that way. */
 export const REST_MS = Object.freeze({ credit: 60 * 60 * 1000, down: 60 * 1000 });
 const paid = (connection) => connection.plan === 'paid';
+/** The way to a provider is opened ahead (preconnect) at most this often: his name heard twice in a minute opens it once. */
+export const PRECONNECT_EVERY_MS = 60 * 1000;
+/**
+ * A connection opened ahead and then left idle is let go after about this long (Node's fetch keeps one four seconds,
+ * unless the provider says longer): a request begun within it is counted as having had the way open.
+ */
+export const WARM_LIFE_MS = 4000;
 
 /** What this computer's model may do, from the settings. */
 export const localUses = (settings) => (Array.isArray(settings?.localModelUses) ? settings.localModelUses : LOCAL_USES);
@@ -73,11 +80,12 @@ function noModel(job, localWanted) {
  *   next: who takes it, "provider model" or "this computer" or ''
  * @param {(used:{provider:string, model:string, usage:object|null}) => void} [deps.onUsed]  a saved model answered: what it cost in tokens
  * @param {() => number} [deps.now]
+ * @param {Function} [deps.connect]  model-client.js's preconnect
  * @param {object} [deps.hooks]  model-pool.js's onSelected, onLimited, onPacing
  * @returns {Function & {ready:() => Promise<boolean>, canSee:() => Promise<boolean>, savedOnes:() => Promise<object[]>, localOne:() => Promise<object|null>, promptBudget:() => Promise<number|null>}}
  *   a request, as model-pool.js's pooled client takes it
  */
-export function createModelJob({ job, local, keepAlive, saved = loadConnections, request = requestModel, log = () => undefined, paidFirst = () => true, onFailed = () => undefined, onUsed = () => undefined, now = Date.now, ...hooks }) {
+export function createModelJob({ job, local, keepAlive, saved = loadConnections, request = requestModel, connect = preconnect, log = () => undefined, paidFirst = () => true, onFailed = () => undefined, onUsed = () => undefined, now = Date.now, ...hooks }) {
   const savedOnes = async () => {
     const mine = (await saved()).filter((connection) => connection.uses?.includes(job));
     // Stable: within paid and within free, the order saved.
@@ -93,6 +101,27 @@ export function createModelJob({ job, local, keepAlive, saved = loadConnections,
   const what = job === 'talk' ? 'talking' : 'actions';
   /** Saved models left alone for now, by id: when each may be asked again. */
   const resting = new Map();
+  /** The ways opened ahead (preconnect), by the provider's address: {at, ready, used}. */
+  const opened = new Map();
+  /** How many were opened, and how many a request then came over while still open: for the log, and for checking it's worth it. */
+  const warmth = { opened: 0, used: 0 };
+  const originOf = (connection) => {
+    try {
+      return new URL(connection.baseUrl).origin;
+    } catch {
+      return '';
+    }
+  };
+  /** A request about to go to `connection`: whether it came while the way opened ahead was still open, counted once. */
+  function overWarmWay(connection) {
+    const way = opened.get(originOf(connection));
+    if (!way?.ready || way.used) return;
+    way.used = true;
+    const after = now() - way.ready;
+    if (after > WARM_LIFE_MS) return log(`${what}: the way opened ahead had likely closed (${(after / 1000).toFixed(1)} s idle): ${warmth.used} of ${warmth.opened} used`);
+    warmth.used += 1;
+    log(`${what}: asked over the way opened ahead, ${(after / 1000).toFixed(1)} s after: ${warmth.used} of ${warmth.opened} used`);
+  }
 
   async function ask(options) {
     const picture = options.images?.length > 0;
@@ -111,6 +140,7 @@ export function createModelJob({ job, local, keepAlive, saved = loadConnections,
     let failed = null;
     while (mine.some((connection) => !skip.has(connection.id))) {
       try {
+        overWarmWay(mine.find((connection) => !skip.has(connection.id)));
         const reply = await savedPool({ ...options, skip });
         try {
           onUsed({ provider: reply.provider, model: reply.model, usage: reply.usage ?? null });
@@ -160,6 +190,27 @@ export function createModelJob({ job, local, keepAlive, saved = loadConnections,
     const [first] = await savedOnes();
     return !!first && supportsTools(first) && !(resting.get(first.id) > now());
   };
+  /**
+   * His name's just been heard: the way to the model that would take the job now is opened (model-client.js
+   * preconnect), so the turn that follows needn't wait on it. Free: nothing is asked of any model, and no key goes.
+   * At most once a PRECONNECT_EVERY_MS for each provider; nothing for this computer's model.
+   * @returns {Promise<{ok:boolean, ms:number, origin:string}|null>}
+   */
+  ask.preconnect = async () => {
+    const first = (await savedOnes()).find((connection) => !(resting.get(connection.id) > now()));
+    const origin = first ? originOf(first) : '';
+    if (!origin || now() - (opened.get(origin)?.at ?? -Infinity) < PRECONNECT_EVERY_MS) return null;
+    const way = { at: now(), ready: 0, used: false };
+    opened.set(origin, way);
+    const done = await connect(first);
+    if (!done?.ok) return done;
+    way.ready = now();
+    warmth.opened += 1;
+    log(`${what}: way to ${first.provider} opened ahead in ${done.ms} ms`);
+    return done;
+  };
+  /** How often the way opened ahead was there for a request: {opened, used}. */
+  ask.warmth = () => ({ ...warmth });
   /** The saved models' per-minute budget; this computer's has none. */
   ask.promptBudget = async () => ((await savedOnes()).length ? savedPool.promptBudget() : null);
   return ask;

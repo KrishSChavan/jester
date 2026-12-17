@@ -4,10 +4,12 @@
  * Runs as an Electron utilityProcess so a decode never stalls the main process,
  * which moves the cursor and draws the overlay. Audio arrives as 16 kHz mono
  * Float32 chunks; a voice-activity detector decides where the utterance ends,
- * and the recognizer turns it into text. Nothing leaves the machine.
+ * and the recognizer turns it into text. Nothing leaves the machine, unless the
+ * user has a Groq key and clearer hearing on: then a voice the voiceprint says
+ * is theirs is written down by Groq (cloud-stt.js), and nobody else's ever is.
  *
- * Messages in:  start {model} · begin · listen · speaking {on} · awaiting {ms} · voiceprint {print, learned?, trained?} · teaching {on} · training {on} · keep {dir} · audio {samples} · end · abort · transcribe {samples}
- * Messages out: ready {model, loadMs} · speech/activity {startedAt, interrupt?, verified?, text?} · partial {text} · final {text, decodeMs} · wake · early {text, startedAt, unsure?} · resumed · heard {text, startedAt, endedAt, decodeMs, afterMs, early?, score, enrolled, seconds, unsure?, voice?, learn?} · stranger {startedAt, endedAt, score, enrolled, seconds, voice?} · ended {startedAt} · error {detail}
+ * Messages in:  start {model} · begin · listen · speaking {on} · awaiting {ms} · voiceprint {print, learned?, trained?} · teaching {on} · training {on} · keep {dir} · cloud {config} · audio {samples} · end · abort · transcribe {samples}
+ * Messages out: ready {model, loadMs} · speech/activity {startedAt, interrupt?, verified?, text?} · partial {text} · final {text, decodeMs, reused?, savedMs?} · wake · early {text, startedAt, afterMs, unsure?} · resumed {soft?} · heard {text, startedAt, endedAt, decodeMs, afterMs, early?, score, enrolled, seconds, unsure?, voice?, learn?} · stranger {startedAt, endedAt, score, enrolled, seconds, voice?} · ended {startedAt} · error {detail}
  *
  * `begin` hears one command. `listen` never stops: every utterance comes out as
  * `heard`, for the continuous assistant, and only a second or so is kept in
@@ -37,6 +39,8 @@ import path from 'node:path';
 import { judged, scored, worthLearning } from '../voiceprint.js';
 import { named, wakesEarly } from '../wake.js';
 import { modelDir, SPEECH_MODELS, VAD_MODEL, VOICE_MODEL } from './models.js';
+import { createRoom } from './room.js';
+import { createCloudHearing } from './cloud-stt.js';
 
 const require = createRequire(import.meta.url);
 const sherpa = require('sherpa-onnx-node');
@@ -139,6 +143,8 @@ let voices = null;
 let voiceprint = null;
 /** Where what he wasn't sure of is kept for tuning, or '' when the user hasn't said to. */
 let keepDir = '';
+/** Clearer hearing (cloud-stt.js), once told the user's Groq key (`cloud {config}`); null hears everything here. */
+let clearer = null;
 /** Other ways the user's been heard to sound, learned from use (voiceprint.js). */
 let learned = [];
 /** What training mode taught of the user's voice (voice-training.js): {centroid, exemplars}, or null. */
@@ -168,12 +174,25 @@ const ANCHOR_PAST_S = 6;
 /** When his playback last ended, and until when an answer to a question of his is awaited (ANSWER_FLOOR). */
 let quietSince = 0;
 let awaitUntil = 0;
+/**
+ * The room's level (room.js), across utterances while listening, from the start of each `begin`: what's read at a
+ * pause, or a push-to-talk's last partial, is what was said only if nothing louder than the room came after it.
+ */
+let room = createRoom();
+/**
+ * Windows in a row louder than the room that make more said, after a pause (64 ms): a soft "please" lasts a few
+ * hundred, and one loud moment of music or the TV is no word.
+ */
+const SOFT_RUN = 2;
 
 function freshState(listening = false) {
   // `windows` is everything since `begin`; `speechAt` the window where speech was first detected.
   // `ahead`: what was read at a pause that may be the end (readAhead), until they go on talking.
   // `lookAt`: how much must have been said before the next look for his name; `woke`: it's been heard in this one.
-  return { carry: new Float32Array(0), windows: [], speechAt: -1, startedAt: null, activityAt: 0, interruptAt: 0, interrupting: false, interruptVerified: false, vadWindows: 0, lastPartialAt: 0, partialBusy: false, done: false, listening, lookAt: LOOK_FIRST_S * SAMPLE_RATE, lookMs: 0, woke: false, peeking: false, ahead: null, anchorMs: 0, wakeScore: null };
+  // `soundAt`: the last window louder than the room (room.js), and `softRun` how many in a row up to now; `voicedAt`:
+  // the last window the quick detector still held speech in (it holds on EARLY_SILENCE_S past the last word);
+  // `lastRead`: a push-to-talk's last partial, {text, upto, decodeMs}, read from the first `upto` windows.
+  return { carry: new Float32Array(0), windows: [], speechAt: -1, startedAt: null, activityAt: 0, interruptAt: 0, interrupting: false, interruptVerified: false, vadWindows: 0, lastPartialAt: 0, partialBusy: false, done: false, listening, lookAt: LOOK_FIRST_S * SAMPLE_RATE, lookMs: 0, woke: false, peeking: false, ahead: null, anchorMs: 0, wakeScore: null, soundAt: -1, softRun: 0, voicedAt: -1, lastRead: null };
 }
 
 /** The utterance: from just before speech was detected to now. */
@@ -237,12 +256,26 @@ function start(modelName) {
   send({ type: 'ready', model: modelName, loadMs: Math.round(performance.now() - started) });
 }
 
+/**
+ * A push-to-talk's last partial, when it's all that was said: read from audio that's still the whole of it but for
+ * quiet (nothing louder than the room since, room.js). The gesture let go or the watch tapped then costs no second
+ * reading of the same words (Freefall's push-to-talk, server/session.py). null: read it all again.
+ */
+function lastReadStands() {
+  const read = state.lastRead;
+  // And the detector had heard them stop before it was read: a word said far off is under the room's measure
+  // (AFTER_MIN_DB) but not under the detector's (2026-12-17 review: "…on Hulu" let go right after, from across the room).
+  return read?.text && state.soundAt < read.upto && state.voicedAt < read.upto ? read : null;
+}
+
 async function finish(samples) {
   if (state.done) return;
   state.done = true;
-  const { text, decodeMs } = samples.length ? await decode(samples) : { text: '', decodeMs: 0 };
+  const kept = lastReadStands();
+  const { text, decodeMs } = kept ? { text: kept.text, decodeMs: 0 } : samples.length ? await decode(samples) : { text: '', decodeMs: 0 };
   if (SAVE_DIR && samples.length) save(samples, text);
-  send({ type: 'final', text, decodeMs });
+  // `reused`: the last partial's words, and `savedMs` how long reading them again would have taken, about.
+  send({ type: 'final', text, decodeMs, ...(kept ? { reused: true, savedMs: kept.decodeMs } : {}) });
 }
 
 function save(samples, text) {
@@ -276,6 +309,9 @@ function keepUnsure(samples, facts) {
   }
 }
 
+/** Utterances are told in the order they were said, though Groq may take longer over one than the recognizer here does over the next. */
+let told = Promise.resolve();
+
 /** Decodes off the audio's path, so nothing said meanwhile is lost. Falling behind keeps only the newest. */
 async function overheard(samples, ahead = null, startedAt = null, endedAt = null, judging = {}) {
   const during = listens;
@@ -286,7 +322,11 @@ async function overheard(samples, ahead = null, startedAt = null, endedAt = null
   decoding = true;
   try {
     for (let next = { samples, ahead, startedAt, endedAt, during, judging }; next; ) {
-      await hear(next.samples, next.ahead, next.startedAt, next.during, next.endedAt, next.judging);
+      const at = next.startedAt;
+      // The recognizer's part holds it; Groq's, when it's asked (cloud-stt.js), is waited on without, so what's said
+      // meanwhile is still looked at for his name, read at its pauses, heard over him and decoded, as ever.
+      const tell = await hear(next.samples, next.ahead, next.startedAt, next.during, next.endedAt, next.judging);
+      told = told.then(tell).catch((err) => send({ type: 'error', startedAt: at, detail: String(err?.message || err) }));
       next = waiting;
       waiting = null;
     }
@@ -296,7 +336,7 @@ async function overheard(samples, ahead = null, startedAt = null, endedAt = null
 }
 
 /** Who it was, then, if that's someone to listen to, what they said: a stranger's words aren't read. */
-async function judge(samples, startedAt = null, talked = null, { named = false, wakeScore = null } = {}) {
+async function judge(samples, startedAt = null, talked = null, { named = false, wakeScore = null } = {}, { cloud = true, signal = null, onAsk = null } = {}) {
   const seconds = samples.length / SAMPLE_RATE;
   const voice = voiceprint || teaching || training ? voiceOf(samples) : null;
   const { score, enrolled } = voiceprint ? (voice ? scored(voice, voiceprint, learned, trained) : { score: 0, enrolled: 0 }) : { score: null, enrolled: null };
@@ -314,17 +354,57 @@ async function judge(samples, startedAt = null, talked = null, { named = false, 
   const answer = who === 'stranger' && !speaking && seconds <= ANSWER_SECONDS && score >= ANSWER_FLOOR && Number.isFinite(startedAt) && startedAt <= awaitUntil && startedAt >= quietSince - ANSWER_EARLY_MS;
   if (answer) who = 'maybe';
   if (who === 'stranger') return { seconds, spoke, voice, score, enrolled, who };
-  return { seconds, spoke, voice, score, enrolled, who, ...(await decode(samples)) };
+  const local = await decode(samples);
+  const got = { seconds, spoke, voice, score, enrolled, who, text: local.text, decodeMs: local.decodeMs };
+  // Clearer hearing: only a voice the voiceprint says is the user's is ever sent, never a maybe or a stranger's.
+  // And only what's said to him: his name in it, or a follow-up soon after he spoke (cloud-stt.js FOLLOW_MS).
+  if (!clearer?.on || !voiceprint || who !== 'you' || teaching || training) return got;
+  // Not at this pause (readAhead): asked once it's over instead (hear).
+  if (!cloud) return { ...got, heldBack: true };
+  // `clearer`: Groq's words to come, waited on by whoever tells them (settled), not here.
+  return { ...got, clearer: clearerWords(samples, got, named, { signal, onAsk }) };
+}
+
+/** Groq's words for a reading of the user's voice (cloud-stt.js), as the reading they'd replace: the same, else. */
+function clearerWords(samples, got, named, { signal = null, onAsk = null } = {}) {
+  return clearer
+    .words(samples, { text: got.text, decodeMs: got.decodeMs }, { named, quietMs: speaking ? 0 : Date.now() - quietSince, signal, onAsk })
+    .then((words) => ({ ...got, text: words.text, decodeMs: words.decodeMs }), () => got);
+}
+
+/** A reading's last words: Groq's, once they're back, when it was asked. */
+const settled = (got) => (got?.clearer ? got.clearer : got);
+
+/**
+ * What was read at a pause wasn't all of it (they went on, or his name came after it): let go, and the request to
+ * Groq for it with it, stopped and not counted. Once one's been let go, this utterance's later pauses are read here
+ * only, and Groq's asked once it's over (hear): a request said with pauses in it costs two requests at most, not one
+ * a pause.
+ */
+function letAheadGo(during) {
+  during.ahead = null;
+  during.aheadStop?.abort();
+  during.aheadStop = null;
+  if (during.aheadAsked) during.cloudLater = true;
 }
 
 /**
- * An utterance that's over, told. `ahead`: it was read at its last pause (readAhead), and nothing was said after.
- * `endedAt`: when its last word did, about (the pause that ended it taken off).
+ * An utterance that's over: whose voice and what it said, read with the recognizer here. `ahead`: it was read at its
+ * last pause (readAhead), and nothing was said after. `endedAt`: when its last word did, about (the pause that ended
+ * it taken off). Returns what tells it, once Groq's words are back when it was asked (tell).
  */
 async function hear(samples, ahead, startedAt, during, endedAt = null, judging = {}) {
   const began = performance.now();
   const early = ahead ? await ahead.catch(() => null) : null;
-  const { seconds, spoke, voice, score, enrolled, who, text, decodeMs } = early || (await judge(samples, startedAt, Number.isFinite(startedAt) && Number.isFinite(endedAt) ? (endedAt - startedAt) / 1000 : null, judging));
+  let got = early || (await judge(samples, startedAt, Number.isFinite(startedAt) && Number.isFinite(endedAt) ? (endedAt - startedAt) / 1000 : null, judging));
+  // Read at its pause here only (letAheadGo): Groq's asked now it's over, once.
+  if (got.heldBack && clearer?.on) got = { ...got, heldBack: false, clearer: clearerWords(samples, got, !!judging.named) };
+  return () => tell(samples, settled(got), { startedAt, during, endedAt, began, early: !!early });
+}
+
+/** An utterance that's over, told. */
+async function tell(samples, reading, { startedAt, during, endedAt, began, early }) {
+  const { seconds, spoke, voice, score, enrolled, who, text, decodeMs } = await reading;
   if (during !== listens) return;
   const round = (value) => Math.round(value * 1000) / 1000;
   if (who === 'stranger') {
@@ -374,12 +454,19 @@ function readAhead() {
   if (!samples.length) return;
   // So far: from when speech began, less the pause it's being read at.
   const talked = Math.max(MIN_SPEECH_S, ((during.windows.length - Math.max(0, during.speechAt)) * WINDOW) / SAMPLE_RATE + MIN_SPEECH_S - EARLY_SILENCE_S);
-  const read = judge(samples, during.startedAt, talked, judgingOf(during));
+  const began = performance.now();
+  // What stops its request to Groq, if it's let go of (letAheadGo).
+  const stop = clearer?.on ? new AbortController() : null;
+  during.aheadAsked = false;
+  const read = judge(samples, during.startedAt, talked, judgingOf(during), { cloud: !during.cloudLater, signal: stop?.signal, onAsk: () => (during.aheadAsked = true) });
   during.ahead = read;
+  during.aheadStop = stop;
   read
+    .then(settled)
     .then((got) => {
       if (state !== during || during.ahead !== read || got.who === 'stranger' || !got.text) return;
-      send({ type: 'early', text: got.text, startedAt: during.startedAt, ...(got.who === 'maybe' ? { unsure: true } : {}) });
+      // afterMs: how long after the last word this is, as `heard` says it: the pause, then reading it.
+      send({ type: 'early', text: got.text, startedAt: during.startedAt, afterMs: Math.round(EARLY_SILENCE_S * 1000 + performance.now() - began), ...(got.who === 'maybe' ? { unsure: true } : {}) });
     })
     .catch((err) => send({ type: 'error', detail: String(err?.message || err) }));
 }
@@ -413,7 +500,7 @@ async function look() {
     during.wakeScore = score;
     // Read at a pause before his name was found: judged without it, so read again when it's over (hear).
     if (during.ahead) {
-      during.ahead = null;
+      letAheadGo(during);
       send({ type: 'resumed' });
     }
     if (!whole && backdrop) anchor(during, lookFrom);
@@ -533,12 +620,17 @@ function keepListening() {
 
 async function partial() {
   if (state.partialBusy || state.done || state.speechAt < 0) return;
-  state.partialBusy = true;
+  const during = state;
+  during.partialBusy = true;
   try {
-    const { text } = await decode(utterance());
-    if (!state.done && text) send({ type: 'partial', text });
+    // Read from this many windows: kept, so that if nothing more's said, it's the command's own words (finish).
+    const upto = during.windows.length;
+    const { text, decodeMs } = await decode(utterance());
+    if (state !== during || during.done) return;
+    during.lastRead = { text, upto, decodeMs };
+    if (text) send({ type: 'partial', text });
   } finally {
-    state.partialBusy = false;
+    during.partialBusy = false;
   }
 }
 
@@ -549,6 +641,10 @@ async function audio(samples) {
   for (; at + WINDOW <= buffer.length; at += WINDOW) {
     const window = buffer.slice(at, at + WINDOW);
     state.windows.push(window);
+    // Louder than the room: something's being said, if only softly (room.js).
+    const louder = room.hear(window, { talking: state.speechAt >= 0 });
+    if (louder) state.soundAt = state.windows.length - 1;
+    state.softRun = louder ? state.softRun + 1 : 0;
     vad.acceptWaveform(window);
     if (vad.isDetected() && state.speechAt < 0) {
       state.speechAt = state.windows.length - 1;
@@ -557,12 +653,23 @@ async function audio(samples) {
       state.startedAt = Math.round(Date.now() - ((buffer.length - at - WINDOW) / SAMPLE_RATE + MIN_SPEECH_S) * 1000);
       send({ type: 'speech', startedAt: state.startedAt });
     }
-    if (state.listening && soon) {
+    if (soon) {
       soon.acceptWaveform(window);
+      if (soon.isDetected()) state.voicedAt = state.windows.length - 1;
+      // A push-to-talk only asks it when the last word was (voicedAt): its pauses aren't read.
+      if (!state.listening) while (!soon.isEmpty()) soon.pop();
+    }
+    if (state.listening && soon) {
       // They've gone on talking: what was read at the pause was only part of it.
       if (state.ahead && soon.isDetected()) {
-        state.ahead = null;
+        letAheadGo(state);
         send({ type: 'resumed' });
+      } else if (state.ahead && state.softRun >= SOFT_RUN && !speaking) {
+        // A word too soft or short for the detector ("…please", "…now", said low over a fan): still more said, so
+        // the reading made at the pause isn't all of it, and the whole is read once it's over. Costs a reading, no
+        // words. Not while he's talking: his own voice from the speakers would do it every time.
+        letAheadGo(state);
+        send({ type: 'resumed', soft: true });
       }
       if (!soon.isEmpty()) {
         while (!soon.isEmpty()) soon.pop();
@@ -606,7 +713,10 @@ port.on('message', async ({ data }) => {
         break;
       case 'begin':
         vad?.reset();
+        soon?.reset();
         state = freshState();
+        // Another mic, maybe (the shortcut's page): its room is learned afresh.
+        room = createRoom();
         break;
       case 'voiceprint':
         voiceprint = data.print ? Float32Array.from(data.print) : null;
@@ -631,6 +741,10 @@ port.on('message', async ({ data }) => {
       case 'teaching':
         teaching = !!data.on;
         break;
+      case 'cloud':
+        if (data.config?.key) clearer ||= createCloudHearing({ log: (...parts) => console.error(...parts) });
+        clearer?.configure(data.config || null);
+        break;
       case 'keep':
         keepDir = typeof data.dir === 'string' ? data.dir : '';
         break;
@@ -641,6 +755,7 @@ port.on('message', async ({ data }) => {
         waiting = null;
         sinceRestart = 0;
         state = freshState(true);
+        room = createRoom();
         break;
       // The orb tapped while they were saying something (main.js orbTapped): what's being said ends here, as if
       // they'd paused, and is heard. Nothing being said, nothing happens. Listening goes on.

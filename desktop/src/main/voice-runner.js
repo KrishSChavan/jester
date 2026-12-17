@@ -1144,6 +1144,9 @@ export function createVoiceRunner({
         done = known.steps.slice(0, replayed.step);
       }
       if (await assistantReady()) {
+        // Its first read of the screen begins now, while the rest of the way to the task is gone through (host.js
+        // readAhead): the task takes it if it's still the screen then.
+        readScreenAhead({ force: true });
         const shut = await screenFree();
         if (shut) return { steps, outcome: bad(shut) };
         if (superseded()) return cancelled();
@@ -1186,6 +1189,20 @@ export function createVoiceRunner({
     return { steps, outcome };
   }
 
+  /**
+   * The screen read for the assistant's next task, before it asks (agent/read-ahead.js): kept a second, and used only
+   * if nothing has changed. Never over a task at work, whose numbers for the screen a new read would make stale, nor
+   * without Accessibility, with which nothing can be read.
+   */
+  function readScreenAhead(options = {}) {
+    if (!assistant?.readAhead || assistant.running || !canPost()) return;
+    try {
+      assistant.readAhead(options);
+    } catch (err) {
+      log('couldn’t read the screen ahead:', err.message);
+    }
+  }
+
   /** The apps, as read a moment ago if they were, and left for the command that follows. */
   function freshApps() {
     if (!catalog || Date.now() - catalog.at >= CATALOG_MS) catalog = { at: Date.now(), apps: readCatalog() };
@@ -1193,9 +1210,13 @@ export function createVoiceRunner({
   }
 
   return {
-    /** Read the apps while the user talks, so the command needn't wait for them. */
-    prepare() {
+    /**
+     * Read the apps while the user talks, so the command needn't wait for them. `screen`: what's said looks like work
+     * on the screen, so its first read is got ready too (readScreenAhead), at most once every few seconds.
+     */
+    prepare({ screen = false } = {}) {
       catalog = { at: Date.now(), apps: readCatalog() };
+      if (screen) readScreenAhead();
     },
     /**
      * @param {string} text

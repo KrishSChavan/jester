@@ -372,8 +372,8 @@ function renderContinuous() {
   $('continuousAssistant').checked = !!settings.continuousAssistant;
   $('continuousAssistant').disabled = !settings.enabled || !settings.voiceEnabled;
   $('continuous-hint').textContent = problem || (listening
-    ? 'Listening. Say “Jester”, “J” or “Jes” first. Nothing else you say is kept or sent anywhere.'
-    : 'Keeps the mic open for his name, then talks with you and does what you ask. What you hear is recognized on this computer.');
+    ? `Listening. Say “Jester”, “J” or “Jes” first. ${hearsClearer() ? 'What you say to him is written down by Groq (Settings › Models); nothing else you say is kept or sent anywhere.' : 'Nothing else you say is kept or sent anywhere.'}`
+    : `Keeps the mic open for his name, then talks with you and does what you ask. ${hearsClearer() ? 'What you say to him in your own voice is written down by Groq (Settings › Models).' : 'What you hear is recognized on this computer.'}`);
   $('voice-print-teach').textContent = teaching ? 'Cancel' : knowsYou ? 'Teach again' : 'Teach him';
   $('voice-print-teach').disabled = !settings.enabled || !settings.voiceEnabled;
   $('voice-print-forget').hidden = !knowsYou || !!teaching;
@@ -509,6 +509,19 @@ function spentLine(spend) {
   return ` · ${about} for ${replies}`;
 }
 
+/** A Groq key is saved: what he hears of the user's own voice can be written down by Groq (speech/cloud-stt.js). */
+const groqSaved = () => savedModels.some((connection) => connection.provider === 'groq');
+/** Clearer hearing is on: on with a Groq key unless turned off. */
+const hearsClearer = () => groqSaved() && settings?.cloudHearing !== false;
+
+/** Clearer hearing's switch, shown only with a Groq key to use. */
+function renderHearing() {
+  if (!settings) return;
+  const shown = groqSaved();
+  $('hearing-heading').hidden = $('cloud-hearing').hidden = !shown;
+  $('cloudHearing').checked = hearsClearer();
+}
+
 function renderConnections(reply) {
   const saved = reply?.connections || [];
   savedModels = saved;
@@ -516,6 +529,7 @@ function renderConnections(reply) {
   $('connection-error').textContent = reply?.ok === false ? reply.error : '';
   fitTalking();
   renderJobs();
+  renderHearing();
   renderIndex();
   $('connections').hidden = !saved.length;
   $('connections').replaceChildren(
@@ -1076,6 +1090,7 @@ function render() {
   renderCloud();
   renderPermissions();
   renderPictures();
+  renderHearing();
   renderMemory();
   renderTools();
   renderDay();
@@ -1528,6 +1543,7 @@ $('agentScreenshots').addEventListener('change', (event) => save({ agentScreensh
 $('assistantBehind').addEventListener('change', (event) => save({ assistantBehind: event.target.checked }));
 $('keepUnsureSpeech').addEventListener('change', (event) => save({ keepUnsureSpeech: event.target.checked }));
 $('duckMedia').addEventListener('change', (event) => save({ duckMedia: event.target.checked }));
+$('cloudHearing').addEventListener('change', (event) => save({ cloudHearing: event.target.checked }));
 for (const id of ['briefMorning', 'briefEvening', 'checkIns', 'offerWork']) $(id).addEventListener('change', (event) => save({ [id]: event.target.checked }));
 $('eveningAt').addEventListener('change', (event) => /^\d\d:\d\d$/.test(event.target.value) && save({ eveningAt: event.target.value }));
 $('memoryConversations').addEventListener('change', (event) => save({ memoryConversations: event.target.checked }));

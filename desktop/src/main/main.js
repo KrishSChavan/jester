@@ -122,6 +122,7 @@ import { createSpeaker, systemVoice } from './speaker.js';
 import { startSpeech } from './speech.js';
 import { createModelFetcher, fetchWords, FIRST_SET, MODEL_FILES, modelsAt } from './speech/model-fetch.js';
 import { MODELS_DIR, SPEECH_CHOICES } from './speech/models.js';
+import { cloudHearingConfig } from './speech/cloud-stt.js';
 import { createStopButton } from './stop-button.js';
 import { createEscStop } from './esc-stop.js';
 import { createLiveActivities, DONE_KEPT_S, privateQuestion } from './live-activities.js';
@@ -872,6 +873,7 @@ async function refresh() {
   ducker?.setEnabled(settings.duckMedia !== false);
   // Voices he wasn't sure of, kept for tuning only when the user's said to (Settings › Assistant and voice).
   speech?.setKeeping(settings.keepUnsureSpeech === true ? path.join(app.getPath('userData'), 'heard') : '');
+  syncCloudHearing();
   askForWhatsOn(before);
   updateListening();
   openVault();
@@ -882,6 +884,20 @@ async function refresh() {
   syncTools();
   updateTray();
   post(desktopState());
+}
+
+/**
+ * Clearer hearing (speech/cloud-stt.js, Settings › Models): with a Groq key saved and the switch not turned off, what
+ * the voiceprint says is the user's own voice is written down by Groq's Whisper, the recognizer here when it can't.
+ * Where the hearing is: on his server for a linked Mac, which holds the same keys and settings.
+ */
+let cloudHearingOn = false;
+async function syncCloudHearing() {
+  const connections = (await loadConnections().catch(() => [])) || [];
+  const config = cloudHearingConfig({ settings, connections });
+  if (!!config !== cloudHearingOn) log(`hearing: ${config ? 'clearer hearing on (Groq Whisper for your own voice)' : 'everything heard here'}`);
+  cloudHearingOn = !!config;
+  speech?.setCloudHearing(config);
 }
 
 /** His tools are open to other apps only while Settings › Tools says so: off unless the user turns it on. */
@@ -3549,6 +3565,9 @@ let warmedAt = 0;
  * first question after that waited on it for up to 1.2 s, or went without (vault-index.js QUERY_MS).
  */
 function warmUp() {
+  // The way to his talking model, opened while the rest is said (model-jobs.js preconnect): free, no key sent, and
+  // at most once a minute of its own accord.
+  Promise.resolve(talking?.preconnect?.()).catch((err) => log('couldn’t open the way to his model:', err.message));
   if (Date.now() - warmedAt < WARM_EVERY_MS) return;
   warmedAt = Date.now();
   vaultIndex?.warm().catch((err) => log('couldn’t get the notes’ search ready:', err.message));
@@ -6604,6 +6623,7 @@ async function start() {
   onStorageChanged((changes, area) => {
     if (area === 'local' && changes.settings) refresh();
     if (area === 'local' && (changes.webSearch || changes.modelConnections)) noteSearchKeys();
+    if (area === 'local' && changes.modelConnections) syncCloudHearing();
     // His settings, one set while linked (settings-sync.js): the server's to its Macs, a Mac's own to the server.
     if (area === 'local' && SERVER && (changes.settings || changes.modelConnections || changes.webSearch)) settingsToMacs().catch((err) => log('settings: couldn’t send them to the Mac:', err.message));
     if (area === 'local' && macSync && changes.settings) storage.local.get('settings').then(({ settings: stored }) => macSync?.changed(stored || {})).catch(() => undefined);

@@ -1037,6 +1037,42 @@ function httpError(config, status, body) {
   return Object.assign(new Error(message), { code: 'http_error', status, retryable: false, ...(type ? { type } : {}) });
 }
 
+/** How long the way to a provider is given to open (preconnect): past this, the request itself will open it. */
+const PRECONNECT_MS = 3000;
+
+/**
+ * Opens the way to a model's provider before it's asked anything (the user, 2026-12-17: "warm the model when his name
+ * is heard… open the connection early"): the name lookup, the connection and its encryption, which a request after
+ * a few idle seconds otherwise waits on first. A HEAD of the provider's front door, with no key and nothing asked of
+ * any model, so it costs nothing and counts against no plan's requests; whatever it answers (most say 404), the
+ * connection it came over is kept for the request that follows, if one does soon. Nothing for a model on this
+ * computer, which has none of that to wait on.
+ * @returns {Promise<{ok:boolean, ms:number, origin:string, status?:number}|null>} null: nothing to open
+ */
+export async function preconnect(config, { fetchImpl = globalThis.fetch, timeoutMs = PRECONNECT_MS } = {}) {
+  let origin;
+  try {
+    const url = new URL(config?.baseUrl);
+    if (url.protocol !== 'https:') return null;
+    origin = url.origin;
+  } catch {
+    return null;
+  }
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(`${origin}/`, { method: 'HEAD', redirect: 'manual', credentials: 'omit', cache: 'no-store', signal: controller.signal });
+    // Nothing to read: let it go, so the connection's free for the request.
+    await response?.body?.cancel?.().catch(() => undefined);
+    return { ok: true, ms: Date.now() - started, origin, status: response?.status };
+  } catch {
+    return { ok: false, ms: Date.now() - started, origin };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Asks a model and reads its reply as JSON. `onText(text so far)`: the reply is read as it's written, from the models
  * that send it so (streams()). `plain`: Claude isn't held to the schema, which costs it half a second before its

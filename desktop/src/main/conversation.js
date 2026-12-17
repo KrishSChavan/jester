@@ -41,6 +41,7 @@ import { BARE_ANSWER, BARE_POLITE, offerAsked, offerReply, offersLine } from './
 import { askingOptions, askingQuestion, calendarAsked, mediaAsked, showsWork, taskCards, tasksAsked, toolCard, toolItem, weatherAsked, workLabel } from './work-cards.js';
 import { didSentence } from '../../../jester-extension/src/common/done-so-far.js';
 import { tooSoon } from './answer-timing.js';
+import { onlyFinishes, restAfter, wholeCommand } from './early-act.js';
 
 /** How long he waits for more: after just his name, and after answering, with no need to say it again. */
 const OPEN_MS = 12000;
@@ -228,6 +229,19 @@ export function agrees(meant, label = '') {
  * was handed to his model as something new to answer.
  */
 const NO = /^\W*(?:(?:no|nope|nah|actually|wait|ok|okay|yeah|oh|well|um|uh|sorry)[\s,.!]+)*(?:no|nope|nah|wait|don['’]?t|do not|cancel|stop|never ?mind|not (?:now|yet|right now)|hold on|leave it|forget it)(?: (?:send|do) (?:it|that))?(?:[\s,]+(?:(?:that['’]?s|that is|it['’]?s|it is|i['’]?m|i am|we['’]?re) )?(?:okay|ok|fine|good|alright|all good|all set))?(?:[\s,]+(?:thanks|thank you|please|though|really|for now))*\W*$/i;
+/**
+ * A no that's whole at the short pause (actEarly): only the plain ones. "Wait" and "hold on" are a no once the
+ * utterance is over, but at a pause they're as often the start of something more.
+ */
+const EARLY_NO = /^\W*(?:no|nope|nah|not now)(?:[\s,]+(?:thanks|thank you|please|don['’]?t))?\W*$/i;
+/**
+ * Leave he's asked (a send, a buy, a delete, a setting) and work he's offered are done the moment they're answered,
+ * and can't be taken back. At the pause, only the answers nobody opens a sentence with: not "okay", "alright", "sure"
+ * or "yeah" ("Okay… wait, change it to Friday", "Yeah… just the first one"), nor a bare "no" ("No… problem, go
+ * ahead"). Those wait for the end of the utterance, as before (2026-12-17 review).
+ */
+const SURE_YES = /^\W*(?:yes|yep|yup|absolutely|definitely|of course|go ahead|go for it|do it|please do|send it)(?:[\s,]+(?:please|thanks|thank you|go ahead|do it|send it))?\W*$/i;
+const SURE_NO = /^\W*(?:(?:nope|nah|not now)(?:[\s,]+(?:thanks|thank you|please))?|no[\s,]+(?:thanks|thank you|no)|no[\s,]+don['’]?t)\W*$/i;
 /**
  * A few words for when a tool that takes a while is begun and his model said nothing first: about the thing itself,
  * as far as the call says what that is. A question to the user needs none: it's its own first words.
@@ -1063,6 +1077,15 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   /** Work he's just offered to do (offers.js), waiting on a yes: {list:[{id, ask, label, kind}], askedAt, expiresAt, answerBy?}. */
   let workOffer = null;
   let ponders = 0;
+  /**
+   * What was taken at the short pause (actEarly), whole by its shape: {startedAt, text, named, turn}. The same words
+   * heard whole at the end of the utterance aren't taken again; more words after them are what was said next.
+   */
+  let actedEarly = null;
+  /** Each pause read, and each going on after one: a check still under way for an older one comes to nothing. */
+  let earlyReads = 0;
+  /** The utterance last heard whole, by when it began: one the short pause's check finished after is already done. */
+  let heardWhole;
   /** What he's saying, in order: one line at a time. */
   let queue = Promise.resolve();
   let hushes = 0;
@@ -2572,6 +2595,58 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     pendingTimer.unref?.();
   }
 
+  /**
+   * A plain yes or no, at the short pause, to what he's waiting on: leave he's asked (not a question only their own
+   * words answer), or a question of his in conversation, or work he's offered. A yes begun in the first half second
+   * of his asking is left for the end of the utterance, which turns it away as ever (answer-timing.js).
+   */
+  function answersEarly(meant, startedAt) {
+    const yes = YES.test(meant);
+    if (!yes && !EARLY_NO.test(meant)) return false;
+    // Done on, it can't be undone (SURE_YES): only the plainest.
+    const sure = (yes ? SURE_YES : SURE_NO).test(meant);
+    if (assistant.asking) return sure && !assistant.asked?.open && startedAt >= leaveAskedAt && (!yes || !tooSoon(leaveAskedAt, startedAt));
+    if (assistant.running) return false;
+    if (question && startedAt >= question.since - EARLY_MS && startedAt < question.until) return true;
+    return sure && answersOffer(meant, startedAt);
+  }
+
+  /**
+   * What's been said so far, at the short pause, taken now if it's whole by its shape (early-act.js): a command he
+   * knows with no model, said with his name, that asks nothing first; or a plain yes or no to what he's waiting on.
+   * It goes on exactly as it would have once heard whole (overheard), only 0.3 s sooner, on any model, free ones
+   * too, since none is asked whether it's whole. Not over his own voice, nor a ringing timer, nor while a question
+   * of his waits on words of its own (a search's topic, a briefing).
+   * @returns {Promise<boolean>} whether it was taken
+   */
+  async function actEarly(said, { startedAt, unsure = false, afterMs } = {}, read = earlyReads) {
+    if (!Number.isFinite(startedAt) || actedEarly?.startedAt === startedAt || heardWhole === startedAt) return false;
+    // Begun once he'd stopped, as an answer is (overheard screens the second after his line as ever); never over him.
+    if (talking || overlappedSpeech(startedAt) || ring?.ringing()) return false;
+    if ((searchClarification && searchClarification.expiresAt > now()) || (briefingOffer && briefingOffer.expiresAt > now())) return false;
+    const { woken: called, rest } = addressed(said);
+    const named = called || tappedAt(startedAt);
+    const meant = (called ? rest : String(said)).trim();
+    if (!meant || echoes(meant)) return false;
+    const kind = answersEarly(meant, startedAt) ? 'answer' : named && wholeCommand(meant) && !assistant.asking && !assistant.running ? 'command' : '';
+    if (!kind) return false;
+    if (kind === 'command') {
+      // Done with no model, and asking nothing first: what the rest of a sentence could change is small and undone
+      // as easily (the volume, the music, a scroll).
+      try {
+        if (!(await commands.knows(meant)) || (await commands.risky(meant))) return false;
+      } catch {
+        return false;
+      }
+      // They went on meanwhile, or it's been heard whole already: that's the one that counts.
+      if (read !== earlyReads || heardWhole === startedAt || actedEarly?.startedAt === startedAt) return false;
+    }
+    actedEarly = { startedAt, text: said, named, kind, turn: null };
+    log(`taken at the short pause: ${kind === 'answer' ? 'a plain answer to what he asked' : 'a command he knows'}${Number.isFinite(afterMs) ? `, ${afterMs} ms after the last word` : ''}`);
+    actedEarly.turn = receive(said, { unsure, lag: afterMs, startedAt }) ?? null;
+    return true;
+  }
+
   async function turn(text, { overheard, typed = false, unsure = false, unnamed = false, mentioned = false, lead = '', lag = NaN, startedAt, briefingId = '', offerIds = null } = {}) {
     const beganAt = Number.isFinite(startedAt) ? startedAt : now();
     const clarification = searchClarification && beganAt >= searchClarification.askedAt && searchClarification.expiresAt > beganAt ? searchClarification : null;
@@ -3034,11 +3109,12 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * could be someone else's.
    * @returns {Promise<void>|null} his turn, or null when it wasn't one
    */
-  function overheard(text, { unsure = false, lag = NaN, startedAt } = {}) {
+  function overheard(text, { unsure = false, lag = NaN, startedAt, asNamed = false } = {}) {
     const { woken: called, rest, before: lead = '' } = addressed(text);
-    // The orb tapped just before: as good as his name, for this one thing said.
+    // The orb tapped just before: as good as his name, for this one thing said. `asNamed`: the rest of a sentence
+    // whose start, with his name, was taken at the short pause (actEarly).
     const tapped = tappedAt(startedAt);
-    const woken = called || tapped;
+    const woken = called || tapped || asNamed;
     const meant = called ? rest : String(text).trim();
     if (!meant && !woken) return null;
     if (tapped && meant) tappedUntil = 0;
@@ -3190,6 +3266,24 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     return turn(meant, { overheard: true, unsure, unnamed: !woken && !replies, mentioned: !woken && named(meant), lead: woken ? lead : '', lag, startedAt });
   }
 
+  /** What's being said has its words, whole or at the short pause: the pill's waits on it end, and it's heard. */
+  function receive(text, { unsure = false, lag = NaN, startedAt, asNamed = false } = {}) {
+    const early = wokenEarly;
+    wokenEarly = false;
+    arrived(startedAt);
+    const turned = overheard(text, { unsure, lag, startedAt, asNamed });
+    // He looked up at his name, and it wasn't him they wanted after all.
+    if (!turned && early && !assistant.running && !interruption) show({ active: false });
+    return turned ?? undefined;
+  }
+
+  function arrived(startedAt) {
+    // The sound the pill was listening on for has its words: it's no longer being said (stopListening).
+    if (Number.isFinite(startedAt) && startedAt === heldFor) heldFor = undefined;
+    // The words of what a tap ended: no longer waited for.
+    if (Number.isFinite(startedAt) && startedAt === cutFor) cutUntil = 0;
+  }
+
   return {
     /**
      * What this chat's tools are made of, for a second set of them: Hermes's, at work on a big job of this chat's
@@ -3224,25 +3318,38 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     },
     /** A finished utterance from the always-on mic, for him or not; `unsure` as for overheard(). `lag`: how long after the last word it got here, for the log. */
     heard(text, { unsure = false, lag = NaN, startedAt } = {}) {
-      const early = wokenEarly;
-      wokenEarly = false;
-      // The sound the pill was listening on for has its words: it's no longer being said (stopListening).
-      if (Number.isFinite(startedAt) && startedAt === heldFor) heldFor = undefined;
-      // The words of what a tap ended: no longer waited for.
-      if (Number.isFinite(startedAt) && startedAt === cutFor) cutUntil = 0;
-      const turned = overheard(text, { unsure, lag, startedAt });
-      // He looked up at his name, and it wasn't him they wanted after all.
-      if (!turned && early && !assistant.running && !interruption) show({ active: false });
-      return turned ?? undefined;
+      if (Number.isFinite(startedAt)) heardWhole = startedAt;
+      const acted = Number.isFinite(startedAt) && actedEarly?.startedAt === startedAt ? actedEarly : null;
+      if (!acted) return receive(text, { unsure, lag, startedAt });
+      // Taken at the short pause already (actEarly): the same words aren't done twice.
+      actedEarly = null;
+      const rest = restAfter(acted.text, text);
+      // After a command: words that only finish it ("pause… the music", "turn it up… a little more"), or the whole
+      // still the same command, are what was done, not a request of their own.
+      const finished = !!rest && acted.kind === 'command' && (onlyFinishes(rest) || wholeCommand(addressed(text).rest || text));
+      if (!rest || finished) {
+        if (finished) log(`went on after the short pause: “${rest}” only finished what was done`);
+        arrived(startedAt);
+        return acted.turn ?? undefined;
+      }
+      // They went on after it after all ("pause… the video in Chrome"): what came after is what's said next, as the
+      // user chose (2026-12-17), with his name if the start had it, or a voice that's surely theirs.
+      log(`went on after the short pause: “${rest}” is taken as said next`);
+      return receive(rest, { unsure, lag, startedAt, asNamed: acted.named || (!unsure && knowsYou()) });
     },
     /** His name, with the user still talking: he's listening, before they're done. */
     /**
-     * What's been said so far, at a pause that may be its end: he starts thinking about it, where that's allowed
-     * (`thinkAhead`), and says and does nothing. If those were the words, heard() carries on from there.
+     * What's been said so far, at a pause that may be its end. Whole by its shape (actEarly: a simple command he
+     * knows, with his name; a plain yes or no to what he's waiting on), it's taken now. Otherwise he starts thinking
+     * about it, where that's allowed (`thinkAhead`), and says and does nothing; if those were the words, heard()
+     * carries on from there.
      * @returns {Promise<void>}
      */
     paused(text, timing = {}) {
-      return ponder(text, timing).catch((err) => log('couldn’t think ahead:', err.message));
+      const read = (earlyReads += 1);
+      return actEarly(text, timing, read)
+        .then((acted) => (acted || read !== earlyReads ? undefined : ponder(text, timing)))
+        .catch((err) => log('couldn’t think ahead:', err.message));
     },
     /** Speech that began in time keeps the pill listening until its words arrive. */
     hearing({ startedAt, interrupt = false, verified = false, text = '', unsure = false } = {}) {
@@ -3285,6 +3392,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     },
     /** They went on talking after the pause: what was begun then is dropped. */
     wentOn() {
+      earlyReads += 1;
       dropPending();
     },
     /**
@@ -3652,6 +3760,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       cutUntil = 0;
       openUntil = 0;
       tappedUntil = 0;
+      actedEarly = null;
+      earlyReads += 1;
       expect(0);
       hush();
       dropPending();

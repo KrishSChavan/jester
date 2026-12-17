@@ -40,6 +40,7 @@
 import { parseShortcut } from '../os-actions.js';
 import { MEDIA_KEYS, menuPath } from './actions.js';
 import { pictureRefusal } from './marks.js';
+import { createReadAhead } from './read-ahead.js';
 import { elementById, findElements, findTarget, lookFor, plain, screenChanges, screenShape } from './screen.js';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -152,6 +153,8 @@ const SAME_PLACE_PT = 3;
 const RECHECK_AFTER_MS = 250;
 /** How many of its latest reads the host keeps the time of. */
 const READS_KEPT = 16;
+/** Looks for a control a plan named and that isn't drawn yet (seek): Freefall's 0.25 s, less a look's own time. */
+const SEEK_GAP_MS = 200;
 
 const middle = (frame) => (frame && frame.w > 0 && frame.h > 0 ? { x: frame.x + frame.w / 2, y: frame.y + frame.h / 2 } : null);
 /** An element the driver describes (`elementAt`), by the role a snapshot would give it: '' for one it leaves out. */
@@ -181,6 +184,21 @@ const tidy = (value, max = 240) => String(value ?? '').replace(/\s+/g, ' ').trim
 const quoted = (value) => `“${tidy(value, 60)}”`;
 /** Whether an app is the one read: its process, or (a Windows Store app) the one its frame holds. */
 const sameApp = (pid, app) => pid === app?.pid || (app?.hostedPid !== undefined && pid === app.hostedPid);
+/**
+ * Whether the window in front (the driver's `frontmost`) is the one a snapshot read: by title when both have one,
+ * else by where it is. On a Mac the window server's title needs Screen Recording, which is optional, and is null
+ * without it, while the snapshot's (accessibility's) never is: the place is what's left to tell them by. Neither
+ * known: the same app's, which is all that can be said.
+ */
+function sameWindow(front, read) {
+  const title = plain(front?.title);
+  const own = plain(read?.title);
+  if (title && own) return title === own;
+  const at = front?.bounds;
+  const was = read?.frame;
+  if (!at || !was) return true;
+  return ['x', 'y', 'w', 'h'].every((side) => Math.abs(at[side] - was[side]) <= SAME_PLACE_PT);
+}
 
 /**
  * Whether two glances at the screen (the driver's `glance`: grey bytes as hex) differ enough to say something
@@ -1140,6 +1158,33 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
   }
 
   /**
+   * The screen looked at until `wanted(snapshot)` says what it's waiting for is there (a control a plan named, not
+   * drawn yet), for at most `within` ms: watched as a step's screen is (look, never back to back), not slept on.
+   * @returns {Promise<{snapshot:object|null, found:any, looks:number}>}  the last look, and what wanted made of it
+   */
+  async function seek(wanted, { within, signal } = {}) {
+    const from = now();
+    let counted = 0;
+    const spent = () => Math.max(now() - from, counted);
+    let last = null;
+    let looks = 0;
+    while (!signal?.aborted && spent() < within) {
+      const gap = Math.min(SEEK_GAP_MS, Math.max(1, within - spent()));
+      await wait(gap);
+      counted += gap;
+      const at = now();
+      const seen = await look();
+      counted += Math.max(0, now() - at);
+      looks += 1;
+      if (!seen) continue;
+      last = seen;
+      const found = wanted(seen);
+      if (found) return { snapshot: seen, found, looks };
+    }
+    return { snapshot: last, found: null, looks };
+  }
+
+  /**
    * The screen: what a menu-bar icon opened while it's open; else the app a task is working on behind another,
    * while it's still behind; else the window in front.
    */
@@ -1377,8 +1422,28 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
     }
   }
 
+  // The first read of a task, got ready while the way to it is gone through (read-ahead.js): the newest read there
+  // is, of the app and window still in front.
+  const ahead = createReadAhead({
+    observe,
+    now,
+    newest: () => [...readAt.keys()].at(-1),
+    inFront: async (snapshot) => {
+      const reply = await driver.call('frontmost').catch(() => null);
+      const app = frontApp(reply);
+      if (!app || !sameApp(app.pid, snapshot.app) || !sameApp(reply?.app?.pid, snapshot.app)) return false;
+      return sameWindow(reply?.window, snapshot.window);
+    }
+  });
+
   return {
     observe,
+
+    /** Gets the task's first read of the screen ready ahead of it (read-ahead.js); `force`, however lately one was. */
+    readAhead: (options) => ahead.start(options),
+    /** That read, when it's the screen now; else why not (`miss`), or null when there was none. Used once. */
+    ahead: () => ahead.take(),
+    seek,
 
     /** A task begins: nothing of the last one's app is held on to. What a menu-bar icon opened, if still open, is still the screen. */
     begin() {

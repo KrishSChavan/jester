@@ -8,7 +8,8 @@
  *
  * The phases come in this order: thinking (a look begins), seen (the screen is read), then whatever the model's
  * answer led to (task, acting, acted, invalid, asking); planning, then what the plan led to; acting, then acted;
- * asking, then whatever came after the answer.
+ * asking, then whatever came after the answer. ready (a task's first read, got ready ahead of it or not: read-ahead.js)
+ * and named (a control a plan named, waited for: executor.js) carry their own times.
  */
 
 /** A length of time as the log says it: "45 ms", "1.2 s". */
@@ -24,6 +25,8 @@ export function took(ms) {
 export function createStepClock(now = Date.now) {
   const begun = now();
   const totals = { read: 0, model: 0, act: 0, you: 0 };
+  /** The first read got ready ahead of the task: whether it was, and the time it saved (read-ahead.js). */
+  const ahead = { tried: 0, hits: 0, saved: 0 };
   /** When a look began, until the screen's read. */
   let looking = null;
   /** When the model was asked (the screen read, or the planner called), until whatever its answer led to. */
@@ -45,7 +48,7 @@ export function createStepClock(now = Date.now) {
         waiting = null;
       }
       // Whatever comes after the model was asked is what its answer led to.
-      if (asked !== null && phase !== 'seen' && phase !== 'planning') {
+      if (asked !== null && phase !== 'seen' && phase !== 'planning' && phase !== 'ready') {
         spent.model = at - asked;
         asked = null;
       }
@@ -64,6 +67,13 @@ export function createStepClock(now = Date.now) {
         acting = null;
         if (waiting === null) waiting = at;
       } else if (phase === 'unseen') looking = null;
+      else if (phase === 'ready') {
+        ahead.tried += 1;
+        if (step.hit) {
+          ahead.hits += 1;
+          ahead.saved += Math.max(0, Number(step.saved) || 0);
+        } else if (Number.isFinite(step.read)) spent.read = step.read;
+      } else if (phase === 'named' && Number.isFinite(step.waited)) spent.read = step.waited;
       for (const [part, ms] of Object.entries(spent)) totals[part] += Math.max(0, ms);
       return spent;
     },
@@ -79,9 +89,11 @@ export function createStepClock(now = Date.now) {
       if (waiting !== null) totals.you += Math.max(0, at - waiting);
       asked = acting = waiting = null;
       const parts = [['thinking', totals.model], ['reading', totals.read], ['doing', totals.act], ['your answers', totals.you]].filter(([, ms]) => ms > 0).map(([name, ms]) => `${name} ${took(ms)}`);
+      if (ahead.hits) parts.push(`read ahead, ${took(ahead.saved)} saved`);
+      else if (ahead.tried) parts.push('read ahead, not used');
       return `${took(at - begun)}${parts.length ? `: ${parts.join(', ')}` : ''}`;
     },
 
-    totals: () => ({ total: Math.max(0, now() - begun), ...totals })
+    totals: () => ({ total: Math.max(0, now() - begun), ...totals, ...(ahead.tried ? { ahead: { ...ahead } } : {}) })
   };
 }

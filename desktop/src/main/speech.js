@@ -75,6 +75,8 @@ export function startSpeech({ log = () => undefined } = {}) {
   let tap = null;
   /** Where voices he wasn't sure of are kept for tuning, or '' (the user's choice, off until made). */
   let keepDir = '';
+  /** Clearer hearing's key and how to ask (speech/cloud-stt.js), or null: everything's heard here. */
+  let cloud = null;
   let teaching = false;
   /** Kept across utility-process reloads so interruption checks follow playback. */
   let speaking = false;
@@ -132,7 +134,11 @@ export function startSpeech({ log = () => undefined } = {}) {
       }
       if (message?.type === 'wake') return void waker?.(message);
       if (message?.type === 'early') return void pauser?.(message.text, message);
-      if (message?.type === 'resumed') return void pauser?.(null);
+      if (message?.type === 'resumed') {
+        // `soft`: a word too quiet for the detector came after the pause (speech/room.js): read whole once it's over.
+        if (message.soft) log('speech: a soft word after the pause: what was read there is read again whole');
+        return void pauser?.(null);
+      }
       // Over with nothing in it for him: whoever was listening on for it is told.
       if (message?.type === 'stranger' || message?.type === 'ended') nobody?.({ startedAt: message.startedAt });
       if (message?.type === 'stranger') {
@@ -143,7 +149,9 @@ export function startSpeech({ log = () => undefined } = {}) {
       if (message?.type === 'final' && current) {
         // Audio heard well short of the time taken means some never arrived.
         const heard = current.samples / SAMPLE_RATE;
-        log('speech heard', JSON.stringify(message.text), `in ${message.decodeMs} ms · ${heard.toFixed(1)} s of audio over ${((Date.now() - current.started) / 1000).toFixed(1)} s`);
+        // `reused`: nothing was said after the last partial, so its words were the command's, with no second reading.
+        const read = message.reused ? `from the last partial, nothing said after it (saved about ${message.savedMs} ms)` : `in ${message.decodeMs} ms`;
+        log('speech heard', JSON.stringify(message.text), `${read} · ${heard.toFixed(1)} s of audio over ${((Date.now() - current.started) / 1000).toFixed(1)} s`);
       }
       send(message);
       if (current && (message?.type === 'final' || message?.type === 'error')) {
@@ -167,6 +175,7 @@ export function startSpeech({ log = () => undefined } = {}) {
     child.postMessage({ type: 'start', model });
     child.postMessage({ type: 'voiceprint', print: voiceprint, learned, trained });
     child.postMessage({ type: 'keep', dir: keepDir });
+    child.postMessage({ type: 'cloud', config: cloud });
     child.postMessage({ type: 'teaching', on: teaching });
     child.postMessage({ type: 'training', on: training });
     child.postMessage({ type: 'backdrop', on: backdrop });
@@ -347,6 +356,11 @@ export function startSpeech({ log = () => undefined } = {}) {
     /** `fn(samples)`: the always-on mic's audio, as it arrives, wherever it then goes. */
     tapAudio(fn) {
       tap = typeof fn === 'function' ? fn : null;
+    },
+    /** Clearer hearing (speech/cloud-stt.js cloudHearingConfig): the user's own voice written down by Groq; null stops. */
+    setCloudHearing(config) {
+      cloud = config?.key ? config : null;
+      service?.postMessage({ type: 'cloud', config: cloud });
     },
     /** Keeps voices he wasn't sure of in `dir`, for tuning; '' stops. */
     setKeeping(dir) {

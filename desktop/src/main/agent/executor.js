@@ -13,6 +13,7 @@
  */
 
 import { taskCaption } from './actions.js';
+import { FIND_WAIT_MS, findNamed } from './find-named.js';
 import { aborted, createRun, learnt, lookStep, modelTrouble, perform, tidy, UNREADABLE, unseen } from './loop.js';
 import { pickPlan, PLAN_SCHEMA, plannerInput, plannerPrompt, PLANNER_TOKENS, reactivePlan, shouldPlan, STUCK_WHYS, untilMet, validatePlan, writeTarget } from './plan.js';
 import { plain, screenChanges } from './screen.js';
@@ -20,9 +21,9 @@ import { plain, screenChanges } from './screen.js';
 /** What the snapshot shows of a field's value, less a margin: the text is compared this far. */
 const COMPARED_CHARS = 180;
 /** Steps sent to the app in front, which must be the one the plan opened. */
-const NEEDS_FRONT = new Set(['press', 'menu', 'write', 'place']);
+const NEEDS_FRONT = new Set(['press', 'menu', 'write', 'place', 'click']);
 /** Steps whose effect should show on screen: a slow app gets a second look. */
-const VISIBLE_STEPS = new Set(['press', 'menu']);
+const VISIBLE_STEPS = new Set(['press', 'menu', 'click']);
 const ENDS_IN_BREAK = /[\r\n\u2028\u2029]$/;
 /** Text fields, whose values can show a write landed. */
 const FIELD_ROLES = new Set(['textfield', 'searchfield', 'textarea', 'combobox']);
@@ -63,6 +64,43 @@ async function compileWrite(run, step, snapshot) {
   return { action: 'type', id: target.id, text: `${onNewLine ? '\n' : ''}${step.text}`, ...(area || end ? { mode: 'append' } : {}), ...(step.enter ? { enter: true } : {}) };
 }
 
+/** A control the plan named, and which of several: words for the model, when it's left to its eyes. */
+const named = (step) => `${step.target}${step.nth ? ` (number ${step.nth} of its kind, down the screen)` : ''}`;
+
+/** Whether a step must go to the app the plan opened, and it isn't the one this screen is of. */
+const awayFrom = (run, step, snapshot) => !!run.expectApp && NEEDS_FRONT.has(step.action) && !step.app && !isFront(run, snapshot);
+
+/**
+ * A control a click step names, found with no model (find-named.js): on this screen, or, not drawn yet, when it
+ * appears (host.js seek, for up to FIND_WAIT_MS). Two that fit alike is no answer, and isn't waited out; nor are names
+ * only near it ("Reply All" for "Reply"). Watched for in the app the plan opened alone: another app's window come
+ * forward while it's waited for ends the wait, and its controls are never matched. Mutates `seen` to the screen it
+ * was found on, which is the one the click is chosen from and judged by.
+ * @returns {Promise<{element:object}|{away:true}|null>}  the element; or away, another app came in front; or null:
+ *   the step is the model's
+ */
+async function findClicked(run, step, seen) {
+  const { host, signal, onStep } = run;
+  const options = step.nth ? { nth: step.nth } : {};
+  const found = findNamed(seen.snapshot, step.target, options);
+  if (found.element) return { element: found.element };
+  if (found.ambiguous || found.partial || !host.seek) {
+    onStep({ phase: 'named', found: false, why: found.ambiguous ? `${found.ambiguous} alike` : found.partial ? 'only names near it' : 'not on screen' });
+    return null;
+  }
+  const from = run.now();
+  const wanted = (screen) => {
+    if (awayFrom(run, step, screen)) return { away: true };
+    const { element } = findNamed(screen, step.target, options);
+    return element ? { element } : null;
+  };
+  const sought = await host.seek(wanted, { within: FIND_WAIT_MS, signal });
+  if (sought.snapshot) seen.snapshot = sought.snapshot;
+  const why = sought.found?.away ? 'another app in front' : sought.found ? '' : 'not on screen';
+  onStep({ phase: 'named', found: !!sought.found?.element, waited: run.now() - from, why });
+  return sought.found;
+}
+
 /**
  * A concrete step, done and checked with no model. Passed unconfirmed: it was
  * done, and nothing on screen says either way.
@@ -79,12 +117,29 @@ async function directStep(run, step) {
   }
   const { snapshot } = seen;
   // Keys never go to an app that took the focus. A window placed by name needs no app in front.
-  if (run.expectApp && NEEDS_FRONT.has(step.action) && !step.app && !isFront(run, snapshot)) {
+  if (awayFrom(run, step, snapshot)) {
     run.next = snapshot;
     return failed('step_failed', `${run.expectApp} isn’t in front, so nothing was done.`);
   }
   const { label, ...concrete } = step;
-  const action = step.action === 'write' ? await compileWrite(run, step, snapshot) : concrete;
+  let action = step.action === 'write' ? await compileWrite(run, step, snapshot) : concrete;
+  if (step.action === 'click') {
+    const clicked = await findClicked(run, step, seen);
+    if (signal?.aborted) return { stop: run.end(false, '', { cancelled: true }) };
+    // Found on a screen read while it was waited for: that screen's app is checked again, as the first one was.
+    if (clicked?.away || (clicked?.element && awayFrom(run, step, seen.snapshot))) {
+      run.next = seen.snapshot;
+      return failed('step_failed', `${run.expectApp} isn’t in front, so nothing was done.`);
+    }
+    const element = clicked?.element;
+    // Not one the screen settles: the model's to find, with its eyes, as any step that needs them is.
+    if (!element) {
+      run.next = seen.snapshot;
+      return { eyes: `Click ${named(step)}` };
+    }
+    // Judged, and asked about if it must be, as any click is (perform): a plan approves nothing.
+    action = { action: 'click', id: element.id };
+  }
   if (action.failed) {
     run.next = snapshot;
     return action;
@@ -117,6 +172,23 @@ async function directStep(run, step) {
     if (!(await holds(run, run.next, step.text))) return { passed: true, unconfirmed: true };
   }
   return { passed: true };
+}
+
+/**
+ * The task's first read of the screen: the one got ready while the way here was gone through (host.js readAhead), when
+ * it's the screen now, else read now. How it went is a step of its own, for the log's clock (step-clock.js).
+ */
+async function firstRead(run) {
+  const { host, onStep, now } = run;
+  const ahead = host.ahead ? await host.ahead().catch(() => null) : null;
+  if (ahead?.seen) {
+    onStep({ phase: 'ready', hit: true, saved: ahead.saved });
+    return ahead.seen;
+  }
+  const from = now();
+  const seen = await host.observe();
+  if (ahead) onStep({ phase: 'ready', hit: false, why: ahead.miss, read: now() - from });
+  return seen;
 }
 
 /** A step for the model's eyes: over when it says so, or when the screen does. */
@@ -183,7 +255,7 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
   onStep({ phase: 'task', caption: taskCaption(goal), by: 'goal' });
   if (signal?.aborted) return cancelled();
   // Only the app's name goes further than this: the planner never sees the screen.
-  const first = await host.observe();
+  const first = await firstRead(run);
   if (signal?.aborted) return cancelled();
   if (!first.ok) {
     onStep({ phase: 'unseen', detail: tidy(first.detail, 400) });
@@ -239,6 +311,8 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
     const stepCalls = plan.reactive ? Infinity : limits.stepCalls;
 
     let outcome = step.action === 'look' ? await eyesOn(run, { what: step.what, until: step.until, info, maxCalls: stepCalls }) : await directStep(run, step);
+    // A control the plan named, that the screen didn't settle: found by the model's eyes instead, as before click steps.
+    if (outcome.eyes) outcome = await eyesOn(run, { what: outcome.eyes, info, maxCalls: stepCalls });
     // A step that failed is the model's, told why, unless it's an app that isn't there.
     if (outcome.failed && outcome.failed.why !== 'app_missing') {
       const { why, detail } = outcome.failed;

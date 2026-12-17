@@ -4007,6 +4007,20 @@ None tried with your Messages.
 212. **Pictures with secrets blacked out.** On a sign-in or checkout page in Chrome, ask him to look at the page with
      a picture: dev.log says the picture was taken with fields blacked out (no longer "no picture"). While a password
      field has the keyboard (Secure Input, e.g. Terminal's sudo prompt), no picture is taken at all.
+213. **Quick commands at the short pause** (2026-12-17, Faster bundle; server updated + Jester restarted). With music
+     playing say "Jester, next song" and stop: it skips noticeably sooner than before. Say "Jester, next… week's
+     meetings": no song is skipped. Say "Jester, pause… the music": it pauses once, and nothing else is asked.
+214. **Early yes only when it's sure.** At his "Send …?" question (wait a moment first) say "yes": it goes at once.
+     Say "okay… wait, change it to Friday": nothing is sent and the change is taken.
+215. **Clearer hearing with Groq** (Settings › Models shows it once a Groq key is saved). Ask him something long with a
+     name in it: dev.log (server) shows `speech: hearing: Groq Whisper, N ms`. Have someone else talk near the mic:
+     `hearing: here, …` (their voice never goes). "Next song" and yes/no stay `here`. Turn Wi-Fi off: he still hears
+     you (local), after at most 2.5 s once.
+216. **Planned clicks without a model wait.** "Open Notes and click the New Note button": dev.log's step timings
+     show the click with no model turn for it. "Click Reply" in Mail with both Reply and Reply All showing clicks
+     Reply; "click News" never clicks "New".
+217. **Screen read ahead.** Start any computer task by voice: the task's end line in dev.log says "read ahead, N ms
+     saved" (or "not used" when the window changed in between).
 
 
 ### Hermes, for big jobs (2026-12-10)

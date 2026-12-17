@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { judged, scored, worthLearning } from '../desktop/src/main/voiceprint.js';
 import { named, wakesEarly } from '../desktop/src/main/wake.js';
+import { createRoom } from '../desktop/src/main/speech/room.js';
 
 const RATE = 16000;
 const WINDOW = 512;
@@ -58,7 +59,7 @@ function service({ decode = async () => ({ text: 'Jester, the whole response.' }
   vm.runInNewContext(source, {
     fs: { existsSync: () => voice !== null }, path: {},
     createRequire: () => () => ({ Vad, OfflineRecognizer, SpeakerEmbeddingExtractor }),
-    judged, scored, worthLearning, named, wakesEarly,
+    judged, scored, worthLearning, named, wakesEarly, createRoom,
     modelDir: () => '', SPEECH_MODELS: { fake: { kind: 'offline', config: () => ({}) } }, VAD_MODEL: '', VOICE_MODEL: '',
     process: { env: {}, parentPort: { postMessage: (message) => messages.push(message), on: (_name, fn) => { receive = fn; } } },
     performance: { now: () => time }, Date: { now: () => time }, Float32Array, console
