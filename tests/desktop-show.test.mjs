@@ -60,8 +60,10 @@ function scriptedDriver(answers = {}) {
 const hostOn = (driver, extra = {}) =>
   createDesktopHost({ driver, activate: async () => undefined, openApp: async () => ({ ok: true, text: '' }), openUrl: async () => undefined, dispatch: async () => ({ ok: true }), wait: async () => undefined, platform: 'darwin', ...extra });
 
-test('show mode takes only pointing and looking from its model: never a click, a key, text or an app', () => {
-  assert.deepEqual(GUIDE_ACTIONS, ['point', 'find', 'screenshot', 'finish']);
+test('show mode takes only pointing, bringing its app forward and looking from its model: never a click, a key or text', () => {
+  assert.deepEqual(GUIDE_ACTIONS, ['point', 'bring', 'find', 'screenshot', 'finish']);
+  assert.deepEqual(validateGuideTurn({ action: { action: 'bring', app: ' Spotify ' } }).actions, [{ action: 'bring', app: 'Spotify' }]);
+  assert.throws(() => validateGuideTurn({ action: { action: 'bring', app: 'Spotify', then: 'click' } }), /bring takes app only/);
   assert.deepEqual(validateGuideTurn({ task: 'Showing Focus', action: { action: 'point', id: 0, say: '  Click   Focus.  ' } }).actions, [{ action: 'point', id: 0, say: 'Click Focus.' }]);
   assert.deepEqual(validateGuideTurn({ action: { action: 'find', query: 'do not disturb' } }).actions, [{ action: 'find', query: 'do not disturb' }]);
   assert.equal(validateGuideTurn({ action: { action: 'finish', say: 'That’s it.', success: true } }).actions[0].action, 'finish');
@@ -81,11 +83,11 @@ test('show mode takes only pointing and looking from its model: never a click, a
     assert.throws(() => validateGuideTurn(bad), Error, JSON.stringify(bad));
   }
   const prompt = guidePrompt('darwin', { most: 4 });
-  assert.match(prompt, /never click, type, press keys or open anything/);
+  assert.match(prompt, /never click, type or press keys/);
   assert.match(prompt, /no more than 4 controls/);
   assert.doesNotMatch(prompt, /screenshot:/, 'a picture is offered only when one can be taken and read');
   assert.match(guidePrompt('darwin', { see: true }), /screenshot:/);
-  assert.deepEqual(GUIDE_SCHEMA.properties.action.anyOf.map((one) => one.properties.action.enum[0]), ['point', 'find', 'screenshot', 'finish']);
+  assert.deepEqual(GUIDE_SCHEMA.properties.action.anyOf.map((one) => one.properties.action.enum[0]), ['point', 'bring', 'find', 'screenshot', 'finish']);
 });
 
 test('how long a point is held grows with its sentence, within bounds', () => {
@@ -410,4 +412,75 @@ test('on a server, show_me is the Mac’s to show: asked over the link, and an o
   // With no Mac at all, it says so.
   const alone = createRemoteHands();
   assert.match((await alone.commands.show('x')).text, /isn’t connected/);
+});
+
+test('how-to in an app behind others: a running one is brought forward without a word, then pointed at', async () => {
+  // 2026-12-17: "show me how to make a new playlist in Spotify" with VS Code in front ended "Spotify isn't in front".
+  const opened = [];
+  const asked = [];
+  const host = hostOn(scriptedDriver({ snapshot: SETTINGS }).driver, {
+    appState: async (name) => ({ name, running: true }),
+    openApp: async (name) => (opened.push(name), { ok: true, text: `Opened ${name}` })
+  });
+  const brought = await host.bring(SETTINGS, 'Spotify', { ask: async (label) => (asked.push(label), true) });
+  assert.equal(brought.ok, true);
+  assert.deepEqual(opened, ['Spotify']);
+  assert.deepEqual(asked, [], 'running: no question');
+
+  const { did, host: guide } = guideHost();
+  guide.bring = async (snapshot, app, { ask }) => (did.push(['bring', app]), { ok: true, detail: `${app} is in front now.`, snapshot });
+  const replies = [
+    { task: 'Showing a new playlist', action: { action: 'bring', app: 'Spotify' } },
+    { action: { action: 'point', id: 0, say: 'Click Create at the top left.' } },
+    { action: { action: 'finish', say: 'Create, then Playlist.', success: true } }
+  ];
+  const prompts = [];
+  const result = await runGuide({ goal: 'make a new playlist in Spotify', host: guide, model: async ({ prompt }) => (prompts.push(JSON.parse(prompt)), { json: replies.shift() }), confirm: async () => assert.fail('nothing asked'), platform: 'darwin', wait: async () => undefined });
+  assert.equal(result.ok, true);
+  assert.deepEqual(did.filter(([what]) => what === 'bring' || what === 'point').map(([what, x]) => [what, x]), [['bring', 'Spotify'], ['point', 0]]);
+  assert.match(prompts[1].lastResult.detail, /Spotify is in front now/);
+  assert.match(guidePrompt('darwin'), /bring that app first/);
+});
+
+test('how-to in an app that isn’t open: asked first; yes opens it, no opens nothing; one not installed isn’t asked about', async () => {
+  for (const answer of [true, false]) {
+    const opened = [];
+    const asked = [];
+    const host = hostOn(scriptedDriver({ snapshot: SETTINGS }).driver, {
+      appState: async () => ({ name: 'Spotify', running: false }),
+      openApp: async (name) => (opened.push(name), { ok: true, text: '' })
+    });
+    const brought = await host.bring(SETTINGS, 'spotify', { ask: async (label) => (asked.push(label), answer) });
+    assert.deepEqual(asked, ['Spotify isn’t open. Want me to open it']);
+    assert.equal(brought.ok, answer);
+    assert.deepEqual(opened, answer ? ['Spotify'] : []);
+    if (!answer) assert.equal(brought.declined, true);
+  }
+  const asked = [];
+  const missing = hostOn(scriptedDriver().driver, { appState: async () => ({ name: 'Spotlfy', running: false, missing: true }), openApp: async () => assert.fail('not opened') });
+  const none = await missing.bring(SETTINGS, 'Spotlfy', { ask: async (label) => (asked.push(label), true) });
+  assert.equal(none.missing, true);
+  assert.deepEqual(asked, []);
+  // Not knowing whether it's open (no appState): asked, as one that isn't.
+  const unknown = hostOn(scriptedDriver({ snapshot: SETTINGS }).driver, { openApp: async () => ({ ok: true, text: '' }) });
+  const said = [];
+  await unknown.bring(SETTINGS, 'Spotify', { ask: async (label) => (said.push(label), false) });
+  assert.equal(said.length, 1);
+
+  // Through runGuide: the question is the task's own (confirm), and a no ends with where it is.
+  const { did, host: guide } = guideHost();
+  guide.bring = async (snapshot, app, { ask }) => ((await ask(`${app} isn’t open. Want me to open it`)) ? { ok: true, detail: 'in front', snapshot } : { ok: false, declined: true, detail: `The user didn’t want ${app} opened.` });
+  const questions = [];
+  const replies = [{ action: { action: 'bring', app: 'Spotify' } }, { action: { action: 'finish', say: 'In Spotify, click Create, then Playlist.', success: false } }];
+  const prompts = [];
+  const result = await runGuide({ goal: 'make a playlist in Spotify', host: guide, model: async ({ prompt }) => (prompts.push(JSON.parse(prompt)), { json: replies.shift() }), confirm: async ({ label }) => (questions.push(label), false), platform: 'darwin', wait: async () => undefined });
+  assert.deepEqual(questions, ['Spotify isn’t open. Want me to open it']);
+  assert.match(prompts[1].lastResult.detail, /didn’t want Spotify opened.*Finish/);
+  assert.equal(result.say, 'In Spotify, click Create, then Playlist.');
+  assert.equal(did.some(([what]) => what === 'point'), false);
+});
+
+test('the real voice runner says whether an app is open, and the assistant hands it to its host', async () => {
+  const source = (await import('node:fs')).readFileSync(new URL('../desktop/src/main/main.js', import.meta.url), 'utf8');
+  assert.match(source, /appState: \(name\) => voiceRunner\.appState\(name\)/);
 });

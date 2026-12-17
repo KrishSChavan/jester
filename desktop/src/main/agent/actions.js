@@ -244,10 +244,10 @@ export function validateTurn(value) {
  * time, with a sentence for each, and never clicks or types. Only these are taken from it, each alone in its reply:
  * point (a control by its id, and what to say of it), find and screenshot (which only look), and finish.
  */
-export const GUIDE_ACTIONS = Object.freeze(['point', 'find', 'screenshot', 'finish']);
+export const GUIDE_ACTIONS = Object.freeze(['point', 'bring', 'find', 'screenshot', 'finish']);
 /** How long one pointed-at control's sentence may be: one said in a breath, shown beside it. */
 export const POINT_SAY_CHARS = 160;
-const GUIDE_REFUSED = 'You are only showing the user how: never click, type, press or open anything. Use point (an id and one sentence), find, screenshot or finish.';
+const GUIDE_REFUSED = 'You are only showing the user how: never click, type or press anything. Use point (an id and one sentence), bring (the app it’s in, when another is in front), find, screenshot or finish.';
 
 /** A model's reply in show mode: {action, memory?} with one of GUIDE_ACTIONS. */
 export function validateGuideTurn(value) {
@@ -256,6 +256,11 @@ export function validateGuideTurn(value) {
   const input = value.action;
   if (!isRecord(input) || !GUIDE_ACTIONS.includes(input.action)) throw new Error(GUIDE_REFUSED);
   const task = typeof value.task === 'string' && value.task.trim() ? value.task : undefined;
+  if (input.action === 'bring') {
+    if (Object.keys(input).some((key) => !['action', 'app'].includes(key))) throw new Error('bring takes app only.');
+    text(input.app, 'app', 80, true);
+    return { actions: [{ action: 'bring', app: input.app.trim() }], memory: value.memory, task };
+  }
   if (input.action !== 'point') return { actions: [validateAction(input)], memory: value.memory, task };
   if (Object.keys(input).some((key) => !['action', 'id', 'say'].includes(key))) throw new Error('point takes an id and say only.');
   controlId(input.id, 'id');

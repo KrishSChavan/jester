@@ -320,7 +320,7 @@ export function pageHost(snapshot) {
   }
 }
 
-export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch, place = null, picture = null, codes = null, marks = null, wait = pause, quietly = (task) => task(), exclude, pid, platform = process.platform, now = Date.now, behind = () => true }) {
+export function createDesktopHost({ driver, openApp, appState = null, activate, openUrl, dispatch, place = null, picture = null, codes = null, marks = null, wait = pause, quietly = (task) => task(), exclude, pid, platform = process.platform, now = Date.now, behind = () => true }) {
   const primary = platform === 'darwin' ? 'cmd' : 'ctrl';
   /** Something drawn on the overlay (marks): never a reason for a step to fail. */
   const drawn = (draw) => {
@@ -1516,6 +1516,30 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
       if (!mark) return { ok: false, detail: 'It couldn’t be drawn on the screen.' };
       points.push({ mark, frame: element.frame, step });
       return { ok: true, name: tidy(element.label || element.value || '', 60) };
+    },
+
+    /**
+     * Show mode (loop.js runGuide): the app the "how do I…?" is in, brought to the front so it can be pointed at.
+     * Running, it's brought forward without a word; not open (or not known to be), they're asked first, and nothing
+     * opens on a no (the user, 2026-12-17: "ask to open it if not already open and if open bring it forward
+     * automatically"). Watched until its window has come and settled: the next look's screen.
+     * @param {(label:string) => Promise<boolean>} ask  the task's yes/no question
+     * @returns {Promise<{ok:boolean, detail:string, asked?:true, declined?:true, missing?:true, snapshot?:object}>}
+     */
+    async bring(snapshot, name, { ask, signal } = {}) {
+      const state = appState ? await appState(name).catch(() => null) : null;
+      const called = tidy(state?.name || name, 60);
+      if (state?.missing) return { ok: false, missing: true, detail: `No app called “${called}” is installed.` };
+      let asked = false;
+      if (!state?.running) {
+        asked = true;
+        if (!(await ask(`${called} isn’t open. Want me to open it`))) return { ok: false, asked, declined: true, detail: `The user didn’t want ${called} opened.` };
+      }
+      if (signal?.aborted) return { ok: false, detail: 'Stopped.' };
+      stay = null;
+      const opened = await openApp(called);
+      const watched = opened.ok ? await watch(snapshot, WATCH.app, { signal }) : null;
+      return { ok: opened.ok, detail: opened.ok ? `${called} is in front now.` : opened.text, ...(asked ? { asked } : {}), ...(watched?.snapshot ? { snapshot: watched.snapshot } : {}) };
     },
 
     /** Every point of a show kept up a while longer, then taken down (`ms`), or at once (0). */

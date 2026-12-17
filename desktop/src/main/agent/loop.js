@@ -1236,7 +1236,7 @@ export async function runDesktopAgent(options) {
 }
 
 /** Show mode's limits: controls pointed at, model calls, looks (find, a picture), unusable replies, and its time in all. */
-export const GUIDE_LIMITS = Object.freeze({ points: 6, calls: 10, looks: 4, invalid: 2, misses: 3, budgetMs: 2 * 60_000 });
+export const GUIDE_LIMITS = Object.freeze({ points: 6, calls: 10, looks: 4, invalid: 2, misses: 3, brings: 2, budgetMs: 2 * 60_000 });
 /** How long each point is held before the next: long enough to read its sentence beside it. */
 export const POINT_HOLD = Object.freeze({ least: 2200, perWord: 320, most: 6500 });
 /** How long the points stay up once the show is over: while they're asked whether he should do it. */
@@ -1266,6 +1266,7 @@ export async function runGuide({ most = GUIDE_LIMITS.points, limits = GUIDE_LIMI
   let looks = 0;
   let invalid = 0;
   let misses = 0;
+  let brings = 0;
   // What was pointed at stays up a while after (SHOWN_MS), while they're asked whether he should do it; the next task takes it down.
   const close = (ok, say) => {
     if (shown.length) host.unmark?.(SHOWN_MS);
@@ -1331,6 +1332,24 @@ export async function runGuide({ most = GUIDE_LIMITS.points, limits = GUIDE_LIMI
     }
     const [action] = turn.actions;
     if (action.action === 'finish') return close(action.success === true, action.say);
+    // The app it's in, brought forward to point at (host.bring): running, without a word; not open, asked first.
+    if (action.action === 'bring') {
+      brings += 1;
+      if (brings > limits.brings || !host.bring) {
+        run.lastResult = { ok: false, detail: host.bring ? 'No more apps can be brought: point at what is on screen, or finish.' : 'Apps can’t be brought forward here: finish, saying where it is.' };
+        run.next = seen.snapshot;
+        continue;
+      }
+      const label = `Bring ${tidy(action.app, 40)} forward`;
+      onStep({ phase: 'acting', label: `Bringing ${tidy(action.app, 40)} forward` });
+      const brought = await host.bring(seen.snapshot, action.app, { ask: (question) => run.confirm({ label: question }), signal });
+      if (signal?.aborted) return cancelled();
+      onStep({ phase: 'acted', label, ok: brought.ok, ...(brought.ok ? {} : { detail: tidy(brought.detail, 160) }) });
+      // Said no to opening it: nothing more to point at that they'd see; the model sums up where it is.
+      run.lastResult = { action: label, ok: brought.ok, detail: tidy(brought.ok ? `${brought.detail} Point at the controls now.` : `${brought.detail} Finish, saying where it is and what to do.`, 240) };
+      run.next = brought.ok && brought.snapshot ? brought.snapshot : null;
+      continue;
+    }
     if (action.action === 'point') {
       const element = elementById(seen.snapshot, action.id);
       const key = element ? `${element.role}|${plain(element.label)}|${element.frame ? `${Math.round(element.frame.x)},${Math.round(element.frame.y)}` : element.id}` : '';

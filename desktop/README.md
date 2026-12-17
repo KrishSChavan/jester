@@ -4026,7 +4026,9 @@ None tried with your Messages.
      question beside it until you answer.
 219. **"How do I…" shows, then offers.** "Jester, how do I turn on Night Shift?": he points at each control in turn
      with a sentence beside it, clicks nothing, then asks "Want me to do it?". "Okay thanks" does nothing; "yes, do
-     it" does it (with the usual questions for settings).
+     it" does it (with the usual questions for settings). With another app in front, "how do I make a new playlist
+     in Spotify?" brings Spotify forward by itself (if it's running) and then points; with Spotify quit, he asks
+     "Spotify isn't open. Want me to open it?" first, and a no opens nothing.
 220. **Check everything.** Say "check everything" (or Settings › General › Check everything): a plain list of what's
      broken with how to fix each, then the versions of server, Mac, extension and phone. A minute after each start
      he says only what's broken, and not the same thing again for 12 hours.

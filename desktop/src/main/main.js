@@ -6141,6 +6141,8 @@ async function start() {
     // ends: stopped a moment later, the answer was still theirs.
     onChose: ({ about, choice }) => void ways?.set(about, choice).catch(() => undefined),
     openApp: (name) => voiceRunner.openApp(name),
+    // Whether an app is open: show mode brings a running one forward, and asks before opening one that isn't.
+    appState: (name) => voiceRunner.appState(name),
     // Back to the front, for the app the assistant read: keys go wherever is in front.
     activate: (app) =>
       process.platform === 'darwin' ? runTool('open', app.bundleId ? ['-b', app.bundleId] : ['-a', String(app.name)]) : input.call('activateApp', { pid: app.pid }),

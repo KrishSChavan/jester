@@ -138,8 +138,8 @@ export function chosen(answer, options = []) {
  * @param {number} [deps.armMs]  how long a question is up before a yes to it counts (answer-timing.js)
  * @param {() => number} [deps.now]
  */
-export function createAssistant({ driver, openApp, activate, openUrl, dispatch, place, listen, prompt, exclude, quietly, picture = null, codes = null, marks = null, behind = () => true, onChose = () => undefined, onBusy = () => undefined, log = () => undefined, logScreens = false, platform = process.platform, localModel = async () => ({ model: '', uses: [] }), modelHooks = {}, web = null, webReady = () => !!web, onVoice = null, onResearch = () => undefined, lock = actingLock, armMs = ARM_MS, now = Date.now }) {
-  const host = createDesktopHost({ driver, openApp, activate, openUrl, dispatch, place, picture, codes, marks, quietly, exclude, platform, behind });
+export function createAssistant({ driver, openApp, appState = null, activate, openUrl, dispatch, place, listen, prompt, exclude, quietly, picture = null, codes = null, marks = null, behind = () => true, onChose = () => undefined, onBusy = () => undefined, log = () => undefined, logScreens = false, platform = process.platform, localModel = async () => ({ model: '', uses: [] }), modelHooks = {}, web = null, webReady = () => !!web, onVoice = null, onResearch = () => undefined, lock = actingLock, armMs = ARM_MS, now = Date.now }) {
+  const host = createDesktopHost({ driver, openApp, appState, activate, openUrl, dispatch, place, picture, codes, marks, quietly, exclude, platform, behind });
   /** The models set for actions in Settings, and this computer's for when they can't. */
   const model = createModelJob({
     job: 'act',

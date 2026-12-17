@@ -1315,6 +1315,18 @@ export function createVoiceRunner({
       return placeWindow(request, await readCatalog());
     },
     /** Opens an app (or brings it forward) and waits for it in front: the assistant's open_app. */
+    /**
+     * Whether an app is open, for show mode (agent/host.js bring): one that's running is brought forward without a
+     * word, one that isn't is asked about first (the user, 2026-12-17). `missing`: no app by that name is installed.
+     * @returns {Promise<{name:string, running:boolean, missing?:true}>}
+     */
+    async appState(name) {
+      const apps = await readCatalog();
+      const match = matchApp(name, apps.flatMap((app) => app.names));
+      if (!match) return { name: String(name), running: false, ...(mac ? { missing: true } : {}) };
+      return { name: match, running: !!findApp(apps, match)?.running };
+    },
+
     async openApp(name) {
       const apps = await readCatalog();
       const match = matchApp(name, apps.flatMap((app) => app.names));
