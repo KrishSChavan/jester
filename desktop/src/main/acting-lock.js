@@ -36,7 +36,7 @@ export const STOPPED_GRACE_MS = 15_000;
  * The driver's commands that move the pointer, click, scroll or type. Reading the screen, which app is in front,
  * and the media keys (the volume, a song skipped) aren't: those are quick, and nothing waits for them.
  */
-export const ACTING_OPS = Object.freeze(new Set(['click', 'clickBehind', 'move', 'drag', 'scroll', 'key', 'keyBehind', 'text', 'textBehind', 'act', 'button', 'menu', 'menuBar', 'shortcut', 'placeWindow']));
+export const ACTING_OPS = Object.freeze(new Set(['click', 'clickBehind', 'move', 'drag', 'scroll', 'key', 'keyBehind', 'text', 'textBehind', 'act', 'button', 'menu', 'menuBar', 'shortcut', 'placeWindow', 'selectMany']));
 
 const stopped = () => Object.assign(new Error('Stopped while it waited its turn'), { name: 'AbortError' });
 /** A context's own turn: the turn itself, or the one a spoken command's scope has taken (null till its first act). */

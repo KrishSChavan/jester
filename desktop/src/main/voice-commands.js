@@ -11,6 +11,7 @@
  *   { kind: 'setting', setting, to, by? }   the computer's own (system-settings.js): brightness, volume, mute,
  *                                       dark mode, Night Shift, screen, screen saver, lock, battery
  *   { kind: 'open' | 'quit' | 'minimize', app, heard }
+ *   { kind: 'minimize', all: true }     every window put away, for the desktop
  *   { kind: 'new', item }               note, email, message, reminder, event, document
  *   { kind: 'type', text }
  *   { kind: 'press', key, modifiers, label? }   label: what the keys do ("Undo")
@@ -212,8 +213,8 @@ const PHRASES = [
   [/^scroll down(?: (?:more|some more|further))?$/, () => action('SCROLL_DOWN')],
   [/^(?:go |scroll |jump )?(?:to )?(?:the )?top(?: of the page)?$/, () => action('PAGE_TOP')],
   [/^(?:go |scroll |jump )?(?:to )?(?:the )?bottom(?: of the page)?$/, () => action('PAGE_BOTTOM')],
-  // The desktop
-  [/^(?:show|go to) (?:me )?(?:the )?desktop$/, () => action('SHOW_DESKTOP')],
+  // The desktop: the system's own Show Desktop, which saying it again undoes. "Clear my screen" hides apps (ALL_WINDOWS).
+  [/^(?:show|go to) (?:me )?(?:the |my )?desktop$/, () => action('SHOW_DESKTOP')],
   [/^mission control$|^show (?:me )?(?:all )?(?:the |my )?windows$|^task view$/, () => action('SHOW_ALL_WINDOWS')],
   [new RegExp(`^${TO}next desktop$|^desktop (?:to the )?right$`), () => action('DESKTOP_RIGHT')],
   [new RegExp(`^${TO}previous desktop$|^desktop (?:to the )?left$`), () => action('DESKTOP_LEFT')],
@@ -637,10 +638,17 @@ export function parseCommand(transcript, { apps = [], platform = 'darwin', liste
   const shortcut = text.match(/^run (?:the |my )?shortcut (?:called |named )?(.+)$/);
   if (shortcut && platform === 'darwin') return { kind: 'shortcut', name: shortcut[1] };
 
-  const minimize = text.match(/^minimi[sz]e(?: (?:this |the )?window)?(?: (.+))?$/);
+  if (ALL_WINDOWS.test(text)) return { kind: 'minimize', all: true };
+  const minimize = text.match(/^minimi[sz]e(?: (?:this |the )?window| it| this| that)?(?: (.+))?$/);
   if (minimize) {
     const heard = minimize[1];
-    return { kind: 'minimize', app: heard ? matchApp(heard, apps) || heard : null, heard: heard || null };
+    if (!heard) return { kind: 'minimize', app: null, heard: null };
+    // Only an app's name: "minimize all of my windows and highlight…" took every word after it as one (2026-12-17),
+    // and said that "isn't open". Words that name no app are something else, cut where the rest is (parseSequence).
+    // A near spelling only for a bare name: "the screen" is near Screenshot, "my apps" near Maps.
+    const named = heard.replace(/ (?:window|windows|app|application)$/, '');
+    const app = matchAppStrictly(named, apps) || (NOT_A_NAME.test(named) ? null : matchApp(named, apps));
+    return app ? { kind: 'minimize', app, heard } : { kind: 'unknown', text: original };
   }
 
   // Before "open": "open Chrome on my monitor" opens it there.
@@ -661,6 +669,34 @@ export function parseCommand(transcript, { apps = [], platform = 'darwin', liste
     if (app || (platform === 'win32' && kind === 'open')) return { kind, app: app || heard, heard };
   }
   return { kind: 'unknown', text: original };
+}
+
+/**
+ * Every window put away, for the desktop: "minimize all (of) my windows", "hide all open windows", "minimize the
+ * apps", "minimize everything on my screen", "clear my screen". On a Mac every app is hidden but Jester and Finder
+ * comes forward (voice-runner.js). Not "show desktop": that's the system's own, which saying it again undoes.
+ */
+const ALL_WINDOWS = new RegExp(
+  '^(?:(?:minimi[sz]e|hide|put away) (?:' +
+    // "Every window" and "all my windows", but "the window" is only the one in front.
+    '(?:every|each)(?: (?:open|opened|running))? (?:window|app|application|program)' +
+    '|(?:(?:all|every|each)(?: of)?(?: (?:my|the|these|those|your))?|my|the|these|those|your)' +
+    '(?: (?:open|opened|running))? (?:windows|apps|applications|programs)' +
+    '|everything|all|all of (?:it|them)|it all|(?:my|the) (?:whole )?screen)' +
+    '(?: (?:that (?:are|is|i have) )?open)?(?: (?:on|from|off) (?:my|the) (?:screen|desktop|mac|computer|laptop))?' +
+    '|clear (?:off )?(?:my |the )?(?:whole )?(?:screen|desktop))$'
+);
+/** Words that are no app's name, whatever app they're near: "the screen" isn't Screenshot. */
+const NOT_A_NAME = /^(?:the|my|all|every|each|these|those|this|that|your|our|some|any|other)\b|\b(?:windows?|apps?|applications?|programs?|screens?|desktop|everything|stuff|things?|rest)$/;
+
+/**
+ * Leading steps that put windows away, then words to hand on as their own sentence: "minimize all my windows and
+ * highlight the documents on my desktop" (voice-runner.js). The leading steps and the rest's words, or null.
+ */
+export function clearedThen(steps) {
+  const tail = steps.at(-1);
+  if (steps.length < 2 || tail?.kind !== 'unknown' || !steps.slice(0, -1).every((step) => step.kind === 'minimize')) return null;
+  return { lead: steps.slice(0, -1), rest: tail.text };
 }
 
 /** Where a sentence may be cut into steps: "…, then …", "… and then …", "… and …". */

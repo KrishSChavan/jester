@@ -35,6 +35,9 @@ const searchable = (element) => [element.role, element.label, typeof element.val
 /** Whole words only: "play" is in "Play Gunna", not in "Playlist". */
 export const hasWord = (text, word) => new RegExp(`(?:^|[^\\p{L}\\p{N}])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^\\p{L}\\p{N}])`, 'u').test(text);
 
+/** Where on its screen a desktop icon is, in the driver's words (protocol.rs place_in): its third across, then down. */
+const PLACES_ON_SCREEN = /^(?:(?:left|right) (?:top|middle|bottom)|middle(?: top| bottom)?)$/;
+
 /** One element's line. */
 export function elementLine(element) {
   return `[${element.id}] ${describeElement(element)}`;
@@ -49,6 +52,9 @@ function describeElement(element) {
   if (element.placeholder && element.placeholder !== element.label) parts.push(`placeholder: ${quote(element.placeholder)}`);
   // A short label ("Play") says where it is: the top result's, not the player's.
   if (element.in) parts.push(`— in ${quote(element.in)}`);
+  // A desktop icon says where on the screen it is ("right top"), which is how people tell them apart: only the
+  // driver's desktop reads give one.
+  if (PLACES_ON_SCREEN.test(String(element.place ?? ''))) parts.push(`— at ${element.place}`);
   const flags = [];
   if (element.checked !== undefined) flags.push(element.checked ? 'checked' : 'unchecked');
   if (element.selected) flags.push('selected');
@@ -96,7 +102,7 @@ export function screenText(snapshot, { goal = '', chars = SCREEN_LIMITS.chars } 
   const notes = [];
   if (hidden > 0) notes.push(`(${hidden} more on screen not shown: use find to look for one)`);
   if (snapshot?.truncated) notes.push('(the window holds more than was read)');
-  if (!elements.length) notes.push('(no controls could be read in this window)');
+  if (!elements.length) notes.push(snapshot?.desktop ? '(there are no files or folders on the desktop)' : '(no controls could be read in this window)');
   return [header, ...shown.map((i) => lines[i]), ...notes].join('\n');
 }
 

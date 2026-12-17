@@ -488,7 +488,7 @@ let listening = false;
 /** Why it's closed for the moment, whatever the setting says: 'locked', 'suspended'. */
 const away = new Set();
 /** Driver commands that type, click or move: his doing, not the user's (presence.js own()). */
-const OWN_INPUT = new Set(['key', 'text', 'click', 'button', 'move', 'scroll', 'drag', 'media', 'act', 'menu', 'wake']);
+const OWN_INPUT = new Set(['key', 'text', 'click', 'button', 'move', 'scroll', 'drag', 'media', 'act', 'menu', 'selectMany', 'wake']);
 /** The user's voice, once taught. */
 let voiceprint = null;
 /** Other ways the user's been heard to sound, learned from use (voiceprint.js). */

@@ -51,6 +51,9 @@ pub enum Command {
         button: Button,
         #[serde(default = "one")]
         count: u32,
+        /// Keys held through the click ("cmd", "shift"): ⌘-click adds an item to what's selected.
+        #[serde(default)]
+        modifiers: Vec<String>,
     },
     /// Press or release without the other half, for drags, and for the second
     /// click of a pair whose first has already landed (`count` 2).
@@ -126,6 +129,17 @@ pub enum Command {
         /// one acted on. For a picture's secret fields, read again with a higher `limit` (up to 3000).
         #[serde(default)]
         peek: bool,
+        /// Read the desktop's icons (Finder's) instead of a window: what's on the desktop, wherever windows lie
+        /// over it. Read so by itself too when no ordinary window is on screen, or Finder is active with none.
+        #[serde(default)]
+        desktop: bool,
+    },
+    /// Several elements of snapshot `snapshot` selected together, as ⌘-clicking each would: the desktop's
+    /// icons, a folder's files. All must be in one container; the selection is set through accessibility
+    /// and read back. Nothing is opened, moved or deleted.
+    SelectMany {
+        snapshot: u64,
+        elements: Vec<usize>,
     },
     /// Do something to `element` of snapshot `snapshot`: press, focus, read,
     /// setValue and appendValue (with `value`), showMenu, scrollTo,
@@ -306,6 +320,7 @@ impl Command {
                 | Command::Apps
                 | Command::Snapshot { .. }
                 | Command::Act { .. }
+                | Command::SelectMany { .. }
                 | Command::Focused
                 | Command::Menu { .. }
                 | Command::Shortcut { .. }
@@ -708,9 +723,86 @@ pub fn utf16_chunks(units: &[u16], most: usize) -> Vec<&[u16]> {
     chunks
 }
 
+/// The most elements one SelectMany takes.
+pub const SELECT_MOST: usize = 200;
+
+/// The elements a SelectMany names: 1 to SELECT_MOST, each once, in the order given.
+pub fn selection_ids(ids: &[usize]) -> Result<Vec<usize>, String> {
+    let mut seen = Vec::new();
+    for &id in ids {
+        if !seen.contains(&id) {
+            seen.push(id);
+        }
+    }
+    if seen.is_empty() || seen.len() > SELECT_MOST {
+        return Err(format!("select takes 1 to {SELECT_MOST} items"));
+    }
+    Ok(seen)
+}
+
+/// Whether elements are all in one container (each by its parent's identity, None when it has none): only
+/// then can they be selected together, as a ⌘-click adds to one list's selection and no other's.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn one_parent(parents: &[Option<u64>]) -> Result<u64, String> {
+    let first = parents.first().copied().flatten().ok_or("the first of them isn't in anything that selects")?;
+    if parents.iter().all(|parent| *parent == Some(first)) {
+        Ok(first)
+    } else {
+        Err("they aren't all in one place (one list, one folder or the desktop), so they can't be selected together: select them a place at a time".into())
+    }
+}
+
+/// Where a frame's middle is on a screen, in thirds, across then down: "right top", "middle", "left bottom".
+/// Words the model can match "on the right side" with, where a desktop's icons have no order to go by.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn place_in((x, y, w, h): Frame, (sx, sy, sw, sh): Frame) -> &'static str {
+    let third = |at: f64, start: f64, size: f64| {
+        if size <= 0.0 {
+            return 1;
+        }
+        let part = (at - start) / size;
+        if part < 1.0 / 3.0 {
+            0
+        } else if part < 2.0 / 3.0 {
+            1
+        } else {
+            2
+        }
+    };
+    const PLACES: [[&str; 3]; 3] = [["left top", "left middle", "left bottom"], ["middle top", "middle", "middle bottom"], ["right top", "right middle", "right bottom"]];
+    PLACES[third(x + w / 2.0, sx, sw)][third(y + h / 2.0, sy, sh)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_on_screen_is_its_third_across_then_down() {
+        let screen = (0.0, 0.0, 1512.0, 982.0);
+        // The user's desktop, 2026-12-17: icons at x 1414 and 1150 are both on the right; 14 is the left.
+        assert_eq!(place_in((1414.0, 42.0, 64.0, 64.0), screen), "right top");
+        assert_eq!(place_in((1414.0, 714.0, 64.0, 64.0), screen), "right bottom");
+        assert_eq!(place_in((1150.0, 474.0, 64.0, 64.0), screen), "right middle");
+        assert_eq!(place_in((14.0, 47.0, 168.0, 168.0), screen), "left top");
+        assert_eq!(place_in((700.0, 450.0, 64.0, 64.0), screen), "middle");
+        // A second screen to the left has its own thirds.
+        assert_eq!(place_in((-200.0, 900.0, 64.0, 64.0), (-1920.0, -67.0, 1920.0, 1080.0)), "right bottom");
+        assert_eq!(place_in((10.0, 10.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0)), "middle", "no screen size: no side");
+    }
+
+    #[test]
+    fn items_are_selected_together_only_from_one_place() {
+        assert_eq!(one_parent(&[Some(7), Some(7), Some(7)]), Ok(7));
+        assert!(one_parent(&[Some(7), Some(8)]).unwrap_err().contains("one place"));
+        assert!(one_parent(&[Some(7), None]).is_err());
+        assert!(one_parent(&[None]).is_err());
+        assert!(one_parent(&[]).is_err());
+        assert_eq!(selection_ids(&[3, 1, 3, 2]), Ok(vec![3, 1, 2]), "each once, in order");
+        assert!(selection_ids(&[]).is_err());
+        assert!(selection_ids(&(0..201).collect::<Vec<_>>()).is_err());
+        assert_eq!(selection_ids(&(0..200).collect::<Vec<_>>()).map(|ids| ids.len()), Ok(200));
+    }
 
     #[test]
     fn typed_text_is_never_cut_through_a_character() {

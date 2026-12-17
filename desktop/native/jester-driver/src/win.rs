@@ -242,6 +242,9 @@ impl Input {
         Input { held: Vec::new() }
     }
 
+    /// Windows reads the keys held down (main.rs presses them first) when the click lands: nothing to carry.
+    pub fn set_click_modifiers(&mut self, _mods: &[Modifier]) {}
+
     pub fn cursor(&self) -> Result<(f64, f64)> {
         let mut point = POINT::default();
         unsafe { GetCursorPos(&mut point) }.map_err(|err| err.to_string())?;
@@ -751,9 +754,12 @@ fn entry(id: usize, role: &str, label: Option<String>, element: &IUIAutomationEl
 
 /// The controls in the front window, numbered for `act`. (`pid` is for macOS,
 /// where an app's windows can be read without it being in front.)
-pub fn snapshot(_pid: Option<i32>, exclude: Option<i32>, limit: usize, _debug: bool, panel: bool, peek: bool) -> Result<Value> {
+pub fn snapshot(_pid: Option<i32>, exclude: Option<i32>, limit: usize, _debug: bool, panel: bool, peek: bool, desktop: bool) -> Result<Value> {
     if panel {
         return Err("there is no menu-bar panel to read on Windows".into());
+    }
+    if desktop {
+        return Err("the desktop's icons can't be read on Windows yet".into());
     }
     let started = std::time::Instant::now();
     let automation = automation()?;
@@ -1108,6 +1114,11 @@ fn click_point(element: &IUIAutomationElement, window: &IUIAutomationElement) ->
         return Err("it has no size on screen to click".into());
     }
     Ok(crate::protocol::click_point(frame, |x, y| hit_test(&automation, &walker, element, x, y)))
+}
+
+/// Several elements selected together: not yet on Windows, where a click with Ctrl held (main.rs `click`) does it.
+pub fn select_many(_snapshot: u64, _ids: &[usize]) -> Result<Value> {
+    Err("several items can't be selected together this way on Windows yet".into())
 }
 
 /// Does something to an element of the last snapshot (or, for scrolling, its window).

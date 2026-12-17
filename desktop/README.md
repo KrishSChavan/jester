@@ -4038,6 +4038,11 @@ None tried with your Messages.
      server updates at a quiet moment and restarts; you're told after ("I updated myself to …"). The Mac does the
      same only when this checkout has no uncommitted or unpushed work (else he tells you once). A Chrome extension
      loaded from the folder reloads itself when idle; the Web Store copy and the iPhone app are only told.
+223. **Clear the screen, then the desktop** (2026-12-17). Say "minimize all of my windows and highlight all the
+     documents on my desktop on the right side": every app's windows hide (Jester's pill stays), Finder's desktop is
+     in front, then the files on the right side of the desktop are highlighted, with nothing opened or moved.
+     "Highlight the files on my desktop" with an editor in front works too, without hiding anything. "Minimize
+     Spotify" still hides only Spotify; "show me the desktop" is still macOS's Show Desktop (say it again to undo).
 
 
 ### Hermes, for big jobs (2026-12-10)

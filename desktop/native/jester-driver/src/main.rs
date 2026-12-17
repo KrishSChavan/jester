@@ -78,17 +78,36 @@ fn run_input(input: &mut platform::Input, poster: &mut Poster, command: Command)
             .map(|style| object(json!({ "style": style }))),
         Command::Cursor => input.cursor().map(|(x, y)| object(json!({ "x": x, "y": y }))),
         Command::Move { x, y } => input.move_to(poster, x, y).map(|_| Map::new()),
-        Command::Click { x, y, button, count } => {
+        Command::Click { x, y, button, count, modifiers } => {
+            let mut mods = Vec::new();
+            for name in &modifiers {
+                mods.push(protocol::modifier(name).ok_or_else(|| format!("unknown modifier \"{name}\""))?);
+            }
             let at = match (x, y) {
                 (Some(x), Some(y)) => (x, y),
                 _ => input.cursor()?,
             };
             input.move_to(poster, at.0, at.1)?;
-            for n in 1..=count.clamp(1, 3) {
-                input.button(poster, button, true, at, n)?;
-                input.button(poster, button, false, at, n)?;
+            // Held as fingers would hold them, and let go whatever happens: a ⌘ left down would ride on every key after.
+            let mut clicked = Ok(());
+            for (i, modifier) in mods.iter().enumerate() {
+                clicked = input.modifier(poster, *modifier, true, &mods[..=i]);
+                if clicked.is_err() {
+                    break;
+                }
             }
-            Ok(Map::new())
+            if clicked.is_ok() {
+                input.set_click_modifiers(&mods);
+                clicked = (1..=count.clamp(1, 3)).try_for_each(|n| {
+                    input.button(poster, button, true, at, n)?;
+                    input.button(poster, button, false, at, n)
+                });
+                input.set_click_modifiers(&[]);
+            }
+            for (i, modifier) in mods.iter().enumerate().rev() {
+                let _ = input.modifier(poster, *modifier, false, &mods[..i]);
+            }
+            clicked.map(|_| Map::new())
         }
         Command::Button { x, y, button, down, count } => {
             let at = match (x, y) {
@@ -141,6 +160,7 @@ fn run_input(input: &mut platform::Input, poster: &mut Poster, command: Command)
         | Command::Apps
         | Command::Snapshot { .. }
         | Command::Act { .. }
+        | Command::SelectMany { .. }
         | Command::Focused
         | Command::Menu { .. }
         | Command::Shortcut { .. }
@@ -181,8 +201,15 @@ fn run_query(command: Command, dry_run: bool) -> Result<Map<String, Value>> {
         Command::Frontmost => platform::frontmost().map(object),
         Command::Wake { pid } => platform::wake(pid).map(object),
         Command::Apps => platform::apps().map(|apps| object(json!({ "apps": apps }))),
-        Command::Snapshot { pid, exclude, limit, debug, panel, peek } => {
-            platform::snapshot(pid, exclude, limit.clamp(1, if peek { 3000 } else { 1000 }), debug, panel, peek).map(object)
+        Command::Snapshot { pid, exclude, limit, debug, panel, peek, desktop } => {
+            platform::snapshot(pid, exclude, limit.clamp(1, if peek { 3000 } else { 1000 }), debug, panel, peek, desktop).map(object)
+        }
+        Command::SelectMany { snapshot, elements } => {
+            let elements = protocol::selection_ids(&elements)?;
+            if dry_run {
+                return Ok(object(json!({ "events": [{ "event": "selectMany", "snapshot": snapshot, "elements": elements }] })));
+            }
+            platform::select_many(snapshot, &elements).map(object)
         }
         Command::Act { snapshot, element, action, value, after } if dry_run && action != "read" => {
             let mut event = json!({ "event": "act", "snapshot": snapshot, "element": element, "action": action, "value": value });
@@ -334,5 +361,24 @@ mod tests {
         poster.log.clear();
         input.release_buttons(&mut poster);
         assert!(poster.log.is_empty(), "nothing is down any more");
+    }
+
+    #[test]
+    fn a_click_with_keys_holds_them_through_it_and_lets_them_go() {
+        let mut input = platform::Input::new();
+        let mut poster = Poster { dry_run: true, log: Vec::new() };
+        let body = run_input(&mut input, &mut poster, Command::Click { x: Some(10.0), y: Some(20.0), button: protocol::Button::Left, count: 1, modifiers: vec!["cmd".into()] }).unwrap();
+        let events: Vec<String> = body["events"].as_array().unwrap().iter().map(|event| format!("{}:{}", event["event"].as_str().unwrap(), event["key"].as_str().or(event["button"].as_str()).unwrap_or(""))).collect();
+        assert_eq!(events, ["move:", "keydown:meta", "down:left", "up:left", "keyup:meta"]);
+        let refused = run_input(&mut input, &mut poster, Command::Click { x: Some(1.0), y: Some(1.0), button: protocol::Button::Left, count: 1, modifiers: vec!["hyper".into()] });
+        assert!(refused.unwrap_err().contains("unknown modifier"));
+    }
+
+    #[test]
+    fn selecting_many_in_a_dry_run_only_says_so() {
+        let body = run_query(Command::SelectMany { snapshot: 3, elements: vec![4, 2, 4] }, true).unwrap();
+        assert_eq!(body["events"][0]["event"], "selectMany");
+        assert_eq!(body["events"][0]["elements"], json!([4, 2]));
+        assert!(run_query(Command::SelectMany { snapshot: 3, elements: vec![] }, true).is_err());
     }
 }

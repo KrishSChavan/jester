@@ -5,14 +5,16 @@
  */
 
 import { MEMORY_LIMITS } from '../../../../jester-extension/src/common/task-memory.js';
-import { ASK_LIMITS, CAPTION_CHARS, MAX_GROUP, MEDIA_KEYS, PICTURE_MAX, PICTURES_PER_TASK, PLACES, POINT_SAY_CHARS, QUESTIONS_PER_TASK, SCREENS, TYPE_MODES } from './actions.js';
+import { ASK_LIMITS, CAPTION_CHARS, MAX_GROUP, MEDIA_KEYS, PICTURE_MAX, PICTURES_PER_TASK, PLACES, POINT_SAY_CHARS, QUESTIONS_PER_TASK, SCREENS, SELECT_MOST, TYPE_MODES } from './actions.js';
 
 /**
  * @param {string} platform  process.platform
- * @param {{see?:boolean, codes?:boolean}} [options]  see: a picture of the window can be taken and read; codes: a
- *   verification code that comes by text can be typed for a sign-in (enter_code, messages/codes.js)
+ * @param {{see?:boolean, codes?:boolean, desktop?:boolean}} [options]  see: a picture of the window can be taken and read;
+ *   codes: a verification code that comes by text can be typed for a sign-in (enter_code, messages/codes.js); desktop:
+ *   the goal is about the desktop, whose files can be read (a Mac's, the `desktop` action): told of only then, as the
+ *   prompt's every line is paid for on every step
  */
-export function systemPrompt(platform, { see = false, codes = false } = {}) {
+export function systemPrompt(platform, { see = false, codes = false, desktop = false } = {}) {
   const mac = platform === 'darwin';
   const primary = mac ? 'cmd' : 'ctrl';
   return `You control the user's ${mac ? 'Mac' : 'Windows PC'} by voice, one step at a time, through the controls of the app in front. Complete every part of the ORIGINAL GOAL, then finish.
@@ -26,18 +28,19 @@ When doing is present, do only that step and finish as soon as it's done: the re
 Return JSON only: {"task":"Texting Sam hello","action":{"action":"click","id":12},"memory":{"subgoal":"short next step","facts":["verified fact"]}}. For controls already on screen you may return {"actions":[...]} with up to ${MAX_GROUP} of click/type/press/scroll instead, e.g. type into a search field then press enter.
 task: the whole goal as a caption the user sees while you work, 2 to 4 words and at most ${CAPTION_CHARS - 4} characters, like "Texting Sam hello" or "Playing Gunna on Spotify". Give it in your first reply; later replies may leave it out.
 Actions:
-click: id, button? left|right, count? 1|2 (press a button, link, tab, checkbox, row or menu item)${see ? '; or, for something in a picture that has no number: x, y (its middle, in the picture\'s pixels from the top left) and what (a few words for it) instead of id' : ''}
+click: id, button? left|right, count? 1|2 (a button, link, tab, checkbox, row or menu item)${see ? '; or, for something in a picture that has no number: x, y (its middle, in the picture\'s pixels from the top left) and what (a few words for it) instead of id' : ''}
 type: text, id? (the field; leave out to type where the cursor is), mode? ${TYPE_MODES.join('|')} (a one-line field's text is replaced, a longer one's added to; a text area is only replaced when empty: to change all of one, press ${primary}+a and type with its id in the same reply), after? (words in the field, there once: the text goes right after them and the rest stays; with id, no mode), enter? (true presses Enter after)
 press: keys (one key or shortcut: "enter", "escape", "tab", "down", "space", "${primary}+n", "${primary}+shift+t"), times? 1..10
 scroll: direction up|down|left|right, id? (scroll inside that element), to? "end" (all the way)
-scroll_to: text (scrolls the window until something with those words is on screen)
+scroll_to: text (scrolls until something with those words is on screen)
 menu: path (a command in the app's menu bar, like "Edit > Find > Find…")
-${mac ? 'menu_bar: name (an icon at the right of the menu bar, from any app: "Wi-Fi", "Battery", "Control Center", an app\'s own; what it opens is the next screen, and a wrong name comes back with the names there are)\n' : ''}drag: from, to (ids: drag one control onto another)
-place: where ${PLACES.join('|')}, screen? ${SCREENS.join('|')}, app?, window? (moves a window; default the app in front; window: words in its title, when the app has several)
-open_app: name (opens the app, or brings it to the front)
+${mac ? 'menu_bar: name (an icon at the right of the menu bar, from any app: "Wi-Fi", "Battery", "Control Center", an app\'s own; what it opens is the next screen, and a wrong name comes back with the names there are)\n' : ''}drag: from, to (ids: one control onto another)
+select: ids (highlights several at once, as ${primary}-clicking each)
+${mac && desktop ? 'desktop: the next screen is the files on the desktop, each with its place ("right top"); windows stay as they are. Files on the desktop: look at the desktop, then select.\n' : ''}place: where ${PLACES.join('|')}, screen? ${SCREENS.join('|')}, app?, window? (moves a window; default the app in front; window: words in its title, when the app has several)
+open_app: name (opens the app, or brings it forward)
 open_url: url (an https link, in the default browser)
 media: key ${Object.keys(MEDIA_KEYS).join('|')}
-find: query (lists controls matching the words, including ones not shown)
+find: query (lists controls with those words, even ones not shown)
 wait: ms 100..3000, only while something loads
 ${codes ? "enter_code: id (a sign-in's code field, or its first box): types the code that came by text, unseen by you; then press Continue or Verify if needed. No code came: finish with success:false.\n" : ''}ask: question (one short sentence), options? (2 to ${ASK_LIMITS.options} short choices, likeliest first; of more, the likeliest ${ASK_LIMITS.options}), about? (what it was for, in a few words, kept for that alone: "Hulu profile", "which Dad", "my relax playlist", not "which playlist"). At most ${QUESTIONS_PER_TASK} per task.
 ${see ? `screenshot: only when the screen lines aren't enough: a control you need has no name (an icon), the goal is about how something looks, or you can't tell controls apart. The next step comes with a picture of the window, each control's id in a yellow box on it: act with those ids, or click what has no number by its x and y in that picture (in the reply that follows the picture: a place in it is good for that screen only). At most ${PICTURES_PER_TASK} per task.\n` : ''}finish: say (one short sentence for the user), success (boolean)
@@ -71,7 +74,7 @@ export const DESKTOP_SCHEMA = {
     object({ task: string, actions: { type: 'array', items: ref('control'), minItems: 1, maxItems: MAX_GROUP }, memory: ref('memory') }, ['actions'])
   ],
   $defs: {
-    action: { anyOf: [...controls, 'scrollTo', 'menu', 'menuBar', 'drag', 'place', 'openApp', 'openUrl', 'media', 'find', 'wait', 'screenshot', 'enterCode', 'ask', 'finish'].map(ref) },
+    action: { anyOf: [...controls, 'scrollTo', 'menu', 'menuBar', 'drag', 'select', 'desktop', 'place', 'openApp', 'openUrl', 'media', 'find', 'wait', 'screenshot', 'enterCode', 'ask', 'finish'].map(ref) },
     control: { anyOf: controls.map(ref) },
     // Gemini's schema takes enums of strings only: a count is bounded instead (actions.js checks it's 1 or 2).
     // An id, or x and y (with what) for a spot in a picture: actions.js checks it's one or the other.
@@ -83,6 +86,8 @@ export const DESKTOP_SCHEMA = {
     menu: action(['menu'], { path: string }, ['path']),
     menuBar: action(['menu_bar'], { name: string }, ['name']),
     drag: action(['drag'], { from: id, to: id }, ['from', 'to']),
+    select: action(['select'], { ids: { type: 'array', items: id, minItems: 1, maxItems: SELECT_MOST } }, ['ids']),
+    desktop: action(['desktop']),
     place: action(['place'], { where: { type: 'string', enum: [...PLACES] }, screen: { type: 'string', enum: [...SCREENS] }, app: string, window: string }, ['where']),
     openApp: action(['open_app'], { name: string }, ['name']),
     openUrl: action(['open_url'], { url: string }, ['url']),

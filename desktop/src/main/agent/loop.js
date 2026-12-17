@@ -552,6 +552,9 @@ async function screenChars(run, rest) {
  *   couldn't be seen: true, false, or null for no answer. Left out, the cheapest of `model`'s (cheapCheck) when it's a
  *   model job; false, none
  */
+/** A goal about the desktop's files ("the documents on my desktop"): the model is told it can look at them. */
+const DESKTOP_WORDS = /\bdesk ?tops?\b/i;
+
 export function createRun({ goal, previous = [], host, model, confirm, inquire = null, ways = [], onChose = () => undefined, onStep = () => undefined, signal, platform = process.platform, limits = DESKTOP_LIMITS, now = Date.now, note = '', meant = '', see = false, codes = false, verify, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   const run = {
     goal,
@@ -572,8 +575,9 @@ export function createRun({ goal, previous = [], host, model, confirm, inquire =
     memory: createMemory(goal),
     startedAt: now(),
     see,
-    // `codes`: a code that comes by text can be typed for a sign-in (enter_code): told of only when it can.
-    system: systemPrompt(platform, { see, codes }),
+    // `codes`: a code that comes by text can be typed for a sign-in (enter_code): told of only when it can. The
+    // desktop's files (its `desktop` look) only when the goal speaks of the desktop.
+    system: systemPrompt(platform, { see, codes, desktop: DESKTOP_WORDS.test(`${goal} ${meant}`) }),
     lastResult: null,
     /** The last step that changed something, for when the screen can't be read to check it. */
     lastDone: '',
@@ -700,6 +704,9 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
     action = placed.action;
     run.pointed = true;
   }
+  // Items picked by their numbers on this screen (the files on the right of the desktop, today's): which they'd be
+  // another day is anyone's guess, so as with a place in a picture, nothing is learned.
+  if (action.action === 'select') run.pointed = true;
   // Which profile or account is the user's to say, before anything's pressed: the step may come back as another.
   const who = await whoFirst(run, action, seen);
   if (who.stop) return { stop: who.stop };
@@ -885,7 +892,7 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
   const moved = verify && effect;
   if (moved) run.failures = 0;
   // A look that came back with something to go on: controls found, or a picture taken.
-  const looked = READ_ACTIONS.has(action.action) && result.ok === true && (action.action === 'screenshot' || (Array.isArray(result.found) && result.found.length > 0));
+  const looked = READ_ACTIONS.has(action.action) && result.ok === true && (action.action === 'screenshot' || action.action === 'desktop' || (Array.isArray(result.found) && result.found.length > 0));
   return { result, moved, looked, ...(reread ? { reread: true } : {}) };
 }
 
@@ -1205,6 +1212,10 @@ function didLineOf(step, platform) {
       return `Opened ${shortName(action.name) || 'an item'} in the menu bar`;
     case 'drag':
       return inApp('Dragged one thing onto another', app);
+    case 'select': {
+      const count = Array.isArray(action.ids) ? action.ids.length : 0;
+      return inApp(count === 1 ? 'Selected an item' : `Selected ${count || 'several'} items`, app);
+    }
     case 'place':
       return describeAction({ ...action, window: undefined }, { app: { name: app } }, platform);
     case 'media':

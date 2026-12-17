@@ -38,7 +38,7 @@
  */
 
 import { parseShortcut } from '../os-actions.js';
-import { MEDIA_KEYS, menuPath } from './actions.js';
+import { MEDIA_KEYS, browserApp, menuPath } from './actions.js';
 import { pictureRefusal } from './marks.js';
 import { createReadAhead } from './read-ahead.js';
 import { elementById, findElements, findTarget, lookFor, plain, screenChanges, screenShape } from './screen.js';
@@ -97,7 +97,15 @@ const LINE_INPUTS = new Set(['textfield', 'searchfield', 'combobox']);
 /** Accessibility roles that are text fields themselves, whatever secure input says. */
 const AX_TEXT_ROLES = new Set(['AXTextField', 'AXTextArea', 'AXComboBox', 'AXSearchField']);
 /** Steps whose effect shows on screen, and is worth checking. */
-const VISIBLE = new Set(['click', 'type', 'press', 'scroll', 'menu', 'menu_bar', 'drag', 'enter_code']);
+const VISIBLE = new Set(['click', 'type', 'press', 'scroll', 'menu', 'menu_bar', 'drag', 'enter_code', 'select']);
+/** What the driver says when the items asked to be selected together aren't in one container: no ⌘-click can do that either. */
+const NOT_ONE_PLACE = /aren't all in one place|password field/;
+/** Roles a click only selects (selectTogether's fallback): a list's rows, the desktop's or a folder's files. */
+const CLICK_SELECTS = new Set(['row', 'file', 'folder']);
+/** A right click on a desktop file (click): what it opens isn't read with the desktop. */
+const DESKTOP_NO_MENU = 'A desktop file’s own menu can’t be read here, so it wasn’t opened. Nothing was done. Select files with select, open one with a double click.';
+/** Keys or a menu command for the desktop's icons, with the keyboard somewhere else (desktopKeys). */
+const DESKTOP_NOT_KEY = 'The keyboard isn’t on the desktop (a Finder window or another app has it), so keys or menu commands would act on that, not on the desktop’s files. Nothing was pressed. Finish and tell the user what is selected on the desktop.';
 /** Steps whose effect may not show in a snapshot at all (formatting, a toggle, the clipboard). */
 const UNSEEN = new Set(['menu', 'press']);
 /**
@@ -344,6 +352,16 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
   let shot = null;
   /** A menu-bar icon's panel is open, as far as is known: it's what's read until it has closed. */
   let panel = false;
+  /**
+   * The model asked to look at the desktop (its `desktop` action): its files and folders are what's read, wherever
+   * windows lie over them, until a step goes elsewhere (an app opened, a file opened, a site, a window moved).
+   */
+  let desktop = false;
+  /**
+   * Keys or a menu command went to the desktop since it was looked at: from then on it's the screen only while it
+   * keeps Finder's keyboard focus (stillDesktop). Its file opened in its app, a dialog, a Finder window: those are read.
+   */
+  let desktopKeyed = false;
   /** The app a task is working on behind another (its process): read by that, not by what's in front. */
   let stay = null;
   /** Apps (their processes) that, in this task, took a click where they were and showed nothing, or couldn't be sent one: brought forward from then on. */
@@ -407,8 +425,9 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
    * nothing. Neither, and it's brought to the front (inFront).
    */
   async function placeOf(snapshot) {
-    // What a menu-bar icon opened is over everything, and its app (Control Center) is never "in front".
-    if (snapshot.panel) return { front: true };
+    // What a menu-bar icon opened is over everything, and its app (Control Center) is never "in front". The desktop
+    // is where it shows, whatever app is active: a click finds out by its hit test whether a window covers an icon.
+    if (snapshot.panel || snapshot.desktop) return { front: true };
     const want = snapshot.app?.pid;
     const app = frontApp(await driver.call('frontmost').catch(() => null));
     const front = app?.pid;
@@ -422,7 +441,8 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
 
   /** Whether the app the screen was read from is in front, bringing it back if it isn't. `place`: where it was just found to be (placeOf). */
   async function inFront(snapshot, place = null) {
-    if (snapshot.panel || place?.front) return true;
+    // Never Finder brought forward for the desktop: that opens a Finder window over it.
+    if (snapshot.panel || snapshot.desktop || place?.front) return true;
     const want = snapshot.app?.pid;
     if (!want) return false;
     if (!place && (await frontPid()) === want) return true;
@@ -589,6 +609,11 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
   }
 
   async function click(snapshot, element, action, looked = null) {
+    // A desktop icon clicked once is selected, as a click there does: through accessibility, so a window over it
+    // is no matter, and nothing comes forward.
+    if (snapshot.desktop && (action.count || 1) === 1 && (action.button || 'left') === 'left') return selectTogether(snapshot, [element]);
+    // A desktop file's own menu isn't read with the desktop's icons: it would open where the next steps can't see it.
+    if (snapshot.desktop && (action.button || 'left') !== 'left') return { ok: false, detail: DESKTOP_NO_MENU };
     if (action.count === 2 && (action.button || 'left') === 'left') {
       // A double click's meaning, where the element has it (Finder opens a file
       // with AXOpen): no pointer. Busy is done, as a press is.
@@ -614,6 +639,50 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
       return pointer(snapshot, element, { button: 'right', count: 1 }, looked);
     }
     return press(snapshot, element, looked);
+  }
+
+  /**
+   * Several items selected at once (the model's `select`), as a hand would with ⌘ held: the desktop's icons, a
+   * folder's files, a list's rows. The driver sets the selection of the container they share, and reads it back
+   * (selectMany). Where that can't be done, the first is clicked and the rest ⌘-clicked (Ctrl on Windows), each
+   * where it's drawn, never over something covering it. Nothing is opened, moved or deleted.
+   */
+  async function selectTogether(snapshot, items) {
+    const count = items.length;
+    const what = count === 1 ? 'it' : `the ${count}`;
+    try {
+      await driver.call('selectMany', { snapshot: snapshot.snapshot, elements: items.map((item) => item.id) });
+      return { ok: true, detail: count === 1 ? 'selected it' : `selected all ${count}` };
+    } catch (err) {
+      if (changed(err)) return { ok: false, detail: `The screen changed before ${what} could be selected; nothing was done.` };
+      if (NOT_ONE_PLACE.test(String(err?.message || ''))) return { ok: false, detail: tidy(err.message) };
+    }
+    // Clicked instead only where a click is choosing, never pressing: a list's rows and the desktop's or a folder's
+    // files, and not on a web page (a click there opens a mail, ⌘ opens a link in a new tab). A button, a menu item
+    // or a link would be pressed by it, with none of the asking a click on it has (classify).
+    const unclickable = items.find((item) => !CLICK_SELECTS.has(item.role));
+    if (unclickable || browserApp(snapshot.app?.name)) {
+      const which = unclickable ? `${quoted(unclickable.label || unclickable.role || 'that')} is a ${unclickable.role || 'control'}, which a click would press` : 'on a web page a click would open it';
+      return { ok: false, detail: `${count === 1 ? 'It' : 'They'} can’t be selected through accessibility here, and ${which}. Nothing was done.` };
+    }
+    if (!(await inFront(snapshot))) return notInFront(snapshot);
+    for (const [index, item] of items.entries()) {
+      const aimed = await aim(snapshot, item);
+      if (!aimed.at) {
+        const why = missed(aimed, 'selected').detail;
+        return { ok: false, detail: index ? `${index} of the ${count} were selected; then: ${why}` : why };
+      }
+      await pointerClick(aimed.at, index ? { modifiers: [primary] } : {});
+    }
+    return { ok: true, detail: count === 1 ? 'selected it by clicking' : `selected all ${count}, clicking the first and ${primary}-clicking the rest` };
+  }
+
+  async function select(snapshot, ids) {
+    const items = ids.map((id) => elementById(snapshot, id));
+    const missing = ids.filter((_, index) => !items[index]);
+    if (missing.length) return { ok: false, detail: `There is no element ${missing.join(', ')} on this screen.` };
+    if (items.some((item) => item.role === 'password')) return { ok: false, detail: NO_PASSWORDS };
+    return selectTogether(snapshot, items);
   }
 
   async function focus(snapshot, element) {
@@ -658,7 +727,7 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
         const focused = await quietly(() => driver.call('focused'));
         const role = focused?.element?.role;
         const secure = focused?.element?.secure === true || (focused?.secureInput === true && !AX_TEXT_ROLES.has(role));
-        return { secure, pid: focused?.app?.pid };
+        return { secure, pid: focused?.app?.pid, ...(typeof focused?.desktop === 'boolean' ? { desktop: focused.desktop } : {}) };
       } catch (err) {
         // Nothing focused at all: there's nowhere for keys to go wrong.
         if (/nothing has the keyboard focus/.test(err?.message)) return { secure: false };
@@ -674,7 +743,19 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
     if (focused.unknown) return { ok: false, detail: FOCUS_UNKNOWN };
     if (focused.secure) return { ok: false, detail: NO_PASSWORDS };
     if (focused.pid !== undefined && !sameApp(focused.pid, snapshot.app)) return notInFront(snapshot);
-    return { ok: true };
+    return desktopKeys(snapshot, focused) || { ok: true };
+  }
+
+  /**
+   * On the desktop, keys and menu commands reach its icons only while the desktop itself has Finder's focus: with a
+   * Finder window key, ⌘⌫, Enter or File › Move to Trash act on that window's selection, whatever is highlighted on
+   * the desktop. Selecting there (selectMany) doesn't move the focus. Null when they may go; a focus that can't be
+   * placed is no.
+   */
+  function desktopKeys(snapshot, focused) {
+    if (!snapshot?.desktop) return null;
+    if (focused.pid !== undefined && sameApp(focused.pid, snapshot.app) && focused.desktop === true) return null;
+    return { ok: false, detail: DESKTOP_NOT_KEY };
   }
 
   /**
@@ -982,6 +1063,8 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
     const focused = await focusedNow();
     if (focused.secure) return { ok: false, detail: NO_PASSWORDS };
     if (focused.unknown) return { ok: false, detail: 'Jester couldn’t tell what has the keyboard focus, so no menu command was chosen.' };
+    const elsewhere = desktopKeys(snapshot, focused);
+    if (elsewhere) return elsewhere;
     try {
       const chosen = await quietly(() => driver.call('menu', { pid: snapshot.app?.pid, path: action.resolved || menuPath(action.path), press: true, exact: true }));
       return { ok: true, detail: '', ...(chosen?.busy ? { busy: true } : {}) };
@@ -1047,7 +1130,8 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
       if (sent) return { ok: true, behind: true };
     }
     if (!(await inFront(snapshot, place))) return notInFront(snapshot);
-    if (!HARMLESS_KEYS.has(plan.key)) {
+    // The desktop read whatever app is active: even an arrow key is checked to go to Finder, not to that app.
+    if (!HARMLESS_KEYS.has(plan.key) || snapshot.desktop) {
       const keys = await keysMayGo(snapshot);
       if (!keys.ok) return keys;
     }
@@ -1123,7 +1207,14 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
    * reads that failed with them up before macOS 26 and haven't since: README.) Null when none could be had.
    */
   async function look() {
-    if (!panel && !stay) {
+    if (await stillDesktop()) {
+      try {
+        return await read({ desktop: true }, { quiet: false });
+      } catch {
+        // Taken again as observe() takes it.
+      }
+    }
+    if (!panel && !stay && !desktop) {
       try {
         return await read(pid ? { pid } : exclude ? { exclude } : {}, { quiet: false });
       } catch {
@@ -1211,7 +1302,27 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
    * The screen: what a menu-bar icon opened while it's open; else the app a task is working on behind another,
    * while it's still behind; else the window in front.
    */
+  /**
+   * Whether the desktop is still what's read. It is from its look until keys or a menu command were sent to it; then
+   * only while the keyboard is still on it, for what they did (cmd+o, File › Open) shows somewhere else.
+   */
+  async function stillDesktop() {
+    if (!desktop) return false;
+    if (!desktopKeyed) return true;
+    const focused = await focusedNow();
+    if (focused.desktop === true) return true;
+    desktop = false;
+    desktopKeyed = false;
+    return false;
+  }
+
   async function observe() {
+    if (await stillDesktop()) {
+      const seen = await read({ desktop: true }).catch(() => null);
+      if (seen) return { ok: true, snapshot: seen };
+      // It can't be read (Finder set not to show it): back to the windows.
+      desktop = false;
+    }
     if (panel) {
       const seen = await read({ panel: true }).catch(() => null);
       if (seen) return { ok: true, snapshot: seen };
@@ -1346,7 +1457,7 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
    * one taken a moment ago is as good as another, and one it didn't take has no age to go by.
    */
   async function readsNow(snapshot, element) {
-    if (platform !== 'darwin' || snapshot.panel) return '';
+    if (platform !== 'darwin' || snapshot.panel || snapshot.desktop) return '';
     const taken = readAt.get(snapshot.snapshot);
     if (taken === undefined || now() - taken < RECHECK_AFTER_MS) return '';
     const was = nameKey(element.label);
@@ -1382,29 +1493,58 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
     switch (action.action) {
       case 'enter_code':
         return enterCode(snapshot, element, { goal, signal, ask });
-      case 'click':
-        return clicked(snapshot, element, action, verify);
+      case 'click': {
+        const result = await clicked(snapshot, element, action, verify);
+        // A file on the desktop opened: its app is what's in front now, and the next read is of it.
+        if (snapshot.desktop && action.count === 2 && result.ok) desktop = false;
+        return result;
+      }
+      case 'select':
+        return select(snapshot, action.ids);
+      case 'desktop': {
+        // Read now, so the next step's numbers are the desktop's. The user's windows stay as they are.
+        let seen;
+        try {
+          seen = await read({ desktop: true });
+        } catch (err) {
+          return { ok: false, detail: `The desktop couldn’t be read: ${tidy(err?.message || err, 160)}.` };
+        }
+        desktop = true;
+        desktopKeyed = false;
+        stay = null;
+        const files = (seen.elements || []).length;
+        return { ok: true, detail: files ? `${files} item${files === 1 ? '' : 's'} on the desktop` : 'nothing is on the desktop', snapshot: seen };
+      }
       case 'type':
         return type(snapshot, element, action);
-      case 'press':
-        return pressKeys(snapshot, action, signal);
+      case 'press': {
+        const result = await pressKeys(snapshot, action, signal);
+        if (snapshot.desktop && result.ok) desktopKeyed = true;
+        return result;
+      }
       case 'menu_bar':
+        desktop = false;
         return menuBar(action);
       case 'scroll':
         return scroll(snapshot, element, action);
       case 'scroll_to':
         return scrollTo(snapshot, action.text, signal);
-      case 'menu':
-        return menu(snapshot, action);
+      case 'menu': {
+        const result = await menu(snapshot, action);
+        if (snapshot.desktop && result.ok) desktopKeyed = true;
+        return result;
+      }
       case 'drag':
         return drag(snapshot, action);
       case 'place': {
+        desktop = false;
         if (!place) return { ok: false, detail: 'Jester can’t move windows here.' };
         const outcome = await place({ app: action.app || null, ...(action.app ? {} : { pid: snapshot.app?.pid, name: snapshot.app?.name }), ...(action.window ? { window: action.window } : {}), where: action.where, screen: action.screen || 'current' });
         return { ok: outcome.ok, detail: outcome.text };
       }
       case 'open_app': {
         stay = null;
+        desktop = false;
         const opened = await openApp(action.name);
         // Watched until its window has come and stopped changing: the next step's screen.
         const watched = opened.ok ? await watch(snapshot, WATCH.app, { signal }) : null;
@@ -1412,6 +1552,7 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
       }
       case 'open_url': {
         stay = null;
+        desktop = false;
         await openUrl(action.url);
         // Watched until the page has come and stopped changing, however long it takes, up to WATCH.page's limit.
         const watched = await watch(snapshot, WATCH.page, { signal });
@@ -1474,6 +1615,7 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
      */
     begin() {
       stay = null;
+      desktop = false;
       shot = null;
       fieldFocus = null;
       placed = null;
@@ -1639,7 +1781,7 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
       // The user moved the pointer this task had been moving: it's theirs now, and nothing more is done.
       if (await handsOff()) return { ok: false, takeover: true, detail: TOOK_OVER };
       // Whose turn the screen was before the step: a task's app behind another is checked where it is, not brought forward to be read.
-      const frontBefore = verify && VISIBLE.has(action.action) && !snapshot?.panel && snapshot?.app?.pid ? await frontPid() : undefined;
+      const frontBefore = verify && VISIBLE.has(action.action) && !snapshot?.panel && !snapshot?.desktop && snapshot?.app?.pid ? await frontPid() : undefined;
       const { front, glanced, behind: behind_, ...result } = await perform(action, snapshot, signal, goal, verify, ask);
       const behind = behind_ === true;
       // The app wouldn't come to the front, and macOS's own dialog is what's there: that's why, and it ends the

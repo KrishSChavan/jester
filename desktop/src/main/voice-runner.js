@@ -11,6 +11,8 @@
  */
 
 import { execFile } from 'node:child_process';
+import { dirname, resolve as resolvePath, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { goalWords, hasWord } from './agent/screen.js';
 import { appCatalog, findApp, installedApps } from './apps.js';
 import { aliasable, asksToBeTold, gist } from './learned.js';
@@ -19,7 +21,7 @@ import { routeOf, siteWithNoApp } from './route.js';
 import { secretIn } from './vault-memory.js';
 import { didFrom } from './agent/loop.js';
 import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
-import { asksFirst, browserOnly, isBrowser, matchApp, parseSequence, repeatWords } from './voice-commands.js';
+import { asksFirst, browserOnly, clearedThen, isBrowser, matchApp, parseSequence, repeatWords } from './voice-commands.js';
 import { decideOwn, keptFor, libraryOwner, libraryRows, ownedPhrase, ownQuestion, rankOwn, readAnswer, SEARCH_CHOICE, searchRows, searchWords } from './own-things.js';
 import { timedWords } from './script-words.js';
 import { messageIntent } from './messages/intents.js';
@@ -88,6 +90,14 @@ const OWN_LIMIT = 800;
 /** A command overtaken by the next while it worked: nothing more is done or said for it. */
 const STALE = Object.freeze({ ok: false, text: '', stale: true });
 const INPUT = new Set(['type', 'press', 'click', 'place']);
+/** This checkout: an Electron run from it (or Jester.app built in it) is Jester itself, never put away with the rest. */
+const CHECKOUT = resolvePath(dirname(fileURLToPath(import.meta.url)), '../../..');
+/** Jester's own bundle id (Jester.app) and Finder's, whose desktop is what "clear my screen" leaves in front. */
+const JESTER_BUNDLE = 'com.jester.desktop';
+const FINDER_BUNDLE = 'com.apple.finder';
+/** A moment for Finder to come forward before its windows are looked at. */
+const FINDER_MS = 300;
+const CLEARED = 'Cleared your screen: every window’s hidden';
 const NO_PASSWORDS = 'I never type into password fields.';
 /** Accessibility roles that are text fields themselves, whatever secure input says. */
 const AX_TEXT_ROLES = new Set(['AXTextField', 'AXTextArea', 'AXComboBox', 'AXSearchField']);
@@ -292,7 +302,8 @@ export function createVoiceRunner({
   messages = null,
   machine = null,
   scrollPixels = () => plainScrollPixels(),
-  now = () => Date.now()
+  now = () => Date.now(),
+  selfPid = process.pid
 }) {
   const mac = platform === 'darwin';
   const primary = mac ? 'cmd' : 'ctrl';
@@ -381,7 +392,7 @@ export function createVoiceRunner({
 
   const needsInput = (command) =>
     INPUT.has(command.kind) ||
-    (command.kind === 'minimize' && !command.app) ||
+    (command.kind === 'minimize' && !command.app && (!command.all || !mac)) ||
     (command.kind === 'new' && command.item !== 'email') ||
     (!mac && ['volume', 'open'].includes(command.kind)) ||
     (!mac && command.kind === 'setting' && ['volume', 'mute'].includes(command.setting));
@@ -787,6 +798,7 @@ export function createVoiceRunner({
         return ok(`Quitting ${app.names[0]}`);
       }
       case 'minimize': {
+        if (command.all) return clearScreen();
         if (command.app) {
           const app = findApp(apps, command.app);
           if (!app?.running) return bad(`${app?.names[0] || command.heard} isn’t open.`);
@@ -849,6 +861,45 @@ export function createVoiceRunner({
       default:
         return bad(`“${command.text}” isn’t a command I know yet.`);
     }
+  }
+
+  /** Jester itself: its own process, Jester.app, or the Electron this checkout runs as. Its overlays stay up. */
+  const isJester = (app) =>
+    app.pid === selfPid ||
+    app.bundleId === JESTER_BUNDLE ||
+    /^jester$/i.test(String(app.name || '')) ||
+    (typeof app.path === 'string' && app.path.startsWith(CHECKOUT + sep));
+
+  /**
+   * Every window put away, for the desktop ("minimize all my windows", "clear my screen"). On a Mac every app but
+   * Jester is hidden, and Finder brought forward, so the desktop and its icons are what's in front; Finder's own
+   * windows go to the Dock (⌥⌘M). On Windows, Win+D. Never kept for "again".
+   */
+  async function clearScreen() {
+    if (!mac) {
+      await key('d', 'win');
+      return ok(CLEARED);
+    }
+    const running = await driver.call('apps').then((reply) => reply.apps || []);
+    const finder = running.find((app) => app.bundleId === FINDER_BUNDLE || app.name === 'Finder');
+    const stayed = [];
+    for (const app of running) {
+      if (isJester(app) || app === finder || app.hidden) continue;
+      await driver.call('hideApp', { pid: app.pid }).catch((err) => (log('couldn’t hide', app.name, err.message), stayed.push(app.name || 'an app')));
+    }
+    // Finder in front: the desktop is the front app's then, with nothing over it. Activated, not `open`ed: a reopen
+    // gives Finder a new window when it has none.
+    const came = finder?.pid ? await driver.call('activateApp', { pid: finder.pid }).then(() => true, (err) => (log('Finder didn’t come forward:', err.message), false)) : false;
+    if (!came) await run('osascript', ['-e', `tell application id "${FINDER_BUNDLE}" to activate`]).catch((err) => log('Finder didn’t come forward:', err.message));
+    // Finder's own windows, if it has any on screen: minimized, as hiding Finder would hide the desktop's icons too.
+    if (canPost()) {
+      await wait(FINDER_MS);
+      const front = await driver.call('frontmost').catch(() => null);
+      const finderFront = front?.app && (front.app.bundleId === FINDER_BUNDLE || (finder?.pid && front.app.pid === finder.pid));
+      if (finderFront && front.window) await key('m', 'cmd', 'alt').catch((err) => log('Finder’s windows stayed:', err.message));
+    }
+    if (stayed.length && stayed.length === running.filter((app) => !isJester(app) && app !== finder && !app.hidden).length) return bad('None of your windows would hide.');
+    return ok(stayed.length ? `${CLEARED}, but ${stayed.join(', ')} wouldn’t hide` : CLEARED);
   }
 
   async function readCatalog() {
@@ -932,8 +983,25 @@ export function createVoiceRunner({
     return { steps, outcome: wrap(came) };
   }
 
+  /**
+   * Why words handed on after the windows are put away (clearedThen) couldn't be done, or '' when they could: the
+   * same checks runSentence makes of them, before anything is hidden. Texts, scripts and research need neither.
+   */
+  async function cantGoOn(words, apps) {
+    if ((messages?.ready?.() && messageIntent(words)) || scripts?.match(words) || assistant?.canResearch?.(words)) return '';
+    const steps = parseSequence(words, { apps: apps.flatMap((app) => app.names), platform });
+    const unknown = steps.find((step) => step.kind === 'unknown');
+    if (!unknown) return steps.some(needsInput) && !canPost() ? noInput() : '';
+    if (assistant && !canPost()) return noInput();
+    if (await assistantReady()) return '';
+    // A way learned for them goes without a model.
+    if (learned && assistant?.replay && (await learned.find(words).catch(() => null))) return '';
+    const what = unknown.text.replace(/[.!?]+$/, '');
+    return assistant ? `“${what}” needs a model for actions: choose one in my Settings › Models. Nothing was done.` : `I don’t know how to “${what}” yet, so I did nothing.`;
+  }
+
   /** @returns {Promise<{steps:object[], outcome:{ok:boolean, text:string}|null}>} null: nothing to say */
-  async function runSentence(text, depth = 0, { said = '', again = '', runGeneration = generation, ...context } = {}) {
+  async function runSentence(text, depth = 0, { said = '', again = '', already = '', runGeneration = generation, ...context } = {}) {
     const superseded = () => runGeneration !== generation;
     const cancelled = () => ({ steps: [], outcome: null });
     // Said over a task at work, "again" and "more" aren't the scroll from before it: the task was said since.
@@ -1008,6 +1076,25 @@ export function createVoiceRunner({
     const steps = parseSequence(text, { ...context, apps: apps.flatMap((app) => app.names), platform });
     log('voice:', JSON.stringify(text), '→', JSON.stringify(steps));
     if (steps.some((step) => step.kind === 'cancel')) return { steps, outcome: null };
+    // "Minimize all my windows and highlight the documents on my desktop": the windows put away now, and the rest
+    // handed on as its own sentence, to whoever it belongs to (2026-12-17: the whole was one minimize, "isn't open").
+    const split = depth === 0 ? clearedThen(steps) : null;
+    if (split) {
+      const { lead, rest: words } = split;
+      if (lead.some(needsInput) && !canPost()) return { steps, outcome: bad(noInput()) };
+      // The rest checked first: every window hidden, and then nothing able to do what they were hidden for, leaves
+      // the user only the hiding (no Accessibility, no model for actions).
+      const stuck = await cantGoOn(words, apps);
+      if (superseded()) return cancelled();
+      if (stuck) return { steps, outcome: bad(stuck) };
+      const cleared = await performSteps(lead, apps);
+      if (cleared.stale || superseded()) return cancelled();
+      if (!cleared.ok) return { steps, outcome: bad(`${cleared.text.replace(/[.!?]+$/, '')}, so I didn’t go on to “${words.replace(/[.!?]+$/, '')}”.`) };
+      log('voice: then, on its own:', JSON.stringify(words));
+      const rest = await runSentence(words, depth + 1, { ...context, said: said || text, already: cleared.text, runGeneration });
+      const outcome = rest.outcome && { ...rest.outcome, text: [cleared.text, rest.outcome.text].filter(Boolean).join(' · ') };
+      return { ...rest, steps: [...lead, ...rest.steps], outcome };
+    }
     // A browser's page keys (reload, back, forward, new tab, find) only with a browser in front, or one just opened:
     // in Mail ⌘R is Reply, in Xcode Run, in VS Code ⌘[ outdents. Elsewhere the words are the assistant's, to do that
     // app's way. A front app that can't be read keeps the keys, as before.
@@ -1124,7 +1211,8 @@ export function createVoiceRunner({
       // A question's answer is the assistant's to find: a way learned for the command it came as would do it and tell nothing.
       const known = !researched && learned && assistant?.replay && !asksToBeTold(said || text) ? await learned.find(text).catch(() => null) : null;
       if (superseded()) return cancelled();
-      let note = '';
+      // Done already, before these words were handed on: not to be done again (the windows put away, above).
+      let note = already ? `Already done, before this: ${already}. Do only the rest.` : '';
       let done = [];
       if (known) {
         const shut = await screenFree();
@@ -1140,7 +1228,7 @@ export function createVoiceRunner({
         // They moved the mouse it was moving: left to them, and no model takes it up instead.
         if (replayed.takeover) return { steps, outcome: bad(replayed.detail) };
         log('learned way failed at step', replayed.step + 1);
-        note = `The way this was done before stopped at step ${replayed.step + 1}: ${replayed.detail}.`;
+        note = `${note ? `${note} ` : ''}The way this was done before stopped at step ${replayed.step + 1}: ${replayed.detail}.`;
         done = known.steps.slice(0, replayed.step);
       }
       if (await assistantReady()) {
@@ -1209,6 +1297,35 @@ export function createVoiceRunner({
     return catalog.apps;
   }
 
+  /** The words after windows put away (clearedThen), which runSentence does as a sentence of their own; else null. */
+  async function restAfterClearing(text) {
+    const names = (await freshApps()).flatMap((app) => app.names);
+    return clearedThen(parseSequence(text, { apps: names, platform, talking: true }))?.rest ?? null;
+  }
+
+  /**
+   * Whether a sentence should ask before it's done, having been overheard. What goes to the assistant doesn't: it
+   * asks for itself, at the step that needs it. Windows put away and then words of their own: those words are judged
+   * as said alone, since they're done as their own sentence ("minimize everything and text mom hi" sends a text).
+   */
+  async function riskyWords(text) {
+    // A text sent or a reply is something said for them: with other people's words in play, it's asked first.
+    if (['send', 'reply'].includes(messageIntent(text)?.op)) return true;
+    // Search routing supplies its own approval before any interaction.
+    if (assistant?.canResearch?.(text)) return false;
+    const taught = learned ? await learned.phrase(text).catch(() => null) : null;
+    const names = (await freshApps()).flatMap((app) => app.names);
+    const unknown = (steps) => steps.some((step) => step.kind === 'unknown');
+    let steps = parseSequence(taught?.say ?? text, { apps: names, platform, talking: !taught });
+    const split = taught ? null : clearedThen(steps);
+    if (split) return riskyWords(split.rest);
+    // Words that stand for a command risk what it does.
+    const alias = !taught && unknown(steps) && learned ? await learned.aliasFor(text).catch(() => null) : null;
+    if (alias) steps = parseSequence(alias.does, { apps: names, platform, talking: true });
+    if (unknown(steps)) return false;
+    return steps.some((step) => asksFirst(step, { platform, listed: (app) => !!matchApp(app, names) }));
+  }
+
   return {
     /**
      * Read the apps while the user talks, so the command needn't wait for them. `screen`: what's said looks like work
@@ -1270,24 +1387,9 @@ export function createVoiceRunner({
       // A way learned for these words, or the command they stand for.
       return !!((await learned.find(text).catch(() => null)) || (await learned.aliasFor(text).catch(() => null)));
     },
-    /**
-     * Whether a sentence should ask before it's done, having been overheard. What
-     * goes to the assistant doesn't: it asks for itself, at the step that needs it.
-     */
+    /** Whether a sentence should ask before it's done, having been overheard (riskyWords). */
     async risky(text) {
-      // A text sent or a reply is something said for them: with other people's words in play, it's asked first.
-      if (['send', 'reply'].includes(messageIntent(text)?.op)) return true;
-      // Search routing supplies its own approval before any interaction.
-      if (assistant?.canResearch?.(text)) return false;
-      const taught = learned ? await learned.phrase(text).catch(() => null) : null;
-      const names = (await freshApps()).flatMap((app) => app.names);
-      const unknown = (steps) => steps.some((step) => step.kind === 'unknown');
-      let steps = parseSequence(taught?.say ?? text, { apps: names, platform, talking: !taught });
-      // Words that stand for a command risk what it does.
-      const alias = !taught && unknown(steps) && learned ? await learned.aliasFor(text).catch(() => null) : null;
-      if (alias) steps = parseSequence(alias.does, { apps: names, platform, talking: true });
-      if (unknown(steps)) return false;
-      return steps.some((step) => asksFirst(step, { platform, listed: (app) => !!matchApp(app, names) }));
+      return riskyWords(text);
     },
     /**
      * The steps of the user's scripts a sentence runs, when one of them has "Ask first" on: said aloud, it's asked
@@ -1297,7 +1399,9 @@ export function createVoiceRunner({
     async scriptsAsk(text) {
       if (!scripts) return null;
       const taught = learned ? await learned.phrase(text).catch(() => null) : null;
-      const words = taught?.say ?? text;
+      // Windows put away and then words of their own, which no script has whole: those words are a sentence of their
+      // own (runSentence), and run a script as said alone.
+      const words = taught?.say ?? (scripts.match(text) ? text : ((await restAfterClearing(text)) ?? text));
       // Words no phrase fits are worked out as running them will (resolve remembers it, so it's asked once): what
       // only the model could tell was "unlock the front door" asks first all the same.
       const found = scripts.match(words) || (scripts.mentions(words) ? await scripts.resolve(words).catch(() => null) : null);

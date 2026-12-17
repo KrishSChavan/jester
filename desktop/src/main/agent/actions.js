@@ -41,6 +41,8 @@ const FIELDS = {
   menu: ['path'],
   menu_bar: ['name'],
   drag: ['from', 'to'],
+  select: ['ids'],
+  desktop: [],
   place: ['where', 'screen', 'app', 'window'],
   open_app: ['name'],
   open_url: ['url'],
@@ -56,7 +58,9 @@ export const DESKTOP_ACTIONS = Object.freeze(Object.keys(FIELDS));
 /** Media keys, as the ACTIONS dispatch.js presses. */
 export const MEDIA_KEYS = Object.freeze({ play: 'PLAY_PAUSE', next: 'MEDIA_NEXT', previous: 'MEDIA_PREV', volume_up: 'VOLUME_UP', volume_down: 'VOLUME_DOWN', mute: 'MUTE_TOGGLE' });
 /** Actions that change nothing. */
-export const READ_ACTIONS = new Set(['find', 'wait', 'screenshot']);
+export const READ_ACTIONS = new Set(['find', 'wait', 'screenshot', 'desktop']);
+/** The most items one select takes (the driver's SELECT_MOST). */
+export const SELECT_MOST = 200;
 /** Pictures of the window a task may send its model, as in the extension. */
 export const PICTURES_PER_TASK = 3;
 /** Questions a task may put to the user: past that it's asking its way through the task, and it stops instead. */
@@ -177,6 +181,12 @@ export function validateAction(input) {
   if (action.action === 'drag') {
     controlId(action.from, 'from');
     controlId(action.to, 'to');
+  }
+  if (action.action === 'select') {
+    if (!Array.isArray(action.ids) || !action.ids.length || action.ids.length > SELECT_MOST) throw new Error(`select takes ids: 1 to ${SELECT_MOST} numbers from the screen.`);
+    action.ids.forEach((id) => controlId(id, 'each of ids'));
+    // Each once, in the order given: a number said twice is still one item.
+    action.ids = [...new Set(action.ids)];
   }
   if (action.action === 'place') {
     oneOf(action.where, 'where', PLACES);
@@ -328,6 +338,14 @@ export function describeAction(action, screen = null, platform = 'darwin') {
       return `Open ${quoted(action.name)} in the menu bar`;
     case 'drag':
       return `Drag ${named(elementById(screen, action.from)) || 'it'} onto ${named(elementById(screen, action.to)) || 'there'}`;
+    case 'select': {
+      const ids = Array.isArray(action.ids) ? action.ids : [];
+      const names = ids.map((id) => named(elementById(screen, id))).filter(Boolean);
+      if (ids.length === 1) return `Select ${names[0] || 'it'}`;
+      return names.length === ids.length && ids.length <= 3 ? `Select ${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : `Select ${ids.length} items`;
+    }
+    case 'desktop':
+      return 'Look at the desktop';
     case 'place':
       return `Put ${action.app || screen?.app?.name || 'the window'}${action.window ? ` ${quoted(action.window)}` : ''} ${PLACE_WORDS[action.where]}${action.where === 'fullscreen' ? '' : SCREEN_WORDS[action.screen || 'current']}`;
     case 'open_app':
@@ -424,6 +442,8 @@ const CODE_EDITORS = /^(?:code|code - insiders|visual studio code|cursor|vscodiu
 /** Apps for writing, where Enter is a new line and never sends anything (the user, 2026-12-17). */
 const WRITING_APPS = /^(?:notes|textedit|pages|microsoft word|word|winword|obsidian|bear|ulysses|scrivener|typora|ia writer|notepad|wordpad|libreoffice|libreoffice writer|onenote|microsoft onenote)$/i;
 const BROWSERS = /^(?:safari|google chrome|chrome|chromium|arc|firefox|microsoft edge|msedge|brave browser|brave|opera|vivaldi|orion|dia|zen)$/i;
+/** Whether an app (by its name) is a web browser. */
+export const browserApp = (name) => BROWSERS.test(String(name || '').trim());
 /**
  * A document editor in a browser tab, by how its window's title ends: "Trip plan - Google Docs", "Essay.docx - Word",
  * with the browser's own name (and a profile's) after it on Windows. Only at the end: a mail titled "Re: Thesis - Word
@@ -804,6 +824,12 @@ const dialogSays = (screen, control) => (says(DIALOG_YES, control?.label) || say
  */
 export function classify(action, { screen = null, goal = '', platform = globalThis.process?.platform || 'darwin', shell = '' } = {}) {
   if (READ_ACTIONS.has(action.action) || action.action === 'finish' || action.action === 'scroll_to') return { category: 'read' };
+  // Selecting is only choosing what a later step works on (the user's rule, 2026-12-17): never asked about, in any
+  // app. What's then done to what's selected (Delete, a drag to the Bin, Open) is judged as its own step.
+  if (action.action === 'select') {
+    const password = (Array.isArray(action.ids) ? action.ids : []).some((id) => elementById(screen, id)?.role === 'password');
+    return password ? { category: 'blocked', reason: 'Jester never types into password fields.' } : { category: 'browse' };
+  }
   // A texted code into a sign-in's field: whether it may go there is the code's own check (messages/codes.js: the
   // site or app it's for, the user's words, and their yes where those aren't plain), and a password field never.
   if (action.action === 'enter_code') {

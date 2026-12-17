@@ -59,6 +59,8 @@ pub struct Input {
     key_source_name: &'static str,
     key_tap: CGEventTapLocation,
     key_delay: Duration,
+    /// Keys held through the click being made (set_click_modifiers): its events carry their flags.
+    click_mods: Vec<Modifier>,
 }
 
 fn key_source(name: &str) -> Option<(Option<CFRetained<CGEventSource>>, &'static str)> {
@@ -195,7 +197,14 @@ impl Input {
             key_source_name: "none",
             key_tap: CGEventTapLocation::SessionEventTap,
             key_delay: Duration::from_millis(4),
+            click_mods: Vec::new(),
         }
+    }
+
+    /// The keys held through the clicks that follow, until set back to none: a ⌘-click's down and up carry ⌘ in
+    /// their flags, which is what an app reads, whatever the key events before them said.
+    pub fn set_click_modifiers(&mut self, mods: &[Modifier]) {
+        self.click_mods = mods.to_vec();
     }
 
     fn source(&self) -> Option<&CGEventSource> {
@@ -286,6 +295,11 @@ impl Input {
             .ok_or("could not create the click")?;
         // The click count is what makes the second click of a pair a double-click.
         CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventClickState, count as i64);
+        if !self.click_mods.is_empty() {
+            let base = CGEvent::flags(Some(&event)).0 & !MODIFIER_BITS;
+            let held = self.click_mods.iter().fold(0, |flags, modifier| flags | modifier_flag(*modifier).0 | device_bit(*modifier));
+            CGEvent::set_flags(Some(&event), CGEventFlags(base | held));
+        }
         post_ours(CGEventTapLocation::HIDEventTap, &event);
         Ok(())
     }
@@ -1080,23 +1094,44 @@ fn walk(window: &CFRetained<AXUIElement>, names: &CFArray<CFString>, limit: usiz
 
 /// The controls in the front window (or `pid`'s), numbered for `act`. With
 /// `panel`, what the menu-bar icon last pressed opened is read instead.
-pub fn snapshot(pid: Option<i32>, exclude: Option<i32>, limit: usize, debug: bool, panel: bool, peek: bool) -> Result<Value> {
+/// With `desktop`, the desktop's icons are read instead (desktop_snapshot); and they're what's read, unasked, when
+/// the desktop is what's in front: no ordinary window is on screen (every app hidden or minimized), or Finder is
+/// active with no window of its own showing (the desktop was clicked). Until 2026-12-17 both failed ("no ordinary
+/// window is on screen", "the app has no window to read"), or read some other app's window in its place.
+pub fn snapshot(pid: Option<i32>, exclude: Option<i32>, limit: usize, debug: bool, panel: bool, peek: bool, desktop: bool) -> Result<Value> {
     if !unsafe { AXIsProcessTrusted() } {
         return Err("Accessibility permission has not been granted".into());
     }
     if panel {
         return panel_snapshot(limit, debug, peek);
     }
+    if desktop {
+        return desktop_snapshot(limit, peek);
+    }
     let started = Instant::now();
     let pid = match pid {
         Some(pid) => pid,
-        None => front_of(&on_screen_windows()?, active_pid(), exclude).map(|window| window.pid).ok_or("no ordinary window is on screen")?,
+        None => {
+            let windows = on_screen_windows()?;
+            let active = active_pid();
+            let bare_finder = active.filter(|&active| Some(active) != exclude && is_finder(active)).is_some_and(|finder| !windows.iter().any(|window| window.pid == finder && ordinary(window)));
+            match front_of(&windows, active, exclude) {
+                Some(_) if bare_finder => return desktop_snapshot(limit, peek),
+                Some(window) => window.pid,
+                None => return desktop_snapshot(limit, peek).map_err(|_| "no ordinary window is on screen".to_string()),
+            }
+        }
     };
     // Set on the system-wide element, this bounds every app's replies.
     unsafe { AXUIElement::new_system_wide().set_messaging_timeout(AX_TIMEOUT_S) };
     let (asked, _) = wake_tree(pid);
     let app = unsafe { AXUIElement::new_application(pid) };
-    let window = visible_window(&app, pid)?;
+    let window = match visible_window(&app, pid) {
+        Ok(window) => window,
+        // Finder with no window of its own to read: what it shows is the desktop.
+        Err(err) if is_finder(pid) => return desktop_snapshot(limit, peek).map_err(|_| err),
+        Err(err) => return Err(err),
+    };
     let names = CFArray::from_retained_objects(&SNAPSHOT_ATTRIBUTES.map(CFString::from_static_str));
     let chromium = chromium_based(pid);
     let mut walked = walk(&window, &names, limit, debug);
@@ -1118,6 +1153,132 @@ pub fn snapshot(pid: Option<i32>, exclude: Option<i32>, limit: usize, debug: boo
         "unbuilt": unbuilt,
         "visits": walked.visits,
         "visited": walked.visited,
+        "ms": started.elapsed().as_millis() as u64,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// The desktop: Finder's icons, read as a window's controls are
+// ---------------------------------------------------------------------------
+
+/// Finder's bundle id: the desktop's icons are its.
+const FINDER: &str = "com.apple.finder";
+
+fn is_finder(pid: i32) -> bool {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid).and_then(|app| app.bundleIdentifier()).is_some_and(|id| id.to_string() == FINDER)
+}
+
+/// Finder's process, the one last found looked at first: it seldom changes, and finding it looks at every process.
+fn finder_pid() -> Option<i32> {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    static LAST: AtomicI32 = AtomicI32::new(0);
+    let last = LAST.load(Ordering::Relaxed);
+    if last > 0 && is_finder(last) {
+        return Some(last);
+    }
+    let found = all_pids().ok()?.into_iter().find(|&pid| is_finder(pid))?;
+    LAST.store(found, Ordering::Relaxed);
+    Some(found)
+}
+
+/// The main screen's frame, in points.
+fn main_screen() -> (f64, f64, f64, f64) {
+    let bounds = objc2_core_graphics::CGDisplayBounds(objc2_core_graphics::CGMainDisplayID());
+    (bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height)
+}
+
+/// Finder's desktop, one a screen: its scroll area (described "desktop", which isn't one of Finder's AXWindows) and
+/// the group of icons in it (AXIsDesktop; its AXSelectedChildren is what's selected there). Probed on the user's
+/// Mac (macOS 26), 2026-12-17.
+fn desktop_groups(app: &AXUIElement) -> Vec<(CFRetained<AXUIElement>, CFRetained<AXUIElement>)> {
+    let role = |element: &AXUIElement| string_attribute(element, "AXRole").unwrap_or_default();
+    children(app)
+        .into_iter()
+        .filter(|kid| role(kid) == "AXScrollArea")
+        .filter_map(|area| {
+            let group = children(&area).into_iter().find(|kid| role(kid) == "AXGroup")?;
+            let flagged = attribute(&group, "AXIsDesktop").and_then(|value| number_value(&value)).is_some_and(|flag| flag != 0.0);
+            let described = string_attribute(&area, "AXDescription").is_some_and(|words| words.eq_ignore_ascii_case("desktop"));
+            (flagged || described).then_some((area, group))
+        })
+        .collect()
+}
+
+/// One desktop icon as a snapshot lists it: a "file" or a "folder" by its name (the file's own, its extension
+/// with it, when Finder shows the name without), where it is, and where that is on its screen (`place`), for "the
+/// documents on the right side". Things with no name (macOS 26's desktop widgets) aren't listed.
+fn desktop_item(icon: &AXUIElement, id: usize, screen: (f64, f64, f64, f64)) -> Option<Value> {
+    let shown = string_attribute(icon, "AXTitle").or_else(|| string_attribute(icon, "AXFilename"))?;
+    let url = attribute(icon, "AXURL").and_then(|value| value.downcast::<objc2_core_foundation::CFURL>().ok());
+    let folder = url.as_ref().is_some_and(|url| url.has_directory_path());
+    let file_name = url.as_ref().and_then(|url| url.last_path_component()).map(|name| name.to_string()).filter(|name| name.starts_with(&shown));
+    let mut item = json!({ "id": id, "role": if folder { "folder" } else { "file" }, "label": clip(&file_name.unwrap_or(shown), 120), "depth": 1 });
+    if let Some(frame) = frame_rect(icon) {
+        let (x, y, w, h) = frame;
+        item["frame"] = json!({ "x": x.round(), "y": y.round(), "w": w.round(), "h": h.round() });
+        item["place"] = json!(crate::protocol::place_in(frame, screen));
+    }
+    if bool_attribute(icon, "AXSelected") == Some(true) {
+        item["selected"] = json!(true);
+    }
+    Some(item)
+}
+
+/// Whether a Finder element is its desktop, or in it (an icon, the icons' group): walked up to the desktop's scroll
+/// area, or to anything that isn't, a window or the app.
+fn on_desktop(element: &AXUIElement) -> bool {
+    let mut at = Some(unsafe { CFRetained::retain(NonNull::from(element)) });
+    for _ in 0..8 {
+        let Some(here) = at else { return false };
+        match string_attribute(&here, "AXRole").as_deref() {
+            Some("AXScrollArea") if string_attribute(&here, "AXDescription").is_some_and(|words| words.eq_ignore_ascii_case("desktop")) => return true,
+            Some("AXWindow" | "AXApplication" | "AXSheet" | "AXDrawer") | None => return false,
+            _ => {}
+        }
+        if attribute(&here, "AXIsDesktop").and_then(|value| number_value(&value)).is_some_and(|flag| flag != 0.0) {
+            return true;
+        }
+        at = parent(&here);
+    }
+    false
+}
+
+/// The desktop's icons, numbered for `act` and `selectMany` as a window's controls are: Finder's, wherever windows
+/// lie over them. Its "window" is the main screen, titled "Desktop".
+fn desktop_snapshot(limit: usize, peek: bool) -> Result<Value> {
+    let started = Instant::now();
+    let pid = finder_pid().ok_or("Finder isn't running, so the desktop can't be read")?;
+    unsafe { AXUIElement::new_system_wide().set_messaging_timeout(AX_TIMEOUT_S) };
+    let app = with_timeout(unsafe { AXUIElement::new_application(pid) });
+    let groups = desktop_groups(&app);
+    let root = groups.first().map(|(area, _)| area.clone()).ok_or("the desktop's icons can't be read (Finder may be set not to show them)")?;
+    let screen = main_screen();
+    let (mut elements, mut handles, mut truncated, mut visits) = (Vec::new(), Vec::new(), false, 0usize);
+    'screens: for (area, group) in &groups {
+        let bounds = frame_rect(area).unwrap_or(screen);
+        for icon in children(group) {
+            if elements.len() >= limit {
+                truncated = true;
+                break 'screens;
+            }
+            visits += 1;
+            if let Some(item) = desktop_item(&icon, elements.len(), bounds) {
+                elements.push(item);
+                handles.push(icon);
+            }
+        }
+    }
+    let number = (!peek).then(|| list(handles, root));
+    let (x, y, w, h) = screen;
+    Ok(json!({
+        "snapshot": number,
+        "desktop": true,
+        "app": app_info(pid),
+        "window": { "title": "Desktop", "frame": { "x": x, "y": y, "w": w, "h": h }, "id": null },
+        "elements": elements,
+        "truncated": truncated,
+        "unbuilt": false,
+        "visits": visits,
         "ms": started.elapsed().as_millis() as u64,
     }))
 }
@@ -1576,6 +1737,48 @@ fn select_in(container: &AXUIElement, member: &AXUIElement) -> bool {
         }
     }
     false
+}
+
+/// Several of the last read's elements selected together (the desktop's icons, a folder's files): the container
+/// they share is told they're its selection, and it's read back. Nothing is opened, moved or deleted. An error when
+/// they aren't in one container, or it won't take them so: the caller may click the first and ⌘-click the rest.
+pub fn select_many(snapshot: u64, ids: &[usize]) -> Result<Value> {
+    let members = LISTED.with(|listed| {
+        let listed = listed.borrow();
+        if listed.0 != snapshot {
+            return Err("the screen has been read again since; use the newest numbers".to_string());
+        }
+        ids.iter().map(|&id| listed.1.get(id).cloned().ok_or_else(|| format!("there is no element {id}"))).collect::<Result<Vec<_>>>()
+    })?;
+    if members.iter().any(|member| !alive(member)) {
+        return Err(crate::protocol::GONE.into());
+    }
+    if members.iter().any(|member| is_secure(member)) {
+        return Err("a password field can't be selected".into());
+    }
+    let parents: Vec<_> = members.iter().map(|member| parent(member)).collect();
+    crate::protocol::one_parent(&parents.iter().map(|parent| parent.as_deref().map(identity)).collect::<Vec<_>>())?;
+    let container = parents[0].clone().ok_or("they aren't in anything that selects")?;
+    let wanted = CFArray::from_retained_objects(&members);
+    let held = |name: &str| {
+        attribute(&container, name).and_then(|value| value.downcast::<CFArray>().ok()).map_or(0, |array| {
+            let array: CFRetained<CFArray<AXUIElement>> = unsafe { CFRetained::cast_unchecked(array) };
+            members.iter().filter(|member| (0..array.len()).filter_map(|i| array.get(i)).any(|selected| same(&selected, member))).count()
+        })
+    };
+    for name in SELECTION_ATTRIBUTES {
+        if !settable(&container, name) || !matches!(set_attribute(&container, name, &wanted), AXError::Success | AXError::CannotComplete) {
+            continue;
+        }
+        if settles(|| held(name) == members.len()) {
+            return Ok(json!({ "selected": members.len(), "via": name }));
+        }
+        let got = held(name);
+        if got > 0 {
+            return Err(format!("only {got} of the {} could be selected", members.len()));
+        }
+    }
+    Err("they can't be selected together through accessibility here".into())
 }
 
 /// Roles that only label what they're in: a click on one is a click on its row.
@@ -2373,7 +2576,14 @@ pub fn focused() -> Result<Value> {
     if error == AXError::Success && !value.is_null() {
         let value = unsafe { CFRetained::from_raw(NonNull::new_unchecked(value as *mut CFType)) };
         if let Ok(element) = value.downcast::<AXUIElement>() {
-            return Ok(json!({ "element": describe(&element), "app": pid(&element).map(app_info), "secureInput": secure_input }));
+            let owner = pid(&element);
+            let mut reply = json!({ "element": describe(&element), "app": owner.map(app_info), "secureInput": secure_input });
+            // Finder's keys go to its desktop's icons only while the desktop itself has the focus: with a Finder
+            // window key, ⌘⌫ or Enter act on that window's selection, whatever the desktop shows selected.
+            if owner.is_some_and(is_finder) {
+                reply["desktop"] = json!(on_desktop(&element));
+            }
+            return Ok(reply);
         }
     }
     // Unread (a busy app, a timeout): with secure input on, a password field may have it, and callers type nothing.
@@ -2928,13 +3138,8 @@ extern "C" {
     fn proc_listallpids(buffer: *mut std::ffi::c_void, buffer_size: std::ffi::c_int) -> std::ffi::c_int;
 }
 
-fn running(pid: i32) -> Result<Retained<NSRunningApplication>> {
-    NSRunningApplication::runningApplicationWithProcessIdentifier(pid).ok_or_else(|| format!("no app is running as process {pid}"))
-}
-
-/// The apps in the Dock, looked up one process at a time: AppKit's own list
-/// only updates while a main run loop turns, and this process doesn't run one.
-pub fn apps() -> Result<Value> {
+/// Every process's id.
+fn all_pids() -> Result<Vec<i32>> {
     let mut pids = vec![0i32; 8192];
     let size = (pids.len() * std::mem::size_of::<i32>()) as std::ffi::c_int;
     let count = unsafe { proc_listallpids(pids.as_mut_ptr().cast(), size) };
@@ -2942,8 +3147,18 @@ pub fn apps() -> Result<Value> {
         return Err("could not list processes".into());
     }
     pids.truncate(count as usize);
+    Ok(pids)
+}
+
+fn running(pid: i32) -> Result<Retained<NSRunningApplication>> {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid).ok_or_else(|| format!("no app is running as process {pid}"))
+}
+
+/// The apps in the Dock, looked up one process at a time: AppKit's own list
+/// only updates while a main run loop turns, and this process doesn't run one.
+pub fn apps() -> Result<Value> {
     let mut apps = Vec::new();
-    for pid in pids {
+    for pid in all_pids()? {
         let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { continue };
         if app.activationPolicy() != NSApplicationActivationPolicy::Regular || app.isTerminated() {
             continue;
