@@ -398,11 +398,52 @@ function knownSite(url, goal) {
  * whole window, whose content may mention sending anywhere.
  */
 function dialogWords(screen, element) {
+  return [screen?.window?.title || '', textBefore(screen, element)].join(' ');
+}
+
+/** The text and headings just before a control in reading order, where a dialog puts its question. */
+function textBefore(screen, element) {
   const elements = screen?.elements || [];
   const at = elements.indexOf(element);
-  const before = elements.slice(Math.max(0, at - 8), Math.max(0, at)).filter((item) => item.role === 'text' || item.role === 'heading');
-  return [screen?.window?.title || '', ...before.map((item) => item.label || '')].join(' ');
+  return elements
+    .slice(Math.max(0, at - 8), Math.max(0, at))
+    .filter((item) => item.role === 'text' || item.role === 'heading')
+    .map((item) => item.label || '')
+    .join(' ');
 }
+
+/**
+ * What a dialog's own words may say its yes does, besides sending, buying or deleting: a file replaced or written
+ * over, or what can't be taken back.
+ */
+const DIALOG_SAYS = new RegExp(`${SENSITIVE_LABEL.source}|\\b(?:replace|overwrite|erase|permanently|can[’']?t be undone|cannot be undone)\\b`, 'i');
+/** A dialog's button that says yes to whatever it asks: "OK", "Replace", "Continue". */
+const DIALOG_YES = /^\s*(?:ok|okay|yes|continue|confirm|allow|accept|agree|done|proceed|replace|replace all|overwrite|erase)\s*$/i;
+/** The way out a dialog offers beside its yes. */
+const DIALOG_NO = /^\s*(?:cancel|no|not now|keep(?: both)?|don[’']?t \w+|close|stop|skip|go back)\s*$/i;
+/** How far either side of a button, in reading order, its dialog's way out is looked for. */
+const DIALOG_REACH = 3;
+
+/**
+ * A dialog's own words, for a button in one ('' when it isn't known to be): the driver's `dialog` when it gives one
+ * (the title and text of the sheet or dialog it sits in), else, for a button with a way out beside it (Cancel, No,
+ * Keep Both) as every dialog has, the text just before it. Not the window's title, nor the rest of a big window:
+ * until 2026-12-17 only a window of 15 controls or fewer was taken for a dialog, so Enter on "Delete 3 items? This
+ * can't be undone" over a full Finder or Mail window was never asked about (after Freefall's dialog text).
+ */
+function dialogOf(screen, control) {
+  if (!control) return '';
+  if (typeof control.dialog === 'string' && control.dialog.trim()) return control.dialog.slice(0, 200);
+  if (control.role !== 'button') return '';
+  const elements = screen?.elements || [];
+  const at = elements.indexOf(control);
+  if (at < 0) return '';
+  const near = elements.slice(Math.max(0, at - DIALOG_REACH), at + DIALOG_REACH + 1).filter((item) => item !== control && item.role === 'button' && String(item.in ?? '') === String(control.in ?? ''));
+  return near.some((item) => DIALOG_NO.test(item.label || '')) ? textBefore(screen, control) : '';
+}
+
+/** A button that does what its dialog asks, when the dialog's own words say that sends, buys, deletes or replaces. */
+const dialogSays = (screen, control) => (DIALOG_YES.test(control?.label || '') || SENSITIVE_LABEL.test(control?.label || '')) && DIALOG_SAYS.test(dialogOf(screen, control));
 
 /**
  * How careful to be: 'read' and 'browse' go ahead, 'sensitive' asks first,
@@ -436,7 +477,7 @@ export function classify(action, { screen = null, goal = '' } = {}) {
   const sends = { category: 'sensitive', reason: 'it may send, buy or delete something' };
   const deletes = { category: 'sensitive', reason: 'it may delete something' };
   /** Whether pressing this control sends, buys or deletes: by its name, or as the "OK" to a dialog asking to. */
-  const pressSends = (control) => SENSITIVE_LABEL.test(control?.label || '') || (GENERIC_YES.test(control?.label || '') && SENSITIVE_LABEL.test(dialogWords(screen, control)));
+  const pressSends = (control) => SENSITIVE_LABEL.test(control?.label || '') || (GENERIC_YES.test(control?.label || '') && SENSITIVE_LABEL.test(dialogWords(screen, control))) || dialogSays(screen, control);
   if (action.action === 'click' && (pressSends(element) || (element?.role === 'menuitem' && DELETE_DROP.test(element.label || '')))) return sends;
   // A spot in a picture, with no control to go by: judged by the name read under it, and by what the model called
   // it (which can only make it more careful, never less). One nothing could be read of is asked about: what it
@@ -462,12 +503,14 @@ export function classify(action, { screen = null, goal = '' } = {}) {
   /**
    * A dialog asking whether to send, buy or delete, whose default button
    * Enter may press: a small window whose own text asks it ("Are you sure
-   * you want to delete…?"), with a button that does it.
+   * you want to delete…?"), with a button that does it; or, in a window of
+   * any size, a dialog's yes whose own words say so (dialogOf).
    */
   const riskyDialog =
-    elements.length <= 15 &&
-    elements.some((item) => (item.role === 'text' || item.role === 'heading') && SENSITIVE_LABEL.test(item.label || '')) &&
-    elements.some((item) => item.role === 'button' && pressSends(item));
+    (elements.length <= 15 &&
+      elements.some((item) => (item.role === 'text' || item.role === 'heading') && SENSITIVE_LABEL.test(item.label || '')) &&
+      elements.some((item) => item.role === 'button' && pressSends(item))) ||
+    elements.some((item) => item.role === 'button' && dialogSays(screen, item));
   if (plan && ['enter', 'space'].includes(plan.key)) {
     // Enter or Space on a focused button presses it, as a click would.
     if (['button', 'link', 'menuitem'].includes(focused?.role) && pressSends(focused)) return sends;

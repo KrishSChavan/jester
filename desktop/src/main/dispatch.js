@@ -27,8 +27,10 @@ export function gestureName(source, gesture) {
  * @param {(text:string, options?:object) => void} deps.toast
  * @param {(...parts:any[]) => void} [deps.log]
  * @param {string} [deps.platform]
+ * @param {(action:string, plan:object) => void} [deps.onDone]  a gesture's action that went through (not a voice
+ *   command's: the voice runner keeps its own), so "again" said a moment later can repeat it
  */
-export function createDispatcher({ driver, getSettings, canPost, refused = null, onJester, toast, log = () => undefined, platform = process.platform }) {
+export function createDispatcher({ driver, getSettings, canPost, refused = null, onJester, toast, log = () => undefined, platform = process.platform, onDone = null }) {
   /**
    * `quiet`: no toast — the caller (a voice command) says how it went.
    * @returns {Promise<{plan:object, ok:boolean, label:string, detail:string}>}
@@ -54,6 +56,7 @@ export function createDispatcher({ driver, getSettings, canPost, refused = null,
       else if (plan.kind === 'media') await driver.call('media', { key: plan.key });
       else if (plan.kind === 'scroll') await driver.call('scroll', { dy: plan.dy, unit: 'pixel' });
       else if (plan.kind === 'system' && plan.op === 'lock' && platform === 'win32') execFile('rundll32.exe', ['user32.dll,LockWorkStation']);
+      if (!quiet) onDone?.(action, plan);
       return done(true, describePlan(plan, platform));
     } catch (err) {
       log('action failed:', action, err.message);

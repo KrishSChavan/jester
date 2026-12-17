@@ -14,12 +14,12 @@ import { execFile } from 'node:child_process';
 import { goalWords, hasWord } from './agent/screen.js';
 import { appCatalog, findApp, installedApps } from './apps.js';
 import { aliasable, asksToBeTold, gist } from './learned.js';
-import { describePlan } from './os-actions.js';
+import { describePlan, scrollPixels as plainScrollPixels } from './os-actions.js';
 import { routeOf, siteWithNoApp } from './route.js';
 import { secretIn } from './vault-memory.js';
 import { didFrom } from './agent/loop.js';
 import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
-import { asksFirst, matchApp, parseSequence } from './voice-commands.js';
+import { asksFirst, browserOnly, isBrowser, matchApp, parseSequence, repeatWords } from './voice-commands.js';
 import { decideOwn, keptFor, libraryOwner, libraryRows, ownedPhrase, ownQuestion, rankOwn, readAnswer, SEARCH_CHOICE, searchRows, searchWords } from './own-things.js';
 import { timedWords } from './script-words.js';
 import { messageIntent } from './messages/intents.js';
@@ -58,6 +58,26 @@ const SEARCH_LOAD_MS = 1500;
  */
 export const AGAIN = /^\W*(?:keep (?:going|at it|trying)|carry on|continue|go on|resume|try (?:it |that )?(?:again|now)|retry|do (?:it|that) again)\W*$/i;
 const AGAIN_MS = 5 * 60 * 1000;
+/**
+ * "Again", "more", "a little more" said this soon after a quick thing (QUICK): that thing once more, with no model.
+ * Later, or with a task failed since, "keep going" is the task again (AGAIN), as it always was. From Freefall, 2026-12-17.
+ */
+const REPEAT_MS = 15000;
+/** The quick things "again" repeats: the scroll, the volume and brightness keys, the next tab, the next song. */
+const QUICK_ACTIONS = new Set(['SCROLL_UP', 'SCROLL_DOWN', 'VOLUME_UP', 'VOLUME_DOWN', 'BRIGHTNESS_UP', 'BRIGHTNESS_DOWN', 'TAB_NEXT', 'TAB_PREV', 'MEDIA_NEXT', 'MEDIA_PREV']);
+/** The settings a step of which is quick: up or down a notch, or by so much. */
+const QUICK_SETTINGS = new Set(['brightness', 'volume']);
+/** The assistant's media keys (agent/actions.js), as the actions they are. */
+const MEDIA_ACTIONS = { volume_up: 'VOLUME_UP', volume_down: 'VOLUME_DOWN', next: 'MEDIA_NEXT', previous: 'MEDIA_PREV' };
+/** A page is this much of the front window, so a little of what was read stays in sight. */
+const PAGE_SHARE = 0.85;
+/** The least a scroll moves, halved or not: one line. */
+const LEAST_SCROLL = 40;
+/**
+ * "Cancel that", "forget that": a stop only while a task runs. With none, they take back what was just done (the
+ * reminder just set, the thing just remembered), which is the conversation's and his model's to do, not a hush.
+ */
+const TAKES_BACK = /^\W*(?:(?:no|wait|just|oh|ok|okay)\W+)*(?:cancel (?:it|that|this|everything)|forget that)(?:\W+(?:now|then|already|please))*\W*$/i;
 /** Chrome 0.2.2 reports this as done. Nothing was: it isn't said as done, nor learned as a way of doing it. */
 const CAME_TO_NOTHING = /^No open tab matches\b/i;
 /** Spotify's results are looked for this often, this many times (~6 s), and a press confirmed as long again. */
@@ -270,7 +290,9 @@ export function createVoiceRunner({
   browser = null,
   scripts = null,
   messages = null,
-  machine = null
+  machine = null,
+  scrollPixels = () => plainScrollPixels(),
+  now = () => Date.now()
 }) {
   const mac = platform === 'darwin';
   const primary = mac ? 'cmd' : 'ctrl';
@@ -284,12 +306,78 @@ export function createVoiceRunner({
   let catalog = null;
   /** The last task the assistant or Chrome didn't get done: {text, said, where, at}, for "keep going". */
   let failed = null;
+  /** The last quick thing done (QUICK_ACTIONS, a scroll, the volume or brightness a notch), as a step: {step, at}, for "again". */
+  let quick = null;
+  /** The way the last scroll went, for "another page". */
+  let lastWay = '';
   let generation = 0;
   /** Notes how a task for the assistant or Chrome ended, and gives the outcome back. `where`: where it was told to be done. */
   const ended = (outcome, text, said, where = '') => {
-    if (outcome) failed = outcome.ok ? null : { text, said: said || '', ...(where ? { where } : {}), at: Date.now() };
+    if (outcome) failed = outcome.ok ? null : { text, said: said || '', ...(where ? { where } : {}), at: now() };
     return outcome;
   };
+  const noteQuick = (step) => {
+    quick = { step, at: now() };
+    if (step.kind === 'scroll' && step.way) lastWay = step.way;
+  };
+  /** An ACTIONS id that's quick, done: kept for "again". `plan`: dispatch's, whose dy is the user's own scroll size. */
+  const noteAction = (action, plan = null) => {
+    if (!QUICK_ACTIONS.has(action)) return;
+    if (action === 'SCROLL_UP' || action === 'SCROLL_DOWN') noteQuick({ kind: 'scroll', way: action === 'SCROLL_UP' ? 'up' : 'down', pixels: Math.abs(Number(plan?.dy)) || scrollPixels(), amount: '' });
+    else noteQuick({ kind: 'action', action });
+  };
+  /**
+   * Whether "again" means the quick thing: done a moment ago, with nothing said since (runSentence lets it go at
+   * the next sentence) and no task at work. "Keep going" with a task to go on with is that task's (runSentence).
+   */
+  const quickFresh = () => !!quick && now() - quick.at < REPEAT_MS && !assistant?.running;
+  /** A task that didn't get done, recent enough for "keep going" to go on with. */
+  const failedFresh = () => !!failed && now() - failed.at < AGAIN_MS;
+  /** The quick thing again; `scale` 0.5 for "a little more": half the scroll, or half the "by". */
+  function repeated(scale) {
+    const { step } = quick;
+    const amount = scale < 1 ? 'a little more' : 'again';
+    if (step.kind === 'scroll') {
+      if (step.pixels) return { ...step, pixels: Math.max(LEAST_SCROLL, Math.round(step.pixels * scale)), amount };
+      return { ...step, ...(step.pages ? { pages: step.pages * scale } : { size: (step.size || 1) * scale }), amount };
+    }
+    if (step.kind === 'setting' && step.by && scale < 1) return { ...step, by: Math.max(1, Math.round(step.by * scale)) };
+    return step;
+  }
+  /** A step the assistant ended a task on, if it's a quick one: its page scroll or media key. */
+  function noteTaskStep(action) {
+    if (action?.action === 'scroll' && action.to !== 'end' && ['up', 'down', 'left', 'right'].includes(action.direction)) {
+      const upDown = action.direction === 'up' || action.direction === 'down';
+      noteQuick({ kind: 'scroll', way: action.direction, ...(upDown ? { pages: 1 } : { size: 1 }), amount: '' });
+    } else if (action?.action === 'media' && MEDIA_ACTIONS[action.key]) noteQuick({ kind: 'action', action: MEDIA_ACTIONS[action.key] });
+  }
+  /**
+   * A page, measured and aimed: most of the front window's height, and the wheel over that window. A page key went
+   * to the window in front, wherever the pointer was; the wheel goes to what's under the pointer, so with the
+   * pointer off it (another window, the other screen) it's sent to the window's middle. With no window to read,
+   * the screen's height, at the pointer.
+   * @returns {Promise<{tall:number, at:{x:number,y:number}|null}>}
+   */
+  async function pageAim() {
+    const reply = await driver.call('frontmost').catch(() => null);
+    const bounds = reply?.window?.bounds;
+    const tall = Number(bounds?.h);
+    if (tall > 100) {
+      const { x, y, w } = { x: Number(bounds.x), y: Number(bounds.y), w: Number(bounds.w) };
+      if (![x, y, w].every(Number.isFinite) || w <= 0) return { tall, at: null };
+      const pointer = await driver.call('cursor').catch(() => null);
+      const over = Number.isFinite(pointer?.x) && Number.isFinite(pointer?.y) && pointer.x >= x && pointer.x < x + w && pointer.y >= y && pointer.y < y + tall;
+      return { tall, at: over ? null : { x: Math.round(x + w / 2), y: Math.round(y + tall / 2) } };
+    }
+    const all = displays();
+    const shown = all.find((display) => display.primary) || all[0];
+    return { tall: shown?.workArea?.height || shown?.bounds?.height || 800, at: null };
+  }
+  /** The app in front, by name; '' when the driver can't say. */
+  async function frontName() {
+    const reply = await driver.call('frontmost').catch(() => null);
+    return String(reply?.active?.name || reply?.app?.name || '');
+  }
 
   const needsInput = (command) =>
     INPUT.has(command.kind) ||
@@ -623,11 +711,28 @@ export function createVoiceRunner({
     switch (command.kind) {
       case 'action': {
         const outcome = await dispatch(command.action, { source: 'voice', quiet: true });
+        if (outcome.ok) noteAction(command.action, outcome.plan);
         return outcome.ok ? ok(outcome.label) : bad(`${outcome.label}: ${outcome.detail}`);
       }
-      case 'setting':
+      case 'setting': {
         if (!machine) return bad('I can’t change that setting here.');
-        return machine.change({ setting: command.setting, to: command.to, ...(command.by ? { by: command.by } : {}), ...(command.screen ? { screen: command.screen } : {}) });
+        const changed = await machine.change({ setting: command.setting, to: command.to, ...(command.by ? { by: command.by } : {}), ...(command.screen ? { screen: command.screen } : {}) });
+        if (changed?.ok && QUICK_SETTINGS.has(command.setting) && (command.to === 'up' || command.to === 'down')) noteQuick({ kind: 'setting', setting: command.setting, to: command.to, ...(command.by ? { by: command.by } : {}), ...(command.screen ? { screen: command.screen } : {}) });
+        return changed;
+      }
+      case 'scroll': {
+        // The wheel where the pointer is, as a gesture's scroll: how far as said. A page is most of the front window,
+        // and goes to that window, as the page key did (pageAim); a page again ("again" after one) the same.
+        if (!canPost()) return bad(noInput());
+        const way = command.way || lastWay || 'down';
+        const paged = !!command.pages || !!command.paged;
+        const page = paged ? await pageAim() : null;
+        const pixels = Math.max(LEAST_SCROLL, Math.round(command.pixels || (command.pages ? page.tall * PAGE_SHARE * command.pages : scrollPixels() * (command.size || 1))));
+        const toward = way === 'up' || way === 'left' ? pixels : -pixels;
+        await driver.call('scroll', { ...(page?.at || {}), ...(way === 'left' || way === 'right' ? { dx: toward } : { dy: toward }), unit: 'pixel' });
+        noteQuick({ kind: 'scroll', way, pixels, amount: '', ...(paged ? { paged: true } : {}) });
+        return ok(`Scroll ${way}${command.amount ? ` ${command.amount}` : ''}`);
+      }
       case 'volume':
         if (mac) await run('osascript', ['-e', `set volume output volume ${command.level} without output muted`]);
         else {
@@ -801,6 +906,8 @@ export function createVoiceRunner({
     const result = await assistant.run(goal, { ...(note ? { note } : {}), ...(pick ? { pick } : {}), ...(reworded ? { meant: text } : {}), ...(ways.length ? { ways } : {}) });
     if (!result) return null;
     const { trace, ...outcome } = result;
+    // A task that ended on a scroll or a media key: "again" does that once more, as for one said.
+    if (outcome.ok && Array.isArray(trace) && trace.length) noteTaskStep(trace.at(-1)?.action);
     // Not done: what the learned way did before it stopped is done too, and goes first (done-so-far.js).
     if (!outcome.ok && done.length) {
       const all = didLines([...didFrom(done, platform), ...(outcome.did || [])]);
@@ -829,16 +936,30 @@ export function createVoiceRunner({
   async function runSentence(text, depth = 0, { said = '', again = '', runGeneration = generation, ...context } = {}) {
     const superseded = () => runGeneration !== generation;
     const cancelled = () => ({ steps: [], outcome: null });
+    // Said over a task at work, "again" and "more" aren't the scroll from before it: the task was said since.
+    const quickBefore = depth === 0 && quickFresh() ? quick : null;
     // A new command ends a task still running (the assistant hears "stop" and its answers first).
     if (depth === 0 && assistant?.running) await assistant.cancel();
     if (superseded()) return cancelled();
     // "Keep going": what just failed, again, as it was asked. In Chrome the words go along, so a task it paused a
-    // moment ago picks up where it stopped; one it's let go of is begun again from what was meant.
-    if (depth === 0 && failed && AGAIN.test(text) && Date.now() - failed.at < AGAIN_MS) {
+    // moment ago picks up where it stopped; one it's let go of is begun again from what was meant. Before a scroll
+    // since: a task paused for them ("sign in first") is often looked over before it's gone on with.
+    if (depth === 0 && failedFresh() && AGAIN.test(text)) {
       const again = failed;
+      quick = null;
       log('voice: again:', JSON.stringify(again.said || again.text));
       return runSentence(again.text, depth + 1, { ...context, ...(again.where ? { where: again.where } : {}), talking: true, said: again.said, again: text, runGeneration });
     }
+    // "Again", "a little more" a moment after a scroll or the volume: that, with no model.
+    const more = quickBefore && quick === quickBefore ? repeatWords(text) : null;
+    if (more) {
+      const step = repeated(more.scale);
+      log('voice: again (quick):', JSON.stringify(step));
+      return { steps: [step], outcome: await performSteps([step], []) };
+    }
+    // Anything else said is what "again" would now mean: the quick thing before it is let go of. One done in this
+    // sentence ("scroll down a bit"), or by the task it hands on, is kept anew as it's done.
+    if (depth === 0) quick = null;
     // Texts (messages/intents.js): sent, read and answered through Messages itself, never by working its window by
     // hand, when Messages is turned on for him. Only what plainly is about texts; the log says which kind, never what.
     const texting = messages?.ready?.() ? messageIntent(text) : null;
@@ -887,6 +1008,23 @@ export function createVoiceRunner({
     const steps = parseSequence(text, { ...context, apps: apps.flatMap((app) => app.names), platform });
     log('voice:', JSON.stringify(text), '→', JSON.stringify(steps));
     if (steps.some((step) => step.kind === 'cancel')) return { steps, outcome: null };
+    // A browser's page keys (reload, back, forward, new tab, find) only with a browser in front, or one just opened:
+    // in Mail ⌘R is Reply, in Xcode Run, in VS Code ⌘[ outdents. Elsewhere the words are the assistant's, to do that
+    // app's way. A front app that can't be read keeps the keys, as before.
+    let pageKeysElsewhere = false;
+    if (steps.some(browserOnly)) {
+      let front = null;
+      for (const [i, step] of steps.entries()) {
+        if (!browserOnly(step)) continue;
+        const opened = steps.slice(0, i).reverse().find((earlier) => earlier.kind === 'open');
+        const app = opened ? opened.app : (front ??= await frontName());
+        if (!app || isBrowser(app)) continue;
+        log('voice: a browser’s page keys, with', app, 'in front: the assistant’s');
+        steps[i] = { kind: 'unknown', text };
+        pageKeysElsewhere = true;
+      }
+      if (superseded()) return cancelled();
+    }
     if (steps[0]?.kind === 'teach') {
       const [{ phrase, then }] = steps;
       if (!learned || depth > 0) return { steps, outcome: bad('I can’t learn a command here.') };
@@ -948,7 +1086,7 @@ export function createVoiceRunner({
     }
     if (unknown && route.where) log('voice: belongs to the', route.where, `(${route.why})`);
     const chromes = async () => {
-      if (!browser || route.where === 'computer') return false;
+      if (!browser || route.where === 'computer' || (pageKeysElsewhere && told !== 'browser')) return false;
       if (route.where === 'browser' && browser.linked && (await browser.linked())) return true;
       return (await browser.claims(text)) || (!!said && (await browser.claims(said)));
     };
@@ -1097,8 +1235,12 @@ export function createVoiceRunner({
     /** Whether a sentence is one Jester can do with no model. Does nothing, and stops nothing running. */
     async knows(text) {
       if (assistant?.canResearch?.(text)) return true;
+      // "Again", "more" a moment after a scroll or the volume: that once more.
+      if (quickFresh() && repeatWords(text)) return true;
       // "Keep going", with a task just failed to go on with: its own, not the talking model's to make something of.
-      if (failed && AGAIN.test(text) && Date.now() - failed.at < AGAIN_MS) return true;
+      if (failedFresh() && AGAIN.test(text)) return true;
+      // "Cancel that", "forget that" with no task at work: what was just done, taken back, by the conversation.
+      if (TAKES_BACK.test(text) && !assistant?.running) return false;
       if (learned && (await learned.phrase(text).catch(() => null))) return true;
       if (scripts?.match(text)) return true;
       const apps = (await freshApps()).flatMap((app) => app.names);
@@ -1139,6 +1281,13 @@ export function createVoiceRunner({
       // only the model could tell was "unlock the front door" asks first all the same.
       const found = scripts.match(words) || (scripts.mentions(words) ? await scripts.resolve(words).catch(() => null) : null);
       return found && scripts.asksFirst(found.steps) ? found.steps : null;
+    },
+    /**
+     * A quick action done some other way (a gesture's, through dispatch.js): kept, so "again" said a moment later does
+     * it once more. `plan`: dispatch's, for the scroll's size.
+     */
+    quickDone(action, plan = null) {
+      noteAction(action, plan);
     },
     /** Moves a window, as the assistant's place asks: {app?, pid?, name?, where, screen}. */
     async place(request) {

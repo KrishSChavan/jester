@@ -28,7 +28,14 @@ import { decideSearchRoute, missingSearchTarget, searchRequestIntent } from '../
 const APPROVAL_MS = 60000;
 /** The last few commands and how they ended: context for "that" or "again". */
 const REMEMBERED = 3;
-const STOP = /^\W*(?:stop|cancel|never ?mind|stop it|that'?s enough)\W*$/i;
+/**
+ * "Stop", said any of the ways people say it when a task goes wrong: "stop stop", "please stop", "stop, please",
+ * "cancel that", "abort", "no, wait, stop". The whole sentence only: "stop the music" and "bus stop" aren't it.
+ * Heard only with a task at work or a question waiting, so "cancel that" and "forget that" are a stop here. The
+ * conversation's STOP leaves those out: with nothing running they take back what was just done (a reminder set,
+ * a thing remembered), and a hush there would leave it done.
+ */
+const STOP = /^\W*(?:(?:please|ok(?:ay)?|hey|jester|no|oh|wait|just|now|so)\W+)*(?:stop(?: (?:it|that|now|everything))?|cancel(?: (?:it|that|this|everything))?|abort|halt|never ?mind(?: that)?|forget (?:it|that)|that['’]?s enough)(?:\W+(?:stop(?: (?:it|that|now))?|cancel(?: (?:it|that))?|abort|halt))*(?:\W+(?:please|now|jester|then|already|right now))*\W*$/i;
 const WAITING = 'Waiting for your OK';
 /** A question with an answer of the user's own: which profile, which of two people. */
 const WAITING_ANSWER = 'Waiting for your answer';

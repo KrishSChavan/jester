@@ -69,6 +69,15 @@ export function parseShortcut(text) {
 }
 
 /**
+ * How far one plain SCROLL_* step goes, in pixels, at the user's scrollStep: what "scroll down" does, and what
+ * "a bit", "a lot" and "three times" (voice-commands.js) are measured in.
+ * @param {object} [settings]  for scrollStep
+ */
+export function scrollPixels(settings = {}) {
+  return Math.round(SCROLL_PIXELS * ((Number(settings?.scrollStep) || 0.6) / 0.6));
+}
+
+/**
  * @param {string} action  an ACTIONS id
  * @param {string} platform  process.platform
  * @param {object} [settings]  for scrollStep and desktopShortcuts
@@ -76,7 +85,7 @@ export function parseShortcut(text) {
 export function osPlan(action, platform, settings = {}) {
   const mac = platform === MAC;
   const primary = mac ? 'cmd' : 'ctrl';
-  const scroll = Math.round(SCROLL_PIXELS * ((Number(settings.scrollStep) || 0.6) / 0.6));
+  const scroll = scrollPixels(settings);
   switch (action) {
     case 'NONE':
       return { kind: 'none' };

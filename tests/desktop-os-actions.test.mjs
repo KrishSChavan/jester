@@ -144,3 +144,22 @@ test('nothing is sent when it can\'t be, and the toast says why', async () => {
   assert.deepEqual(own.calls, []);
   assert.deepEqual(own.toasts, []);
 });
+
+test('a gesture that went through is handed on so "again" can repeat it; a voice command or a failure is not', async () => {
+  const done = [];
+  let fail = false;
+  const dispatch = createDispatcher({
+    driver: { call: async () => { if (fail) throw new Error('boom'); return { ok: true }; } },
+    getSettings: async () => ({ scrollStep: 0.6 }),
+    canPost: () => true,
+    onJester: () => undefined,
+    toast: () => undefined,
+    platform: 'darwin',
+    onDone: (action, plan) => done.push([action, plan.kind])
+  });
+  await dispatch('SCROLL_DOWN', { source: 'pose', gesture: 'Thumb_Down' });
+  await dispatch('VOLUME_UP', { quiet: true });
+  fail = true;
+  await dispatch('TAB_NEXT', { source: 'pose', gesture: 'Victory' });
+  assert.deepEqual(done, [['SCROLL_DOWN', 'scroll']]);
+});

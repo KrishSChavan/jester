@@ -3968,6 +3968,23 @@ None tried with your Messages.
 198. **Headphones and AirPods.** With AirPods on and music playing, talk to him: the music dips, and still sounds
      like music (not call quality), with no orange mic dot from the AirPods. Take them out mid-answer: the sound
      moves to the speakers and still comes back up after he's done.
+199. **No "Done" he can't see** (2026-12-17, from Freefall; Jester restarted on this code). Ask him to click a tab
+     that's already open, then report something on it ("what's my cart total"). His answer starts "I think it's done,
+     but I couldn't see it happen" and still has the total. A task whose last step really changed the screen ends as
+     before. dev.log shows the push-back and, at most once per task, the yes/no check.
+200. **Scroll words with no wait.** In a long page say "scroll down a bit", "scroll down a lot", "scroll down three
+     times", "page down", "half a page up": each moves at once, sized as said ("a page" is most of the window, even
+     with the pointer on another screen). Within 15 s say "again" (same again) and "a little more" (half). Turn the
+     volume up with a gesture, then say "again": it goes up once more. After 15 s, or after any other command, "again"
+     goes to him as before.
+201. **"Keep going" still resumes.** Let a Chrome task pause ("sign in first"), scroll to look, then say "keep going":
+     the task carries on, no scroll.
+202. **Back and reload only in a browser.** With Chrome in front, "go back" and "reload" press the keys. With Finder or
+     VS Code in front, they go to him instead (Finder goes back a folder its own way).
+203. **Wider stop.** During a task say "stop please", "cancel that", "abort": it stops. With no task running, "forget
+     that" still makes him forget what you just said, and "stop the music" pauses the music.
+204. **A changed button isn't pressed.** During a task, if a "Follow" button turns into "Following" before he presses
+     it, he doesn't press it and looks again. A dialog whose own words say delete, replace or send asks before OK.
 
 
 ### Hermes, for big jobs (2026-12-10)

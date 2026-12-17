@@ -104,7 +104,9 @@ test('everyday edits, keys and phrasings', () => {
   assert.deepEqual(parse('Paste.', 'win32'), { kind: 'press', key: 'v', modifiers: ['ctrl'], label: 'Paste' });
   assert.deepEqual(parse('Select all.'), { kind: 'press', key: 'a', modifiers: ['cmd'], label: 'Select all' });
   assert.deepEqual(parse('Enter.'), { kind: 'press', key: 'enter', modifiers: [] });
-  assert.deepEqual(parse('Page down.'), { kind: 'press', key: 'pagedown', modifiers: [], label: 'Page down' });
+  // A page of the front window, with the wheel (2026-12-17): the key went to a text field when one had the focus.
+  assert.deepEqual(parse('Page down.'), { kind: 'scroll', way: 'down', pages: 1, amount: 'a page' });
+  assert.deepEqual(parse('Press page down.'), { kind: 'press', key: 'pagedown', modifiers: [] });
   assert.deepEqual(parse('Turn up the volume.'), { kind: 'action', action: 'VOLUME_UP' });
   assert.deepEqual(parse('Turn it down'), { kind: 'action', action: 'VOLUME_DOWN' });
   assert.deepEqual(parse('Volume max'), { kind: 'volume', level: 100 });

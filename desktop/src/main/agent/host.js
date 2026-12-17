@@ -144,8 +144,39 @@ const STALE = /read again since/;
 /** The driver's refusal when the control has left the screen since it was read (protocol.rs GONE). */
 const GONE = /gone from the screen/;
 const SCROLL_ENDS = { up: 'the top', down: 'the bottom', left: 'the far left', right: 'the far right' };
+/** Accessibility's roles as a snapshot names them (the driver's role_name), for a control read again where it is. */
+const AX_ROLES = { AXTextArea: 'textarea', AXComboBox: 'combobox', AXButton: 'button', AXLink: 'link', AXTab: 'tab', AXPopUpButton: 'popup', AXMenuButton: 'popup', AXMenuItem: 'menuitem', AXMenuBarItem: 'menuitem', AXDisclosureTriangle: 'disclosure', AXSlider: 'slider', AXIncrementor: 'stepper', AXRow: 'row', AXHeading: 'heading', AXStaticText: 'text' };
+/** How far (points) a control read again may sit from where the snapshot had it and still be that one's place. */
+const SAME_PLACE_PT = 3;
+/** A read younger than this is acted on as it is: nothing is read again for a step chosen that soon after it. */
+const RECHECK_AFTER_MS = 250;
+/** How many of its latest reads the host keeps the time of. */
+const READS_KEPT = 16;
 
 const middle = (frame) => (frame && frame.w > 0 && frame.h > 0 ? { x: frame.x + frame.w / 2, y: frame.y + frame.h / 2 } : null);
+/** An element the driver describes (`elementAt`), by the role a snapshot would give it: '' for one it leaves out. */
+function roleOf(item) {
+  const role = String(item?.role || '');
+  const sub = String(item?.subrole || '');
+  if (role === 'AXTextField') return sub === 'AXSecureTextField' ? 'password' : sub === 'AXSearchField' ? 'searchfield' : 'textfield';
+  if (role === 'AXCheckBox') return sub === 'AXSwitch' ? 'switch' : 'checkbox';
+  if (role === 'AXRadioButton') return sub === 'AXTabButton' ? 'tab' : 'radio';
+  return AX_ROLES[role] || '';
+}
+/** A control's name as it's compared across reads: case, spacing and figures aside (a counter's "3 unread" is still itself). */
+const nameKey = (text) => plain(text).replace(/\d+/g, '#');
+/** How many characters of a name a snapshot keeps (the driver's clip, mac.rs/win.rs `entry`). */
+const LABEL_CHARS = 120;
+/**
+ * Whether a control read now has the name the snapshot gave it. A name the driver cut short (a YouTube link's
+ * "Title by Channel 1,600,000 views…") is the start of the whole one read now, wherever the cut fell: one cut at a
+ * space read as another name every time, and a long link was never pressed.
+ */
+function sameName(was, now) {
+  const before = nameKey(was);
+  const after = nameKey(now);
+  return after === before || ([...String(was ?? '')].length >= LABEL_CHARS && after.startsWith(before));
+}
 const tidy = (value, max = 240) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const quoted = (value) => `“${tidy(value, 60)}”`;
 /** Whether an app is the one read: its process, or (a Windows Store app) the one its frame holds. */
@@ -288,6 +319,8 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
    * then on the pointer anywhere else is the user's doing, and the task is theirs (handsOff).
    */
   let placed = null;
+  /** When each of the latest reads was taken, by its snapshot number. */
+  const readAt = new Map();
 
   /**
    * The screen round a point, small and grey, for telling whether a click showed (the driver's `glance`). Null when
@@ -1032,6 +1065,12 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
   /** `quiet: false`: with Jester's overlays up, which only watch()'s looks between are taken so (see look). */
   const read = (target, { quiet = true } = {}) => (quiet ? quietly : (task) => task())(async () => {
     const seen = await withLineBreaks(await driver.call('snapshot', { limit: 300, ...target }));
+    // When it was read, for a step chosen from it (readsNow).
+    if (Number.isFinite(seen?.snapshot)) {
+      readAt.delete(seen.snapshot);
+      readAt.set(seen.snapshot, now());
+      if (readAt.size > READS_KEPT) readAt.delete(readAt.keys().next().value);
+    }
     return codes?.hiding ? scrubbedSnapshot(seen, (text) => codes.scrub(text)) : seen;
   });
 
@@ -1227,9 +1266,50 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
     return { ok: true, detail: `Typed the ${got.service ? `${got.service} ` : ''}verification code that came by text${boxes ? `, a figure in each of the ${boxes.length} boxes` : ''}. You never see it. If the page doesn’t go on by itself, press its Continue, Next, Verify or Submit button; then check the sign-in worked.` };
   }
 
+  /**
+   * What a control reads as now, when that isn't what it read as in the snapshot the step was chosen from: its name
+   * as it is now, or '' (the same, or no telling). After Freefall's stale_target (2026-12-17): a row of a scrolled list
+   * can be another song by the time the model answers, and "Follow" is "Following" once it's done; until then the
+   * press went ahead whatever the control had become. Read where the snapshot had it, and taken for that control
+   * only when it's of the same kind in the same place: a control inside it, or another app's window over it, says
+   * nothing either way. Never its value, which typing changes; figures aside, as a counter's are. On a Mac only:
+   * Windows names its kinds in the user's language. Only a read of this host's that's had time to go out of date:
+   * one taken a moment ago is as good as another, and one it didn't take has no age to go by.
+   */
+  async function readsNow(snapshot, element) {
+    if (platform !== 'darwin' || snapshot.panel) return '';
+    const taken = readAt.get(snapshot.snapshot);
+    if (taken === undefined || now() - taken < RECHECK_AFTER_MS) return '';
+    const was = nameKey(element.label);
+    const at = middle(element.frame);
+    if (!was || !at) return '';
+    const box = snapshot.window?.frame;
+    // One out of sight is scrolled to before it's pressed: what's in its place now is something else.
+    if (box && !(at.x >= box.x && at.x <= box.x + box.w && at.y >= box.y && at.y <= box.y + box.h)) return '';
+    // With Jester's overlays up, so the pill doesn't blink out for every press: one over the spot is another app's, and says nothing.
+    const reply = await driver.call('elementAt', { x: at.x, y: at.y, wait: false }).catch(() => null);
+    if (reply?.app?.pid === undefined || !sameApp(reply.app.pid, snapshot.app)) return '';
+    for (const item of [reply.actionable, reply.element]) {
+      if (!item || roleOf(item) !== element.role) continue;
+      const frame = item.frame;
+      const same = frame && Math.abs(frame.x - element.frame.x) <= SAME_PLACE_PT && Math.abs(frame.y - element.frame.y) <= SAME_PLACE_PT && Math.abs(frame.h - element.frame.h) <= SAME_PLACE_PT;
+      const raw = item.title || item.description || (element.role === 'text' ? item.value : '') || '';
+      // A code that came by text is taken out of this as out of every read: it's compared as the snapshot has it, and never told.
+      const name = codes?.hiding && raw ? codes.scrub(raw) : raw;
+      if (!same || !name) return '';
+      return sameName(element.label, name) ? '' : tidy(name, 60);
+    }
+    return '';
+  }
+
   async function perform(action, snapshot, signal, goal, verify = false, ask = {}) {
     const element = action.id === undefined ? null : elementById(snapshot, action.id);
     if (action.id !== undefined && !element) return { ok: false, detail: `There is no element ${action.id} on this screen.` };
+    // A control clicked or typed into is checked first: one that reads otherwise now isn't the one the model chose.
+    if (element && (action.action === 'click' || action.action === 'type')) {
+      const reads = await readsNow(snapshot, element);
+      if (reads) return { ok: false, stale: true, detail: `It reads ${quoted(reads)} now, not ${quoted(element.label)}, so nothing was done: look at the screen again.` };
+    }
     switch (action.action) {
       case 'enter_code':
         return enterCode(snapshot, element, { goal, signal, ask });

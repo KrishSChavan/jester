@@ -187,7 +187,7 @@ const WARM_MS = 60000;
 export const LOCAL_KEEP_ALIVE = '2m';
 /** 12 GB of model: on a 24 GB Mac, the 20 GB one has nothing left to work with. */
 const ROOMY_BYTES = 12e9;
-const STOP = /^\W*(?:stop|cancel|never ?mind|stop it|stop talking|shut up|be quiet|quiet|that'?s enough)\W*$/i;
+const STOP = /^\W*(?:(?:please|ok(?:ay)?|hey|jester|no|oh|wait|just|now|so)\W+)*(?:stop(?: (?:it|that|now|everything|talking))?|cancel|abort|halt|never ?mind|shut up|be quiet|quiet|that['’]?s enough)(?:\W+(?:stop(?: (?:it|that|now|talking))?|cancel|abort|halt))*(?:\W+(?:please|now|jester|then|already|right now))*\W*$/i;
 /**
  * A question's answer is all of what's said: "okay so what" isn't a yes. Said the ways people say it, since he no
  * longer tells them to "say yes or no" (the user, 2026-11-21, on how he talks: robotic): "yeah, go ahead", "send it".

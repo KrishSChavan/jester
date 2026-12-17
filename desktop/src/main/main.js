@@ -90,7 +90,7 @@ import { createHermesKit } from './hermes-tools.js';
 import { createDayBudget, createModelDoor } from './model-door.js';
 import { PROVIDERS } from '../../../jester-extension/src/common/credentials.js';
 import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
-import { fillsDisplay, wakeHint } from './os-actions.js';
+import { fillsDisplay, scrollPixels, wakeHint } from './os-actions.js';
 import { createOverlays } from './overlay.js';
 import { createPointer } from './pointer.js';
 import { createGoogle } from './google.js';
@@ -5661,7 +5661,9 @@ async function start() {
   };
   // A gesture that needs Accessibility: macOS's question the first time, and where it's allowed on the toast. Not
   // System Settings thrown open, for what may have been a hand at rest.
-  dispatch = createDispatcher({ driver: input, getSettings: loadSettings, canPost, refused: () => inputRefusal({ open: false, form: 'note' }), onJester, toast: (text, options) => overlays.toast(text, options), log });
+  dispatch = createDispatcher({ driver: input, getSettings: loadSettings, canPost, refused: () => inputRefusal({ open: false, form: 'note' }), onJester, toast: (text, options) => overlays.toast(text, options), log,
+    // A gesture's scroll, volume, tab or song step: "again" said within 15 s repeats it (voice-runner.js).
+    onDone: (action, plan) => voiceRunner?.quickDone(action, plan) });
   // Switched on by refresh(), from the settings.
   speech = startSpeech({ log });
   // Training mode: the camera's side is this computer's (a server has none); the voice's, wherever it's heard.
@@ -5834,6 +5836,8 @@ async function start() {
     toOsFrame: (frame) => toOsFrame(screen, frame),
     toDipFrame: (frame) => toDipFrame(screen, frame),
     quietly: (task) => overlays.whileHidden(task),
+    // "Scroll down a bit / a lot / three times" are measured in the user's own scroll step.
+    scrollPixels: () => scrollPixels(settings),
     // What's the browser's (its bookmarks, tabs and pages) the linked extension does.
     scripts,
     browser: {

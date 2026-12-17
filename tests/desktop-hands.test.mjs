@@ -338,9 +338,11 @@ test('a checked step says what changed and carries the new screen; the loop uses
   const reads = [NOTES, sheet];
   const { driver } = scriptedDriver({ snapshot: () => reads.shift() || sheet, menu: (params) => ({ path: ['File', 'New Folder'], enabled: true, pressed: params.press }) });
   const prompts = [];
-  const replies = [{ action: { action: 'menu', path: 'File > New Folder' } }, { action: { action: 'click', id: 6 } }, { action: { action: 'finish', say: 'Done.', success: true } }];
+  // A finish right after a step that changed nothing is sent back once, and then checked (2026-12-17): here it's seen done.
+  const finish = { action: { action: 'finish', say: 'Done.', success: true } };
+  const replies = [{ action: { action: 'menu', path: 'File > New Folder' } }, { action: { action: 'click', id: 6 } }, finish, finish];
   const model = async ({ prompt }) => (prompts.push(JSON.parse(prompt)), { json: replies.shift() });
-  const result = await runDesktopAgent({ goal: 'make a new folder', host: hostOn(driver), model, confirm: async () => assert.fail('nothing to ask'), platform: 'darwin' });
+  const result = await runDesktopAgent({ goal: 'make a new folder', host: hostOn(driver), model, confirm: async () => assert.fail('nothing to ask'), platform: 'darwin', verify: async () => true });
   assert.equal(result.ok, true);
   assert.equal(prompts[1].lastResult.changes, 'New: button "New Folder".');
   assert.match(prompts[1].screen, /\[6\] button "New Folder"/, 'the screen read after the step is the next step\'s');

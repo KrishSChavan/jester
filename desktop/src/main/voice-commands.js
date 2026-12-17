@@ -15,6 +15,7 @@
  *   { kind: 'type', text }
  *   { kind: 'press', key, modifiers, label? }   label: what the keys do ("Undo")
  *   { kind: 'click', button, count }
+ *   { kind: 'scroll', way, size?, pages?, amount }   how far said: "a bit", "three times", "half a page" (parseScroll)
  *   { kind: 'play', query, service, mine? }    service: spotify | youtube | null (the default); mine: "my …", the
  *                                       user's own, to be found among their things, not searched (own-things.js)
  *   { kind: 'search', query, site }     site: web | youtube | spotify
@@ -158,7 +159,8 @@ const TO = '(?:(?:go|switch|move) to )?(?:the )?';
 
 /** Fixed commands, matched against the whole normalised sentence; `make(platform, match)`. */
 const PHRASES = [
-  [/^(?:cancel|never ?mind|nothing|forget it)$/, () => ({ kind: 'cancel' })],
+  // "Stop, stop", "cancel that", "abort": the whole sentence only, so "stop the music" is the music's.
+  [/^(?:(?:no|wait|just|oh|ok|okay) )*(?:stop(?: (?:it|that|now|everything))?|cancel(?: (?:it|that|this|everything))?|abort|halt|never ?mind(?: that)?|nothing|forget (?:it|that))(?: (?:stop|cancel(?: (?:it|that))?|abort|halt))*(?: (?:now|then|already))?$/, () => ({ kind: 'cancel' })],
   [/^(?:open |show )?(?:the )?jester(?:'s)? settings$/, () => ({ kind: 'jester', op: 'settings' })],
   // His Controls window: the user's scripts (scripts.js). "Open control center" is the Mac's, not this.
   [/^(?:open|show|bring up|pull up)(?: me)? (?:my |the |jester(?:['’]s)? )?controls(?: window)?$/, () => ({ kind: 'jester', op: 'controls' })],
@@ -198,9 +200,8 @@ const PHRASES = [
   [/^(?:go )?back$/, () => action('HISTORY_BACK')],
   [/^(?:go )?forward$/, () => action('HISTORY_FORWARD')],
   [/^(?:reload|refresh)(?: (?:the |this )?page)?$/, () => action('RELOAD')],
-  [/^scroll up$/, () => action('SCROLL_UP')],
-  [/^scroll down$/, () => action('SCROLL_DOWN')],
-  [/^page (up|down)$/, (_platform, found) => press(`Page ${found[1]}`, `page${found[1]}`)],
+  [/^scroll up(?: (?:more|some more|further))?$/, () => action('SCROLL_UP')],
+  [/^scroll down(?: (?:more|some more|further))?$/, () => action('SCROLL_DOWN')],
   [/^(?:go |scroll |jump )?(?:to )?(?:the )?top(?: of the page)?$/, () => action('PAGE_TOP')],
   [/^(?:go |scroll |jump )?(?:to )?(?:the )?bottom(?: of the page)?$/, () => action('PAGE_BOTTOM')],
   // The desktop
@@ -218,6 +219,88 @@ const PHRASES = [
   [/^right click(?: (?:here|that|it|this))?$/, () => ({ kind: 'click', button: 'right', count: 1 })],
   [/^calibrate(?: (?:my |the )?(?:eyes|pointer|cursor))?$/, () => ({ kind: 'jester', op: 'calibrate' })]
 ];
+
+/** A plain "scroll down" is three of these: "a bit" is one, "a lot" eight (as Freefall measures them). */
+const SCROLL_NOTCHES = 3;
+const MOST_SCROLLS = 20;
+const MOST_PAGES = 10;
+const SCROLL_BIT = /^(?:a (?:little |tiny |wee )?bit|a little|(?:just )?a (?:tad|touch|smidge)|slightly|just a (?:little|bit))$/;
+const SCROLL_LOT = /^(?:a lot|lots|a bunch|a ton|loads|way more)$/;
+const TIMES_WORDS = { once: 1, twice: 2, thrice: 3 };
+/** "A page", "two pages", "one full screen": how many. */
+const PAGES = /^(a|an|one|\w+(?: \w+)?|\d{1,2}) (?:full |whole |entire )?(?:pages?|screens?(?:ful)?)$/;
+const HALF_PAGE = /^half (?:a |of a |the )?(?:page|screen)$/;
+
+/** How far a scroll goes, said after (or before) its way: `{size}` in plain scrolls, or `{pages}`. Only the wheel's "scroll" takes a size. */
+function scrollAmount(rest, verb) {
+  const said = rest.replace(/^by /, '');
+  if (HALF_PAGE.test(said)) return { pages: 0.5, amount: 'half a page' };
+  const paged = said.match(PAGES);
+  if (paged) {
+    const count = ['a', 'an', 'one'].includes(paged[1]) ? 1 : numberFrom(paged[1]);
+    if (!(count >= 1 && count <= MOST_PAGES)) return null;
+    return { pages: count, amount: count === 1 ? 'a page' : `${count} pages` };
+  }
+  if (verb !== 'scroll') return null;
+  if (SCROLL_BIT.test(said)) return { size: 1 / SCROLL_NOTCHES, amount: 'a bit' };
+  if (SCROLL_LOT.test(said)) return { size: 8 / SCROLL_NOTCHES, amount: 'a lot' };
+  // "Three times", "twice", "5": that many plain scrolls. "Five notches": that many of a third of one.
+  const notches = said.match(/^(\w+(?: \w+)?) (?:notches|steps|clicks|ticks)$/);
+  if (notches) {
+    const count = numberFrom(notches[1]);
+    return count >= 1 && count <= MOST_SCROLLS * SCROLL_NOTCHES ? { size: count / SCROLL_NOTCHES, amount: `${count} notches` } : null;
+  }
+  const times = said.match(/^(\w+(?: \w+)?) times?$|^(once|twice|thrice|\d{1,2})$/);
+  if (!times) return null;
+  const count = TIMES_WORDS[times[2]] ?? numberFrom(times[1] || times[2]);
+  if (!(count >= 1 && count <= MOST_SCROLLS)) return null;
+  return { size: count, amount: count === 1 ? '' : `${count} times` };
+}
+
+/**
+ * Scrolling said with how far, done with no model: "scroll down a bit", "scroll up a lot", "scroll down three times",
+ * "page down", "scroll down half a page", "go up two pages", "a page down", "another page".
+ * `{kind:'scroll', way, size?, pages?, amount}`: size in plain scrolls (osPlan's SCROLL_*), pages of the front window
+ * (voice-runner.js measures it); `way` '' for "another page", which goes the way the last scroll went. A plain "scroll
+ * down" is SCROLL_DOWN, as it always was. Before 2026-12-17 every one of these went to the model, with a screen read.
+ */
+export function parseScroll(text) {
+  const another = text.match(/^(?:scroll )?(?:another|one more)(?: full| whole)? (?:page|screen)(?: (up|down))?$/);
+  if (another) return { kind: 'scroll', way: another[1] || '', pages: 1, amount: 'another page' };
+  const key = text.match(/^page (up|down)$/);
+  if (key) return { kind: 'scroll', way: key[1], pages: 1, amount: 'a page' };
+  const after = text.match(/^(?:(scroll|go|move) )?(up|down) (.+)$/);
+  const before = text.match(/^(?:(scroll|go|move) )?(.+?) (up|down)$/);
+  const found = after ? { verb: after[1], way: after[2], rest: after[3] } : before ? { verb: before[1], way: before[3], rest: before[2] } : null;
+  if (!found) return null;
+  const how = scrollAmount(found.rest, found.verb);
+  return how ? { kind: 'scroll', way: found.way, ...how } : null;
+}
+
+/**
+ * "Again", "keep going", "more", "a little more": the last quick thing (a scroll, the volume, the next tab) once more,
+ * at half its size for "a little more". Whether there is one, recent enough, is voice-runner.js's to say. Not
+ * "continue": that goes on with a task (voice-runner.js's AGAIN), never a scroll.
+ * @returns {{scale:number}|null}
+ */
+export function repeatWords(transcript) {
+  const text = normalize(transcript);
+  if (/^(?:again|(?:do (?:it|that) )?(?:once|one more time)(?: more)?|once more|one more|go again|do (?:it|that) again|keep (?:going|scrolling|it going)|keep scrolling (?:up|down)|(?:scroll )?(?:some )?more|more more)$/.test(text)) return { scale: 1 };
+  if (/^(?:just )?(?:a )?(?:little|tiny|wee|bit|tad|touch)(?: bit)? more$|^a bit more$|^(?:just )?a (?:little|tiny) bit more$/.test(text)) return { scale: 0.5 };
+  return null;
+}
+
+/** What a browser's page keys do — ⌘R, ⌘[, ⌘T, ⌘F — elsewhere is something else: Run in Xcode, Reply in Mail. */
+const BROWSER_ONLY_ACTIONS = new Set(['RELOAD', 'HISTORY_BACK', 'HISTORY_FORWARD', 'TAB_NEW', 'TAB_REOPEN']);
+/** Whether a step is a browser's page key, to be pressed only with a browser in front. */
+export const browserOnly = (step) => (step?.kind === 'action' && BROWSER_ONLY_ACTIONS.has(step.action)) || (step?.kind === 'press' && step.label === 'Find');
+
+const BROWSER_NAMES = /^(?:(?:google )?chrome|chromium|(?:microsoft )?edge|msedge|(?:mozilla )?firefox|safari|arc|brave(?: browser)?|opera(?: gx)?|vivaldi|orion|zen(?: browser)?|dia|comet|duckduckgo|sigmaos|thorium|librewolf|waterfox|floorp|tor browser|yandex|whale)(?:\s.*)?$/;
+/** Whether an app (as the driver or the app list names it) is a web browser: "Google Chrome Canary", "msedge.exe", "Arc". */
+export function isBrowser(app) {
+  const name = String(app ?? '').trim().toLowerCase().replace(/\.(?:exe|app)$/, '').trim();
+  return !!name && BROWSER_NAMES.test(name);
+}
 
 /**
  * The computer's own settings, said any of the ways people say them (system-settings.js does them): "set the display
@@ -508,6 +591,8 @@ export function parseCommand(transcript, { apps = [], platform = 'darwin', liste
   if (dictated && (dictated[1].toLowerCase() === 'type' || (!fresh && !talking))) return { kind: 'type', text: WRITTEN(dictated[1], dictated[2]) };
   if (fresh) return { kind: 'new', item: ITEM_NAMES[fresh[1] || fresh[2]] };
 
+  const scrolled = parseScroll(text);
+  if (scrolled) return scrolled;
   for (const [pattern, make] of PHRASES) {
     const found = text.match(pattern);
     if (found) return make(platform, found);
@@ -604,7 +689,7 @@ export function parseSequence(transcript, context = {}) {
 }
 
 /** What goes ahead without asking when overheard: the worst of these is a nuisance. Anything not listed asks. */
-const UNASKED_KINDS = new Set(['action', 'volume', 'setting', 'open', 'new', 'minimize', 'place', 'play', 'search', 'jester', 'cancel']);
+const UNASKED_KINDS = new Set(['action', 'volume', 'setting', 'open', 'new', 'minimize', 'place', 'play', 'search', 'jester', 'cancel', 'scroll']);
 const UNASKED_KEYS = new Set(['Copy', 'Select all', 'Find', 'Page up', 'Page down', 'New window', 'Undo', 'Redo']);
 /** The same ⌘W as closing a window, which asks. */
 const ASKED_ACTIONS = new Set(['TAB_CLOSE']);

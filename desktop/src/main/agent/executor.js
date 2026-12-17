@@ -132,7 +132,8 @@ async function eyesOn(run, { what, until, text, told, info, maxCalls }) {
   if (stop) return { stop };
   if (stuck) return { stuck };
   if (shown) return { passed: true };
-  return finished.ok ? { passed: true, say: finished.say } : { stop: run.end(false, finished.say) };
+  // Done as far as could be told, but unseen (loop.js finishing): said so, and nothing of it is learned (learnt).
+  return finished.ok ? { passed: true, say: finished.say, ...(finished.unconfirmed ? { unconfirmed: true } : {}) } : { stop: run.end(false, finished.say) };
 }
 
 /** One call to the planner: a plan, or the run's end, or (unusable) nothing to go on. */
@@ -282,5 +283,5 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
 
   if (signal?.aborted) return cancelled();
   const say = closing || (unconfirmed ? `I did “${unconfirmed}”, but it doesn’t show on screen, so I can’t be sure it took.` : plan.say);
-  return close(run.end(true, say, learnt(run)));
+  return close(run.end(true, say, { ...learnt(run), ...(run.unconfirmed ? { unconfirmed: true } : {}) }));
 }
