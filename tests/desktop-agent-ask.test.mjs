@@ -680,7 +680,9 @@ test('the assistant: his question is shown with its choices, answered by voice, 
     prompt: { show: (text, more) => shown.push([text, more]), hide: () => undefined },
     log: (...parts) => lines.push(parts.join(' ')),
     onChose: (one) => keeping.push(one),
-    platform: 'darwin'
+    platform: 'darwin',
+    // Answered at once here: how soon a yes may come is answer-timing's test.
+    armMs: 0
   });
   const running = assistant.run(GOAL, { ways: ['Google account: Krish'] });
   while (!assistant.asking) await tick();

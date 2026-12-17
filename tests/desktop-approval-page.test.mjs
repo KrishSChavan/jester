@@ -35,7 +35,7 @@ const buttons = () => byId.answers.children;
 const named = (id) => buttons().find((button) => button.id === id);
 
 test('a question that asks leave has Allow and Don’t, by the names the page and the self-test know them by', () => {
-  toPage({ type: 'jester/approval-text', text: 'Type “hello” in “Message”, then Enter?', options: [], open: false });
+  toPage({ type: 'jester/approval-text', text: 'Type “hello” in “Message”, then Enter?', options: [], open: false, armMs: 0 });
   assert.equal(byId.question.textContent, 'Type “hello” in “Message”, then Enter?');
   assert.deepEqual(buttons().map((button) => [button.id, button.textContent]), [['allow', 'Allow'], ['deny', 'Don’t']]);
   assert.equal(named('allow').className, 'primary');
@@ -45,7 +45,7 @@ test('a question that asks leave has Allow and Don’t, by the names the page an
 });
 
 test('a question only they can settle has a button for each answer and one to leave it, and no Allow', () => {
-  toPage({ type: 'jester/approval-text', text: 'Which Hulu profile should I use?', options: ['Krish', 'Guest'], open: true });
+  toPage({ type: 'jester/approval-text', text: 'Which Hulu profile should I use?', options: ['Krish', 'Guest'], open: true, armMs: 0 });
   assert.deepEqual(buttons().map((button) => button.textContent), ['Krish', 'Guest', 'Leave it']);
   assert.equal(named('allow'), undefined);
   assert.ok(document.body.classes.has('which') && document.body.classes.has('stacked'));
@@ -62,4 +62,19 @@ test('the app’s self-test looks for Allow by that name', async () => {
   const { readFileSync } = await import('node:fs');
   const main = readFileSync(new URL('../desktop/src/main/main.js', import.meta.url), 'utf8');
   assert.match(main, /document\.getElementById\('allow'\)/);
+});
+
+test('a click in a question’s first half second isn’t taken, and one after it goes with the question’s id', async () => {
+  toPage({ type: 'jester/approval-text', text: 'Send it?', options: [], open: false, id: 'q1', armMs: 40 });
+  named('allow').listeners.click();
+  assert.deepEqual(sent.splice(0), [], 'too soon: meant for what was there before');
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  named('allow').listeners.click();
+  assert.deepEqual(sent.splice(0), [{ type: 'jester/approval-answer', approved: true, id: 'q1' }]);
+  // The same question asked again keeps its time; a new one starts its own.
+  toPage({ type: 'jester/approval-text', text: 'Send it?', options: [], open: false, id: 'q1', armMs: 40 });
+  named('deny').listeners.click();
+  toPage({ type: 'jester/approval-text', text: 'Buy it?', options: [], open: false, id: 'q2', armMs: 40 });
+  named('allow').listeners.click();
+  assert.deepEqual(sent.splice(0), [{ type: 'jester/approval-answer', approved: false, id: 'q1' }]);
 });

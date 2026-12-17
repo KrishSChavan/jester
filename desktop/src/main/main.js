@@ -49,6 +49,7 @@ import { createDesktopHost } from './agent/host.js';
 import { runDesktopAgent } from './agent/loop.js';
 import { screenText } from './agent/screen.js';
 import { createApprovalPrompt } from './approval.js';
+import { actingDriver, actingLock, WAITING_LINE } from './acting-lock.js';
 import { createAssistant } from './assistant.js';
 import { createWebScraper } from './web-scraper.js';
 import { createWebSearch } from './web-search.js';
@@ -111,7 +112,7 @@ import { allowedIn, listedAsFor, missingFor, PERMISSIONS, refusal } from './perm
 import { createRing, RING_MS } from './ring.js';
 import { createRingPage } from './ring-page.js';
 import { loadConnections } from '../../../jester-extension/src/common/credentials.js';
-import { openSettings, readPermissions, readStatuses, requestPermission } from './permissions.js';
+import { openSettings, readPermissions, readStatuses, requestPermission, useListenAccess } from './permissions.js';
 import { registerScheme, serveFiles } from './protocol.js';
 import { startKokoro } from './kokoro.js';
 import { createRecollections } from './recollections.js';
@@ -122,6 +123,7 @@ import { startSpeech } from './speech.js';
 import { createModelFetcher, fetchWords, FIRST_SET, MODEL_FILES, modelsAt } from './speech/model-fetch.js';
 import { MODELS_DIR, SPEECH_CHOICES } from './speech/models.js';
 import { createStopButton } from './stop-button.js';
+import { createEscStop } from './esc-stop.js';
 import { createLiveActivities, DONE_KEPT_S, privateQuestion } from './live-activities.js';
 import { createPhoneAlarms } from './phone-alarms.js';
 import { createTasks } from './tasks.js';
@@ -296,6 +298,8 @@ let driver = null;
 let dispatch = null;
 let assistant = null;
 let stopButton = null;
+/** Esc pressed twice stops every running task (esc-stop.js). */
+let escStop = null;
 /** A timer's ringing (ring.js): until it's turned off by a word, a gesture or a click. */
 let ring = null;
 let speech = null;
@@ -631,8 +635,8 @@ function eventCardsFor(text) {
  */
 function askingPrompt(window_) {
   return {
-    show(question, more = {}) {
-      window_.show(question, more);
+    show(question, more = {}, asked = {}) {
+      window_.show(question, more, asked);
       macAnswered = null;
       const options = Array.isArray(more?.options) && more.options.length ? more.options : more?.open === true ? [] : ['Yes', 'No'];
       showAsking('local', { question: `${String(question ?? '').replace(/[.?!]+$/, '')}?`, options });
@@ -2115,7 +2119,19 @@ function windowShot() {
     images: nativeImage,
     allowed: () => settings?.agentScreenshots !== false && (process.platform !== 'darwin' || readStatuses().screen === 'granted'),
     ownWindows: () => BrowserWindow.getAllWindows(),
-    toDip: (frame) => toDipFrame(screen, frame)
+    toDip: (frame) => toDipFrame(screen, frame),
+    // No picture while some app takes a password in secret; an older driver tells it with what has the focus.
+    secureInput: async () => {
+      const got = await driver?.call('secureInput').catch(() => driver?.call('focused').catch(() => null));
+      return typeof got?.secureInput === 'boolean' ? got.secureInput : null;
+    },
+    // The window read again, whole, only to find its password and card fields: not numbered, so the read the task
+    // acts on stays the one it has. A reply with a number is an older driver's, numbered after all: not trusted.
+    peek: async (snapshot) => {
+      const target = snapshot?.panel ? { panel: true } : snapshot?.app?.pid ? { pid: snapshot.app.pid } : {};
+      const got = await driver?.call('snapshot', { ...target, limit: 3000, peek: true });
+      return got && got.snapshot == null && Array.isArray(got.elements) ? got : null;
+    }
   });
   if (!env.JESTER_LOG_SCREENS) return shoot;
   const kept = async (snapshot, options) => {
@@ -3501,14 +3517,16 @@ function pillAimed(on) {
 }
 
 /** Stop task, clicked beside the pill. */
-async function stopAutomation() {
-  if (!assistant.running) return;
-  log('assistant stopped from the pill');
+async function stopAutomation({ by = 'the pill', line = 'Automation stopped' } = {}) {
+  // A spoken command's clicks and keys waiting their turn are stopped too, task or no task (acting-lock.js).
+  if (!assistant.running) return actingLock.stopCommands() > 0;
+  log(`assistant stopped from ${by}`);
   // The mic may be open for a spoken yes: anything said next isn't meant for it.
   engineHost.voice('cancel');
   conversation.hush();
   await assistant.cancel();
-  overlays.toast('Automation stopped');
+  overlays.toast(line);
+  return true;
 }
 
 /** Why the mic can't open for a command right now, or '' if it can. `mic: false` leaves the permission out. */
@@ -4171,6 +4189,11 @@ function listenToPages() {
           return cloudLink?.told(String(message.text).slice(0, TYPED_MAX)) ? { ok: true } : { ok: false, error: 'Jester’s server isn’t reachable right now.' };
         }
         if (SERVER && sender?.remote) typedFrom = { device: devices?.idOf(sender.remote) || '', at: Date.now() };
+        // A question card's Yes or No names the question it was on (cards.js okAnswer): one that's over answers
+        // nothing, not the question asked since (assistant.js give).
+        if (typeof message.asking === 'string' && message.asking && askingNow.get(sessionOf(sender).key)?.id !== message.asking) {
+          return { ok: false, error: 'That question is over.' };
+        }
         sessionOf(sender).conversation.told(String(message.text).slice(0, TYPED_MAX), { typed: true });
         return { ok: true };
       // On a server: the address Google's sign-in landed on, pasted in a browser (web/shim.js), taken to his own port.
@@ -4316,7 +4339,8 @@ function listenToPages() {
       // The assistant's question window: Allow / Don't.
       case 'jester/approval-answer':
         // One of a question's own answers clicked, or "Leave it"; else Allow or Don't.
-        assistant.answer('choice' in message ? (typeof message.choice === 'string' ? message.choice.slice(0, 200) : null) : message.approved === true);
+        // With the id of the question it was clicked on: never taken for another (assistant.js give).
+        assistant.answer('choice' in message ? (typeof message.choice === 'string' ? message.choice.slice(0, 200) : null) : message.approved === true, { id: typeof message.id === 'string' ? message.id.slice(0, 40) : '', how: 'a click' });
         return { ok: true };
       // The × beside the pill, and where the pill is for it to sit beside.
       // The Stop on a ringing timer's pill.
@@ -5460,9 +5484,19 @@ async function handsAsked(frame) {
       return voiceRunner.scriptsAsk(text);
     case 'run': {
       // Where the server's conversation chose to have it done, and how the user likes things done, go with it.
-      const { outcome, did } = await voiceRunner.run(text, { talking: true, said: frame.said, context: frame.context || {},
+      const doing = () => voiceRunner.run(text, { talking: true, said: frame.said, context: frame.context || {},
         ...(frame.where === 'computer' || frame.where === 'browser' ? { where: frame.where } : {}),
         ...(Array.isArray(frame.ways) ? { ways: frame.ways.slice(0, 12).map((line) => String(line).slice(0, 120)) } : {}) });
+      // Hermes's, from the server: it takes this Mac's turn at the pointer and keys as another app's would, behind any
+      // task of the user's and never stopping one (acting-lock.js, assistant.js begin).
+      let ran;
+      try {
+        ran = frame.by === 'Hermes' ? await actingLock.run('Hermes', doing, { outside: true, maxWaitMs: 4 * 60_000 }) : await doing();
+      } catch (err) {
+        if (err?.code !== 'busy') throw err;
+        return { outcome: { ok: false, text: 'The computer was busy with another task the whole time, so nothing was done. Try once more later.' } };
+      }
+      const { outcome, did } = ran;
       // Plain data only: what's said, its card and sources, never a function. One called off after doing something
       // says what it got done beside no outcome (done-so-far.js), as voice-runner.js run has it.
       return { outcome: outcome ? JSON.parse(JSON.stringify(outcome)) : null, ...(!outcome && Array.isArray(did) && did.length ? { did: didLines(did) } : {}) };
@@ -5474,7 +5508,10 @@ async function handsAsked(frame) {
       return assistant.inquire({ question: String(frame.question || '').slice(0, 300), options: Array.isArray(frame.options) ? frame.options.slice(0, 4).map((option) => String(option).slice(0, 80)) : [] });
     case 'answer':
       // Their own words, to a question that wanted them; left unanswered; or a yes or a no.
-      assistant.answer(typeof frame.text === 'string' ? frame.text.slice(0, 400) : frame.left === true ? null : !!frame.yes);
+      // Named by the question's id (a server from before 2026-12-17 names none), begun `agoMs` before it came.
+      assistant.answer(typeof frame.text === 'string' ? frame.text.slice(0, 400) : frame.left === true ? null : !!frame.yes, {
+        id: typeof frame.qid === 'string' ? frame.qid.slice(0, 40) : '', how: 'an answer from the server',
+        ...(Number.isFinite(frame.agoMs) ? { startedAt: Date.now() - Math.min(Math.max(0, frame.agoMs), 600_000) } : {}) });
       return true;
     case 'reask':
       return assistant.reask();
@@ -5721,7 +5758,7 @@ async function start() {
     // Asked of someone typing to him, it's written, mic or no mic.
     // In the cloud, the conversation is the server's: it asks.
     // `more`: a question they answer in their own words, and its options (assistant.js ask).
-    listen: (label, more) => (cloudLink?.connected ? cloudLink.ask(label, more) : listening || conversation.typing ? conversation.ask(label, more) : !voiceProblem() && engineHost.voice('start')),
+    listen: (label, more, asked) => (cloudLink?.connected ? cloudLink.ask(label, more, asked) : listening || conversation.typing ? conversation.ask(label, more) : !voiceProblem() && engineHost.voice('start')),
     // macOS reads no app's controls while a Jester overlay is up (README): the pill blinks out meanwhile.
     quietly: (task) => overlays.whileHidden(task),
     // A picture of the window, when its words aren't enough: with Screen Recording allowed, and not turned off in Settings.
@@ -5733,6 +5770,7 @@ async function start() {
     onBusy: (busy, task) => {
       // A task's beginning: the moment a picture of the window may first be wanted.
       if (busy) void askForPictures().catch(() => undefined);
+      void escStop?.busy(busy);
       assistantWork(busy, task);
       return researchPresentation.busy(busy, task);
     },
@@ -5752,6 +5790,26 @@ async function start() {
     web: readWeb,
     webReady
   });
+  // Esc twice stops every running task: a listen-only keyboard tap (Input Monitoring, asked when it's first needed).
+  if (!SERVER && !env.JESTER_DRIVER_DRY && (process.platform === 'darwin' || process.platform === 'win32')) {
+    try {
+      escStop = createEscStop({
+        binary: driverPath({ resourcesPath: BIN }),
+        call: (cmd, params) => (driver ? driver.call(cmd, params) : Promise.reject(new Error('jester-driver is not running'))),
+        onStop: () => stopAutomation({ by: 'Esc pressed twice', line: 'Stopped' }),
+        enabled: () => settings?.escStop !== false,
+        asked: async () => !!(await storage.local.get('askedInputMonitoring')).askedInputMonitoring,
+        markAsked: () => storage.local.set({ askedInputMonitoring: Date.now() }),
+        explain: ({ text, detail }) => overlays?.toast(text, { detail }),
+        onChange: () => checkPermissions(),
+        log
+      });
+      useListenAccess(escStop);
+      void escStop.start();
+    } catch (err) {
+      log('Esc twice won’t stop tasks:', err.message);
+    }
+  }
   // Taught phrases, learned tasks and shortcuts, kept with the app's settings, and listed in the vault's Routines note.
   learned = createLearned({ storage: storage.local, onChange: writeRoutinesNote });
   // Their answers to what he's asked at a fork (which profile, which Dad), kept with the app's settings and listed in Settings.
@@ -5817,8 +5875,12 @@ async function start() {
     });
     ducker.setEnabled(settings?.duckMedia !== false);
   }
+  // Something waiting its turn at the pointer and keys with no pill line of its own (another app's use_computer, a
+  // spoken command's click): said on a toast. A task of his says it on the pill (assistant.js acting).
+  actingLock.configure({ log, notify: ({ who }) => overlays?.toast(WAITING_LINE, { detail: `${who.charAt(0).toUpperCase()}${who.slice(1)} goes next.` }) });
   voiceRunner = createVoiceRunner({
-    driver: input,
+    // A spoken command's own clicks and keys wait their turn behind any task at work (acting-lock.js).
+    driver: actingDriver(input),
     dispatch,
     machine,
     canPost,
@@ -5848,16 +5910,21 @@ async function start() {
     // Texts, for a command that didn't come through his tools (messages/intents.js): Messages itself, not its window.
     messages: { ready: () => !!messages?.canSend, run: (intent, more) => messagesSpoken(intent, more) }
   });
+  // Each command's clicks and keys one turn, from the first to its end: nothing else acts between its steps (acting-lock.js scope).
+  const runCommand = voiceRunner.run;
+  voiceRunner.run = (text, context) => actingLock.scope('a spoken command', () => runCommand(text, context));
   // His tools, for other apps on this computer that speak MCP (Settings › Tools; off until the user turns it on):
   // the same hands, notes and questions his own model has. A server has no computer of its own to lend.
   if (!SERVER) {
     const outside = createTools({
       run: (text, more = {}) => {
         // Cancelled by whoever asked: his task is stopped.
-        more.signal?.addEventListener('abort', () => void assistant.cancel(), { once: true });
+        more.signal?.addEventListener('abort', () => void assistant.cancel(null, { commands: false }), { once: true });
         return voiceRunner.run(text, { talking: true, said: text, ...(more.where ? { where: more.where } : {}), ...(more.ways?.length ? { ways: more.ways } : {}) });
       },
       inquire: (asked) => assistant.inquire(asked),
+      // Another app's computer use waits its turn behind whatever's at work, and has it while it works (acting-lock.js).
+      acting: (work, options) => actingLock.run('an app using Jester’s tools', work, { ...options, maxWaitMs: 4 * 60_000 }),
       recall: (query) => vaultMemory.recall(query, { history: [] }),
       find: async (name) => {
         const { ok, text } = await findFiles(name);
@@ -6489,11 +6556,14 @@ async function start() {
       // While the assistant asks, 👍 and 👎 answer it instead of doing their
       // usual action, which sleep has already done: the engine does it on the spot.
       // A timer ringing is turned off by any gesture, which then does nothing else: a hand raised at it is "enough".
+      // When each pose's hold began, for a 👍 held from before a question, which doesn't answer it (assistant.js gesture).
+      const pose = { at: Date.now(), holdMs: Number(settings?.holdMs) || undefined };
       if (ring?.stop('a gesture')) {
+        if (message.source === 'pose') assistant.sawPose(message.gesture, pose);
         if (toggledSleep) engineHost.sleep(!message.sleeping);
         return;
       }
-      if (message.source === 'pose' && assistant.gesture(message.gesture)) {
+      if (message.source === 'pose' && assistant.gesture(message.gesture, pose)) {
         if (toggledSleep) engineHost.sleep(!message.sleeping);
         return;
       }

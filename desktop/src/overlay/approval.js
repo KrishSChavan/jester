@@ -2,11 +2,18 @@
  * The assistant's question (src/main/approval.js). One that asks leave has
  * Allow and Don't. One only the user can settle ("Which profile should I
  * use?") has a button for each way to answer it, and one to leave it. Any
- * click goes to the main process, which tells the waiting assistant.
+ * click goes to the main process, which tells the waiting assistant, with the
+ * id of the question it was clicked on. In a question's first half second
+ * (armMs) no click is taken: one meant for what was there before isn't an answer.
  */
 
 const $ = (id) => document.getElementById(id);
-const answer = (reply) => chrome.runtime.sendMessage({ type: 'jester/approval-answer', ...reply });
+/** The question up now: its id, and when it went up. */
+let asked = { id: '', text: '', at: 0, armMs: 500 };
+const answer = (reply) => {
+  if (Date.now() - asked.at < asked.armMs) return;
+  chrome.runtime.sendMessage({ type: 'jester/approval-answer', ...reply, ...(asked.id ? { id: asked.id } : {}) });
+};
 
 function button(label, reply, kind = '', id = '') {
   const made = document.createElement('button');
@@ -19,8 +26,9 @@ function button(label, reply, kind = '', id = '') {
   return made;
 }
 
-/** Its buttons: the options and "Leave it", or Allow and Don't. */
-function show({ text, options = [], open = false }) {
+/** Its buttons: the options and "Leave it", or Allow and Don't. A new question is up from now; the same one asked again isn't. */
+function show({ text, options = [], open = false, id = '', armMs = 500 }) {
+  if (String(id) !== asked.id || (!id && text !== asked.text)) asked = { id: String(id), text, at: Date.now(), armMs: Number.isFinite(armMs) ? armMs : 500 };
   $('question').textContent = text;
   const answers = $('answers');
   const which = open || options.length > 0;
@@ -34,7 +42,7 @@ function show({ text, options = [], open = false }) {
   );
 }
 
-show({ text: '' });
+show({ text: '', armMs: 0 });
 
 chrome.runtime.onMessage.addListener((message) => {
   if (message?.type === 'jester/approval-text') show(message);

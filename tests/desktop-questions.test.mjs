@@ -40,7 +40,9 @@ function realAssistant() {
     dispatch: async () => ({ ok: true, detail: '' }),
     listen: (label, more) => heard.push([label, more]),
     prompt: { show: (text, more) => shown.push([text, more]), hide: () => shown.push('hidden') },
-    platform: 'darwin'
+    platform: 'darwin',
+    // Answered at once here: how soon a yes may come is answer-timing's test.
+    armMs: 0
   });
   const asking = async () => {
     while (!assistant.asking) await tick();
@@ -264,9 +266,10 @@ test('a yes said the moment he stops asking is taken, not let pass as his own vo
   const j = talking({ label: 'Click Allow', options: [], open: false }, { now: () => time });
   await j.conversation.ask('Click Allow');
   await new Promise((resolve) => setImmediate(resolve));
-  // 0.3 s after his last word, in a voice that may be theirs: until 2026-11-21 dropped for 1.2 s after he spoke.
+  // 0.3 s after his last word, in a voice that may be theirs: until 2026-11-21 dropped for 1.2 s after he spoke. His
+  // line takes no time here, so that's 0.6 s after he began asking: a yes in the first half second isn't one.
   time += 900;
-  await j.conversation.heard('Yes.', { unsure: true, startedAt: time - 600 });
+  await j.conversation.heard('Yes.', { unsure: true, startedAt: time - 300 });
   assert.deepEqual(j.answers, [true]);
   // An answer that shares its words with the question isn't his echo.
   const k = talking({ label: 'Want me to read it', options: [], open: false }, { now: () => time });
@@ -281,7 +284,7 @@ test('a yes said the moment he stops asking is taken, not let pass as his own vo
 
 test('a Mac’s open question is asked on the server with its options, and the answer goes back as their words', async (t) => {
   const asked = [];
-  const hands = createRemoteHands({ onAsk: (label, chat, more) => asked.push([label, more]) });
+  const hands = createRemoteHands({ onAsk: (label, chat, more) => asked.push([label, more]), armMs: 0 });
   const gateway = createWebGateway({
     key: 'questions-test-key-0123456',
     port: 0,
@@ -316,7 +319,10 @@ test('a Mac’s open question is asked on the server with its options, and the a
   assert.deepEqual(hands.assistant.asked, { label: 'Which Hulu profile should I use', options: ['Krish', 'Sandeep Chavan'], open: true });
   hands.assistant.answer('Krish');
   await until(() => did.some((frame) => frame.op === 'answer'));
-  assert.deepEqual(did.find((frame) => frame.op === 'answer'), { t: 'hands', id: did.find((frame) => frame.op === 'answer').id, op: 'answer', yes: true, text: 'Krish' });
+  // With how long ago it began (the Mac's clock isn't the server's), and no question id from a Mac that sent none.
+  const { agoMs, ...first } = did.find((frame) => frame.op === 'answer');
+  assert.ok(Number.isFinite(agoMs) && agoMs >= 0);
+  assert.deepEqual(first, { t: 'hands', id: first.id, op: 'answer', yes: true, text: 'Krish' });
   // Left unanswered, and a plain yes, go back as what they are.
   hands.assistant.answer(null);
   hands.assistant.answer(true);
@@ -338,7 +344,7 @@ test('a Mac’s open question is asked on the server with its options, and the a
 
 test('with no Mac, a question is asked in the conversation itself and answered by what’s said next', async () => {
   const asked = [];
-  const hands = createRemoteHands({ onAsk: (label, chat, more) => asked.push([label, more]) });
+  const hands = createRemoteHands({ onAsk: (label, chat, more) => asked.push([label, more]), armMs: 0 });
   const answer = hands.assistant.inquire({ question: 'Which list', options: ['Groceries', 'Hardware'] });
   assert.deepEqual(asked, [['Which list', { open: true, options: ['Groceries', 'Hardware'] }]]);
   assert.deepEqual(hands.assistant.asked, { label: 'Which list', options: ['Groceries', 'Hardware'], open: true });

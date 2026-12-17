@@ -504,7 +504,7 @@ test('every call Hermes makes is made as an overheard one, for the job’s chat,
   const j = kitRig();
   const done = await j.kit.call('use_browser', { task: 'Add the red kettle to the cart on Amazon' });
   assert.equal(done.ok, true);
-  assert.deepEqual(j.ran[0].more, { said: 'jester, sort out my trip\nPlan a trip to Austin.', context: '', where: 'browser', ways: [], overheard: true, typed: false });
+  assert.deepEqual(j.ran[0].more, { said: 'jester, sort out my trip\nPlan a trip to Austin.', context: '', where: 'browser', ways: [], overheard: true, typed: false, by: 'Hermes' }, 'said to be Hermes’s, for the Mac to take its turn as Hermes’s');
   await j.kit.call('send_message', { to: 'Dad', text: 'Landing at 6.' });
   assert.equal(j.sent[0].tainted, true, 'a text is shown and asked about, as when other people’s words are in play');
   assert.match((await j.kit.call('search_notes', { query: 'food' })).text, /likes ramen/);

@@ -32,6 +32,7 @@
 
 /** @typedef {{computer?:boolean, mac?:boolean, chrome?:boolean, web?:boolean, read?:boolean, notes?:boolean, tasks?:boolean, scripts?:boolean, files?:boolean, unnamed?:boolean, messages?:boolean, jobs?:boolean}} ToolState */
 
+import { YOURS_FIRST } from '../acting-lock.js';
 import { SETTING_NAMES } from '../system-settings.js';
 import { timedWords } from '../timed-words.js';
 import { didLines, didSentence } from '../../../../jester-extension/src/common/done-so-far.js';
@@ -39,6 +40,8 @@ import { didLines, didSentence } from '../../../../jester-extension/src/common/d
 const text = (description) => ({ type: 'string', description });
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 
+/** How many times a task given up for one of the user's own (YOURS_FIRST) waits behind it and tries again. */
+const YIELD_TRIES = 2;
 export const TOOL_LIMITS = Object.freeze({ task: 600, question: 200, option: 80, options: 4, note: 4000, query: 300, page: 7000, links: 25, job: 4000 });
 
 /**
@@ -389,9 +392,13 @@ export function outcomeText(outcome, stoppedDid = []) {
  *   a page read in the background, anonymously (main.js readWeb's scrape)
  * @param {{start:(asked:{task:string, said:string}) => Promise<object>, status:(which:string) => {ok:boolean, text:string}, add:(which:string, text:string) => Promise<object>, stop:(which:string) => Promise<object>}} [deps.jobs]
  *   big jobs, handed to Hermes and followed in the background (hermes-jobs.js, by way of main.js jobsFor)
+ * @param {(work:() => Promise<object>, options:{signal?:AbortSignal}) => Promise<object>} [deps.acting]  for a caller
+ *   that isn't the user's own conversation (another app, Hermes): a task for the computer or the browser waits for
+ *   the turn at the pointer and keys (acting-lock.js run), behind whatever else is at work there. The user's own go
+ *   without it: a new command of theirs still replaces the task running (assistant.js), which then has the turn.
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createTools({ run = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, search = null, videos = null, read = null, ways = null, jobs = null, log = () => undefined } = {}) {
+export function createTools({ run = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, search = null, videos = null, read = null, ways = null, jobs = null, acting = null, log = () => undefined } = {}) {
   const byName = new Map(DEFINITIONS.map((definition) => [definition.name, definition]));
   const lines = () => ways?.lines() || [];
   /**
@@ -415,7 +422,22 @@ export function createTools({ run = null, inquire = null, recall = null, note = 
   async function task(sentence, where, ctx) {
     if (!run) return { ok: false, text: 'There is no computer to do that on right now.' };
     // overheard: other people's words are in play (a note, a page), so what could do harm is asked about first.
-    const ran = await run(clip(sentence, TOOL_LIMITS.task), { said: ctx.said || '', context: ctx.context || '', ...(where ? { where } : {}), ways: lines(), overheard: ctx.overheard === true, typed: ctx.typed === true, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+    const doing = () => run(clip(sentence, TOOL_LIMITS.task), { said: ctx.said || '', context: ctx.context || '', ...(where ? { where } : {}), ways: lines(), overheard: ctx.overheard === true, typed: ctx.typed === true, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+    let ran;
+    for (let tries = 0; ; tries += 1) {
+      try {
+        // `outside`: theirs, not the user's: it waits behind the user's own, and never stops one (assistant.js begin).
+        ran = acting ? await acting(doing, { outside: true, ...(ctx.signal ? { signal: ctx.signal } : {}) }) : await doing();
+      } catch (error) {
+        // Stopped while it waited its turn, or the computer stayed busy: nothing was done.
+        if (error?.name === 'AbortError') return { ok: false, stopped: true, text: 'It was stopped before it began: nothing was done.' };
+        if (error?.code === 'busy') return { ok: false, text: 'The computer was busy with another task the whole time, so nothing was done. Try once more later, and if it’s still busy, say so.' };
+        throw error;
+      }
+      // Given up, undone, for a task of the user's own that came first: it waits its turn behind that, and tries again.
+      if (!acting || tries >= YIELD_TRIES || ctx.signal?.aborted || ran?.outcome?.ok !== false || ran.outcome.text !== YOURS_FIRST) break;
+      log('tools: a task of the user’s came first; waiting behind it to try again');
+    }
     const outcome = ran?.outcome ?? null;
     for (const { about, choice } of outcome?.chose || []) await ways?.set(about, choice).catch(() => undefined);
     // `report`: the task's own words of how it went ("Sent to Trisha."), for the phone's card of what he did

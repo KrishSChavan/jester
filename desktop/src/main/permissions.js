@@ -8,6 +8,9 @@
  * Screen Recording lists an app only once it has asked to see the screen, and
  * Electron reads its status as granted or denied, never "not asked": so until
  * Jester asks, it's "not asked", and Allow… asks.
+ *
+ * Input Monitoring (Esc twice stops a task) is one Electron can't read or ask for: the driver does both, through
+ * esc-stop.js, which main.js hands in with `useListenAccess`.
  */
 
 import { desktopCapturer, shell, systemPreferences } from 'electron';
@@ -35,6 +38,18 @@ async function askForScreen() {
   return screenStatus() === 'granted';
 }
 
+/** Input Monitoring's status and question, from esc-stop.js: null until main.js hands them in. */
+let listen = null;
+
+/**
+ * Where Input Monitoring is read and asked from (esc-stop.js): `status()` 'granted' | 'not-determined' | 'denied',
+ * or '' while it isn't known (and isn't listed); `ask()` puts macOS's question.
+ * @param {{status: () => string, ask: () => Promise<boolean>, recheck?: () => void}|null} access
+ */
+export function useListenAccess(access) {
+  listen = access;
+}
+
 const SETTINGS_URLS = {
   darwin: {
     camera: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Camera',
@@ -46,7 +61,8 @@ const SETTINGS_URLS = {
     files: 'x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders',
     automation: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Automation',
     fullDisk: 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles',
-    contacts: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts'
+    contacts: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts',
+    inputMonitoring: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent'
   },
   win32: {
     camera: 'ms-settings:privacy-webcam',
@@ -63,11 +79,15 @@ const SETTINGS_URLS = {
  */
 export function readStatuses(platform = process.platform, others = {}) {
   if (platform === 'darwin') {
+    // Input Monitoring switched on in System Settings since it was refused: noticed here, as the others are (it's
+    // looked at again at most every few seconds, and found allowed it says so through main.js's onChange).
+    listen?.recheck?.();
     return {
       camera: systemPreferences.getMediaAccessStatus('camera'),
       microphone: systemPreferences.getMediaAccessStatus('microphone'),
       accessibility: systemPreferences.isTrustedAccessibilityClient(false) ? 'granted' : 'not-determined',
       screen: screenStatus(),
+      ...(listen?.status() ? { inputMonitoring: listen.status() } : {}),
       ...others
     };
   }
@@ -89,6 +109,7 @@ export async function requestPermission(id, platform = process.platform) {
   if (id === 'camera' || id === 'microphone') return systemPreferences.askForMediaAccess(id);
   if (id === 'accessibility') return systemPreferences.isTrustedAccessibilityClient(true);
   if (id === 'screen') return askForScreen();
+  if (id === 'inputMonitoring') return listen ? listen.ask() : false;
   return false;
 }
 

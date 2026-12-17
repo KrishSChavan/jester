@@ -71,7 +71,9 @@ function quietAssistant() {
     driver: { call: () => Promise.resolve({}) },
     activate: async () => undefined,
     listen: () => undefined,
-    prompt: { show: (text, how) => shown.push([text, how?.again === true]), hide: () => shown.push(['hidden']) }
+    prompt: { show: (text, how) => shown.push([text, how?.again === true]), hide: () => shown.push(['hidden']) },
+    // Answered at once here: how soon a yes may come is answer-timing's test.
+    armMs: 0
   });
   return { assistant, shown };
 }

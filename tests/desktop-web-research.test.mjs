@@ -17,7 +17,7 @@ function rig({ turns = [], web, fail = false, decision = null }) {
     openApp: async () => assert.fail('no app opening'), activate: async () => assert.fail('no activation'),
     openUrl: async () => assert.fail('no browser navigation'), dispatch: async () => assert.fail('no input'),
     listen: () => undefined, prompt: { show: (question) => questions.push(question), hide: () => undefined },
-    onBusy: (value) => busy.push(value), onResearch: (state) => research.push(state), web,
+    onBusy: (value) => busy.push(value), onResearch: (state) => research.push(state), web, armMs: 0,
     modelHooks: { local: async () => ({ model: '', uses: [] }), saved: async () => [{ id: 'test', provider: 'groq', protocol: 'openai-compatible', baseUrl: 'https://api.groq.com/openai/v1', key: 'test', model: 'test-model', uses: ['act'], plan: 'paid' }],
       request: async (request) => {
         requests.push(request);

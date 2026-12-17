@@ -456,7 +456,8 @@ test('a screen that won\'t read is tried once more, then the user gets a plain m
   // After a step that did something, the user hears what was done.
   const { host } = fakeHost(MESSAGES);
   let looks = 0;
-  host.observe = async () => (looks++ === 0 ? { ok: true, snapshot: MESSAGES } : { ok: false, detail: 'gone' });
+  // Read to choose the step, and again after the yes (the same screen): then it can't be read.
+  host.observe = async () => (looks++ < 2 ? { ok: true, snapshot: MESSAGES } : { ok: false, detail: 'gone' });
   const sent = await runDesktopAgent({ goal: 'text Trisha hello', host, model: scripted({ action: { action: 'type', id: 0, text: 'hello', enter: true } }).model, confirm: async () => true, platform: 'darwin' });
   assert.equal(sent.say, 'I did “Type “hello” in “Message”, then Enter”, but then couldn’t read the screen to check it, so I stopped.');
 

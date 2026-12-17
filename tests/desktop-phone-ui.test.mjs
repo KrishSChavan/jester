@@ -201,7 +201,7 @@ test('an OK card answers by typing the option for them, then says what was said'
   assert.deepEqual(options.map((node) => node.textContent), ['Yes', 'Not now']);
   assert.match(options[0].className, /\byes\b/, 'the first is the one he’d go with');
   await options[1].listeners.click[0]();
-  assert.deepEqual(sent, [{ type: 'jester/talk-type', text: 'Not now' }]);
+  assert.deepEqual(sent, [{ type: 'jester/talk-type', text: 'Not now', asking: 'a1' }], 'with the question it was on');
   assert.ok(text(card).includes('You said: Not now'));
   assert.equal(elements(card).filter((node) => node.tag === 'button' && /ok-option/.test(node.className)).length, 0);
 });

@@ -40,6 +40,7 @@ import { timedWords } from './script-words.js';
 import { BARE_ANSWER, BARE_POLITE, offerAsked, offerReply, offersLine } from './offers.js';
 import { askingOptions, askingQuestion, calendarAsked, mediaAsked, showsWork, taskCards, tasksAsked, toolCard, toolItem, weatherAsked, workLabel } from './work-cards.js';
 import { didSentence } from '../../../jester-extension/src/common/done-so-far.js';
+import { tooSoon } from './answer-timing.js';
 
 /** How long he waits for more: after just his name, and after answering, with no need to say it again. */
 const OPEN_MS = 12000;
@@ -1332,8 +1333,12 @@ export function createConversation({ chat, speaker, memory, recollections, comma
 
   /** Each tool's work, for the phone's live card: its id, unique to this conversation. */
   let works = 0;
-  /** Their answer to his question, given: main hears it first (`onAnswered`), unless it's left unanswered (null). */
-  function answerAsked(value) {
+  /**
+   * Their answer to his question, given: main hears it first (`onAnswered`), unless it's left unanswered (null).
+   * `when`: when it began (`startedAt`), for the assistant, which takes no yes begun in the question's first half
+   * second (answer-timing.js); typed, it began as it came.
+   */
+  function answerAsked(value, when = {}) {
     if (value !== null && value !== undefined) {
       try {
         onAnswered(value);
@@ -1341,7 +1346,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         log('couldn’t note the answer:', err.message);
       }
     }
-    assistant.answer(value);
+    assistant.answer(value, when);
   }
 
   /** A tool of his begun: shown as work in progress, and the function that shows how it ended. */
@@ -1819,11 +1824,12 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * could do harm, when the words may not be the user's own (overheard, or with a note's or a page's words in play),
    * is asked about first; so is a script of theirs with "Ask first" on, said aloud.
    */
-  async function handOn(command, { said = '', context = '', where = '', ways: how = [], overheard = false, typed = false } = {}) {
+  async function handOn(command, { said = '', context = '', where = '', ways: how = [], overheard = false, typed = false, by = '' } = {}) {
     if (overheard && (await commands.risky(command)) && !(await assistant.confirm(leaveFor(command)))) return { outcome: { ok: false, text: 'The user said no to that.' } };
     const asks = !typed && commands.scriptsAsk ? await commands.scriptsAsk(command) : null;
     if (asks && !(await assistant.confirm(`Run ${scripts?.label?.(asks) || `“${command.replace(/[.!?]+$/, '')}”`}`))) return { outcome: { ok: false, text: 'The user said no to that.' } };
-    return commands.run(command, said, context, { ...(where ? { where } : {}), ...(how.length ? { ways: how } : {}) });
+    // `by`: Hermes's (hermes-tools.js), for the Mac to take its turn at the pointer and keys as Hermes's.
+    return commands.run(command, said, context, { ...(where ? { where } : {}), ...(how.length ? { ways: how } : {}), ...(by === 'Hermes' ? { by } : {}) });
   }
 
   /**
@@ -3055,9 +3061,12 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // What he's waiting on, answered: a yes or a no to leave he's asked, or anything at all to a question only they
     // can settle. Not words begun before he'd asked: those were a yes to something else.
     const asking = assistant.asking && !(Number.isFinite(startedAt) && startedAt < leaveAskedAt);
+    // A yes begun in the first half second of his asking (the user, 2026-12-17) is no yes: it was on its way before
+    // the question was there to hear. A no then still is one.
+    const tooSoonYes = asking && Number.isFinite(startedAt) && tooSoon(leaveAskedAt, startedAt) && !assistant.asked?.open && agrees(meant, assistant.asked?.label);
     // An open answer could be anything, so his own voice garbled could pass for one: begun while he was still
     // speaking, it counts only in a voice that's surely theirs.
-    const answers = asking && !!meant && (assistant.asked?.open ? sure || !overlapped : agrees(meant, assistant.asked?.label) || NO.test(meant));
+    const answers = asking && !!meant && !tooSoonYes && (assistant.asked?.open ? sure || !overlapped : agrees(meant, assistant.asked?.label) || NO.test(meant));
     // A bare yes or no just after a question of his in conversation ("Want me to look it up?"): theirs to him, with no
     // name and whatever the voiceprint makes of a word. Not one begun while he was still speaking, which could be his
     // own voice, nor one his question holds the words of.
@@ -3128,9 +3137,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         // In the conversation, after the question it answers.
         memory.add('you', meant);
         expect(0);
-        answerAsked(left ? null : meant);
+        answerAsked(left ? null : meant, { startedAt });
         return null;
       }
+      if (tooSoonYes) return passed(text, 'a yes begun as he started asking');
       // Answered aloud: what's said about it next is said aloud too. A yes is taken from a voice that only may be
       // theirs: it's a word, said in the seconds after he asked, and no voiceprint can tell whose a word is. Of the
       // user's own yeses kept on 2026-11-21, none scored as surely theirs, and asking for that meant no spoken yes
@@ -3139,13 +3149,13 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         if (unsure) log('a yes in a voice that may be yours, to what he’d just asked: taken');
         typing = false;
         expect(0);
-        answerAsked(true);
+        answerAsked(true, { startedAt });
         return null;
       }
       if (NO.test(meant)) {
         typing = false;
         expect(0);
-        answerAsked(false);
+        answerAsked(false, { startedAt });
         return null;
       }
       // Anything else. To him (his name, or surely their voice just after he asked): he isn't deaf to it for the

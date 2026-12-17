@@ -18,6 +18,7 @@
  * And one tool of its own, tell_user: for a job Hermes runs by its own schedule, with nobody waiting on its reply.
  */
 
+import { actingLock } from './acting-lock.js';
 import { createTools } from './mcp/tools.js';
 
 /** His tools that Hermes may call. */
@@ -63,9 +64,11 @@ export const TELL_USER = Object.freeze({
  * @param {number} [deps.busyMs]  how long a call waits for the user's computer to be free
  * @param {(ms:number) => Promise<void>} [deps.wait]
  * @param {() => number} [deps.now]
+ * @param {ReturnType<import('./acting-lock.js').createActingLock>} [deps.lock]  the one turn at the pointer and keys:
+ *   a task of Hermes's for the computer or the browser has it while it works, and waits for it (acting-lock.js)
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createHermesKit({ hands, memory = {}, job, tell, ways = null, busyMs = 4 * 60_000, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now, log = () => undefined }) {
+export function createHermesKit({ hands, memory = {}, job, tell, ways = null, busyMs = 4 * 60_000, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now, lock = actingLock, log = () => undefined }) {
   /** A set of tools for each chat: each keeps the pages its own searches have seen (tools.js read_page). */
   const kits = new Map();
   /** The user's computer, one call at a time. */
@@ -77,7 +80,9 @@ export function createHermesKit({ hands, memory = {}, job, tell, ways = null, bu
     if (kits.has(chat)) return kits.get(chat);
     const mine = () => hands(chat) || {};
     const kit = createTools({
-      run: (command, more) => (mine().run ? mine().run(command, more) : Promise.resolve({ outcome: { ok: false, text: 'There is no computer to do that on right now.' } })),
+      // Said to be Hermes's (`by`): on a server, the turn taken here is the server's, which has no pointer or keys, so
+      // the Mac it's done on takes it there, as Hermes's (main.js handsAsked), behind any task of the user's.
+      run: (command, more) => (mine().run ? mine().run(command, { ...more, by: 'Hermes' }) : Promise.resolve({ outcome: { ok: false, text: 'There is no computer to do that on right now.' } })),
       inquire: (asked) => (mine().inquire ? mine().inquire(asked) : null),
       recall: memory.recall || null,
       note: memory.note || null,
@@ -90,6 +95,9 @@ export function createHermesKit({ hands, memory = {}, job, tell, ways = null, bu
       videos: (query, options) => (mine().videos ? mine().videos(query, options) : { off: true }),
       read: (url, options) => (mine().read ? mine().read(url, options) : { ok: false, detail: 'pages can’t be read from here' }),
       ways,
+      // Its computer use takes the turn at the pointer and keys, and waits for it behind anything else at work there
+      // (in this process: on the Mac itself; a server's Mac takes it again by `by`, above).
+      acting: (work, options) => lock.run('Hermes', work, { ...options, maxWaitMs: busyMs }),
       log
     });
     kits.set(chat, kit);

@@ -10,12 +10,25 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+/// Stamped on every event Jester posts (macOS: the event's source user-data field; Windows: its extra info), so a
+/// tap that watches for the user's own input (`--watch-keys`) never takes his for theirs. "JEST" in ASCII.
+pub const OWN_EVENT_STAMP: i64 = 0x4A45_5354;
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
 pub enum Command {
     Hello,
     /// Ask the OS for the permissions input needs; `prompt` shows its dialog.
     Trust {
+        #[serde(default)]
+        prompt: bool,
+    },
+    /// Whether macOS Secure Input is on: some app takes keystrokes in secret (a password being typed). No picture of
+    /// the screen is taken while it is. Always false on Windows, which has nothing like it.
+    SecureInput,
+    /// Whether the OS lets Jester see key presses (macOS Input Monitoring), for Esc twice to stop a task;
+    /// `prompt` puts up macOS's own question. Windows needs no permission for it.
+    ListenAccess {
         #[serde(default)]
         prompt: bool,
     },
@@ -109,6 +122,10 @@ pub enum Command {
         /// Read what the menu-bar icon last pressed (`MenuBar`) opened, instead of a window.
         #[serde(default)]
         panel: bool,
+        /// Only look: the read isn't numbered for `act` (`snapshot` is null), so the last numbered read stays the
+        /// one acted on. For a picture's secret fields, read again with a higher `limit` (up to 3000).
+        #[serde(default)]
+        peek: bool,
     },
     /// Do something to `element` of snapshot `snapshot`: press, focus, read,
     /// setValue and appendValue (with `value`), showMenu, scrollTo,

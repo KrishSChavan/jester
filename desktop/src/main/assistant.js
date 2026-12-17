@@ -10,6 +10,8 @@
  */
 
 import { approvalAnswer } from '../../../jester-extension/src/background/browser-intent.js';
+import { actingLock, WAITING_LINE, YOURS_FIRST } from './acting-lock.js';
+import { ARM_MS, begunAt, createPoseWatch, spokenMs, tooSoon } from './answer-timing.js';
 import { MSG } from '../../../jester-extension/src/common/constants.js';
 import { clearConnection, connectionSummary, saveConnection, setConnectionUses } from '../../../jester-extension/src/common/credentials.js';
 import { taskCaption } from './agent/actions.js';
@@ -39,6 +41,10 @@ const STOP = /^\W*(?:(?:please|ok(?:ay)?|hey|jester|no|oh|wait|just|now|so)\W+)*
 const WAITING = 'Waiting for your OK';
 /** A question with an answer of the user's own: which profile, which of two people. */
 const WAITING_ANSWER = 'Waiting for your answer';
+/** A yes that began before the question had been up half a second (answer-timing.js): not taken. */
+const TOO_SOON = 'That was too quick. Answer again';
+/** A 👍 still up from before the question (the volume's, say): not taken until it's made again. */
+const THUMB_HELD = 'Put your hand down, then 👍 again';
 /** The most ways to answer a question that are offered: more can't be taken in by ear. */
 export const MOST_OPTIONS = 4;
 const PLANNING = 'Planning…';
@@ -55,6 +61,9 @@ const REPLAYED = 'Done, the way it worked before.';
 const STOPPING = 'Stopping…';
 /** How long a new task waits for one it cancelled to stop acting. */
 const STOP_MS = 3000;
+/** What a task's work comes to when it was stopped while it waited its turn at the pointer and keys. */
+const UNTURNED = Symbol('unturned');
+const yielded = () => Object.assign(new Error(YOURS_FIRST), { code: 'yours' });
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const plainWords = (text) => String(text ?? '').toLowerCase().replace(/[‘’]/g, "'").replace(/[^\p{L}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' ').trim();
@@ -121,8 +130,12 @@ export function chosen(answer, options = []) {
  *   (host.js): the user's switch
  * @param {{paidFirst?:Function, onFailed?:Function, onUsed?:Function}} [deps.modelHooks]  model-jobs.js's: the order
  *   the saved models are tried in, one that failed and who covers for it, and what a reply cost
+ * @param {ReturnType<import('./acting-lock.js').createActingLock>} [deps.lock]  the one turn at the pointer and keys,
+ *   which every task of his waits for (acting-lock.js)
+ * @param {number} [deps.armMs]  how long a question is up before a yes to it counts (answer-timing.js)
+ * @param {() => number} [deps.now]
  */
-export function createAssistant({ driver, openApp, activate, openUrl, dispatch, place, listen, prompt, exclude, quietly, picture = null, codes = null, behind = () => true, onChose = () => undefined, onBusy = () => undefined, log = () => undefined, logScreens = false, platform = process.platform, localModel = async () => ({ model: '', uses: [] }), modelHooks = {}, web = null, webReady = () => !!web, onVoice = null, onResearch = () => undefined }) {
+export function createAssistant({ driver, openApp, activate, openUrl, dispatch, place, listen, prompt, exclude, quietly, picture = null, codes = null, behind = () => true, onChose = () => undefined, onBusy = () => undefined, log = () => undefined, logScreens = false, platform = process.platform, localModel = async () => ({ model: '', uses: [] }), modelHooks = {}, web = null, webReady = () => !!web, onVoice = null, onResearch = () => undefined, lock = actingLock, armMs = ARM_MS, now = Date.now }) {
   const host = createDesktopHost({ driver, openApp, activate, openUrl, dispatch, place, picture, codes, quietly, exclude, platform, behind });
   /** The models set for actions in Settings, and this computer's for when they can't. */
   const model = createModelJob({
@@ -138,20 +151,36 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
   let current = null;
   let approval = null;
   let previous = [];
+  /** Each question's own id: an answer to one is never taken for another. */
+  let questions = 0;
+  /** Each pose the camera fired, and when its hold began: a 👍 held from before a question doesn't answer it. */
+  const poses = createPoseWatch();
   /** Screen text (what a control says, what a field holds, a menu's titles) goes in the log only when asked for. */
   const private_ = (text) => (logScreens ? text : String(text).replace(/“[^”]*”/g, '“…”').replace(/there is: .*$/, 'there is: …'));
 
   /** Tasks begin one at a time, each stopping whatever is current when its turn comes. */
   let starting = Promise.resolve();
 
-  /** A task begun: the one before it stopped, and given a moment to finish its step, so two never act at once. */
+  /**
+   * A task begun: the one before it stopped, and given a moment to finish its step, so two never act at once. But
+   * not by another app or Hermes (begun with the turn as theirs, acting-lock.js `outside`): a task of the user's own
+   * is never stopped for theirs. Theirs is given up instead (rejects, code 'yours'; beginOr), and the turn with it,
+   * for the user's, which waits ahead of anyone else's.
+   */
   function begin(caption, { kind = 'task' } = {}) {
+    // Whose it is, known now: inside the `then` below, it'd be whoever's begin came before.
+    const outsider = lock.outside;
     const turn = starting.then(async () => {
       const before = current;
+      // One of theirs already stopping (by Stop) is let finish, as any task is.
+      if (outsider && before?.byUser && !before.controller.signal.aborted) {
+        log('assistant: another app’s task given up: one of yours was there first');
+        throw yielded();
+      }
       before?.controller.abort();
       if (before) await Promise.race([before.done, pause(STOP_MS)]);
       let finished;
-      const task = { controller: new AbortController(), caption, kind, step: '', done: new Promise((resolve) => (finished = resolve)) };
+      const task = { controller: new AbortController(), caption, kind, step: '', byUser: !outsider, done: new Promise((resolve) => (finished = resolve)) };
       task.finish = finished;
       current = task;
       onBusy(true, { kind });
@@ -159,6 +188,15 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
     });
     starting = turn.catch(() => undefined);
     return turn;
+  }
+  /** begin's task, or null when it was given up for one of the user's own (begin). */
+  async function beginOr(caption, options) {
+    try {
+      return await begin(caption, options);
+    } catch (error) {
+      if (error?.code === 'yours') return null;
+      throw error;
+    }
   }
   /**
    * A task over: how it went goes with it (`ok`, set by what ran it; `stopped`, called off by Stop or by the next
@@ -186,6 +224,27 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
   }
 
   /**
+   * A task's work, done with the turn at the pointer and keys (acting-lock.js): behind anything else at work there
+   * (another app's use_computer, Hermes, a spoken command's clicks), with the pill saying so meanwhile. UNTURNED
+   * when it was stopped before its turn came. The turn's given up as the work ends, however it ends.
+   */
+  async function acting(task, who, work) {
+    try {
+      return await lock.run(who, work, {
+        signal: task.controller.signal,
+        // The user's own: ahead of another app's or Hermes's waiting (acting-lock.js).
+        first: task.byUser === true,
+        onWait: () => {
+          if (current === task) working(WAITING_LINE);
+        }
+      });
+    } catch (error) {
+      if (error?.name === 'AbortError' && task.controller.signal.aborted) return UNTURNED;
+      throw error;
+    }
+  }
+
+  /**
    * Waits for the user's answer on one step. A yes or a no, for leave to do something. Or, `open` (and whenever
    * there are `options`), an answer in their own words to a question only they can settle: which profile, which of
    * two people, which app (the user, 2026-11-21: "you see two accounts: stop the task and ask what I would want you
@@ -205,6 +264,8 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
     // One question at a time: one still waiting is over, unanswered, when another is asked. Left as it was, its
     // task waited for good on an answer that could no longer be given.
     approval?.settle(approval.open ? null : false, false);
+    // Its own id, and when it was put up: an answer carries the one, and a yes is too soon before the other's half a second.
+    const id = `q${now().toString(36)}-${(questions += 1).toString(36)}`;
     return new Promise((resolve) => {
       // `given`: answered by the user (a click, a gesture, a word), not timed out or called off.
       const settle = (answer, given = true) => {
@@ -218,13 +279,43 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
         working(value && !which ? label : '');
         resolve(value);
       };
-      approval = { resolve, label, settle, choices, open: which, timer: setTimeout(() => settle(none, false), APPROVAL_MS) };
+      approval = { id, askedAt: now(), resolve, label, settle, choices, open: which, timer: setTimeout(() => settle(none, false), APPROVAL_MS) };
       signal?.addEventListener('abort', () => settle(none, false), { once: true });
-      // The question in its own window (clickable); the pill listens for a spoken answer.
-      prompt.show(`${label}?`, { options: choices, open: which });
+      // The question in its own window (clickable); the pill listens for a spoken answer. Its id goes with it, for
+      // whatever answers it (the window's buttons, the server's conversation) to send back.
+      prompt.show(`${label}?`, { options: choices, open: which }, { id });
       working(which ? WAITING_ANSWER : WAITING);
-      listen(label, { options: choices, open: which });
+      listen(label, { options: choices, open: which }, { id });
     });
+  }
+
+  /**
+   * An answer to the question waiting, given any way: taken, or (false) not. One that names another question (`id`)
+   * is never taken: a late Allow from a card of one that's over doesn't answer the next. A yes (or, to a question
+   * they answer in their own words, an answer) counts only once the question's been up `armMs` (answer-timing.js),
+   * from when it began: `startedAt`, or when it came (`at`) less how long it took to say (`spokenMs`). A no, and
+   * leaving it, always count.
+   * @param {boolean|string|null} value
+   * @param {{id?:string, startedAt?:number, at?:number, spokenMs?:number, how?:string}} [when]
+   */
+  function give(value, { id = '', startedAt, at, spokenMs: took, how = 'answer' } = {}) {
+    if (!approval) return false;
+    if (id && String(id) !== approval.id) {
+      log(`assistant approval: ${how} to another question, not taken`);
+      return false;
+    }
+    const answer = approval.open ? (typeof value === 'string' ? value : null) : value === true;
+    const giving = approval.open ? typeof answer === 'string' && !!answer.trim() : answer === true;
+    if (giving) {
+      const began = begunAt({ startedAt, at, spokenMs: took }, now);
+      if (tooSoon(approval.askedAt, began, armMs)) {
+        log(`assistant approval: ${how} too soon (${Math.round(began - approval.askedAt)} ms after the question), not taken`);
+        working(TOO_SOON);
+        return false;
+      }
+    }
+    approval.settle(answer);
+    return true;
   }
 
   return {
@@ -237,7 +328,8 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
     canResearch: (goal) => !!web && webReady() && searchRequestIntent(goal),
     async research(goal, { context = '' } = {}) {
       if (!web || !webReady() || !searchRequestIntent(goal)) return { handled: false };
-      const task = await begin('Searching the internet', { kind: 'research' });
+      const task = await beginOr('Searching the internet', { kind: 'research' });
+      if (!task) return { handled: true, ok: false, text: YOURS_FIRST };
       /** How it went, for its card: found, or handed on to be done by hand (that's the next task's to say), or not. */
       const took = (result) => {
         task.ok = !!result && result.ok !== false;
@@ -307,6 +399,10 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
     get asked() {
       return approval ? { label: approval.label, options: [...approval.choices], open: approval.open } : null;
     },
+    /** The waiting question's id ('' with none), for an answer from elsewhere to name (remote-hands.js). */
+    get askedId() {
+      return approval?.id || '';
+    },
 
     /**
      * A question only the user can settle, asked on its own: the conversation's (which of two people it means), or
@@ -318,7 +414,8 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
     async inquire({ question, options = [] } = {}) {
       const label = String(question ?? '').replace(/\s+/g, ' ').trim().replace(/[.?!]+$/, '').slice(0, 300);
       if (!label) return null;
-      const task = await begin(taskCaption(label), { kind: 'question' });
+      const task = await beginOr(taskCaption(label), { kind: 'question' });
+      if (!task) return null;
       try {
         return await ask(label, task.controller.signal, { options, open: true });
       } finally {
@@ -332,7 +429,8 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
      */
     async confirm(label) {
       // A question, not work: his window's card of what he's doing doesn't show it as a task (main.js assistantWork).
-      const task = await begin(taskCaption(label), { kind: 'question' });
+      const task = await beginOr(taskCaption(label), { kind: 'question' });
+      if (!task) return false;
       try {
         return await ask(label, task.controller.signal);
       } finally {
@@ -354,8 +452,9 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
      *   to remember and give back as `ways`. A cancelled task returns none: onChose has had each as it was made
      */
     async run(goal, { note = '', pick = false, meant = '', ways = [], onChose: chose = onChose } = {}) {
-      // A new command replaces one still running.
-      const task = await begin('');
+      // A new command replaces one still running (but another app's never replaces the user's: beginOr).
+      const task = await beginOr('');
+      if (!task) return { ok: false, text: YOURS_FIRST };
       working();
       /** The step of a plan it's on, for the pill to count. */
       let place = null;
@@ -391,7 +490,8 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
           thought = '';
           return line;
         };
-        const result = await runPlannedAgent({
+        // With the turn at the pointer and keys: behind anything else at work there, never beside it.
+        const result = await acting(task, 'your task', () => runPlannedAgent({
           goal,
           meant,
           note,
@@ -446,7 +546,9 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
             else if (step.phase === 'invalid') log(`assistant reply unusable${step.code ? ` (${step.code})` : ''}:`, `${step.detail}${thoughtLine()}`);
             else if (step.phase === 'unseen') log('assistant couldn’t read the screen:', step.detail);
           }
-        });
+        }));
+        // Stopped while it waited its turn: nothing was done.
+        if (result === UNTURNED) return null;
         log('assistant:', JSON.stringify(goal), '→', result.cancelled ? 'cancelled' : result.ok ? 'done' : 'not done', JSON.stringify(result.say), `· ${result.actions} steps · ${result.calls} model calls${result.pictures ? ` · ${result.pictures} picture${result.pictures > 1 ? 's' : ''}` : ''} · ${clock.summary()}`);
         previous = [...previous, { said: goal.slice(0, 200), result: result.cancelled ? 'cancelled' : result.ok ? 'done' : `failed: ${result.say}`.slice(0, 200) }].slice(-REMEMBERED);
         // `did`: what a task that stopped part way got done (loop.js didFrom), carried to whoever asked for it, so
@@ -466,10 +568,12 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
      * @returns {Promise<{ok:true, text:string}|{ok:false, cancelled?:boolean, step:number, detail:string}>}
      */
     async replay(entry, goal) {
-      const task = await begin(taskCaption(goal));
+      const task = await beginOr(taskCaption(goal));
+      // Left to the user's own task, as a learned way they took over is: nothing else takes it up.
+      if (!task) return { ok: false, takeover: true, step: 0, detail: YOURS_FIRST };
       working(REPLAYING);
       try {
-        const result = await replaySteps({
+        const result = await acting(task, 'your task', () => replaySteps({
           steps: entry.steps,
           goal,
           host,
@@ -478,7 +582,8 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
           onStep: (step) => {
             if (step.phase === 'acting' && current === task) working(step.label);
           }
-        });
+        }));
+        if (result === UNTURNED) return { ok: false, cancelled: true, step: 0, detail: 'stopped before it began' };
         log('assistant replay:', JSON.stringify(goal), result.ok ? 'done' : `stopped at step ${result.step + 1}: ${private_(result.detail)}`);
         if (!result.ok) return result;
         task.ok = true;
@@ -495,10 +600,13 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
      * @returns {Promise<{ok:boolean, text:string}|null>} null: cancelled
      */
     async elsewhere(goal, start) {
-      const task = await begin(taskCaption(goal));
+      const task = await beginOr(taskCaption(goal));
+      if (!task) return { ok: false, text: YOURS_FIRST };
       working();
       try {
-        const result = await start(task.controller.signal);
+        // The Chrome extension's agent, at work in Chrome: it has the turn, as a task of his own would.
+        const result = await acting(task, 'the Chrome extension', () => start(task.controller.signal));
+        if (result === UNTURNED) return null;
         task.ok = result?.ok === true;
         return result;
       } finally {
@@ -529,8 +637,13 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
     },
 
     /** Stops the task running, and resolves once it has (or after a moment). */
-    /** `only`: stop that task, if it's still the one at work (a search's Stop, clicked as it ended). */
-    async cancel(only = null) {
+    /**
+     * `only`: stop that task, if it's still the one at work (a search's Stop, clicked as it ended). `commands`: the
+     * spoken commands' clicks and keys waiting their turn (or at work) are stopped too (acting-lock.js stopCommands):
+     * Stop is for everything, but not when another app calls off its own task (main.js).
+     */
+    async cancel(only = null, { commands = !only } = {}) {
+      if (commands) lock.stopCommands?.();
       const task = current;
       if (!task || (only && task !== only)) return;
       task.controller.abort();
@@ -542,37 +655,42 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
      * The pill's Allow / Don't, or an answer given any other way. To an open question: their words (or the option
      * clicked), and null or false to leave it unanswered. A yes is only ever `true`: words aren't one.
      */
-    answer(value) {
-      if (!approval) return;
-      approval.settle(approval.open ? (typeof value === 'string' ? value : null) : value === true);
+    /** `when`: which question it answers (`id`), and when it began (give). @returns {boolean} whether it was taken */
+    answer(value, when = {}) {
+      return give(value, { how: 'an answer', ...when });
     },
 
     /** Its question, asked again: what came back wasn't a yes or a no. @returns {boolean} whether one's waiting */
     reask() {
       if (!approval) return false;
-      prompt.show(`${approval.label}?`, { options: approval.choices, open: approval.open, again: true });
-      listen(approval.label, { options: approval.choices, open: approval.open, again: true });
+      prompt.show(`${approval.label}?`, { options: approval.choices, open: approval.open, again: true }, { id: approval.id });
+      listen(approval.label, { options: approval.choices, open: approval.open, again: true }, { id: approval.id });
       return true;
     },
 
-    /** A spoken command, if it's for the assistant: an answer, or "stop". */
-    heard(text) {
+    /**
+     * A spoken command, if it's for the assistant: an answer, or "stop". `when`: when it began (`startedAt`), if
+     * that's known; else it came just now, and began about as long ago as it took to say.
+     */
+    heard(text, when = {}) {
+      const said = { how: 'a spoken answer', spokenMs: spokenMs(text), ...when };
       if (approval?.open) {
         // Their own words are the answer; "never mind" leaves it unanswered.
-        approval.settle(STOP.test(text) ? null : String(text ?? ''));
+        give(STOP.test(text) ? null : String(text ?? ''), said);
         return true;
       }
       if (approval) {
         const answer = approvalAnswer(text);
-        if (answer) approval.settle(answer === 'yes');
+        if (answer) give(answer === 'yes', said);
         else {
-          prompt.show(`${approval.label}?`, { again: true });
-          listen(approval.label, { again: true });
+          prompt.show(`${approval.label}?`, { again: true }, { id: approval.id });
+          listen(approval.label, { again: true }, { id: approval.id });
         }
         return true;
       }
       if (current && STOP.test(text)) {
         current.controller.abort();
+        lock.stopCommands?.();
         return true;
       }
       return false;
@@ -583,15 +701,37 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
       if (approval && (voice?.phase === 'answer' || voice?.active === false)) working(approval.open ? WAITING_ANSWER : WAITING);
     },
 
-    /** A gesture, if it answers a question: 👍 yes, 👎 no. A question that wants their own answer takes only 👎, for "leave it". */
-    gesture(name) {
+    /** A pose the camera fired that went to something else (a ringing timer stopped): noted, so its hold is known. */
+    sawPose(name, { at = now(), holdMs } = {}) {
+      poses.saw(name, at, holdMs);
+    },
+
+    /**
+     * A gesture, if it answers a question: 👍 yes, 👎 no. A question that wants their own answer takes only 👎, for
+     * "leave it". A 👍 counts only when its pose began once the question had been up `armMs`: one held up from before
+     * (turning the volume up, its binding, again and again) is taken by the question, so it doesn't go on doing that,
+     * and answers nothing until it's put down and made again. Every pose is noted, question or not (sawPose).
+     * @param {{at?:number, holdMs?:number}} [when]  when it fired, and how long a pose is held before it does (the settings')
+     */
+    gesture(name, { at = now(), holdMs } = {}) {
+      const pose = poses.saw(name, at, holdMs);
       if (!approval || !['Thumb_Up', 'Thumb_Down'].includes(name)) return false;
       if (approval.open) {
         if (name !== 'Thumb_Down') return false;
         approval.settle(null);
         return true;
       }
-      approval.settle(name === 'Thumb_Up');
+      if (name === 'Thumb_Down') {
+        approval.settle(false);
+        return true;
+      }
+      if (tooSoon(approval.askedAt, pose.startedAt, armMs)) {
+        // Said once a hold, not at each of its repeats.
+        if (!pose.held) log(`assistant approval: a 👍 begun ${Math.round(pose.startedAt - approval.askedAt)} ms after the question, not taken`);
+        working(pose.startedAt < approval.askedAt ? THUMB_HELD : TOO_SOON);
+        return true;
+      }
+      approval.settle(true);
       return true;
     },
 

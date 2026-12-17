@@ -10,7 +10,27 @@
 
 import { isRecord } from '../../../../jester-extension/src/common/agent-actions.js';
 import { describePlan, parseShortcut } from '../os-actions.js';
-import { elementById, markBreaks } from './screen.js';
+import { elementById, markBreaks, plain } from './screen.js';
+
+/** Letters from other alphabets drawn just like Latin ones ("Ѕеnd" in Cyrillic), as the Latin they look like. */
+const LOOKALIKES = new Map(Object.entries({ а: 'a', в: 'b', е: 'e', ё: 'e', к: 'k', м: 'm', н: 'h', о: 'o', р: 'p', с: 'c', т: 't', у: 'y', х: 'x', ѕ: 's', і: 'i', ї: 'i', ј: 'j', ԁ: 'd', һ: 'h', ӏ: 'l', ԛ: 'q', ԝ: 'w', α: 'a', β: 'b', ε: 'e', ζ: 'z', η: 'n', ι: 'i', κ: 'k', μ: 'm', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x' }));
+/**
+ * A control's name as it reads to a person, for matching words like send, buy or delete (after Freefall's readings,
+ * 2026-12-17): fullwidth or styled letters as plain ones, accents and invisible characters (zero-width, soft hyphens,
+ * direction marks) dropped, lookalike letters from other alphabets as Latin, and `_` or `-` as a space, so "Del​ete",
+ * "Ѕеnd" or an id like "delete_button" reads as what it says. Only ever matched as well as the name as given: it can
+ * add a question, never take one away. What the user is shown stays the name as given.
+ */
+export function readable(text) {
+  const folded = String(text ?? '')
+    .normalize('NFKD')
+    .replace(/[\p{M}\p{Cf}­͏ᅟᅠ឴឵᠎ㅤﾠ]/gu, '')
+    .normalize('NFKC')
+    .toLowerCase();
+  return [...folded].map((letter) => LOOKALIKES.get(letter) || letter).join('').replace(/[_\-‐‑–—]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+/** Whether a name says what `pattern` looks for, as given or as it reads (readable). */
+const says = (pattern, text) => pattern.test(String(text ?? '')) || pattern.test(readable(text));
 
 const FIELDS = {
   click: ['id', 'button', 'count', 'x', 'y', 'what'],
@@ -57,7 +77,7 @@ const SECRET_ASKED = new RegExp(
     String.raw`\bcodes?\b[^.?!]{0,40}\b(?:sent|texted|emailed|received|got)\b|\b(?:sent|texted|emailed)\b[^.?!]{0,40}\bcodes?\b`,
   'i'
 );
-const asksSecret = (words) => typeof words === 'string' && (SECRET_ASKED.test(words) || /\bPINs?\b/.test(words));
+const asksSecret = (words) => typeof words === 'string' && (says(SECRET_ASKED, words) || /\bPINs?\b/.test(words));
 /** How a reply that asked for one is known (loop.js): told so once, the task then ends saying whose such things are. */
 export const ASKS_SECRET = 'asks_secret';
 /** What may go in a group of up to three, on controls already on screen. */
@@ -310,7 +330,7 @@ export function describeAction(action, screen = null, platform = 'darwin') {
  * purchase", "Confirm booking", "Book now", "Reserve"; and what takes a thing away is as often "Remove", "Discard",
  * "Clear all" or "Unsubscribe" as "Delete". Until 2026-12-11 none of those was asked about.
  */
-export const SENSITIVE_LABEL = new RegExp(
+const SENSITIVE_PARTS = Object.freeze(
   [
     // Sending.
     String.raw`\b(?:send|post|publish|tweet|reply all|submit)\b`,
@@ -320,9 +340,11 @@ export const SENSITIVE_LABEL = new RegExp(
     String.raw`^\s*(?:order|book|rent)\s*$`,
     // Deleting, and what can't be taken back.
     String.raw`\b(?:delete|remove|discard|trash|erase|uninstall|unsubscribe|deactivate|don[’']?t save|empty bin|move to bin|recycle bin|deleted items|move to deleted|clear (?:all|history|data|browsing data|cache|cookies|chat|conversation)|cancel (?:my |your |the )?(?:subscription|membership|order|booking|reservation|plan)|close (?:my |your )?account|sign out|log out)\b`
-  ].join('|'),
-  'i'
+  ]
 );
+export const SENSITIVE_LABEL = new RegExp(SENSITIVE_PARTS.join('|'), 'i');
+/** A button that sends or buys (not one that deletes): what Enter in a form's field may press. */
+const SENDS_OR_BUYS = new RegExp(SENSITIVE_PARTS.slice(0, 3).join('|'), 'i');
 /** Fields where Delete and Backspace take out characters, not things. */
 const TEXT_ROLES = new Set(['textfield', 'searchfield', 'textarea', 'combobox']);
 /** A yes that means whatever the dialog asking it is about. */
@@ -337,6 +359,301 @@ const SETTINGS_APPS = /^(?:system settings|system preferences|control cent(?:er|
 /** Windows' own tools for settings: Control Panel opens in Explorer (or control.exe), its applets in rundll32, its consoles in mmc. */
 const SETTINGS_TOOLS = /^(?:rundll32|mmc)$/i;
 const CONTROL_PANEL = /^(?:explorer|control)$/i;
+
+/**
+ * Keys that lock the screen, log out, force quit or restart: never pressed by a task, whatever it's for (the user,
+ * 2026-12-17; after Freefall, where ⌃⌘Q sent to one app locked a Mac). A locked Mac stops every task after it until
+ * the user is back. The user's own "lock my screen" is a command of its own (os-actions.js LOCK_SCREEN) and still
+ * works. Modifiers sorted; on Windows, cmd is the Windows key.
+ */
+const SESSION_CHORDS = new Set([
+  'cmd+ctrl+q', // Lock Screen
+  'cmd+shift+q', // Log Out
+  'alt+cmd+shift+q', // Log Out at once
+  'alt+cmd+escape', // Force Quit
+  'alt+cmd+shift+escape', // Force Quit the app in front
+  ...['power', 'eject'].flatMap((key) => [`cmd+ctrl+${key}`, `alt+cmd+ctrl+${key}`, `ctrl+${key}`, `ctrl+shift+${key}`, `alt+cmd+${key}`]),
+  'win+l', // Windows: lock
+  'alt+ctrl+delete', // Windows: the lock, sign-out and Task Manager screen
+  'ctrl+shift+escape' // Windows: Task Manager
+]);
+/** The Apple menu's own ways to the same: a menu path whose first title is the Apple menu. */
+const SESSION_ITEMS = /^\s*(?:lock screen|log ?out\b.*|restart\b.*|shut ?down\b.*|sleep|force quit\b.*)$/i;
+export const SESSION_REFUSED = 'Jester never presses the keys or menu items that lock the screen, log out, force quit, restart or shut down. If the user wants their screen locked, finish and tell them to say “lock my screen”.';
+
+/** Whether a shortcut is one of those. */
+export function sessionChord(plan, platform = 'darwin') {
+  if (!plan) return false;
+  const modifiers = plan.modifiers.filter((name) => name !== 'fn').map((name) => (platform !== 'darwin' && name === 'cmd' ? 'win' : name));
+  return SESSION_CHORDS.has([...[...new Set(modifiers)].sort(), plan.key].join('+'));
+}
+
+/** Terminal apps: Enter there runs what's at the prompt. */
+const TERMINAL_APPS = /^(?:terminal|iterm2?|warp|ghostty|alacritty|kitty|wezterm(?:-gui)?|hyper|tabby|rio|xterm|windows ?terminal|windowsterminal|powershell|pwsh|cmd|conhost|openconsole)$/i;
+/** Code editors: their editor is writing, but a terminal (and a chat) can be docked in them. */
+const CODE_EDITORS = /^(?:code|code - insiders|visual studio code|cursor|vscodium|windsurf|zed|xcode|sublime text|bbedit|nova|intellij idea|pycharm|webstorm|android studio|rider|goland|clion|phpstorm|rubymine|fleet)$/i;
+/** Apps for writing, where Enter is a new line and never sends anything (the user, 2026-12-17). */
+const WRITING_APPS = /^(?:notes|textedit|pages|microsoft word|word|winword|obsidian|bear|ulysses|scrivener|typora|ia writer|notepad|wordpad|libreoffice|libreoffice writer|onenote|microsoft onenote)$/i;
+const BROWSERS = /^(?:safari|google chrome|chrome|chromium|arc|firefox|microsoft edge|msedge|brave browser|brave|opera|vivaldi|orion|dia|zen)$/i;
+/**
+ * A document editor in a browser tab, by how its window's title ends: "Trip plan - Google Docs", "Essay.docx - Word",
+ * with the browser's own name (and a profile's) after it on Windows. Only at the end: a mail titled "Re: Thesis - Word
+ * count" is mail.
+ */
+const BROWSER_NAMES = String.raw`(?:google chrome|chromium|microsoft\s*edge|brave|mozilla firefox|firefox|opera|vivaldi|arc|safari)`;
+const BROWSER_EDITOR = new RegExp(String.raw`[-–—]\s*(?:google (?:docs|sheets|slides)|microsoft word(?: online)?|word)(?:\s*[-–—]\s*(?:[^-–—]+\s*[-–—]\s*)?${BROWSER_NAMES}(?:\s*[-–—]\s*[^-–—]+)?)?\s*$`, 'i');
+/** A part of a code editor that isn't its editor. */
+const NOT_THE_EDITOR = /\b(?:terminal|chat|message|comment|reply)\b/i;
+const fieldWords = (field) => `${field?.label || ''} ${field?.placeholder || ''} ${field?.in || ''} ${field?.description || ''}`;
+
+/** Whether keys and text go to a terminal: a terminal app, or a code editor's terminal panel. */
+export function inTerminal(screen, field) {
+  const app = screen?.app?.name || '';
+  if (TERMINAL_APPS.test(app)) return true;
+  return CODE_EDITORS.test(app) && says(/\bterminal\b/i, fieldWords(field));
+}
+
+/** Whether Enter is a new line in what's being written: a writing app, a code editor's editor, a document in a browser. */
+function writingPlace(screen, field) {
+  const app = screen?.app?.name || '';
+  if (WRITING_APPS.test(app)) return true;
+  if (CODE_EDITORS.test(app)) return !says(NOT_THE_EDITOR, fieldWords(field));
+  // A document's comment or reply box posts with ⌘Enter, and tells whoever it @-mentions.
+  return BROWSERS.test(app) && BROWSER_EDITOR.test(String(screen?.window?.title || '').replace(/\p{Cf}/gu, '')) && !says(NOT_THE_EDITOR, fieldWords(field));
+}
+
+/** Fields that take a line of text a form may be sent with. */
+const ENTRY_ROLES = new Set(['textfield', 'textarea', 'combobox']);
+const SEARCH_OR_ADDRESS = /\b(?:search|find|filter|address|url|location|website)\b/i;
+/**
+ * The button Enter in a field may press: one that sends or buys, there to be pressed in the same window (a shop's
+ * "Place your order" beside its promo code field, a chat's Send beside an "Aa" box). Not from a search or an address
+ * bar, whose Enter only looks something up.
+ */
+function enterMayPress(screen, field) {
+  if (!ENTRY_ROLES.has(field?.role) || says(SEARCH_OR_ADDRESS, `${field.label || ''} ${field.placeholder || ''}`)) return null;
+  return (screen?.elements || []).find((item) => item.role === 'button' && !item.disabled && says(SENDS_OR_BUYS, item.label)) || null;
+}
+export const ENTER_PRESSES = 'Enter may press a button that sends or buys';
+export const SHELL_REASON = 'it runs a risky command';
+
+/** A shell line with what hides a command's name taken out: `\r\m`, `r''m`, `$IFS` for a space. */
+const shellWord = (word) => word.replace(/['"\\]/g, '');
+const SHELL_PARTS = /(\|\||&&|\||;|&|\n|\$\(|<\(|`|\(|\))/;
+const DOWNLOADERS = /^(?:curl|wget|fetch|aria2c|xh|iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer)$/;
+const SHELLS = /^(?:sh|bash|zsh|dash|ksh|fish|csh|tcsh|ash|source|\.|python[0-9.]*|perl|ruby|node|deno|bun|php|osascript|pwsh|powershell|iex|invoke-expression|eval|cmd)$/;
+/** Words a command is run through, which leave it the command: `nohup rm …`, `env X=1 rm …`, `xargs rm`. */
+const WRAPPERS = new Set(['nohup', 'time', 'command', 'builtin', 'exec', 'env', 'nice', 'caffeinate', 'xargs', 'stdbuf', 'timeout', 'then', 'do', 'else', '!', '{']);
+const ADMIN = new Set(['sudo', 'doas', 'run0', 'pkexec', 'su']);
+/** sudo's options that take a value: `sudo -u bob rm`. */
+const ADMIN_VALUES = new Set(['-u', '-g', '-h', '-p', '-C', '-U', '-r', '-t', '-D']);
+
+/** A shell line's commands: each one's program (its name, no path), its words after it, what came before it, and whether it runs as the administrator. */
+function shellCommands(line) {
+  const text = String(line ?? '').normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\$\{?IFS\}?/g, ' ');
+  const parts = text.split(SHELL_PARTS);
+  const commands = [];
+  for (let at = 0; at < parts.length; at += 2) {
+    const words = parts[at].trim().split(/\s+/).map(shellWord).filter(Boolean);
+    let admin = false;
+    let start = 0;
+    while (start < words.length) {
+      const word = words[start].toLowerCase();
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[start]) || WRAPPERS.has(word) || (start > 0 && /^-/.test(word)) || (start > 0 && /^\d+[smhd]?$/.test(word))) {
+        start += 1;
+        continue;
+      }
+      if (ADMIN.has(word)) {
+        admin = true;
+        start += 1;
+        while (start < words.length && words[start].startsWith('-')) start += ADMIN_VALUES.has(words[start]) ? 2 : 1;
+        continue;
+      }
+      break;
+    }
+    if (start >= words.length) {
+      // `sudo -i`, `sudo -s`, `sudo su -`: nothing after it, an administrator's shell, which runs what it's given (`| sudo -s`).
+      if (admin) commands.push({ program: 'sh', path: 'sh', args: [], before: parts[at - 1] || '', admin });
+      continue;
+    }
+    commands.push({ program: words[start].toLowerCase().split(/[\\/]/).pop(), path: words[start], args: words.slice(start + 1), before: parts[at - 1] || '', admin });
+  }
+  return commands;
+}
+
+const hostIn = (args) => {
+  for (const arg of args) {
+    if (arg.startsWith('-')) continue;
+    const match = /^(?:https?:\/\/)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::\d+)?(?:[/?#]|$)/i.exec(arg);
+    if (match && /[a-z]/i.test(match[1].split('.').pop())) return match[1].replace(/^www\./i, '').toLowerCase();
+  }
+  return '';
+};
+const flags = (args) => args.filter((arg) => /^-/.test(arg));
+const targets = (args) => args.filter((arg) => !/^-/.test(arg));
+/** A shell's options that give it its code on the line: `-c 'ls'`, `python3 -m json.tool`, `node -e '…'`. */
+const INLINE_CODE = /^(?:-c|-m|-e|--command|-command|--eval|-r|--run)$/i;
+/** What reads stdin as its code: one with no script named, or `-`, `/dev/stdin`, or a shell's `-s` (`bash -s stable`). */
+const STDIN = new Set(['-', '/dev/stdin', '/dev/fd/0']);
+function readsCode(command) {
+  if (['eval', 'iex', 'invoke-expression', 'source', '.'].includes(command.program)) return true;
+  if (command.args.some((arg) => INLINE_CODE.test(arg))) return false;
+  const script = targets(command.args)[0];
+  return script === undefined || STDIN.has(script) || (/^(?:sh|bash|zsh|dash|ksh|ash)$/.test(command.program) && flags(command.args).some((flag) => /^-[a-z]*s[a-z]*$/.test(flag)));
+}
+/** What a delete is of, as a person would say it. */
+function deleted(paths, computer) {
+  if (paths.some((path) => /^\/\*?$/.test(path))) return `everything on your ${computer}`;
+  if (paths.some((path) => /^(?:~|\$home|%userprofile%)[/\\]?\*?$/i.test(path))) return 'your whole home folder';
+  if (!paths.length) return 'files';
+  const named = paths.slice(0, 2).map((path) => quoted(path)).join(' and ');
+  return paths.length > 2 ? `${named} and more` : named;
+}
+
+/**
+ * What a shell command would do, in plain words for the question, when it's one the user is asked about first (the
+ * user, 2026-12-17): downloading and running a script, anything piped into a shell, sudo, deleting (rm, find -delete),
+ * wiping a disk (dd, mkfs, diskutil erase), changing every file's permissions, force-quitting programs (killall),
+ * force-pushing, shutting down or restarting, turning off a security protection. Null for ordinary commands, which
+ * just run. Words are read with what disguises them taken out (`\rm`, `r''m`, `$IFS`); only ever more careful.
+ */
+export function shellRisk(line, platform = 'darwin') {
+  const mac = platform === 'darwin';
+  const computer = mac ? 'Mac' : 'computer';
+  const text = String(line ?? '');
+  if (!text.trim()) return null;
+  if (/:\s*\(\s*\)\s*\{/.test(text)) return `This would start copies of itself over and over until your ${computer} freezes.`;
+  const commands = shellCommands(text);
+  const admin = commands.some((command) => command.admin);
+  const asAdmin = (said) => (admin ? `${said} It would run as the administrator (sudo), so nothing would stop it.` : said);
+  const download = commands.find((command) => DOWNLOADERS.test(command.program));
+  const runsCode = (command) => SHELLS.test(command.program) || command.path.startsWith('./') || /^\/(?:tmp|private\/tmp|var\/tmp)\//.test(command.path) || command.program === 'installer' || (command.program === 'open' && command.args.some((arg) => /\.(?:pkg|mpkg|dmg|app)$/i.test(arg)));
+  // Piped into a shell (`| sh`, `| sudo bash`, `| python3 -`, `| bash -s stable`, `| sh /dev/stdin`), or a download run
+  // through one (`bash -c "$(curl …)"`, `sh <(curl …)`, curl -o then sh).
+  const piped = commands.find((command) => command.before === '|' && SHELLS.test(command.program) && readsCode(command));
+  // A download piped into a shell is run by it whatever's after the shell's name, but for code given on the line itself (`| python3 -m json.tool`).
+  const pipedDownload = download && commands.slice(commands.indexOf(download) + 1).some((command) => command.before === '|' && SHELLS.test(command.program) && !command.args.some((arg) => INLINE_CODE.test(arg)));
+  const substituted = download && ['$(', '<(', '`'].includes(download.before) && commands.some((command) => command !== download && SHELLS.test(command.program));
+  const afterDownload = download && commands.slice(commands.indexOf(download) + 1).some((command) => command.before !== '|' && runsCode(command));
+  if (download && (piped || pipedDownload || substituted || afterDownload)) {
+    const host = hostIn(download.args);
+    return asAdmin(`This would download a script from ${host || 'the internet'} and run it on your ${computer} with your permissions.`);
+  }
+  if (piped) return asAdmin(`This would run whatever “${commands[0]?.path || 'the first part'}” puts out as commands on your ${computer}.`);
+  for (const { program, args } of commands) {
+    const said = (() => {
+      if (program === 'dd' || /^(?:mkfs|newfs)/.test(program) || (program === 'diskutil' && /^(?:erase|zero|random|secureerase|partitiondisk|reformat|apfs)/i.test(args[0] || '')) || (program === 'format' && args.some((arg) => /^[a-z]:$/i.test(arg)))) {
+        return 'This would wipe a disk, and everything on it would be gone for good.';
+      }
+      if (['rm', 'unlink', 'shred', 'srm', 'del', 'erase', 'rd', 'remove-item', 'ri'].includes(program) && !(program === 'rd' && !args.some((arg) => /^\/s$/i.test(arg)))) {
+        const recursive = flags(args).some((flag) => /^-[a-z]*r/i.test(flag) || /^--recursive$/i.test(flag) || /^\/s$/i.test(flag) || /^-recurse$/i.test(flag));
+        return `This would permanently delete ${deleted(targets(args), computer)}${recursive ? ' and everything inside' : ''}. It doesn’t go to the ${mac ? 'Trash' : 'Recycle Bin'}, so it can’t be brought back.`;
+      }
+      if (program === 'find' && args.some((arg) => arg === '-delete' || ((arg === '-exec' || arg === '-execdir') && /^rm$/i.test(args[args.indexOf(arg) + 1] || '')))) {
+        return `This would permanently delete every file it finds. They don’t go to the ${mac ? 'Trash' : 'Recycle Bin'}, so they can’t be brought back.`;
+      }
+      if (program === 'mv' && args.at(-1) === '/dev/null') return `This would permanently delete ${deleted(targets(args).slice(0, -1), computer)}.`;
+      if (program === 'git' && args.includes('clean') && flags(args).some((flag) => /^-[a-z]*f/i.test(flag) || flag === '--force')) return 'This would permanently delete every file Git isn’t keeping track of in this project.';
+      if (['chmod', 'chown', 'chgrp'].includes(program) && flags(args).some((flag) => /^-[a-z]*R/.test(flag) || flag === '--recursive')) {
+        const where = targets(args).slice(1).find((path) => /^(?:\/\*?|\/[^/\s]+\/?|~\/?|\$home\/?)$/i.test(path));
+        if (where) return `This would change who can open or change every file in ${/^\/\*?$/.test(where) ? `your whole ${computer}` : /^(?:~|\$home)/i.test(where) ? 'your home folder' : quoted(where)}, which can stop apps or your ${computer} from working.`;
+      }
+      if (['killall', 'pkill', 'taskkill', 'stop-process'].includes(program) || (program === 'kill' && args.includes('-1'))) {
+        const name = targets(args).find((arg) => !/^-?\d+$/.test(arg));
+        return name && program !== 'kill' ? `This would force every program called ${quoted(name)} to quit at once, and anything unsaved in it would be lost.` : 'This would force programs to quit at once, and anything unsaved in them would be lost.';
+      }
+      if (program === 'git' && args.includes('push') && args.some((arg) => /^(?:-f|--force(?:-with-lease)?(?:=.*)?|--mirror|-[a-z]*f[a-z]*)$/i.test(arg) || /^\+/.test(arg))) {
+        return 'This would replace what’s on the shared Git server with your copy (a force push), which can throw away other people’s work there.';
+      }
+      if (['shutdown', 'reboot', 'halt', 'poweroff', 'restart-computer', 'stop-computer'].includes(program) || (program === 'systemctl' && /^(?:poweroff|reboot|halt)$/.test(args[0] || '')) || (program === 'launchctl' && args[0] === 'reboot') || (program === 'osascript' && /\b(?:restart|shut ?down|log ?out)\b/i.test(args.join(' ')))) {
+        return `This would shut down or restart your ${computer}, closing everything that’s open.`;
+      }
+      if ((program === 'csrutil' && /^(?:disable|clear)$/i.test(args[0] || '')) || (program === 'spctl' && args.some((arg) => /^--(?:master|global)-disable$/.test(arg)))) {
+        return `This would turn off one of ${mac ? 'macOS' : 'Windows'}’s security protections.`;
+      }
+      return '';
+    })();
+    if (said) return asAdmin(said);
+  }
+  if (/(?:^|[^<>])>\s*\/dev\/(?:r?disk|sd[a-z]|nvme|hd[a-z])/.test(text)) return 'This would wipe a disk, and everything on it would be gone for good.';
+  if (admin) return `This would run ${quoted(text.trim())} as the administrator (sudo), so it could change anything on your ${computer}.`;
+  return null;
+}
+
+/** Where a terminal's typed line is kept: its app and window. */
+const shellPlace = (screen) => `${screen?.app?.pid ?? screen?.app?.name ?? ''}|${screen?.window?.id ?? plain(screen?.window?.title)}`;
+/** The text typed at a terminal's prompt since its last Enter, as a task has typed it: '' for none, null when it can't be known (a paste, a command from history). */
+export const shellLine = (lines, screen) => (lines?.has(shellPlace(screen)) ? lines.get(shellPlace(screen)) : '');
+
+/**
+ * Keys that run what's at a shell's prompt, as Enter does: Ctrl+M and Ctrl+J are Enter there, and Ctrl+O (bash) runs
+ * the line and brings back the next one from history.
+ */
+export function runsLine(plan) {
+  return !!plan && (plan.key === 'enter' || (plan.modifiers.length === 1 && plan.modifiers[0] === 'ctrl' && ['m', 'j', 'o'].includes(plan.key)));
+}
+/** Other control characters in typed text (a Tab's completion, Escape and the key after it, Ctrl+A): what's at the prompt after them can't be known. */
+const UNKNOWN_KEYS = /[\x00-\x09\x0b\x0c\x0e\x10-\x1f\x7f]/;
+
+/**
+ * Text typed at a shell's prompt, after `line`: each line it runs (ended by a line break, or Ctrl+O's character), and
+ * what it leaves at the prompt; null where that can't be known. Text "replacing" what's there only goes after it: ⌘A
+ * in a terminal selects its window's text, not the line, so a mode doesn't change what's run.
+ */
+function typedLines(text, line) {
+  const parts = String(text).split(/(\r\n|[\r\n\x0f])/);
+  const runs = [];
+  let at = line;
+  for (let index = 0; index < parts.length; index += 2) {
+    at = at === null || UNKNOWN_KEYS.test(parts[index]) ? null : `${at}${parts[index]}`;
+    if (index + 1 >= parts.length) break;
+    runs.push(at);
+    at = parts[index + 1] === '\x0f' ? null : '';
+  }
+  return { runs, left: at };
+}
+
+/**
+ * What a step done in a terminal left at its prompt (shellLine), kept in `lines` (a Map): a command typed in pieces is
+ * still checked whole when Enter comes (after Freefall's line tracking). Only what's sure to add to the end of the
+ * line or empty it is followed; any other key (an arrow, Home, Ctrl+A, Option-B, Tab, a paste, history) may move the
+ * cursor or change the line, and leaves it unknown, so the next Enter is asked about. Not a terminal, and nothing is kept.
+ */
+export function shellTyped(lines, action, screen) {
+  const element = action.id === undefined ? null : elementById(screen, action.id);
+  const field = element || (screen?.elements || []).find((item) => item.focused) || null;
+  if (!lines || !inTerminal(screen, field)) return;
+  const place = shellPlace(screen);
+  const line = shellLine(lines, screen);
+  const plan = action.action === 'press' ? parseShortcut(action.keys) : null;
+  const times = action.times || 1;
+  let next = line;
+  if (action.action === 'type') next = action.enter ? '' : typedLines(action.text, line).left;
+  else if (action.action === 'menu') next = null;
+  else if (plan) {
+    const only = (name) => plan.modifiers.length === 1 && plan.modifiers[0] === name;
+    const none = !plan.modifiers.length;
+    if (only('ctrl') && plan.key === 'o') next = null;
+    else if (runsLine(plan) || (only('ctrl') && plan.key === 'c')) next = '';
+    // Ctrl+U empties what's before the cursor: all of it, with the cursor known to be at the end.
+    else if (only('ctrl') && plan.key === 'u') next = line === null ? null : '';
+    else if (line === null) next = null;
+    else if (none && plan.key === 'backspace') next = line.slice(0, Math.max(0, line.length - times));
+    else if (none && /^[a-z0-9]$/.test(plan.key)) next = `${line}${plan.key.repeat(times)}`;
+    else if (only('shift') && /^[a-z]$/.test(plan.key)) next = `${line}${plan.key.toUpperCase().repeat(times)}`;
+    else if (none && plan.key === 'space') next = `${line}${' '.repeat(times)}`;
+    else next = null;
+  }
+  lines.set(place, next);
+}
+
+/** The commands a step would run at a terminal's prompt: each line it ends with Enter (or a key that's Enter there). */
+function shellRuns(action, plan, line) {
+  if (runsLine(plan)) return [line];
+  if (action.action !== 'type') return [];
+  const { runs, left } = typedLines(action.text, line);
+  return action.enter ? [...runs, left] : runs;
+}
 
 /**
  * Whether the screen is the computer's settings, on either system. A Control
@@ -443,7 +760,7 @@ function dialogOf(screen, control) {
 }
 
 /** A button that does what its dialog asks, when the dialog's own words say that sends, buys, deletes or replaces. */
-const dialogSays = (screen, control) => (DIALOG_YES.test(control?.label || '') || SENSITIVE_LABEL.test(control?.label || '')) && DIALOG_SAYS.test(dialogOf(screen, control));
+const dialogSays = (screen, control) => (says(DIALOG_YES, control?.label) || says(SENSITIVE_LABEL, control?.label)) && says(DIALOG_SAYS, dialogOf(screen, control));
 
 /**
  * How careful to be: 'read' and 'browse' go ahead, 'sensitive' asks first,
@@ -452,8 +769,11 @@ const dialogSays = (screen, control) => (DIALOG_YES.test(control?.label || '') |
  * @param {object} context
  * @param {object} context.screen  the snapshot the action was chosen from
  * @param {string} [context.goal]
+ * @param {string} [context.platform]  process.platform: which keys lock the screen (SESSION_CHORDS)
+ * @param {string|null} [context.shell]  in a terminal, what the task has typed at its prompt since its last Enter
+ *   (shellLine): '' for nothing, null when it can't be known
  */
-export function classify(action, { screen = null, goal = '' } = {}) {
+export function classify(action, { screen = null, goal = '', platform = globalThis.process?.platform || 'darwin', shell = '' } = {}) {
   if (READ_ACTIONS.has(action.action) || action.action === 'finish' || action.action === 'scroll_to') return { category: 'read' };
   // A texted code into a sign-in's field: whether it may go there is the code's own check (messages/codes.js: the
   // site or app it's for, the user's words, and their yes where those aren't plain), and a password field never.
@@ -473,33 +793,39 @@ export function classify(action, { screen = null, goal = '' } = {}) {
   if ((action.action === 'menu' && focused?.role === 'password') || (action.action === 'drag' && elementById(screen, action.to)?.role === 'password')) {
     return { category: 'blocked', reason: 'Jester never types into password fields.' };
   }
+  const plan = action.action === 'press' ? parseShortcut(action.keys) : null;
+  // Locking the screen, logging out, Force Quit, restarting: never, by keys or by the Apple menu.
+  if (sessionChord(plan, platform)) return { category: 'blocked', reason: SESSION_REFUSED };
+  if (action.action === 'menu') {
+    const [menu, ...rest] = action.resolved || menuPath(action.path);
+    if (/^(?:apple|)$/i.test(String(menu ?? '').trim()) && rest.some((title) => SESSION_ITEMS.test(title))) return { category: 'blocked', reason: SESSION_REFUSED };
+  }
   if (settingsScreen(screen) && !findsItsWay(action, element, focused, screen)) return { category: 'sensitive', reason: `it changes ${app || 'the computer’s settings'}` };
   const sends = { category: 'sensitive', reason: 'it may send, buy or delete something' };
   const deletes = { category: 'sensitive', reason: 'it may delete something' };
   /** Whether pressing this control sends, buys or deletes: by its name, or as the "OK" to a dialog asking to. */
-  const pressSends = (control) => SENSITIVE_LABEL.test(control?.label || '') || (GENERIC_YES.test(control?.label || '') && SENSITIVE_LABEL.test(dialogWords(screen, control))) || dialogSays(screen, control);
-  if (action.action === 'click' && (pressSends(element) || (element?.role === 'menuitem' && DELETE_DROP.test(element.label || '')))) return sends;
+  const pressSends = (control) => says(SENSITIVE_LABEL, control?.label) || (says(GENERIC_YES, control?.label) && says(SENSITIVE_LABEL, dialogWords(screen, control))) || dialogSays(screen, control);
+  if (action.action === 'click' && (pressSends(element) || (element?.role === 'menuitem' && says(DELETE_DROP, element.label)))) return sends;
   // A spot in a picture, with no control to go by: judged by the name read under it, and by what the model called
   // it (which can only make it more careful, never less). One nothing could be read of is asked about: what it
   // does is anyone's guess, as Atticus asks before an unidentified point.
   if (action.action === 'click' && action.id === undefined) {
     const around = [screen?.window?.title || '', ...elements.filter((item) => item.role === 'text' || item.role === 'heading').map((item) => item.label || '')].join(' ');
-    const sure = (name) => SENSITIVE_LABEL.test(name || '') || (GENERIC_YES.test(name || '') && SENSITIVE_LABEL.test(around));
+    const sure = (name) => says(SENSITIVE_LABEL, name) || (says(GENERIC_YES, name) && says(SENSITIVE_LABEL, around));
     if (sure(action.under) || sure(action.what)) return sends;
     if (!action.under) return { category: 'sensitive', reason: 'it’s a spot whose name can’t be read' };
   }
   // A shortcut is the menu command it stands for (⇧⌘D in Mail is Message › Send): judged by its titles, as a menu is.
   if (action.action === 'press' && runsTitles(action)) {
     const titles = runsTitles(action);
-    if (SENSITIVE_LABEL.test(titles) || (/\bmove to\b/i.test(titles) && DELETE_DROP.test(titles))) return sends;
+    if (says(SENSITIVE_LABEL, titles) || (says(/\bmove to\b/i, titles) && says(DELETE_DROP, titles))) return sends;
   }
   if (action.action === 'menu') {
     // Every title counts: "Message › Move to › Bin" deletes as surely as "Delete".
     const titles = (action.resolved || menuPath(action.path)).join(' › ');
-    if (SENSITIVE_LABEL.test(titles) || (/\bmove to\b/i.test(titles) && DELETE_DROP.test(titles))) return sends;
+    if (says(SENSITIVE_LABEL, titles) || (says(/\bmove to\b/i, titles) && says(DELETE_DROP, titles))) return sends;
   }
-  if (action.action === 'drag' && DELETE_DROP.test(elementById(screen, action.to)?.label || '')) return deletes;
-  const plan = action.action === 'press' ? parseShortcut(action.keys) : null;
+  if (action.action === 'drag' && says(DELETE_DROP, elementById(screen, action.to)?.label)) return deletes;
   /**
    * A dialog asking whether to send, buy or delete, whose default button
    * Enter may press: a small window whose own text asks it ("Are you sure
@@ -508,7 +834,7 @@ export function classify(action, { screen = null, goal = '' } = {}) {
    */
   const riskyDialog =
     (elements.length <= 15 &&
-      elements.some((item) => (item.role === 'text' || item.role === 'heading') && SENSITIVE_LABEL.test(item.label || '')) &&
+      elements.some((item) => (item.role === 'text' || item.role === 'heading') && says(SENSITIVE_LABEL, item.label)) &&
       elements.some((item) => item.role === 'button' && pressSends(item))) ||
     elements.some((item) => item.role === 'button' && dialogSays(screen, item));
   if (plan && ['enter', 'space'].includes(plan.key)) {
@@ -522,11 +848,24 @@ export function classify(action, { screen = null, goal = '' } = {}) {
   // Delete or Backspace outside a text field deletes what's selected: a file, a message, a note.
   if (plan && ['backspace', 'delete'].includes(plan.key) && !TEXT_ROLES.has(focused?.role)) return deletes;
   // A line break in typed text is an Enter, pressed mid-way.
-  const enter = (action.action === 'type' && (action.enter || /[\r\n]/.test(action.text))) || plan?.key === 'enter';
-  if (enter) {
-    // ⌘/Ctrl+Enter sends almost everywhere; plain Enter does in chat and mail.
+  // At a shell's prompt, Ctrl+M, Ctrl+J and Ctrl+O run the line too.
+  const terminal = inTerminal(screen, field);
+  const enter = (action.action === 'type' && (action.enter || /[\r\n]/.test(action.text) || (terminal && /\x0f/.test(action.text)))) || plan?.key === 'enter' || (terminal && runsLine(plan));
+  if (enter && terminal) {
+    // A terminal runs what Enter ends: a risky command is asked about, in words that say what it would do; an
+    // ordinary one runs. What's at the prompt that can't be known (a paste, a command from history) is asked about.
+    for (const command of shellRuns(action, plan, shell)) {
+      if (command === null) return { category: 'sensitive', reason: SHELL_REASON, warning: 'I can’t tell which command is typed at the prompt, so I can’t say what it would do.' };
+      const warning = shellRisk(command, platform);
+      if (warning) return { category: 'sensitive', reason: SHELL_REASON, warning, command: command.trim() };
+    }
+  } else if (enter && !writingPlace(screen, field)) {
+    // ⌘/Ctrl+Enter sends almost everywhere; plain Enter does in chat and mail, and in a form with a Send or Buy
+    // button to press. In writing (Notes, Pages, Word, a document in a browser, a code editor) it's a new line.
     if (plan?.modifiers.some((modifier) => modifier === 'cmd' || modifier === 'ctrl')) return { category: 'sensitive', reason: 'it may send something' };
-    if (SENDING_APPS.test(app) || MESSAGE_FIELD.test(`${field?.label || ''} ${field?.placeholder || ''}`)) return { category: 'sensitive', reason: 'Enter may send it' };
+    if (SENDING_APPS.test(app) || says(MESSAGE_FIELD, `${field?.label || ''} ${field?.placeholder || ''}`)) return { category: 'sensitive', reason: 'Enter may send it' };
+    const button = enterMayPress(screen, field);
+    if (button) return { category: 'sensitive', reason: ENTER_PRESSES, presses: button.label };
   }
   if (plan && ['backspace', 'delete'].includes(plan.key) && plan.modifiers.some((modifier) => modifier === 'cmd' || modifier === 'ctrl')) {
     return { category: 'sensitive', reason: 'it may delete something' };
@@ -556,21 +895,28 @@ function keysSaid(plan, platform) {
  * comes to (a send, a delete) is said only where its `reason` is that sure of it.
  * @param {object} action  validated, and prepared (a menu's real titles)
  * @param {object} screen  the screen it was judged on
- * @param {{reason?:string, platform?:string}} [options]  reason: classify's, for this step
+ * @param {{reason?:string, platform?:string, warning?:string, command?:string, presses?:string}} [options]  reason: classify's,
+ *   for this step, with what it said besides: a terminal command's `warning` (what it would do, in plain words) and
+ *   `command`; the button Enter `presses`
  */
-export function askLabel(action, screen = null, { reason = '', platform = 'darwin' } = {}) {
+export function askLabel(action, screen = null, { reason = '', platform = 'darwin', warning = '', command = '', presses = '' } = {}) {
   const app = screen?.app?.name || '';
   const where = app ? ` in ${app}` : '';
+  // What it would do comes first, in plain words, then the question: "This would download… Run “curl … | sh” in Terminal?"
+  if (reason === SHELL_REASON) return `${warning ? `${warning} ` : ''}${command ? `Run ${quoted(command)}` : 'Press Enter'}${where}`;
+  const pressing = reason === ENTER_PRESSES && presses ? ` (it may press ${quoted(presses)})` : '';
   const named = (item) => (item?.label ? quoted(item.label) : item ? `the ${item.role}` : '');
   const focused = (screen?.elements || []).find((item) => item.focused) || null;
   const said = describeAction(action, screen, platform);
   switch (action.action) {
     case 'type':
       // Typed where Enter sends: the message is what's asked about, not the keys.
+      if (pressing) return `${said.replace(/, then Enter$/, '')} and press Enter${where}${pressing}`;
       return reason === 'Enter may send it' ? `Send ${quoted(action.text)}${where}` : said.replace(/, then Enter$/, ' and press Enter');
     case 'press': {
       const plan = parseShortcut(action.keys);
       if (reason === 'Enter may send it') return `Send this${where}`;
+      if (pressing) return `Press Enter${where}${pressing}`;
       if (reason === 'it may delete something' && !TEXT_ROLES.has(focused?.role)) return `Delete what’s selected${where}`;
       // A shortcut that stands for a command that sends or deletes: the command is what's asked about, by its name.
       if (runsTitles(action) && SENSITIVE_LABEL.test(runsTitles(action))) return `Choose ${quoted(action.runs.at(-1))}${where}`;
@@ -603,4 +949,91 @@ export const PLAYS = /^(?:play|pause|resume)\b/i;
 export function pressedTwice(before, step) {
   const click = (item) => item?.action?.action === 'click' && item.action.button !== 'right' && PLAYS.test(String(item.target?.label || '').trim());
   return click(before) && click(step) && before.app === step.app && before.target.role === step.target.role && before.target.label === step.target.label;
+}
+
+/** A name as it's compared across reads: case and spacing aside, and figures (an unread count's "(3) Inbox" is still the inbox). */
+const nameKey = (text) => plain(text).replace(/\d+/g, '#');
+/** Whether two places (frames) are the same, to a few points. */
+const samePlace = (a, b) => !!a && !!b && ['x', 'y', 'w', 'h'].every((key) => Math.abs((a[key] ?? 0) - (b[key] ?? 0)) <= 3);
+/** Which control this is, as a person would tell: its kind, its name and the section it's in. */
+const controlKey = (element) => (element ? [element.role, nameKey(element.label), nameKey(element.in)].join('|') : '');
+
+/**
+ * A control of one read, found again on a later one: the one of its kind with its name (its section, then its place,
+ * telling alike ones apart); for one with no name, the one in its place, or in its place among the unnamed of its
+ * kind when there are as many. Null when it's gone, or there's no telling which: nothing is done to a guess.
+ */
+function foundAgain(element, before, after) {
+  if (!element) return null;
+  const kind = (after?.elements || []).filter((item) => item.role === element.role);
+  const named = kind.filter((item) => nameKey(item.label) === nameKey(element.label));
+  const one = (list) => (list.length === 1 ? list[0] : null);
+  if (element.label) return one(named) || one(named.filter((item) => nameKey(item.in) === nameKey(element.in))) || one(named.filter((item) => samePlace(item.frame, element.frame)));
+  const placed = one(named.filter((item) => samePlace(item.frame, element.frame)));
+  if (placed) return placed;
+  const was = (before?.elements || []).filter((item) => item.role === element.role && !item.label);
+  const now = named;
+  const at = was.indexOf(element);
+  return at >= 0 && was.length === now.length ? now[at] : null;
+}
+
+/**
+ * After the user's yes, which can take many seconds: whether what they said yes to is still what the step would be
+ * done to, on a fresh read of the screen (the user, 2026-12-17; after Freefall's stale_target). The same control (its
+ * kind, name and section) in the same app and window (its title, figures aside), and for keys or text with no control
+ * named, the same control with the focus; and the same row picked in its list (a conversation, a mail, the files
+ * Delete would go to). A conversation switched in Messages leaves its Send button the same live control, and its
+ * window's title can stay "Messages": until then a yes to send to Trisha could send to whoever was showing by the time
+ * it came.
+ * @param {object} action  the step, prepared, with ids from `before`
+ * @param {object} before  the read it was judged and asked about on
+ * @param {object} after  a read taken after the yes
+ * @param {object} [asked]  `before` as the group's steps ahead of it left it (loop.js judged.screen): where the focus
+ *   went when they clicked or typed into a control, which is where its keys and text were asked about going
+ * @returns {{action:object|null, same:boolean, window:boolean, picked?:string}}  action: the step with ids from
+ *   `after` (null: what it was for is gone, or can't be told apart); same: nothing about it changed; window: its
+ *   window changed (another app, or another title), which the question should say; picked: the name of the row
+ *   picked now, when that changed, which the question should say too
+ */
+export function stillMeant(action, before, after, asked = before) {
+  if (before === after) return { action, same: true, window: false };
+  // An unread count ("(3) Inbox", "Inbox (3)") comes and goes by itself: no other window.
+  const windowKey = (screen) => [screen?.app?.pid ?? plain(screen?.app?.name), nameKey(String(screen?.window?.title ?? '').replace(/\(\d+\+?\)/g, ''))].join('|');
+  const window = windowKey(before) !== windowKey(after);
+  // A spot in a picture is a place on that screen only: in another window, it's somewhere else.
+  if (action.id === undefined && action.at) return window ? { action: null, same: false, window } : { action, same: true, window };
+  const moved = { ...action };
+  let changed = window;
+  for (const key of ['id', ...(action.action === 'drag' ? ['from', 'to'] : [])]) {
+    if (action[key] === undefined) continue;
+    const was = elementById(before, action[key]);
+    const now = foundAgain(was, before, after);
+    if (!now) return { action: null, same: false, window };
+    moved[key] = now.id;
+  }
+  // Keys and text with no control named go where the focus is: it should be on the same control it was asked about on.
+  if (action.id === undefined && ['press', 'type'].includes(action.action)) {
+    const focusBefore = (asked?.elements || []).find((item) => item.focused);
+    const focusNow = (after?.elements || []).find((item) => item.focused);
+    if (controlKey(focusBefore) !== controlKey(focusNow)) changed = true;
+  }
+  const pickedBefore = picked(asked);
+  const pickedNow = picked(after);
+  if (pickedBefore.join('\n') !== pickedNow.join('\n')) {
+    const name = (after?.elements || []).find((item) => PICKED_ROLES.has(item.role) && (item.selected || item.focused) && item.label)?.label;
+    return { action: moved, same: false, window, ...(name && !window ? { picked: String(name) } : {}) };
+  }
+  return { action: moved, same: !changed, window };
+}
+
+/** Rows of a list, a table or a sidebar: the one picked says which conversation, mail or files a step is about. */
+const PICKED_ROLES = new Set(['row', 'cell']);
+/**
+ * Which rows are picked on a read: the one with the focus (as a click in the group left it), or else the selected
+ * ones. Unnamed rows can't be told apart, so they don't count.
+ */
+function picked(screen) {
+  const rows = (screen?.elements || []).filter((item) => PICKED_ROLES.has(item.role) && item.label);
+  const focused = rows.filter((item) => item.focused);
+  return (focused.length ? focused : rows.filter((item) => item.selected)).map(controlKey).sort();
 }

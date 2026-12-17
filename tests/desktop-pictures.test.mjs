@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { supportsImages } from '../jester-extension/src/background/model-client.js';
 import { createDesktopHost } from '../desktop/src/main/agent/host.js';
 import { runDesktopAgent } from '../desktop/src/main/agent/loop.js';
-import { chooseMarks, drawMarks, labelWidth, MAX_MARKS, pictureRefusal } from '../desktop/src/main/agent/marks.js';
+import { chooseMarks, drawMarks, labelWidth, looksLikeCardNumber, maskBoxes, MASK_MARGIN, MAX_MARKS, mayHideSecrets, pictureRefusal, readWhole, sameBoxes, secretFields } from '../desktop/src/main/agent/marks.js';
 import { ollamaModels } from '../desktop/src/main/conversation.js';
 import { createModelJob } from '../desktop/src/main/model-jobs.js';
 import { cropFor, createWindowShot, SHOT_MAX_WIDTH } from '../desktop/src/main/window-shot.js';
@@ -61,11 +61,55 @@ test('the numbers are painted black on yellow, with a yellow outline round each 
   assert.deepEqual(at(30, 20), [255, 255, 255, 255], 'inside the control, the picture is left alone');
 });
 
-test('no picture with a password or card field on screen', () => {
+test('no picture with a password or card field on screen that has no place to black out', () => {
   assert.match(pictureRefusal({ elements: [{ id: 0, role: 'password', label: 'Apple ID password' }] }), /password field/);
   assert.match(pictureRefusal({ elements: [{ id: 0, role: 'textfield', label: 'Card number' }] }), /card field/);
   assert.match(pictureRefusal({ elements: [{ id: 0, role: 'textfield', placeholder: 'CVC' }] }), /card field/);
   assert.equal(pictureRefusal({ elements: [{ id: 0, role: 'text', label: 'We take every credit card' }, { id: 1, role: 'button', label: 'Play' }] }), '');
+  // The user, 2026-12-17: with a place on screen, they're blacked out in the picture instead.
+  const frame = { x: 10, y: 10, w: 200, h: 30 };
+  assert.equal(pictureRefusal({ elements: [{ id: 0, role: 'password', label: 'Password', frame }, { id: 1, role: 'textfield', label: 'Card number', frame }] }), '');
+});
+
+test('the fields a picture blacks out: passwords, cards, bank and ID numbers, one-time codes; not words or buttons', () => {
+  const field = (id, role, said, extra = {}) => ({ id, role, ...said, ...extra });
+  const screen = {
+    elements: [
+      field(0, 'password', { label: 'Password' }),
+      field(1, 'textfield', { label: 'Card number' }),
+      field(2, 'textfield', { placeholder: 'MM / YY' }),
+      field(3, 'textfield', { label: 'Security code' }),
+      field(4, 'popup', { label: 'Expiration month' }),
+      field(5, 'textfield', { label: 'IBAN' }),
+      field(6, 'textfield', { label: 'SSN' }),
+      field(7, 'textfield', { label: 'Enter your one-time code' }),
+      field(8, 'textfield', { label: 'Pay with' }, { value: '4242 4242 4242 4242' }),
+      field(9, 'textfield', { label: 'Email' }, { value: 'me@example.com' }),
+      field(10, 'button', { label: 'Add a credit card' }),
+      field(11, 'text', { label: 'Card number' }),
+      field(12, 'textfield', { label: 'Order number' }, { value: '1234567890123' })
+    ]
+  };
+  assert.deepEqual(secretFields(screen).map((element) => element.id), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.equal(looksLikeCardNumber('4111-1111-1111-1111'), true);
+  assert.equal(looksLikeCardNumber('4111 1111 1111 1112'), false, 'fails the Luhn check');
+  assert.equal(looksLikeCardNumber('0000000000000000'), false);
+});
+
+test('a secret field is painted solid black, with a margin, rounded outwards', () => {
+  const width = 40;
+  const height = 30;
+  const pixels = new Uint8Array(width * height * 4).fill(255);
+  maskBoxes(pixels, width, height, [{ x: 10.5, y: 10.5, w: 10, h: 5 }]);
+  const at = (x, y) => [...pixels.slice((y * width + x) * 4, (y * width + x) * 4 + 4)];
+  assert.deepEqual(at(15, 12), [0, 0, 0, 255], 'inside');
+  assert.deepEqual(at(10 - MASK_MARGIN, 10 - MASK_MARGIN + 1), [0, 0, 0, 255], 'and its margin');
+  assert.deepEqual(at(Math.ceil(20.5 + MASK_MARGIN), 12), [255, 255, 255, 255], 'past the margin, the picture is left alone');
+  assert.deepEqual(at(15, Math.ceil(15.5 + MASK_MARGIN)), [255, 255, 255, 255]);
+  // A box off the edge is cut to the picture, not wrapped round.
+  maskBoxes(pixels, width, height, [{ x: 35, y: -10, w: 20, h: 12 }]);
+  assert.deepEqual(at(0, 1), [255, 255, 255, 255]);
+  assert.deepEqual(at(39, 0), [0, 0, 0, 255]);
 });
 
 test('the window is cut from its display’s capture in the capture’s own pixels', () => {
@@ -86,9 +130,11 @@ function fakeImage(width, height, log) {
   };
 }
 
-function shooter({ allowed = true, windows = [] } = {}) {
+function shooter({ allowed = true, windows = [], secureInput, peek, bitmaps = [] } = {}) {
   const log = [];
   const shoot = createWindowShot({
+    ...(secureInput ? { secureInput } : {}),
+    ...(peek ? { peek: (snapshot) => (log.push(['peek']), peek(snapshot)) } : {}),
     capturer: {
       getSources: async (options) => {
         log.push(['capture', options.types, options.thumbnailSize]);
@@ -102,6 +148,7 @@ function shooter({ allowed = true, windows = [] } = {}) {
     screen: { getDisplayMatching: () => ({ id: 1, bounds: { x: 0, y: 0, width: 1512, height: 982 }, size: { width: 1512, height: 982 }, scaleFactor: 2 }) },
     images: {
       createFromBitmap: (bitmap, size) => {
+        bitmaps.push({ bitmap, size });
         log.push(['bitmap', size, bitmap.length]);
         return { toJPEG: (quality) => (log.push(['jpeg', quality]), Buffer.from('jpeg bytes')) };
       }
@@ -150,6 +197,128 @@ test('no picture is taken without the OS’s leave, or of a window with no place
   assert.equal((await shoot(SPOTIFY)).ok, false);
   assert.equal((await shooter().shoot({ ...SPOTIFY, window: { title: 'Nowhere' } })).ok, false);
   assert.deepEqual(log, [], 'macOS’s prompt never comes up mid-task');
+});
+
+test('a sign-in or checkout page is pictured with its password and card fields blacked out', async () => {
+  const bitmaps = [];
+  const { shoot } = shooter({ bitmaps });
+  const page = {
+    ...SPOTIFY,
+    elements: [
+      ...SPOTIFY.elements,
+      { id: 3, role: 'password', label: 'Password', frame: { x: 300, y: 400, w: 300, h: 30 } },
+      { id: 4, role: 'textfield', label: 'Card number', frame: { x: 300, y: 500, w: 300, h: 30 } }
+    ]
+  };
+  const shot = await shoot(page);
+  assert.equal(shot.ok, true);
+  assert.equal(shot.masked, 2);
+  const [{ bitmap, size }] = bitmaps;
+  // The window is 1512 DIPs wide, pictured 1280 wide.
+  const k = size.width / 1512;
+  const at = (x, y) => [...bitmap.slice((Math.round(y * k) * size.width + Math.round(x * k)) * 4, (Math.round(y * k) * size.width + Math.round(x * k)) * 4 + 4)];
+  assert.deepEqual(at(450, 415), [0, 0, 0, 255], 'the password field is black');
+  assert.deepEqual(at(450, 515), [0, 0, 0, 255], 'and the card field');
+  assert.deepEqual(at(450, 300), [255, 255, 255, 255], 'and the rest of the window is as it was');
+  assert.ok(shot.marked.includes(3), 'the field still has its number, to click it by');
+});
+
+test('no picture at all while macOS Secure Input is on, checked before and after it’s taken', async () => {
+  const before = shooter({ secureInput: async () => true });
+  const refused = await before.shoot(SPOTIFY);
+  assert.equal(refused.ok, false);
+  assert.match(refused.detail, /Secure Input/);
+  assert.deepEqual(before.log, [], 'nothing was captured');
+
+  let reads = 0;
+  const after = shooter({ secureInput: async () => (reads += 1) > 1 });
+  const thrown = await after.shoot(SPOTIFY);
+  assert.equal(thrown.ok, false, 'turned on while it was taken: thrown away');
+  assert.match(thrown.detail, /Secure Input/);
+  assert.equal(after.log.filter(([what]) => what === 'jpeg').length, 0, 'and never made into a picture to send');
+
+  // Not known (an old driver, say): the picture is taken, its fields blacked out as ever.
+  assert.equal((await shooter({ secureInput: async () => null }).shoot(SPOTIFY)).ok, true);
+  assert.equal((await shooter({ secureInput: async () => { throw new Error('gone'); } }).shoot(SPOTIFY)).ok, true);
+});
+
+/** A checkout page in Chrome: a long order summary, then the card fields. */
+const CHECKOUT = {
+  snapshot: 9,
+  app: { name: 'Google Chrome', pid: 51 },
+  window: { title: 'Checkout - Shop', frame: { x: 0, y: 0, w: 1512, h: 982 } },
+  elements: [{ id: 0, role: 'link', label: 'Shop', frame: { x: 20, y: 20, w: 80, h: 20 } }]
+};
+const CARD = { role: 'textfield', label: 'Card number', value: '4242 4242 4242 4242', frame: { x: 300, y: 500, w: 300, h: 30 } };
+const CVC = { role: 'textfield', label: 'CVC', frame: { x: 300, y: 560, w: 100, h: 30 } };
+const withFields = (snapshot, fields, extra = {}) => ({ ...snapshot, ...extra, elements: [...snapshot.elements, ...fields.map((field, i) => ({ id: snapshot.elements.length + i, ...field }))] });
+const lower = (field, by) => ({ ...field, frame: { ...field.frame, y: field.frame.y + by } });
+
+test('a read cut off before the card fields: read again whole to find them, and never pictured from the cut-off read alone', async () => {
+  const cut = { ...CHECKOUT, truncated: true };
+  // Nothing to read it again with: a web page isn't pictured.
+  const blind = shooter();
+  const refused = await blind.shoot(cut);
+  assert.equal(refused.ok, false);
+  assert.match(refused.detail, /couldn’t be read whole/);
+  assert.deepEqual(blind.log, [], 'nothing was captured');
+
+  // Read again whole (the driver's peek): the card fields it finds are blacked out.
+  const bitmaps = [];
+  const whole = withFields(CHECKOUT, [CARD, CVC]);
+  const seen = shooter({ bitmaps, peek: async () => whole });
+  const shot = await seen.shoot(cut);
+  assert.equal(shot.ok, true);
+  assert.equal(shot.masked, 2);
+  assert.equal(seen.log.filter(([what]) => what === 'peek').length, 2, 'before the picture, and after it');
+  const [{ bitmap, size }] = bitmaps;
+  const k = size.width / 1512;
+  const at = (x, y) => [...bitmap.slice((Math.round(y * k) * size.width + Math.round(x * k)) * 4, (Math.round(y * k) * size.width + Math.round(x * k)) * 4 + 4)];
+  assert.deepEqual(at(450, 515), [0, 0, 0, 255], 'the card number is black');
+  assert.deepEqual(at(350, 575), [0, 0, 0, 255], 'and the CVC');
+
+  // Still not whole, or a page not built yet: no picture.
+  assert.match((await shooter({ peek: async () => ({ ...whole, truncated: true }) }).shoot(cut)).detail, /couldn’t be read whole/);
+  assert.match((await shooter({ peek: async () => ({ ...whole, unbuilt: true }) }).shoot({ ...CHECKOUT, unbuilt: true })).detail, /couldn’t be read whole/);
+  // A long list in an app with nothing secret about it is pictured as ever.
+  assert.equal((await shooter().shoot({ ...SPOTIFY, truncated: true })).ok, true);
+});
+
+test('the page moved between its read and its picture: the card field isn’t under its box, so the picture isn’t sent', async () => {
+  const before = withFields(CHECKOUT, [CARD, CVC]);
+  // A banner 40 px high slid in at the top: everything is 40 px lower when it's read again.
+  const moved = shooter({ peek: async () => withFields(CHECKOUT, [lower(CARD, 40), lower(CVC, 40)]) });
+  const refused = await moved.shoot(before);
+  assert.equal(refused.ok, false);
+  assert.match(refused.detail, /moved while it was taken/);
+  assert.equal(moved.log.filter(([what]) => what === 'jpeg').length, 0, 'never made into a picture to send');
+
+  // Within the box's margin: the same field, pictured.
+  const still = await shooter({ peek: async () => withFields(CHECKOUT, [lower(CARD, 1), CVC]) }).shoot(before);
+  assert.equal(still.ok, true);
+  // A card field that came since: not where any box was put.
+  assert.match((await shooter({ peek: async () => before }).shoot(CHECKOUT)).detail, /moved while it was taken/);
+  // It couldn't be read again to check: not sent.
+  assert.match((await shooter({ peek: async () => null }).shoot(before)).detail, /couldn’t be read again/);
+  assert.match((await shooter({ peek: async () => { throw new Error('gone'); } }).shoot(before)).detail, /couldn’t be read again/);
+  // No secret field, and a window that isn't a page: a failed check doesn't keep its picture back.
+  assert.equal((await shooter({ peek: async () => null }).shoot(SPOTIFY)).ok, true);
+});
+
+test('which reads are whole, and which windows may hold a field a cut-off read missed', () => {
+  assert.equal(readWhole(CHECKOUT), true);
+  assert.equal(readWhole({ ...CHECKOUT, truncated: true }), false);
+  assert.equal(readWhole({ ...CHECKOUT, unbuilt: true }), false);
+  assert.equal(readWhole(null), false);
+  assert.equal(mayHideSecrets(CHECKOUT), true, 'any web page');
+  assert.equal(mayHideSecrets(SPOTIFY), false);
+  assert.equal(mayHideSecrets({ ...SPOTIFY, window: { title: 'Log in to Spotify' } }), true);
+  assert.equal(mayHideSecrets({ ...SPOTIFY, elements: [{ role: 'text', label: 'Payment details' }] }), true);
+  const box = { x: 10, y: 10, w: 100, h: 20 };
+  assert.equal(sameBoxes([box], [{ ...box, y: 10 + MASK_MARGIN }]), true);
+  assert.equal(sameBoxes([box], [{ ...box, y: 11 + MASK_MARGIN }]), false);
+  assert.equal(sameBoxes([box], []), false);
+  assert.equal(sameBoxes([], []), true);
 });
 
 /** A driver whose every read is a new snapshot. */

@@ -8,11 +8,16 @@
  * take some didn't work: a click on its Allow landed in the app underneath,
  * which came to the front. This window takes clicks itself, and without making
  * Jester the active app, so the app the assistant works in stays in front.
+ *
+ * Each question comes with its id (assistant.js ask), which a click sends back: an answer is only ever taken for the
+ * question it was clicked on. Its page takes no click in the first half second a question is up (answer-timing.js
+ * ARM_MS): a click meant for what was there before it isn't an Allow.
  */
 
 import { BrowserWindow, screen } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ARM_MS } from './answer-timing.js';
 import { postTo } from './chrome-bridge.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -31,6 +36,8 @@ export function createApprovalPrompt() {
   /** The ways to answer it, for a question that isn't a yes or a no; `open`: it is one of those, with or without any. */
   let options = [];
   let open = false;
+  /** The question's id, sent back with a click on it. */
+  let id = '';
 
   /** Over the display with the pointer, centred, above the Dock. */
   function place() {
@@ -38,12 +45,16 @@ export function createApprovalPrompt() {
     const height = options.length ? HEIGHT_OPTIONS : HEIGHT;
     return { width: WIDTH, height, x: Math.round(area.x + (area.width - WIDTH) / 2), y: Math.round(area.y + area.height - height - ABOVE) };
   }
-  const told = () => ({ type: 'jester/approval-text', text, options, open });
+  const told = () => ({ type: 'jester/approval-text', text, options, open, id, armMs: ARM_MS });
 
   return {
-    /** @param {{options?:string[], open?:boolean}} [more]  a question answered in the user's own words: its options, if it has any */
-    show(question, more = {}) {
+    /**
+     * @param {{options?:string[], open?:boolean}} [more]  a question answered in the user's own words: its options, if it has any
+     * @param {{id?:string}} [asked]  the question's own id
+     */
+    show(question, more = {}, asked = {}) {
       text = question;
+      id = String(asked?.id || '');
       options = Array.isArray(more?.options) ? more.options.map(String).slice(0, 4) : [];
       open = more?.open === true || options.length > 0;
       if (win && !win.isDestroyed()) {

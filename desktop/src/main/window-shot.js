@@ -9,10 +9,21 @@
  * nothing is captured until it's allowed. Jester's own windows over the
  * window (the overlays, the stop button, his own window) are seen through for the moment it takes.
  *
+ * Password fields, and fields for a card, a bank account, an ID or a one-time code, are blacked out in it (marks.js
+ * secretFields), with a margin. While macOS Secure Input is on (some app is taking a password in secret, maybe in a
+ * panel over the window that the read doesn't see) no picture is taken at all.
+ *
+ * The fields' places are checked twice, because a picture is only as safe as the read its black boxes come from:
+ * - a read cut off at its limit (a long checkout page) or of a page not built yet may leave a card field out, so the
+ *   window is read again, whole, just to look (the driver's `peek`, numbered for nothing); still not whole, a web page
+ *   or a sign-in or payment window isn't pictured;
+ * - the page can move between the read and the capture (a banner sliding in, a scroll settling), so it's read again
+ *   right after: the fields must be where they were, or the picture isn't sent.
+ *
  * Electron's parts come in as deps, so this runs in tests without it.
  */
 
-import { chooseMarks, drawMarks } from './agent/marks.js';
+import { chooseMarks, drawMarks, maskBoxes, mayHideSecrets, readWhole, sameBoxes, secretFields } from './agent/marks.js';
 
 /** Wide enough for the numbers to stay legible: the extension's width. */
 export const SHOT_MAX_WIDTH = 1280;
@@ -24,6 +35,13 @@ export const SHOT_MAX_HEIGHT = 1568;
 const JPEG_QUALITY = 75;
 /** For the window server to take Jester's hidden windows off the screen before it's captured. */
 const HIDE_MS = 120;
+
+/** Why there's no picture while Secure Input is on. */
+const SECURE_INPUT = 'No picture while macOS Secure Input is on (something on screen is taking a password or other secret): work from the screen text.';
+const UNPLACED = 'A password or card field couldn’t be blacked out in the picture, so it wasn’t sent: work from the screen text.';
+const NOT_WHOLE = 'No picture: the page couldn’t be read whole, so a password or card field on it might not be blacked out. Work from the screen text.';
+const MOVED = 'The picture wasn’t sent: the window moved while it was taken, and a password or card field in it might have come out from under its black box. Take the picture again.';
+const UNCHECKED = 'The picture wasn’t sent: the window couldn’t be read again to check its password and card fields were blacked out. Work from the screen text.';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const intersect = (a, b) => {
@@ -75,19 +93,31 @@ export function viewOf(frame, dip, region, size) {
  * @param {() => object[]} [deps.ownWindows]  Jester's BrowserWindows
  * @param {(frame:object) => object|null} [deps.toDip]  a driver frame in Electron's DIPs (driver.js toDipFrame)
  * @param {(ms:number) => Promise<void>} [deps.wait]
+ * @param {() => Promise<boolean|null>} [deps.secureInput]  whether macOS Secure Input is on (the driver's
+ *   `secureInput`); null when it can't be told
+ * @param {(snapshot:object) => Promise<object|null>} [deps.peek]  the same window read again, whole, without
+ *   numbering it for acting (the driver's `snapshot` with `peek`); null when it can't be
  * @returns {Function & {allowed: () => boolean}}
- *   (snapshot, {goal}) => {ok:true, image:{mimeType, data}, marked:number[], width, height, view} | {ok:false, detail};
+ *   (snapshot, {goal}) => {ok:true, image:{mimeType, data}, marked:number[], masked:number, width, height, view} | {ok:false, detail};
+ *   masked: how many secret fields were blacked out
  *   view: what the picture shows, for a place in it to be found on screen (viewOf)
  */
-export function createWindowShot({ capturer, screen, images, allowed, ownWindows = () => [], toDip = (frame) => frame, wait = pause, maxWidth = SHOT_MAX_WIDTH, maxHeight = SHOT_MAX_HEIGHT }) {
+export function createWindowShot({ capturer, screen, images, allowed, ownWindows = () => [], toDip = (frame) => frame, wait = pause, maxWidth = SHOT_MAX_WIDTH, maxHeight = SHOT_MAX_HEIGHT, secureInput = async () => false, peek = null }) {
+  const secretTyping = async () => (await Promise.resolve().then(secureInput).catch(() => null)) === true;
+  const lookAgain = async (snapshot) => (peek ? await Promise.resolve().then(() => peek(snapshot)).catch(() => null) : null);
   async function shoot(snapshot, { goal = '' } = {}) {
     if (!allowed()) return { ok: false, detail: 'Pictures of the screen aren’t allowed now: work from the screen text.' };
+    if (await secretTyping()) return { ok: false, detail: SECURE_INPUT };
     const window = toDip(snapshot?.window?.frame);
     if (!(window?.w > 0 && window?.h > 0)) return { ok: false, detail: 'The window has no place on screen to take a picture of.' };
     const display = screen.getDisplayMatching({ x: Math.round(window.x), y: Math.round(window.y), width: Math.round(window.w), height: Math.round(window.h) });
     const region = display && intersect(window, display.bounds);
     if (!region) return { ok: false, detail: 'The window is off the screen.' };
     const pixels = { width: Math.round(display.size.width * display.scaleFactor), height: Math.round(display.size.height * display.scaleFactor) };
+    // Where its secret fields are: from the read, when it's whole; else from a whole read just to look.
+    let before = snapshot;
+    if (!readWhole(before)) before = (await lookAgain(snapshot)) || snapshot;
+    if (!readWhole(before) && (mayHideSecrets(snapshot) || mayHideSecrets(before))) return { ok: false, detail: NOT_WHOLE };
 
     // Jester's own windows over it are seen through for the picture, not hidden: hidden and shown again, one comes
     // back in front of the app being worked on (2026-11-14: his window over Calculator, and every step after the
@@ -108,6 +138,10 @@ export function createWindowShot({ capturer, screen, images, allowed, ownWindows
     const source = sources.find((item) => String(item.display_id) === String(display.id)) || (sources.length === 1 ? sources[0] : null);
     const capture = source?.thumbnail;
     if (!capture || capture.isEmpty()) return { ok: false, detail: 'The picture came back empty.' };
+    // Turned on while it was taken: it's thrown away.
+    if (await secretTyping()) return { ok: false, detail: SECURE_INPUT };
+    // And where they are now: the page may have moved since they were read.
+    const after = peek ? await lookAgain(snapshot) : null;
 
     const cut = capture.crop(cropFor(region, display.bounds, capture.getSize()));
     // Made to fit both ways, its shape kept: one scale turns a place in it back into a place on screen.
@@ -117,14 +151,38 @@ export function createWindowShot({ capturer, screen, images, allowed, ownWindows
     const { width, height } = picture.getSize();
     // DIPs to the picture's pixels.
     const scale = width / region.w;
-    const items = (snapshot.elements || []).map((element) => {
+    const boxOf = (element) => {
       const frame = element.frame ? toDip(element.frame) : null;
-      return { element, box: frame && { x: (frame.x - region.x) * scale, y: (frame.y - region.y) * scale, w: frame.w * scale, h: frame.h * scale } };
-    });
+      return frame && { x: (frame.x - region.x) * scale, y: (frame.y - region.y) * scale, w: frame.w * scale, h: frame.h * scale };
+    };
+    const items = (snapshot.elements || []).map((element) => ({ element, box: boxOf(element) }));
+    // A secret field with no place to black out was refused before the picture (marks.js pictureRefusal); one that
+    // can't be placed now isn't sent either.
+    const secrets = secretFields(before).map(boxOf);
+    if (peek) {
+      if (!after) {
+        if (secrets.length || mayHideSecrets(before)) return { ok: false, detail: UNCHECKED };
+      } else {
+        if (!readWhole(after) && (mayHideSecrets(after) || mayHideSecrets(before))) return { ok: false, detail: NOT_WHOLE };
+        const now = secretFields(after).map(boxOf);
+        if (now.some((box) => !box) || secrets.some((box) => !box)) return { ok: false, detail: UNPLACED };
+        if (!sameBoxes(secrets, now)) return { ok: false, detail: MOVED };
+        secrets.push(...now);
+      }
+    }
+    if (secrets.some((box) => !box)) return { ok: false, detail: UNPLACED };
     const marks = chooseMarks(items, { width, height, goal });
-    const drawn = drawMarks(picture.toBitmap(), width, height, marks);
+    const drawn = drawMarks(maskBoxes(picture.toBitmap(), width, height, secrets), width, height, marks);
     const jpeg = images.createFromBitmap(drawn, { width, height }).toJPEG(JPEG_QUALITY);
-    return { ok: true, image: { mimeType: 'image/jpeg', data: jpeg.toString('base64') }, marked: marks.map((mark) => mark.id), width, height, view: viewOf(snapshot.window.frame, window, region, { width, height }) };
+    return {
+      ok: true,
+      image: { mimeType: 'image/jpeg', data: jpeg.toString('base64') },
+      marked: marks.map((mark) => mark.id),
+      masked: secretFields(before).length,
+      width,
+      height,
+      view: viewOf(snapshot.window.frame, window, region, { width, height })
+    };
   }
   shoot.allowed = allowed;
   return shoot;

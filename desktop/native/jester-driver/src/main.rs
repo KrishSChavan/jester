@@ -9,6 +9,9 @@
 //! Flags:
 //!   --dry-run  describe every input event instead of posting it (tests, CI)
 //!   --relay    act as Chrome's native-messaging host instead (relay.rs)
+//!   --watch-keys  watch for the user's own Esc presses instead, one JSON line
+//!              each (Esc twice stops a task): a listen-only keyboard tap,
+//!              in a process of its own so input never waits on it
 
 mod protocol;
 mod relay;
@@ -68,6 +71,8 @@ fn run_input(input: &mut platform::Input, poster: &mut Poster, command: Command)
             "permissions": platform::permissions(false),
         }))),
         Command::Trust { prompt } => Ok(object(json!({ "permissions": platform::permissions(prompt) }))),
+        Command::SecureInput => Ok(object(json!({ "secureInput": platform::secure_input() }))),
+        Command::ListenAccess { prompt } => Ok(object(json!({ "granted": platform::listen_access(prompt) }))),
         Command::Configure { key_tap, key_source, key_delay_ms } => input
             .configure(key_tap.as_deref(), key_source.as_deref(), key_delay_ms)
             .map(|style| object(json!({ "style": style }))),
@@ -176,7 +181,9 @@ fn run_query(command: Command, dry_run: bool) -> Result<Map<String, Value>> {
         Command::Frontmost => platform::frontmost().map(object),
         Command::Wake { pid } => platform::wake(pid).map(object),
         Command::Apps => platform::apps().map(|apps| object(json!({ "apps": apps }))),
-        Command::Snapshot { pid, exclude, limit, debug, panel } => platform::snapshot(pid, exclude, limit.clamp(1, 1000), debug, panel).map(object),
+        Command::Snapshot { pid, exclude, limit, debug, panel, peek } => {
+            platform::snapshot(pid, exclude, limit.clamp(1, if peek { 3000 } else { 1000 }), debug, panel, peek).map(object)
+        }
         Command::Act { snapshot, element, action, value, after } if dry_run && action != "read" => {
             let mut event = json!({ "event": "act", "snapshot": snapshot, "element": element, "action": action, "value": value });
             if let Some(after) = after {
@@ -245,6 +252,9 @@ fn main() {
     if args.iter().any(|arg| arg == "--relay" || arg.starts_with("chrome-extension://")) {
         let origin = args.iter().find(|arg| arg.starts_with("chrome-extension://")).cloned();
         std::process::exit(relay::run(origin));
+    }
+    if args.iter().any(|arg| arg == "--watch-keys") {
+        std::process::exit(platform::watch_keys());
     }
     let dry_run = args.iter().any(|arg| arg == "--dry-run");
     let out = Arc::new(Mutex::new(std::io::stdout()));

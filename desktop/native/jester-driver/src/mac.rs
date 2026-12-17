@@ -5,7 +5,7 @@
 //! & Security › Accessibility; so does reading other apps' elements. Without
 //! it, CGEventPost drops events silently, so `permissions()` is checked first.
 
-use crate::protocol::{Button, MediaKey, Modifier, ScrollUnit};
+use crate::protocol::{Button, MediaKey, Modifier, ScrollUnit, OWN_EVENT_STAMP};
 use crate::{Poster, Result};
 use objc2::rc::Retained;
 use objc2_app_kit::{NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType, NSRunningApplication};
@@ -15,7 +15,8 @@ use objc2_application_services::{
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFNumber, CFRange, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize, Type};
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType, CGMouseButton,
-    CGPreflightPostEventAccess, CGPreflightScreenCaptureAccess, CGScrollEventUnit, CGWindowListCopyWindowInfo, CGWindowListOption,
+    CGPreflightListenEventAccess, CGPreflightPostEventAccess, CGPreflightScreenCaptureAccess, CGRequestListenEventAccess, CGScrollEventUnit,
+    CGWindowListCopyWindowInfo, CGWindowListOption,
 };
 use objc2_foundation::NSPoint;
 use serde_json::{json, Value};
@@ -42,6 +43,7 @@ pub fn permissions(prompt: bool) -> Value {
         "accessibility": accessibility,
         "postEvents": CGPreflightPostEventAccess(),
         "screenCapture": CGPreflightScreenCaptureAccess(),
+        "listenEvents": CGPreflightListenEventAccess(),
     })
 }
 
@@ -89,9 +91,21 @@ fn cg_button(button: Button) -> CGMouseButton {
     }
 }
 
+/// Marks an event as Jester's own, so a listen-only tap (watch_keys, and anything else watching for the user's own
+/// input) can tell it from theirs: the source user-data field carries OWN_EVENT_STAMP.
+fn stamp(event: &CGEvent) {
+    CGEvent::set_integer_value_field(Some(event), CGEventField::EventSourceUserData, OWN_EVENT_STAMP);
+}
+
+/// Every event Jester posts goes out stamped as his.
+fn post_ours(tap: CGEventTapLocation, event: &CGEvent) {
+    stamp(event);
+    CGEvent::post(tap, Some(event));
+}
+
 fn post(event: Option<CFRetained<CGEvent>>) -> Result<()> {
     let event = event.ok_or("could not create the event")?;
-    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+    post_ours(CGEventTapLocation::HIDEventTap, &event);
     Ok(())
 }
 
@@ -219,7 +233,7 @@ impl Input {
         let base = CGEvent::flags(Some(&event)).0 & !MODIFIER_BITS;
         let ours = held.iter().fold(extra.0, |flags, modifier| flags | modifier_flag(*modifier).0 | device_bit(*modifier));
         CGEvent::set_flags(Some(&event), CGEventFlags(base | ours));
-        CGEvent::post(self.key_tap, Some(&event));
+        post_ours(self.key_tap, &event);
         // Real keys arrive milliseconds apart; back-to-back synthetic ones can
         // outrun the window server's idea of which modifiers are down.
         std::thread::sleep(self.key_delay);
@@ -272,7 +286,7 @@ impl Input {
             .ok_or("could not create the click")?;
         // The click count is what makes the second click of a pair a double-click.
         CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventClickState, count as i64);
-        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+        post_ours(CGEventTapLocation::HIDEventTap, &event);
         Ok(())
     }
 
@@ -287,7 +301,7 @@ impl Input {
         let units = if unit == ScrollUnit::Line { CGScrollEventUnit::Line } else { CGScrollEventUnit::Pixel };
         let event = CGEvent::new_scroll_wheel_event2(self.source(), units, 2, dy.round() as i32, dx.round() as i32, 0).ok_or("could not create the scroll")?;
         CGEvent::set_location(Some(&event), CGPoint { x: at.0, y: at.1 });
-        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+        post_ours(CGEventTapLocation::HIDEventTap, &event);
         Ok(())
     }
 
@@ -331,7 +345,7 @@ impl Input {
                     for down in [true, false] {
                         let event = CGEvent::new_keyboard_event(self.source(), 0, down).ok_or("could not create the text")?;
                         unsafe { CGEvent::keyboard_set_unicode_string(Some(&event), chunk.len() as _, chunk.as_ptr()) };
-                        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+                        post_ours(CGEventTapLocation::HIDEventTap, &event);
                     }
                 }
             }
@@ -372,7 +386,7 @@ impl Input {
             )
             .ok_or("could not create the media key")?;
             let cg = event.CGEvent().ok_or("could not convert the media key")?;
-            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&cg));
+            post_ours(CGEventTapLocation::HIDEventTap, &cg);
         }
         Ok(())
     }
@@ -1066,12 +1080,12 @@ fn walk(window: &CFRetained<AXUIElement>, names: &CFArray<CFString>, limit: usiz
 
 /// The controls in the front window (or `pid`'s), numbered for `act`. With
 /// `panel`, what the menu-bar icon last pressed opened is read instead.
-pub fn snapshot(pid: Option<i32>, exclude: Option<i32>, limit: usize, debug: bool, panel: bool) -> Result<Value> {
+pub fn snapshot(pid: Option<i32>, exclude: Option<i32>, limit: usize, debug: bool, panel: bool, peek: bool) -> Result<Value> {
     if !unsafe { AXIsProcessTrusted() } {
         return Err("Accessibility permission has not been granted".into());
     }
     if panel {
-        return panel_snapshot(limit, debug);
+        return panel_snapshot(limit, debug, peek);
     }
     let started = Instant::now();
     let pid = match pid {
@@ -1092,23 +1106,31 @@ pub fn snapshot(pid: Option<i32>, exclude: Option<i32>, limit: usize, debug: boo
         std::thread::sleep(WAKE_POLL);
         walked = walk(&window, &names, limit, debug);
     }
-    let number = LISTED.with(|listed| {
-        let mut listed = listed.borrow_mut();
-        listed.0 += 1;
-        listed.1 = walked.handles;
-        listed.2 = Some(window.clone());
-        listed.0
-    });
+    // Still not built: what's drawn of the page isn't in the read (a picture can't black out its fields).
+    let unbuilt = walked.unbuilt || (chromium && !walked.web_content);
+    let number = (!peek).then(|| list(walked.handles, window.clone()));
     Ok(json!({
         "snapshot": number,
         "app": app_info(pid),
         "window": { "title": string_attribute(&window, "AXTitle"), "frame": frame(&window), "id": window_number(&window) },
         "elements": walked.elements,
         "truncated": walked.truncated,
+        "unbuilt": unbuilt,
         "visits": walked.visits,
         "visited": walked.visited,
         "ms": started.elapsed().as_millis() as u64,
     }))
+}
+
+/// A read numbered for `act`: its elements are the ones acted on from now.
+fn list(handles: Vec<CFRetained<AXUIElement>>, root: CFRetained<AXUIElement>) -> u64 {
+    LISTED.with(|listed| {
+        let mut listed = listed.borrow_mut();
+        listed.0 += 1;
+        listed.1 = handles;
+        listed.2 = Some(root);
+        listed.0
+    })
 }
 
 fn perform(element: &AXUIElement, name: &str) -> AXError {
@@ -2248,6 +2270,97 @@ extern "C" {
     fn IsSecureEventInputEnabled() -> u8;
 }
 
+/// Whether some app takes keystrokes in secret right now (Secure Input): no picture of the screen is taken then.
+pub fn secure_input() -> bool {
+    (unsafe { IsSecureEventInputEnabled() }) != 0
+}
+
+/// Whether macOS lets Jester see key presses (Input Monitoring), for Esc twice to stop a task. `prompt` puts up
+/// macOS's own question (once: after that it's a switch in System Settings) and lists Jester there.
+pub fn listen_access(prompt: bool) -> bool {
+    if CGPreflightListenEventAccess() {
+        return true;
+    }
+    prompt && CGRequestListenEventAccess()
+}
+
+/// The watching tap, for turning it back on when macOS turns it off (a slow callback, or the user's own input).
+static KEY_TAP: std::sync::atomic::AtomicPtr<objc2_core_foundation::CFMachPort> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// kVK_Escape.
+const ESCAPE: i64 = 0x35;
+
+/// Whether a key-down is the user's own plain Esc: not one Jester posted (OWN_EVENT_STAMP), not a key held down
+/// repeating, and not with ⌘, ⌃ or ⌥ (⌘⌥Esc is Force Quit's).
+fn users_escape(code: i64, repeat: i64, stamp: i64, flags: u64) -> bool {
+    let chord = CGEventFlags::MaskCommand.0 | CGEventFlags::MaskControl.0 | CGEventFlags::MaskAlternate.0;
+    code == ESCAPE && repeat == 0 && stamp != OWN_EVENT_STAMP && flags & chord == 0
+}
+
+unsafe extern "C-unwind" fn on_key(_proxy: objc2_core_graphics::CGEventTapProxy, kind: CGEventType, event: NonNull<CGEvent>, _info: *mut std::ffi::c_void) -> *mut CGEvent {
+    if kind == CGEventType::TapDisabledByTimeout || kind == CGEventType::TapDisabledByUserInput {
+        let tap = KEY_TAP.load(std::sync::atomic::Ordering::Acquire);
+        if !tap.is_null() {
+            CGEvent::tap_enable(unsafe { &*tap }, true);
+        }
+        return event.as_ptr();
+    }
+    if kind == CGEventType::KeyDown {
+        let seen = unsafe { event.as_ref() };
+        let field = |name| CGEvent::integer_value_field(Some(seen), name);
+        if users_escape(field(CGEventField::KeyboardEventKeycode), field(CGEventField::KeyboardEventAutorepeat), field(CGEventField::EventSourceUserData), CGEvent::flags(Some(seen)).0) {
+            watch_line(&json!({ "event": "escape" }));
+        }
+    }
+    event.as_ptr()
+}
+
+fn watch_line(value: &Value) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{value}");
+    let _ = out.flush();
+}
+
+/// `--watch-keys`: the user's own Esc presses, a line each ({"event":"escape"}), from a listen-only tap on key-downs
+/// that changes nothing and holds nothing up. Only Esc is ever said: no other key leaves this process. Without Input
+/// Monitoring the tap can't be made: {"event":"unavailable"} is said and the process ends. It ends too when stdin
+/// closes (Jester is gone). Secure Input keeps every key from it, Esc included, as macOS intends.
+pub fn watch_keys() -> i32 {
+    use objc2_core_foundation::{kCFRunLoopCommonModes, CFMachPort, CFRunLoop};
+    use objc2_core_graphics::{CGEventTapOptions, CGEventTapPlacement};
+    if !CGPreflightListenEventAccess() {
+        watch_line(&json!({ "event": "unavailable", "why": "Input Monitoring is not allowed" }));
+        return 2;
+    }
+    let mask = 1u64 << CGEventType::KeyDown.0;
+    let tap = unsafe {
+        CGEvent::tap_create(CGEventTapLocation::SessionEventTap, CGEventTapPlacement::HeadInsertEventTap, CGEventTapOptions::ListenOnly, mask, Some(on_key), std::ptr::null_mut())
+    };
+    let Some(tap) = tap else {
+        watch_line(&json!({ "event": "unavailable", "why": "the keyboard tap couldn't be made" }));
+        return 2;
+    };
+    let Some(source) = CFMachPort::new_run_loop_source(None, Some(&tap), 0) else {
+        watch_line(&json!({ "event": "unavailable", "why": "the keyboard tap couldn't be listened to" }));
+        return 2;
+    };
+    let Some(run_loop) = CFRunLoop::current() else { return 2 };
+    run_loop.add_source(Some(&source), unsafe { kCFRunLoopCommonModes });
+    KEY_TAP.store(CFRetained::as_ptr(&tap).as_ptr(), std::sync::atomic::Ordering::Release);
+    CGEvent::tap_enable(&tap, true);
+    // Jester gone: nothing to tell.
+    std::thread::spawn(|| {
+        use std::io::Read;
+        let mut sink = [0u8; 256];
+        while matches!(std::io::stdin().read(&mut sink), Ok(n) if n > 0) {}
+        std::process::exit(0);
+    });
+    watch_line(&json!({ "event": "ready" }));
+    CFRunLoop::run();
+    0
+}
+
 /// What has the keyboard focus, and whether it's a password field.
 /// `secureInput`: some app takes keystrokes in secret right now — what a web
 /// page's password field still says when its tree isn't built, so the field
@@ -2440,7 +2553,7 @@ fn panel_root(panel: &Panel, bounds: (f64, f64, f64, f64)) -> Option<CFRetained<
 
 /// The controls in what the menu-bar icon last pressed opened, numbered for
 /// `act` as a window's are. An error once it has closed.
-fn panel_snapshot(limit: usize, debug: bool) -> Result<Value> {
+fn panel_snapshot(limit: usize, debug: bool, peek: bool) -> Result<Value> {
     let started = Instant::now();
     PANEL.with(|kept| {
         let kept = kept.borrow();
@@ -2450,13 +2563,7 @@ fn panel_snapshot(limit: usize, debug: bool) -> Result<Value> {
         let root = panel_root(panel, bounds).ok_or("what the menu-bar icon opened can't be read")?;
         let names = CFArray::from_retained_objects(&SNAPSHOT_ATTRIBUTES.map(CFString::from_static_str));
         let walked = walk(&root, &names, limit, debug);
-        let number = LISTED.with(|listed| {
-            let mut listed = listed.borrow_mut();
-            listed.0 += 1;
-            listed.1 = walked.handles;
-            listed.2 = Some(root.clone());
-            listed.0
-        });
+        let number = (!peek).then(|| list(walked.handles, root.clone()));
         let (x, y, w, h) = bounds;
         Ok(json!({
             "snapshot": number,
@@ -2633,6 +2740,7 @@ fn post_behind(calls: &Behind, source: Option<&CGEventSource>, kind: CGEventType
     for (field, value) in [(0, phase), (1, count), (3, number), (7, subtype), (58, gesture), (40, pid as i64), (51, window as i64), (91, window as i64), (92, window as i64)] {
         CGEvent::set_integer_value_field(Some(&event), CGEventField(field), value);
     }
+    stamp(&event);
     unsafe { (calls.post)(pid, raw(&event)) };
     std::thread::sleep(Duration::from_millis(wait_ms));
     Ok(())
@@ -2750,6 +2858,7 @@ pub fn key_behind(pid: i32, key: &str, modifiers: &[Modifier], times: u32, windo
         for down in [true, false] {
             let event = CGEvent::new_keyboard_event(source.as_deref(), code, down).ok_or("could not create the key")?;
             CGEvent::set_flags(Some(&event), CGEventFlags(flags));
+            stamp(&event);
             unsafe { CGEventPostToPid(pid, raw(&event)) };
             std::thread::sleep(Duration::from_millis(4));
         }
@@ -2778,6 +2887,7 @@ pub fn text_behind(pid: i32, text: &str, window: Option<u32>) -> Result<Value> {
             if let Some(units) = unicode {
                 unsafe { CGEvent::keyboard_set_unicode_string(Some(&event), units.len() as _, units.as_ptr()) };
             }
+            stamp(&event);
             unsafe { CGEventPostToPid(pid, raw(&event)) };
             std::thread::sleep(Duration::from_millis(4));
         }
@@ -2988,6 +3098,23 @@ fn element_under(x: f64, y: f64, trace: &mut Option<Vec<Value>>) -> Result<CFRet
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_users_own_plain_esc_counts() {
+        assert!(users_escape(ESCAPE, 0, 0, 0));
+        assert!(users_escape(ESCAPE, 0, 0, CGEventFlags::MaskShift.0), "shift is no chord");
+        assert!(!users_escape(ESCAPE, 0, OWN_EVENT_STAMP, 0), "one Jester posted isn't theirs");
+        assert!(!users_escape(ESCAPE, 1, 0, 0), "a held key repeating isn't a second press");
+        assert!(!users_escape(ESCAPE, 0, 0, CGEventFlags::MaskCommand.0 | CGEventFlags::MaskAlternate.0), "⌘⌥Esc is Force Quit's");
+        assert!(!users_escape(0x24, 0, 0, 0), "Return isn't Esc");
+    }
+
+    #[test]
+    fn every_event_jester_posts_carries_his_stamp() {
+        let event = CGEvent::new_keyboard_event(None, ESCAPE as u16, true).unwrap();
+        stamp(&event);
+        assert_eq!(CGEvent::integer_value_field(Some(&event), CGEventField::EventSourceUserData), OWN_EVENT_STAMP);
+    }
 
     fn window(pid: i32, layer: i64, bounds: (f64, f64, f64, f64)) -> WindowInfo {
         WindowInfo { id: 0, pid, layer, bounds: Some(bounds), owner: None, title: None }

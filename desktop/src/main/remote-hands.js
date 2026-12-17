@@ -46,6 +46,7 @@
 
 import { createRemoteScripts, snapshotIn } from './scripts.js';
 import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
+import { ARM_MS, begunAt, tooSoon } from './answer-timing.js';
 
 /** Quick questions about words: a Mac that doesn't answer in this long is taken as not knowing them. */
 const QUICK_MS = 5000;
@@ -119,8 +120,9 @@ export function namedIn(text, computers) {
  *   phone's card of the chat's task (main.js macStep)
  * @param {() => string} [deps.adopt]   the chat that takes a computer's task no chat here started (begun on the computer itself): the one in front
  * @param {() => number} [deps.now]
+ * @param {number} [deps.armMs]  how long a question asked here is up before a yes to it counts (answer-timing.js)
  */
-export function createRemoteHands({ onGone = () => undefined, onAsk = () => undefined, onSettled = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onOrbTap = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, onStep = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now } = {}) {
+export function createRemoteHands({ onGone = () => undefined, onAsk = () => undefined, onSettled = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onOrbTap = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, onStep = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now, armMs = ARM_MS } = {}) {
   /** The computers connected, by the gateway's client: { client, id, name, state, idle, joinedAt, owner }. */
   /**
    * The last computer that went, while none is connected: its name, when it went, what it could do and its scripts.
@@ -240,7 +242,7 @@ export function createRemoteHands({ onGone = () => undefined, onAsk = () => unde
           }
           resolve(open ? (typeof answer === 'string' && answer.trim() ? answer.trim() : null) : answer === true);
         };
-        localAsk = { label, settle, open, options };
+        localAsk = { label, settle, open, options, askedAt: now() };
         onAsk(label, chat, open ? { open: true, options } : {});
       });
     }
@@ -296,7 +298,8 @@ export function createRemoteHands({ onGone = () => undefined, onAsk = () => unde
         /** `more`: where the conversation chose to have it done, and how the user likes things done (voice-runner.js run). */
         async run(text, said, context, more = {}) {
           try {
-            const result = await request(own(target(`${text} ${said || ''}`)), 'run', { text, said, context: context || {}, ...(more?.where ? { where: more.where } : {}), ...(Array.isArray(more?.ways) && more.ways.length ? { ways: more.ways } : {}) }, RUN_MS);
+            // `by`: Hermes's, for the Mac to take the turn at its pointer and keys as Hermes's (main.js handsAsked).
+            const result = await request(own(target(`${text} ${said || ''}`)), 'run', { text, said, context: context || {}, ...(more?.where ? { where: more.where } : {}), ...(Array.isArray(more?.ways) && more.ways.length ? { ways: more.ways } : {}), ...(more?.by === 'Hermes' ? { by: 'Hermes' } : {}) }, RUN_MS);
             // The outcome as the Mac sent it: one that stopped part way has `did`, what it got done (done-so-far.js),
             // which mcp/tools.js takes as it may. One called off has no outcome, and may have `did` beside it.
             const did = didLines(result?.did);
@@ -332,10 +335,26 @@ export function createRemoteHands({ onGone = () => undefined, onAsk = () => unde
           if (!mac) return askHere(String(question ?? ''), { options });
           return request(mac, 'inquire', { question: String(question ?? ''), options }, ASK_MS + QUICK_MS).then((answer) => (typeof answer === 'string' && answer.trim() ? answer.trim() : null), () => null);
         },
-        answer(value) {
-          if (localAsk) return localAsk.settle(localAsk.open ? (typeof value === 'string' ? value : null) : value === true);
-          const told = typeof value === 'string' ? { yes: true, text: value } : value === null ? { yes: false, left: true } : { yes: !!value };
-          if (current()) request(current(), 'answer', told).catch(() => undefined);
+        /**
+         * `when`: when the answer began (conversation.js answerAsked). Asked here, a yes begun in the question's first
+         * half second isn't taken (answer-timing.js). Asked on a Mac, the answer goes with the question's id (so a
+         * late one is never taken for the next) and how long ago it began: the Mac's clock isn't this one's.
+         */
+        answer(value, when = {}) {
+          if (localAsk) {
+            const answer = localAsk.open ? (typeof value === 'string' ? value : null) : value === true;
+            const giving = localAsk.open ? typeof answer === 'string' && !!answer.trim() : answer === true;
+            if (giving && tooSoon(localAsk.askedAt, begunAt(when, now), armMs)) {
+              log('hands: an answer begun too soon after the question, not taken');
+              return undefined;
+            }
+            return localAsk.settle(answer);
+          }
+          const mac = current();
+          const began = begunAt(when, now);
+          const told = { ...(typeof value === 'string' ? { yes: true, text: value } : value === null ? { yes: false, left: true } : { yes: !!value }),
+            ...(mac?.asked?.qid ? { qid: mac.asked.qid } : {}), agoMs: Math.max(0, Math.round(now() - began)) };
+          if (mac) request(mac, 'answer', told).catch(() => undefined);
           return undefined;
         },
         reask() {
@@ -412,8 +431,9 @@ export function createRemoteHands({ onGone = () => undefined, onAsk = () => unde
         const label = String(frame.label || '').slice(0, 300);
         const options = Array.isArray(frame.options) ? frame.options.slice(0, 4).map((option) => String(option).slice(0, 80)) : [];
         const open = frame.open === true || options.length > 0;
-        // What kind of answer it wants, for the conversation that hears one before the Mac's state says.
-        mac.asked = { label, open, options };
+        // What kind of answer it wants, for the conversation that hears one before the Mac's state says; and its id,
+        // for the answer to name (a Mac from before 2026-12-17 sends none).
+        mac.asked = { label, open, options, qid: typeof frame.qid === 'string' ? frame.qid.slice(0, 40) : '' };
         onAsk(label, mac.owner, { ...(open ? { open: true, options } : {}), ...(frame.again === true ? { again: true } : {}) });
       } else if (frame.t === 'told' && typeof frame.text === 'string' && frame.text.trim()) {
         mac.idle = { seconds: 0, at: now() };

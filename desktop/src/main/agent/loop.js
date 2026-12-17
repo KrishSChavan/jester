@@ -18,7 +18,8 @@ import { createMemory, MEMORY_LIMITS, updateMemory } from '../../../../jester-ex
 import { addDid, shortName, siteOf } from '../../../../jester-extension/src/common/done-so-far.js';
 import { parseShortcut } from '../os-actions.js';
 import { secretIn } from '../vault-memory.js';
-import { ASK_LIMITS, askLabel, ASKS_SECRET, classify, describeAction, menuPath, PICTURES_PER_TASK, PLAYS, QUESTIONS_PER_TASK, quoted, READ_ACTIONS, taskCaption, validateTurn } from './actions.js';import { whoIsAsked, whoKept, whoMeant } from './fork.js';
+import { ASK_LIMITS, askLabel, ASKS_SECRET, classify, describeAction, menuPath, PICTURES_PER_TASK, PLAYS, QUESTIONS_PER_TASK, quoted, READ_ACTIONS, shellLine, shellTyped, stillMeant, taskCaption, validateTurn } from './actions.js';
+import { whoIsAsked, whoKept, whoMeant } from './fork.js';
 import { DESKTOP_SCHEMA, systemPrompt } from './prompt.js';
 import { elementById, plain, SCREEN_LIMITS, screenText } from './screen.js';
 
@@ -371,6 +372,21 @@ function sensitiveKey(action, screen) {
 }
 /** How long the app is then given to show what the first press did, before the screen's read again. */
 const TOGGLE_WAIT_MS = 900;
+/** Steps done to what's on screen: after the user's yes, the screen is read again before one is done. */
+const RECHECKED = new Set(['click', 'type', 'press', 'menu', 'drag', 'scroll']);
+/** How many times a step is asked about again, the screen having changed while the user was asked, before it's left undone. */
+const RE_ASKS = 2;
+export const CHANGED_WHILE_ASKING = 'Not done: while the user was being asked, the screen changed and what they said yes to isn’t there as it was. Look at the screen again; if it’s still wanted, choose it again (they’ll be asked again).';
+
+/**
+ * A question asked again, the screen having changed while the user was asked: said so, and where it would be done
+ * now (another window, by its title; another row picked in the same one, a conversation, by its name).
+ */
+function changedQuestion(question, screen, picked = '') {
+  const title = String(screen?.window?.title || '').trim();
+  const now = title ? ` (now ${quoted(title)})` : picked ? ` (now on ${quoted(picked)})` : '';
+  return `The screen changed while I waited. ${question}${now}`;
+}
 
 /**
  * A press of Play or Pause, as the control it is: by where it is, and by what it's in, since the same button reads
@@ -475,8 +491,9 @@ const CAUTION = { read: 0, browse: 1, sensitive: 2, blocked: 3 };
  * (a press or a value set through accessibility doesn't always move it), the
  * more careful of the two.
  */
-function judge(action, screens, goal) {
-  return screens.map((screen) => classify(action, { screen, goal })).reduce((most, next) => (CAUTION[next.category] > CAUTION[most.category] ? next : most));
+function judge(action, screens, goal, { platform, shell } = {}) {
+  // Equally careful, the focus the group left (the last screen) says why: it's the one the question is worded on.
+  return screens.map((screen) => classify(action, { screen, goal, platform, shell: shellLine(shell, screen) })).reduce((most, next) => (CAUTION[next.category] >= CAUTION[most.category] ? next : most));
 }
 
 /** A new group of actions, on the screen it was chosen from: `judged`, as perform() leaves it for the next. */
@@ -571,6 +588,8 @@ export function createRun({ goal, previous = [], host, model, confirm, inquire =
     looks: 0,
     /** Sensitive steps done in this task (sensitiveKey), and how often the model has asked for one again. */
     doneSensitive: new Set(),
+    /** What this task has typed at each terminal's prompt since its last Enter (actions.js shellTyped). */
+    shell: new Map(),
     repeats: 0,
     /** The screen as read just after the last step, which is the next step's. */
     next: null,
@@ -697,8 +716,9 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
     run.failures += 1;
     return { halted: true };
   }
-  const label = describeAction(action, seen.snapshot, platform);
-  const { category, reason } = judge(action, judged.screen === seen.snapshot ? [seen.snapshot] : [seen.snapshot, judged.screen], goal);
+  let label = describeAction(action, seen.snapshot, platform);
+  let verdict = judge(action, judged.screen === seen.snapshot ? [seen.snapshot] : [seen.snapshot, judged.screen], goal, { platform, shell: run.shell });
+  const { category, reason } = verdict;
   if (category === 'blocked') {
     onStep({ phase: 'acted', label, ok: false, detail: reason });
     run.lastResult = { action: label, ok: false, detail: reason };
@@ -717,7 +737,7 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
       return { halted: true };
     }
   }
-  const key = category === 'sensitive' ? sensitiveKey(action, seen.snapshot) : null;
+  let key = category === 'sensitive' ? sensitiveKey(action, seen.snapshot) : null;
   if (key && doneSensitive.has(key)) {
     run.repeats += 1;
     onStep({ phase: 'acted', label, ok: false, detail: 'not repeated' });
@@ -725,14 +745,59 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
     run.lastResult = { action: label, ok: false, detail: 'Already done once in this task, with the user’s OK. It is never repeated: if the goal is done, finish.' };
     return { halted: true, repeated: true };
   }
+  /** The screen was read again after the user's yes: the step is done to that read, and checked (the rest of its group was chosen for the read before). */
+  let reread = false;
   if (requiresConfirmation(BOUNDARY, category)) {
     // Asked as a person would ask it; the pill, the log and the model keep the step's own words.
-    const question = askLabel(action, judged.screen, { reason, platform });
-    onStep({ phase: 'asking', label: question });
-    const approved = await confirm({ label: question, reason });
-    if (signal?.aborted) return { stop: run.end(false, '', { cancelled: true }) };
-    if (!approved) return { stop: run.end(false, 'Okay, I didn’t do that.', { declined: true }) };
+    let question = askLabel(action, judged.screen, { ...verdict, platform });
+    for (let asked = 1; ; asked++) {
+      onStep({ phase: 'asking', label: question });
+      const approved = await confirm({ label: question, reason: verdict.reason });
+      if (signal?.aborted) return { stop: run.end(false, '', { cancelled: true }) };
+      if (!approved) return { stop: run.end(false, 'Okay, I didn’t do that.', { declined: true }) };
+      if (!RECHECKED.has(action.action)) break;
+      // The yes may have taken many seconds: the screen is read again, and the step is done only to what they said
+      // yes to (actions.js stillMeant). Changed, they're asked again about what it would be done to now.
+      const fresh = await host.observe();
+      if (signal?.aborted) return { stop: run.end(false, '', { cancelled: true }) };
+      if (!fresh.ok) {
+        onStep({ phase: 'acted', label, ok: false, detail: 'couldn’t read the screen again after the yes' });
+        return { stop: run.end(false, 'I couldn’t read the screen again after you said yes, so I didn’t do it.') };
+      }
+      // Keys and text are checked against the focus they were asked about with: as the group's steps before it left it.
+      const still = stillMeant(action, seen.snapshot, fresh.snapshot, judged.screen);
+      // A read of its own (the driver acts on its newest read alone): the step's ids are this one's from here on.
+      if (fresh.snapshot !== seen.snapshot) {
+        seen = fresh;
+        judged = newGroup(seen);
+        run.next = fresh.snapshot;
+        reread = true;
+      }
+      if (!still.action) {
+        onStep({ phase: 'acted', label, ok: false, detail: 'the screen changed while asking' });
+        run.lastResult = { action: label, ok: false, detail: CHANGED_WHILE_ASKING };
+        remember(memory, label, run.lastResult, false);
+        return { halted: true };
+      }
+      action = still.action;
+      label = describeAction(action, seen.snapshot, platform);
+      if (still.same) break;
+      if (asked >= RE_ASKS + 1) return { stop: run.end(false, 'The screen kept changing while I waited, so I didn’t do it.') };
+      const now = judge(action, [seen.snapshot], goal, { platform, shell: run.shell });
+      if (now.category === 'blocked') {
+        onStep({ phase: 'acted', label, ok: false, detail: now.reason });
+        run.lastResult = { action: label, ok: false, detail: now.reason };
+        remember(memory, label, run.lastResult, false);
+        run.failures += 1;
+        return { halted: true };
+      }
+      // Asked in the words for it now, or (it no longer needing a yes on its own) in the words it was asked in.
+      if (now.category === 'sensitive') verdict = now;
+      key = sensitiveKey(action, seen.snapshot);
+      question = changedQuestion(askLabel(action, seen.snapshot, { ...verdict, platform }), still.window ? seen.snapshot : null, still.picked);
+    }
   }
+  if (reread) verify = true;
   // Play, pressed last and asked for again with nothing done between: not pressed, once. However long the model
   // took to ask, it asked from the screen as read just after the press. The app gets a moment, the screen is read
   // afresh, and if it's asked for again after that, it's meant.
@@ -799,6 +864,7 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
   if (toggle.length) run.toggled = toggle;
   else if (!READ_ACTIONS.has(action.action)) run.toggled = null;
   if (key) doneSensitive.add(key);
+  shellTyped(run.shell, action, seen.snapshot, platform);
   if (result.landed) landed.set(landedKey(action, seen.snapshot), 0);
   if (!READ_ACTIONS.has(action.action)) {
     run.trace.push(traced(action, seen.snapshot, category, result));
@@ -813,7 +879,7 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
   if (moved) run.failures = 0;
   // A look that came back with something to go on: controls found, or a picture taken.
   const looked = READ_ACTIONS.has(action.action) && result.ok === true && (action.action === 'screenshot' || (Array.isArray(result.found) && result.found.length > 0));
-  return { result, moved, looked };
+  return { result, moved, looked, ...(reread ? { reread: true } : {}) };
 }
 
 /**
@@ -1019,6 +1085,8 @@ export async function lookStep(run, { what = '', done = null, maxCalls = Infinit
       if (outcome.halted) break;
       progressed ||= outcome.moved;
       looked ||= outcome.looked === true;
+      // Read again after the user's yes: the rest of the group's ids are of the read before.
+      if (outcome.reread) break;
     }
     // Refused outright, it's the guards' to count: nothing was done again.
     if (run.actions > actionsBefore) {

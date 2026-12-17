@@ -42,7 +42,7 @@ export const PERMISSIONS = {
   },
   screen: {
     label: 'Screen Recording',
-    why: 'Lets the voice assistant send a model that reads pictures one of the window it’s working in, when the window’s words aren’t enough. Up to three a task, never with a password field showing.',
+    why: 'Lets the voice assistant send a model that reads pictures one of the window it’s working in, when the window’s words aren’t enough. Up to three a task, with password and card fields blacked out, and none while a password is being typed.',
     tier: 'optional',
     platforms: ['darwin'],
     cant: 'look at a picture of the window'
@@ -90,6 +90,16 @@ export const PERMISSIONS = {
     cant: 'tell who your texts are from',
     thing: 'your contacts'
   },
+  // Esc twice stops a task: listed once it's been asked about (esc-stop.js).
+  inputMonitoring: {
+    label: 'Input Monitoring',
+    why: 'Lets you stop any task he’s doing by pressing Esc twice. Jester only watches for the Esc key: nothing else you type is seen or kept.',
+    tier: 'optional',
+    platforms: ['darwin'],
+    whenKnown: true,
+    cant: 'see Esc pressed twice to stop a task',
+    thing: 'your key presses'
+  },
   automation: {
     label: 'Automation: Messages',
     why: 'Lets Jester send the texts you ask him to through the Messages app, after your yes.',
@@ -112,7 +122,8 @@ const MAC_PANES = {
   files: 'Files and Folders',
   automation: 'Automation',
   fullDisk: 'Full Disk Access',
-  contacts: 'Contacts'
+  contacts: 'Contacts',
+  inputMonitoring: 'Input Monitoring'
 };
 const WINDOWS_PANES = { camera: 'Camera', microphone: 'Microphone', location: 'Location' };
 
@@ -172,7 +183,7 @@ function action(id, status, platform) {
   // macOS prompts only for media it hasn't asked about (Screen Recording's
   // prompt also puts Jester in its list); Accessibility's prompt adds Jester
   // to the list and points at Settings, every time.
-  if (platform === 'darwin' && ['camera', 'microphone', 'screen', 'location', 'contacts'].includes(id) && status === 'not-determined') return 'request';
+  if (platform === 'darwin' && ['camera', 'microphone', 'screen', 'location', 'contacts', 'inputMonitoring'].includes(id) && status === 'not-determined') return 'request';
   // Whether he may control Messages is asked by asking Messages something, which also says whether it was allowed.
   if (platform === 'darwin' && id === 'automation' && (status === 'not-determined' || status === 'unknown')) return 'request';
   if (platform === 'darwin' && id === 'accessibility') return 'request';

@@ -7,7 +7,7 @@
 //! The process is per-monitor DPI aware, so every coordinate here is a
 //! physical pixel on the virtual desktop.
 
-use crate::protocol::{Button, MediaKey, Modifier, ScrollUnit};
+use crate::protocol::{Button, MediaKey, Modifier, ScrollUnit, OWN_EVENT_STAMP};
 use crate::{Poster, Result};
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -61,6 +61,73 @@ pub fn permissions(_prompt: bool) -> Value {
     })
 }
 
+/// Windows has no Secure Input: password fields are found by their role alone.
+pub fn secure_input() -> bool {
+    false
+}
+
+/// Windows asks nothing for a keyboard hook.
+pub fn listen_access(_prompt: bool) -> bool {
+    true
+}
+
+/// Whether a key-down is the user's own plain Esc: not one Jester sent (OWN_EVENT_STAMP in its extra info), and not
+/// a key held down repeating (`held`: Esc already down).
+fn users_escape(vk: u32, extra: usize, held: bool) -> bool {
+    vk == u32::from(VK_ESCAPE.0) && extra != OWN_EVENT_STAMP as usize && !held
+}
+
+thread_local! {
+    /// Esc is down: a held key's repeats aren't more presses.
+    static ESC_DOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, HHOOK, KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP};
+    if code >= 0 {
+        let key = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let message = wparam.0 as u32;
+        if key.vkCode == u32::from(VK_ESCAPE.0) && (message == WM_KEYUP || message == WM_SYSKEYUP) {
+            ESC_DOWN.with(|down| down.set(false));
+        } else if message == WM_KEYDOWN || message == WM_SYSKEYDOWN {
+            let held = key.vkCode == u32::from(VK_ESCAPE.0) && ESC_DOWN.with(|down| down.replace(true));
+            if users_escape(key.vkCode, key.dwExtraInfo, held) {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "{}", json!({ "event": "escape" }));
+                let _ = out.flush();
+            }
+        }
+    }
+    unsafe { CallNextHookEx(Some(HHOOK::default()), code, wparam, lparam) }
+}
+
+/// `--watch-keys`: the user's own Esc presses, a line each, from a low-level keyboard hook that only listens. Only
+/// Esc is ever said: no other key leaves this process. It ends when stdin closes (Jester is gone).
+pub fn watch_keys() -> i32 {
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage, MSG, WH_KEYBOARD_LL};
+    let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0) };
+    if hook.is_err() {
+        println!("{}", json!({ "event": "unavailable", "why": "the keyboard hook couldn't be set" }));
+        return 2;
+    }
+    std::thread::spawn(|| {
+        use std::io::Read;
+        let mut sink = [0u8; 256];
+        while matches!(std::io::stdin().read(&mut sink), Ok(n) if n > 0) {}
+        std::process::exit(0);
+    });
+    println!("{}", json!({ "event": "ready" }));
+    let mut message = MSG::default();
+    while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
+        unsafe {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    0
+}
+
 pub fn init_query_thread() {
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
 }
@@ -77,14 +144,14 @@ fn send(inputs: &[INPUT]) -> Result<()> {
 fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+        Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: OWN_EVENT_STAMP as usize } },
     }
 }
 
 fn keyboard(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: OWN_EVENT_STAMP as usize } },
     }
 }
 
@@ -684,7 +751,7 @@ fn entry(id: usize, role: &str, label: Option<String>, element: &IUIAutomationEl
 
 /// The controls in the front window, numbered for `act`. (`pid` is for macOS,
 /// where an app's windows can be read without it being in front.)
-pub fn snapshot(_pid: Option<i32>, exclude: Option<i32>, limit: usize, _debug: bool, panel: bool) -> Result<Value> {
+pub fn snapshot(_pid: Option<i32>, exclude: Option<i32>, limit: usize, _debug: bool, panel: bool, peek: bool) -> Result<Value> {
     if panel {
         return Err("there is no menu-bar panel to read on Windows".into());
     }
@@ -766,12 +833,15 @@ pub fn snapshot(_pid: Option<i32>, exclude: Option<i32>, limit: usize, _debug: b
             stack.push((child, depth + 1, owner, inner.clone()));
         }
     }
-    let number = LISTED.with(|listed| {
-        let mut listed = listed.borrow_mut();
-        listed.0 += 1;
-        listed.1 = handles;
-        listed.2 = Some(root);
-        listed.0
+    // Only looked at (`peek`): the last numbered read stays the one acted on.
+    let number = (!peek).then(|| {
+        LISTED.with(|listed| {
+            let mut listed = listed.borrow_mut();
+            listed.0 += 1;
+            listed.1 = handles;
+            listed.2 = Some(root);
+            listed.0
+        })
     });
     let mut title = [0u16; 512];
     let length = unsafe { GetWindowTextW(window, &mut title) };

@@ -1008,7 +1008,8 @@ async function okAnswer(node, option) {
   node.okError = '';
   fill(node);
   try {
-    const result = await chrome.runtime.sendMessage({ type: 'jester/talk-type', text: option });
+    // With the question it was on: one that's over answers nothing, not the one asked since (main.js talk-type).
+    const result = await chrome.runtime.sendMessage({ type: 'jester/talk-type', text: option, ...(node.card?.id ? { asking: String(node.card.id) } : {}) });
     if (result?.ok === false) throw new Error(String(result.error || ''));
     node.okAnswer = option;
   } catch {

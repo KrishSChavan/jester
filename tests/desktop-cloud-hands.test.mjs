@@ -64,7 +64,8 @@ test('the link the server printed is the only kind taken', () => {
 
 test('with no Mac, nothing is known, a command says why, and a question is asked here', async () => {
   const asked = [];
-  const hands = createRemoteHands({ onAsk: (label) => asked.push(label) });
+  // Answered at once here: how soon a yes may come is answer-timing's test.
+  const hands = createRemoteHands({ onAsk: (label) => asked.push(label), armMs: 0 });
   assert.equal(await hands.commands.knows('open safari'), false);
   assert.equal(await hands.commands.risky('delete it'), false);
   assert.deepEqual(await hands.commands.run('open safari'), { outcome: { ok: false, text: NO_MAC } });

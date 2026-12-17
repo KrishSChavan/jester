@@ -123,16 +123,113 @@ export function drawMarks(pixels, width, height, marks) {
   return pixels;
 }
 
-/** A card's number or code, as a field names it: not a thing to take a picture of. */
-const CARD_FIELD = /\b(?:card ?number|credit card|debit card|cvv|cvc|security code|expir(?:y|ation))\b/i;
+/**
+ * What a field asks for that no picture shows, as its name or hint says it (macOS's accessibility tree has no
+ * autocomplete to go by): a card's number, its code or expiry, a bank account (IBAN, routing or account number), a
+ * social security number, a one-time code.
+ */
+const SECRET_FIELD =
+  /\b(?:card ?(?:number|no\.?|#)|credit card|debit card|cc ?(?:number|num|#)|cvv2?|cvc2?|csc|security code|card code|expir(?:y|ation|es)|exp(?:iry)? ?date|mm ?\/ ?yy|iban|routing number|account number|sort code|ssn|social security|national insurance|one[- ]time (?:code|password|passcode)|otp|verification code|security pin|passcode|2fa|two[- ]factor|authenticat(?:ion|or) code)\b/i;
+/** Fields a secret is typed into or picked in (an expiry month's popup). Words and buttons aren't. */
+const FIELD_ROLES = new Set(['password', 'textfield', 'searchfield', 'textarea', 'combobox', 'popup']);
+/** A card's number, whatever the field is called: 13 to 19 figures, in groups or not, that pass the Luhn check. */
+export function looksLikeCardNumber(text) {
+  const digits = String(text || '').replace(/[\s-]/g, '');
+  if (!/^\d{13,19}$/.test(digits) || /^(\d)\1+$/.test(digits)) return false;
+  let sum = 0;
+  for (let i = 0; i < digits.length; i++) {
+    let figure = Number(digits[digits.length - 1 - i]);
+    if (i % 2) figure = figure * 2 > 9 ? figure * 2 - 9 : figure * 2;
+    sum += figure;
+  }
+  return sum % 10 === 0;
+}
 
 /**
- * Why no picture may be taken of this screen, or '' when one may: never with
- * a password or card field on it, as the extension never takes one.
+ * The fields on screen a picture blacks out: every password field, and every field for a card, bank, ID or
+ * one-time code (SECRET_FIELD), or holding what reads as a card's number.
+ * @returns {object[]}  the snapshot's own elements
+ */
+export function secretFields(snapshot) {
+  return (snapshot?.elements || []).filter((element) => {
+    if (element.role === 'password') return true;
+    if (!FIELD_ROLES.has(element.role)) return false;
+    if (SECRET_FIELD.test(`${element.label || ''} ${element.placeholder || ''} ${element.in || ''}`)) return true;
+    return typeof element.value === 'string' && looksLikeCardNumber(element.value);
+  });
+}
+
+/** A frame a field can be blacked out by: somewhere, of some size. */
+const hasFrame = (element) => Number.isFinite(element?.frame?.x) && Number.isFinite(element?.frame?.y) && element.frame.w >= 0 && element.frame.h >= 0;
+
+/**
+ * Why no picture may be taken of this screen, or '' when one may. A password or card field is blacked out in the
+ * picture (the user, 2026-12-17: pictures of sign-in and checkout pages, with those fields blacked out), so it's
+ * refused only when such a field has no place on screen to black out.
  */
 export function pictureRefusal(snapshot) {
-  const fields = (snapshot?.elements || []).filter((element) => element.role !== 'text' && element.role !== 'heading');
-  if (fields.some((element) => element.role === 'password')) return 'No picture while a password field is on screen: work from the screen text.';
-  if (fields.some((element) => CARD_FIELD.test(`${element.label || ''} ${element.placeholder || ''}`))) return 'No picture while a card field is on screen: work from the screen text.';
+  const unplaced = secretFields(snapshot).filter((element) => !hasFrame(element));
+  if (unplaced.some((element) => element.role === 'password')) return 'No picture while a password field is on screen that can’t be blacked out in it: work from the screen text.';
+  if (unplaced.length) return 'No picture while a card field or code field is on screen that can’t be blacked out in it: work from the screen text.';
   return '';
+}
+
+/** How far past a secret field's frame it's blacked out, in the picture's pixels: a frame a little off still covers it. */
+export const MASK_MARGIN = 4;
+
+/**
+ * A read with everything on screen in it: not cut off at its limit (`truncated`), nor a browser page not built yet
+ * (`unbuilt`). Only from a whole read can it be known that no password or card field goes unblacked in a picture.
+ */
+export const readWhole = (snapshot) => !!snapshot && Array.isArray(snapshot.elements) && !snapshot.truncated && !snapshot.unbuilt;
+
+const BROWSERS = /^(?:google chrome(?: (?:beta|dev|canary))?|chrome|chromium|safari(?: technology preview)?|firefox|microsoft edge|edge|msedge|arc|brave browser|brave|opera|vivaldi|orion|duckduckgo|dia|zen(?: browser)?)$/i;
+const SIGN_IN_WORDS = /\b(?:password|passcode|sign[- ]?in|log[- ]?in|checkout|check out|payment|billing)\b/i;
+
+/**
+ * Whether a read that isn't whole may leave a secret field out: any web page (a sign-in or checkout can be anywhere
+ * on one), or a window whose title or words read talk of passwords, cards or paying.
+ */
+export function mayHideSecrets(snapshot) {
+  if (BROWSERS.test(String(snapshot?.app?.name || '').trim())) return true;
+  const words = [snapshot?.window?.title, ...(snapshot?.elements || []).flatMap((element) => [element.label, element.placeholder, element.in])].filter(Boolean).join(' \n ');
+  return SECRET_FIELD.test(words) || SIGN_IN_WORDS.test(words);
+}
+
+/**
+ * Whether two lists of secret fields' boxes are the same fields in the same places, each edge within `margin`: a
+ * page that moved between its read and its picture (a banner sliding in, a scroll settling) has fields where no
+ * black box was put.
+ * @param {{x:number, y:number, w:number, h:number}[]} before
+ * @param {{x:number, y:number, w:number, h:number}[]} after
+ */
+export function sameBoxes(before, after, margin = MASK_MARGIN) {
+  const near = (a, b) => ['x', 'y', 'w', 'h'].every((side) => Math.abs(a[side] - b[side]) <= margin);
+  return after.every((box) => before.some((was) => near(was, box))) && before.every((was) => after.some((box) => near(was, box)));
+}
+
+/**
+ * Paints each box solid black, in place, with MASK_MARGIN round it and rounded outwards: a secret field's frame,
+ * in the picture's pixels. Before the numbers go on, so a field's own number still shows on it.
+ * @param {Uint8Array} pixels  BGRA, as drawMarks takes them
+ * @param {{x:number, y:number, w:number, h:number}[]} boxes
+ */
+export function maskBoxes(pixels, width, height, boxes, margin = MASK_MARGIN) {
+  for (const box of boxes) {
+    if (![box?.x, box?.y, box?.w, box?.h].every(Number.isFinite)) continue;
+    const left = Math.max(0, Math.floor(box.x - margin));
+    const top = Math.max(0, Math.floor(box.y - margin));
+    const right = Math.min(width, Math.ceil(box.x + box.w + margin));
+    const bottom = Math.min(height, Math.ceil(box.y + box.h + margin));
+    for (let row = top; row < bottom; row++) {
+      for (let col = left; col < right; col++) {
+        const at = (row * width + col) * 4;
+        pixels[at] = 0;
+        pixels[at + 1] = 0;
+        pixels[at + 2] = 0;
+        pixels[at + 3] = 255;
+      }
+    }
+  }
+  return pixels;
 }

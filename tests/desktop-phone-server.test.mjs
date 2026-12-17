@@ -373,7 +373,7 @@ test('the list says what happened to which: set, cancelled, removed, done, snooz
 test('a question asked on the server, or on a Mac, says when it’s over, for its card to go', async () => {
   const settled = [];
   const asked = [];
-  const hands = createRemoteHands({ onAsk: (label, chat, more) => asked.push([label, chat, more]), onSettled: (chat) => settled.push(chat) });
+  const hands = createRemoteHands({ onAsk: (label, chat, more) => asked.push([label, chat, more]), onSettled: (chat) => settled.push(chat), armMs: 0 });
   // With no Mac, it's asked here, and over when answered.
   const chat = hands.for('phone-1');
   const answer = chat.assistant.confirm('Run Projector on');

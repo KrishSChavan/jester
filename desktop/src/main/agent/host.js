@@ -1217,7 +1217,8 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
     shot = taken.view ? { snapshot: seen.snapshot.snapshot, view: taken.view } : null;
     return {
       ok: true,
-      detail: `a picture of the window comes with the next step, ${count} control${count === 1 ? '' : 's'} numbered`,
+      // Black boxes are password and card fields hidden on purpose (window-shot.js): not empty, and never to be typed into.
+      detail: `a picture of the window comes with the next step, ${count} control${count === 1 ? '' : 's'} numbered${taken.masked ? `; ${taken.masked} password or card field${taken.masked === 1 ? ' is' : 's are'} blacked out on purpose (not empty; the user fills those)` : ''}`,
       image: taken.image,
       ...(taken.view ? { size: { width: taken.view.width, height: taken.view.height } } : {}),
       marked: taken.marked || [],
