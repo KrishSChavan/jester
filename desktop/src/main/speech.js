@@ -73,6 +73,10 @@ export function startSpeech({ log = () => undefined } = {}) {
   let nobody = null;
   /** Told of the always-on mic's audio as it comes (face-witness.js keeps how loud it was). */
   let tap = null;
+  /** Whether the always-on mic is really hearing anything (mic-watch.js): told its audio, and what its page says of it. */
+  let micWatch = null;
+  /** The voice pages it's been told of: one gone is the mic closed on purpose. */
+  const watchedPages = new WeakSet();
   /** Where voices he wasn't sure of are kept for tuning, or '' (the user's choice, off until made). */
   let keepDir = '';
   /** Clearer hearing's key and how to ask (speech/cloud-stt.js), or null: everything's heard here. */
@@ -230,10 +234,23 @@ export function startSpeech({ log = () => undefined } = {}) {
   // The always-on mic, unless a command has it. Only ever the voice page's.
   ipcMain.on('jester:listen-audio', (event, samples) => {
     if (!String(event.senderFrame?.url || event.sender.getURL()).startsWith(VOICE_PAGE)) return;
-    if (samples?.length) tap?.(samples);
+    if (samples?.length) {
+      tap?.(samples);
+      micWatch?.frame(samples);
+    }
     // Using him in the cloud: the server's recognizer hears it (cloud-link.js), not this one.
     if (diverted) return void (samples?.length && diverted(samples));
     if (listener && !current && samples?.length) service?.postMessage({ type: 'audio', samples });
+  });
+
+  // What the voice page says of its mic (voice.js status `mic`): its input's name, or why it wouldn't open.
+  ipcMain.on('jester:voice-status', (event, report) => {
+    if (!micWatch || typeof report?.mic !== 'string' || !String(event.senderFrame?.url || event.sender.getURL()).startsWith(VOICE_PAGE)) return;
+    micWatch.device(report.mic);
+    const page = event.sender;
+    if (watchedPages.has(page)) return;
+    watchedPages.add(page);
+    page.once('destroyed', () => micWatch?.closed());
   });
 
   app.on('will-quit', () => {
@@ -352,6 +369,10 @@ export function startSpeech({ log = () => undefined } = {}) {
     /** `onStranger(message)`: an utterance that wasn't the user's, with its voice, while training. */
     onStranger(fn) {
       stranger = typeof fn === 'function' ? fn : null;
+    },
+    /** `watch` (mic-watch.js): told the always-on mic's audio and its page's reports, to say when the mic is dead. */
+    watchMic(watch) {
+      micWatch = watch && typeof watch.frame === 'function' ? watch : null;
     },
     /** `fn(samples)`: the always-on mic's audio, as it arrives, wherever it then goes. */
     tapAudio(fn) {

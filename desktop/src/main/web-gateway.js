@@ -21,6 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { resolveFile, ROOTS } from './files.js';
+import { cleanBuild, phoneAppBuild } from './build-stamp.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(here, '../web');
@@ -259,8 +260,10 @@ export function landingAddress(pasted, page) {
  * @param {(report:object) => void} [options.onVoiceStatus]   the mic opened, or a sound ended
  * @param {(client:object, message:object) => void} [options.onOther]   anything else a client sends (the Mac's hands)
  * @param {(client:object) => void} [options.onVoiceClient]   the client being talked to changed
+ * @param {object|null} [options.build]   which Jester the server is (build-stamp.js buildFrame): each client's hello is
+ *   answered with it ({t:'welcome', build}), and each client's own, as it said it, is kept as `client.build`
  */
-export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessage, onStorage, onConnect = () => undefined, onClose = () => undefined, onAudio = () => undefined, onVoiceStatus = () => undefined, onOther = () => undefined, onVoiceClient = () => undefined, onSeen = () => undefined, onZone = () => undefined, onLive = null, onGoogleBack = null, login = null, log = () => undefined, beatMs = BEAT_MS }) {
+export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessage, onStorage, onConnect = () => undefined, onClose = () => undefined, onAudio = () => undefined, onVoiceStatus = () => undefined, onOther = () => undefined, onVoiceClient = () => undefined, onSeen = () => undefined, onZone = () => undefined, onLive = null, onGoogleBack = null, login = null, log = () => undefined, beatMs = BEAT_MS, build = null }) {
   if (!key || key.length < 16) throw new Error('The web gateway needs a key of at least 16 characters');
   const clients = new Set();
   /** The client being talked to: the mic is theirs, and so is his voice. */
@@ -522,6 +525,8 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
       // Where it connects from, as `tailscale serve` says: a computer and the browsers on it share one.
       from: forwardedFrom(request),
       device: { id: '', name: '', app: false },
+      // Which Jester it is, as its hello says (a Mac's), or his iPhone app's version from what it calls itself.
+      build: null,
       zone: '',
       visible: true,
       message: (message, sender) => send(client, { t: 'msg', message, sender }),
@@ -565,6 +570,9 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
             // does his iPhone app once it has his voice and makes it faster than here (native/jester-phone VoiceMaker).
             client.makesVoice = frame.makesVoice === true;
             client.zone = String(frame.zone ?? '').slice(0, 64);
+            client.build = cleanBuild(frame.build) || phoneAppBuild(client.agent);
+            // Which Jester this server is, for a piece that's behind to notice (self-update.js).
+            if (build) send(client, { t: 'welcome', build });
             keepTime(client, { opened: true });
             onConnect(client);
             return;

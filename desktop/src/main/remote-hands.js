@@ -22,9 +22,10 @@
  * 'scripts-run'), which checks each step against its own jester.json again.
  *
  * Frames, on the gateway's socket:
- *   server → Mac   { t: 'hands', id, op, ...args }            op: knows | risky | scriptsAsk | run | confirm | answer | reask | cancel | scripts | scripts-run | find | messages | where | set
+ *   server → Mac   { t: 'hands', id, op, ...args }            op: knows | risky | scriptsAsk | run | show | confirm | answer | reask | cancel | scripts | scripts-run | find | messages | where | set
  *                                                             | media-now (what's playing: now-playing.js, or null)
  *                                                             | media-do { action: toggle|next|previous|volume, value?, app? } → { ok, media?, text? }
+ *                                                             | checkup { ping } → its part of his checkup: doctor.js findings (doctor.js macPart)
  *   Mac → server   { t: 'hands-reply', id, result } | { t: 'hands-reply', id, error }
  *                                                             a run's result: { outcome, did? }, the outcome's own `did` (not done)
  *                                                             or one beside none (called off): what it got done, in plain words
@@ -34,6 +35,10 @@
  *   Mac → server   { t: 'hands-step', task, step }            a step of its task ("Click “Play”"), at most twice a second:
  *                                                             on the phone's card of the task (main.js macStep)
  *   Mac → server   { t: 'presence', idleSeconds }             how long since the user touched it
+ *   Mac → server   { t: 'mic', dead, why?, text }             its always-on mic went dead, or came back (mic-watch.js): told
+ *                                                             once each way, for his notification to the phone
+ *   Mac → server   { t: 'update', text }                      what its Jester did about updating itself (self-update.js):
+ *                                                             told here as any line of his is
  *   Mac → server   { t: 'told', text }                        typed in the Mac's own window: said to him here
  *   Mac → server   { t: 'note', text }                        a line the Mac said itself (a text came in): kept in the
  *                                                             conversation as his, who wrote and never what
@@ -42,6 +47,9 @@
  *   Mac → server   { t: 'scripts-changed', change, scripts? }  its scripts or what's on changed: Controls reads them again;
  *                                                             `scripts` is them as they are now (scripts.js snapshot)
  *   Mac → server   { t: 'scripts', scripts }                  them as they are, as it connects: for his brain only
+ *
+ * Which Jester each computer is comes in its hello (web-gateway.js keeps it as `client.build`, build-stamp.js): listed
+ * with it, for a checkup and the log, and the server's own goes back in the gateway's welcome.
  */
 
 import { createRemoteScripts, snapshotIn } from './scripts.js';
@@ -79,6 +87,8 @@ const MESSAGES_MS = 3 * 60 * 1000;
  */
 const MEDIA_MS = 9000;
 const MEDIA_DO_MS = 6000;
+/** A Mac's part of his checkup (doctor.js): its input helper and permissions are quick; a slow one is left out. */
+const CHECKUP_MS = 20000;
 /** A Mac's task's steps, taken at most this often: it sends them at most twice a second itself. */
 const STEP_MS = 250;
 
@@ -113,6 +123,7 @@ export function namedIn(text, computers) {
  * @param {(chat:string, answered?:boolean|string) => void} [deps.onSettled]   that question's over (answered, left, or its computer gone): the phone's
  *   card for it goes (main.js showAsking)
  * @param {(text:string, computer:object) => void} [deps.onTold]   typed to him in a computer's own window
+ * @param {(text:string, computer:object) => void} [deps.onUpdate]   what a computer's Jester did about updating itself
  * @param {(text:string, computer:object) => void} [deps.onNote]   a line a computer said itself (a text came in), for the conversation to keep
  * @param {(state:object) => void} [deps.onChange]   a computer came, went, or its state changed
  * @param {(change:object) => void} [deps.onScriptsChanged]   a computer's scripts changed, or one came or went: Controls reads them again
@@ -122,7 +133,7 @@ export function namedIn(text, computers) {
  * @param {() => number} [deps.now]
  * @param {number} [deps.armMs]  how long a question asked here is up before a yes to it counts (answer-timing.js)
  */
-export function createRemoteHands({ onGone = () => undefined, onAsk = () => undefined, onSettled = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onOrbTap = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, onStep = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now, armMs = ARM_MS } = {}) {
+export function createRemoteHands({ onMic = () => undefined, onUpdate = () => undefined, onGone = () => undefined, onAsk = () => undefined, onSettled = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onOrbTap = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, onStep = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now, armMs = ARM_MS } = {}) {
   /** The computers connected, by the gateway's client: { client, id, name, state, idle, joinedAt, owner }. */
   /**
    * The last computer that went, while none is connected: its name, when it went, what it could do and its scripts.
@@ -176,7 +187,7 @@ export function createRemoteHands({ onGone = () => undefined, onAsk = () => unde
   }
 
   /** A computer as it's listed: for Settings' Devices, and for him to know of. */
-  const listed = (mac) => ({ id: mac.id, name: mac.name, running: !!mac.state.running, asking: !!mac.state.asking, doing: mac.state.doing || '', engine: mac.state.engine || '', switches: { ...mac.state.switches }, abilities: mac.state.abilities, idleSeconds: idleOf(mac), chat: mac.owner || '' });
+  const listed = (mac) => ({ id: mac.id, name: mac.name, running: !!mac.state.running, asking: !!mac.state.asking, doing: mac.state.doing || '', engine: mac.state.engine || '', switches: { ...mac.state.switches }, abilities: mac.state.abilities, idleSeconds: idleOf(mac), chat: mac.owner || '', build: mac.client?.build || null });
 
   /** Whose scripts a chat sees: the computer it's on, if it has any; else the one being used that has some. */
   const hasScripts = (mac) => !!(mac?.scripts?.blocks.length || mac?.scripts?.scenes.length);
@@ -293,6 +304,22 @@ export function createRemoteHands({ onGone = () => undefined, onAsk = () => unde
             // A Mac from before Messages was its own (2026-12-04) has no such op: a text is sent the old way, by hand.
             if (/Not something the Mac does/.test(String(err.message))) return { ok: false, off: true, text: 'My app on this Mac is older: it texts by working Messages by hand.' };
             return { ok: false, text: err.code === 'no_mac' ? NO_MAC : `Your Mac couldn’t get to Messages: ${err.message}.` };
+          }
+        },
+        /**
+         * "How do I…?", pointed out on the Mac's screen and never done (show_me, agent/loop.js runGuide): op 'show',
+         * taken as this chat's as a run is, since it has the Mac's turn at its screen while it's shown. A Mac from
+         * before it could (2026-12-17) says it doesn't know the op: `off`, and he tells them in words instead.
+         */
+        async show(text, more = {}) {
+          try {
+            const came = await request(own(target(`${text} ${more?.said || ''}`)), 'show', { text: String(text ?? '').slice(0, 600) }, RUN_MS);
+            if (!came || typeof came !== 'object') return { ok: false, text: 'Your Mac didn’t say what it showed.' };
+            const shown = (Array.isArray(came.shown) ? came.shown : []).slice(0, 8).map((one) => ({ name: String(one?.name ?? '').slice(0, 60), say: String(one?.say ?? '').slice(0, 200) })).filter((one) => one.say);
+            return { ok: came.ok === true, text: String(came.text || '').slice(0, 600), ...(shown.length ? { shown } : {}), ...(came.stopped ? { stopped: true } : {}) };
+          } catch (err) {
+            if (/Not something the Mac does/.test(String(err.message))) return { ok: false, off: true, text: 'My app on your Mac is older, and can’t point things out on its screen yet.' };
+            return { ok: false, text: err.code === 'no_mac' ? NO_MAC : `Your Mac couldn’t show it: ${err.message}.` };
           }
         },
         /** `more`: where the conversation chose to have it done, and how the user likes things done (voice-runner.js run). */
@@ -454,6 +481,12 @@ export function createRemoteHands({ onGone = () => undefined, onAsk = () => unde
         if (!step || at - (mac.stepAt || 0) < STEP_MS) return;
         mac.stepAt = at;
         onStep(mac.owner || adopt(), { task: String(frame.task ?? '').replace(/\s+/g, ' ').trim().slice(0, 200), step }, listed(mac));
+      } else if (frame.t === 'mic' && typeof frame.text === 'string' && frame.text.trim()) {
+        // Its mic went dead or came back: plain words, one line, for his notification to the phone.
+        onMic({ dead: frame.dead === true, why: String(frame.why ?? '').slice(0, 20), text: frame.text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 400) }, listed(mac));
+      } else if (frame.t === 'update' && typeof frame.text === 'string' && frame.text.trim()) {
+        // What its Jester did about updating itself, or why it couldn't: plain words, for him to tell them.
+        onUpdate(frame.text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 600), listed(mac));
       } else if (frame.t === 'presence' && Number.isFinite(frame.idleSeconds)) {
         mac.idle = { seconds: Math.max(0, frame.idleSeconds), at: now() };
       } else if (frame.t === 'scripts') {
@@ -558,6 +591,23 @@ export function createRemoteHands({ onGone = () => undefined, onAsk = () => unde
         if (err.code !== 'no_mac' && !/Not something the Mac does/.test(String(err.message))) log('hands: music not answered:', err.message);
         return null;
       }
+    },
+
+    /**
+     * His checkup (doctor.js), asked of every computer linked: each one's own part (permissions, its input helper, its
+     * mic, Chrome, its voice), or why it didn't say. A Mac from before 2026-12-17 doesn't know the op.
+     * @returns {Promise<{id:string, name:string, findings?:object[], error?:string}[]>}
+     */
+    async checkup({ ping = false, device = '' } = {}) {
+      const asked = device ? [byId(device)].filter(Boolean) : [...macs.values()];
+      return Promise.all(asked.map(async (mac) => {
+        try {
+          const found = await request(mac, 'checkup', { ping: ping === true }, CHECKUP_MS);
+          return { id: mac.id, name: mac.name, findings: Array.isArray(found) ? found.slice(0, 40) : [] };
+        } catch (err) {
+          return { id: mac.id, name: mac.name, error: String(err?.message || err).slice(0, 200) };
+        }
+      }));
     },
 
     /** A chat's own commands and assistant. */

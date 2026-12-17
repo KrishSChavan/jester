@@ -4021,6 +4021,21 @@ None tried with your Messages.
      Reply; "click News" never clicks "New".
 217. **Screen read ahead.** Start any computer task by voice: the task's end line in dev.log says "read ahead, N ms
      saved" (or "not used" when the window changed in between).
+218. **A ripple where he clicks** (2026-12-17, Visibility bundle; Jester restarted). During any task a light-blue ring
+     shows on each control just before it's clicked. When he asks "Send …?", the control is outlined with the
+     question beside it until you answer.
+219. **"How do I…" shows, then offers.** "Jester, how do I turn on Night Shift?": he points at each control in turn
+     with a sentence beside it, clicks nothing, then asks "Want me to do it?". "Okay thanks" does nothing; "yes, do
+     it" does it (with the usual questions for settings).
+220. **Check everything.** Say "check everything" (or Settings › General › Check everything): a plain list of what's
+     broken with how to fix each, then the versions of server, Mac, extension and phone. A minute after each start
+     he says only what's broken, and not the same thing again for 12 hours.
+221. **Mic dead.** While he's listening, pick a muted/unplugged input in Sound settings: within ~30 s the pill and
+     your phone say the microphone isn't hearing anything; put it back: he says it's working again. Once each.
+222. **He updates himself.** After a push to main, within ~6 h (or soon after the Mac links with a newer build), the
+     server updates at a quiet moment and restarts; you're told after ("I updated myself to …"). The Mac does the
+     same only when this checkout has no uncommitted or unpushed work (else he tells you once). A Chrome extension
+     loaded from the folder reloads itself when idle; the Web Store copy and the iPhone app are only told.
 
 
 ### Hermes, for big jobs (2026-12-10)

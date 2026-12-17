@@ -226,10 +226,23 @@ ssh ubuntu@<server IP> sudo systemctl restart jester
 | Is he running? | `systemctl status jester` |
 | What's he doing? | `tail -f ~/.config/Jester/logs/dev.log` |
 | Why didn't he start? | `journalctl -u jester -n 80` |
-| Update him | run the setup line again: it pulls the latest and restarts him |
+| Update him | he does it himself (below); by hand: `cd ~/jester && git fetch -q origin main && git checkout -q -B main origin/main && sudo systemctl restart jester` (`npm ci` in `desktop/` too when packages changed), or run the setup line again |
+| What did he update? | `cat ~/.config/Jester/self-update.json`, and `grep 'update:' ~/.config/Jester/logs/dev.log` |
 | A new key (everyone signs in again) | `rm ~/.config/Jester/web-key && sudo systemctl restart jester` |
 | Is Hermes running? (if set up) | `systemctl status jester-hermes` |
 | What's Hermes doing? | `journalctl -u jester-hermes -f`, and Jester's side: `grep -i hermes ~/.config/Jester/logs/dev.log \| tail` |
+
+**He updates himself** (`src/main/self-update.js`): every few hours, and soon after a linked Mac says it's on
+something newer, he fetches `origin main`. Only a fast-forward is ever taken, and only at a calm moment (no task
+running or asking, nobody talking to him by voice or touching anything for a few minutes): `npm ci` if
+`package-lock.json` changed, into `desktop/.update-packages` and swapped in only once whole (then Electron's sandbox
+helper is made root's again, which needs the `sudo` without a password Ubuntu's user has; the old packages wait in
+`desktop/node_modules.before-update` until he's started again), then he exits and systemd starts him again. He tells
+you what he did as any line of his (said, or sent to your phone). With changes in `~/jester` not committed, commits
+there that aren't on GitHub, or another branch checked out, he leaves it and tells you once. An update that changes
+how the server and your Mac talk waits until the Mac has it. A step that fails puts the files and packages back,
+keeps the old version running, isn't tried again for half a day, and says so. The Mac running him from a checkout
+does the same; `JESTER_NO_SELF_UPDATE=1` in `~/jester.env` turns it off.
 
 ## Searching the web
 

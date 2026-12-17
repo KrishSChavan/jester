@@ -12,10 +12,13 @@ import { BrowserWindow, screen } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { post, postTo } from './chrome-bridge.js';
+import { toDipFrame } from './driver.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PRELOAD = path.join(here, '../preload/chrome-shim.cjs');
 const PAGE = 'jester://app/overlay/overlay.html';
+/** The longest any mark of the assistant's stays up: longer than a question waits (assistant.js APPROVAL_MS). */
+const MARK_MOST_MS = 5 * 60_000;
 
 function makeWindow(display) {
   const win = new BrowserWindow({
@@ -91,6 +94,17 @@ export function createOverlays() {
   }
   let cursorOn = null;
   let outlinedOn = null;
+  /** The assistant's marks on screen (`marks`), by id: the display each is on, and its timer when it goes by itself. */
+  const marked = new Map();
+  let marksMade = 0;
+  const dropMark = (id) => {
+    const one = marked.get(id);
+    if (!one) return;
+    clearTimeout(one.timer);
+    marked.delete(id);
+    const win = windows.get(one.on);
+    if (win && !win.isDestroyed()) postTo(win.webContents, { type: 'jester/overlay-mark', id, hidden: true });
+  };
   const hideCursor = () => {
     const win = cursorOn === null ? null : windows.get(cursorOn);
     if (win && !win.isDestroyed()) postTo(win.webContents, { type: 'jester/overlay-cursor', hidden: true });
@@ -130,6 +144,48 @@ export function createOverlays() {
       if (target) postTo(target.win.webContents, { type: 'jester/overlay-ripple', x: target.x, y: target.y });
     },
     /**
+     * What the assistant draws of where it acts (agent/host.js), given in the driver's coordinates (screen pixels on
+     * Windows, points on a Mac) and drawn in each display's own: a ripple where a click lands, an outline held on the
+     * control a question is about (tone 'ask'), and show mode's numbered points ('show', then 'done' once the next is
+     * up). A mark stays until it's taken down, or for `ms`; at most MARK_MOST_MS whatever it is, so none is left up.
+     */
+    marks: {
+      ripple(point) {
+        const at = point && Number.isFinite(point.x) && Number.isFinite(point.y) ? toDipFrame(screen, { x: point.x, y: point.y, w: 0, h: 0 }) : null;
+        if (!at) return;
+        const target = over(at);
+        if (target) postTo(target.win.webContents, { type: 'jester/overlay-ripple', x: target.x, y: target.y, mark: true });
+      },
+      /** @returns {string|null} the mark's id: `id` when one is given (it's redrawn), else a new one */
+      mark(frame, { label = '', step = 0, tone = 'show', ms = 0, id = '' } = {}) {
+        const dip = frame && [frame.x, frame.y, frame.w, frame.h].every(Number.isFinite) && frame.w > 0 && frame.h > 0 ? toDipFrame(screen, frame) : null;
+        const target = dip && over({ x: dip.x + dip.w / 2, y: dip.y + dip.h / 2 });
+        if (!target) return null;
+        const key = id && marked.has(id) ? id : `m${(marksMade += 1)}`;
+        const was = marked.get(key);
+        if (was && was.on !== target.id) dropMark(key);
+        clearTimeout(was?.timer);
+        const timer = setTimeout(() => dropMark(key), ms > 0 ? Math.min(ms, MARK_MOST_MS) : MARK_MOST_MS);
+        marked.set(key, { on: target.id, timer });
+        postTo(target.win.webContents, {
+          type: 'jester/overlay-mark',
+          id: key,
+          x: target.x - dip.w / 2,
+          y: target.y - dip.h / 2,
+          w: dip.w,
+          h: dip.h,
+          label: String(label || '').slice(0, 200),
+          step: Number.isInteger(step) && step > 0 ? step : 0,
+          tone: ['ask', 'show', 'done'].includes(tone) ? tone : 'show'
+        });
+        return key;
+      },
+      unmark: (id) => dropMark(id),
+      clear() {
+        for (const id of [...marked.keys()]) dropMark(id);
+      }
+    },
+    /**
      * Runs `task` with every overlay hidden: macOS's accessibility lookups
      * stop at an Electron window drawn over everything, click-through or not.
      */
@@ -159,6 +215,8 @@ export function createOverlays() {
     /** The overlay on the display with the pointer. */
     activeWindow: () => windows.get(active ?? cursorDisplay()) || null,
     destroy() {
+      for (const one of marked.values()) clearTimeout(one.timer);
+      marked.clear();
       for (const win of windows.values()) if (!win.isDestroyed()) win.destroy();
       windows.clear();
     }

@@ -307,9 +307,52 @@ function drawVoice(voice) {
   showVoice('listening', voice.hold || VOICE_IDLE_MS, { held: !!voice.hold });
 }
 
+/**
+ * One of the assistant's marks, in this overlay's own coordinates (src/main/overlay.js marks): an outline on a
+ * control, numbered in show mode, with its words beside it, below it where there's room and above where there isn't.
+ * `hidden` takes it down. Drawn again by id, it moves and changes as it's told.
+ */
+function drawMark(message) {
+  const id = `mark-${String(message.id || '').replace(/[^\w-]/g, '')}`;
+  let mark = document.getElementById(id);
+  if (message.hidden) {
+    mark?.remove();
+    return;
+  }
+  if (!mark) {
+    mark = document.createElement('div');
+    mark.id = id;
+    mark.className = 'mark';
+    mark.innerHTML = '<span class="badge"></span><span class="words"></span>';
+    $('marks').append(mark);
+  }
+  const pad = 4;
+  mark.dataset.tone = message.tone || 'show';
+  // Placed by left and top: a transform's move would be scaled by its animation's `scale` (CSS applies that after it).
+  mark.style.left = `${message.x - pad}px`;
+  mark.style.top = `${message.y - pad}px`;
+  mark.style.width = `${message.w + pad * 2}px`;
+  mark.style.height = `${message.h + pad * 2}px`;
+  const badge = mark.querySelector('.badge');
+  badge.textContent = message.step ? String(message.step) : '';
+  badge.hidden = !message.step;
+  const words = mark.querySelector('.words');
+  // Its words are kept when it's only redrawn dimmed (a show's earlier point): the number is enough then.
+  if (typeof message.label === 'string' && message.label) words.textContent = message.label;
+  words.hidden = message.tone === 'done' || !words.textContent;
+  mark.classList.toggle('above', message.y + message.h + 72 > window.innerHeight);
+  // Kept on screen: words near the right edge go left of the box's start instead of off it.
+  words.style.left = `${Math.min(0, window.innerWidth - 16 - Math.min(360, window.innerWidth * 0.6) - (message.x - pad))}px`;
+}
+
 function ripple(message) {
   const ring = $('ripple');
-  ring.style.transform = `translate3d(${message.x}px, ${message.y}px, 0)`;
+  // By left and top, not a transform: its animation's `scale` would scale a transform's move too, and the ring
+  // landed further from the corner of the screen the further the click was from it.
+  ring.style.left = `${message.x}px`;
+  ring.style.top = `${message.y}px`;
+  // A task's click (src/main/overlay.js marks): in the marks' colour, with a dark edge, so it shows on a white page too.
+  ring.classList.toggle('task', message.mark === true);
   ring.classList.remove('go');
   void ring.offsetWidth; // restart the animation
   ring.classList.add('go');
@@ -335,6 +378,9 @@ chrome.runtime.onMessage.addListener((message) => {
       break;
     case 'jester/overlay-ripple':
       ripple(message);
+      break;
+    case 'jester/overlay-mark':
+      drawMark(message);
       break;
     case 'jester/overlay-active':
       active = message.display === display;

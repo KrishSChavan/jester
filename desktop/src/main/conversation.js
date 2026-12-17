@@ -254,6 +254,7 @@ export function leadIn(call) {
   if (call?.name === 'find_videos') return 'Let me find some videos.';
   if (call?.name === 'read_page') return 'Let me read that page.';
   if (call?.name === 'use_browser' || call?.name === 'use_computer') return 'Give me a moment with that.';
+  if (call?.name === 'show_me') return 'Let me show you on your screen.';
   return '';
 }
 
@@ -1863,6 +1864,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   const kit = brain
     ? createTools({
         run: (command, more) => handOn(command, more),
+        // "How do I…?", pointed out on the computer's screen (show_me); on a server, the Mac's, over its link.
+        show: commands.show ? (how, more) => commands.show(how, more) : null,
         inquire: assistant.inquire ? (asked) => assistant.inquire(asked) : null,
         recall: vaultMemory ? (query) => vaultMemory.recall(query, []) : null,
         // Files and folders by name, on the computer (find-files.js); on a server, the Mac's, over its link.
@@ -2448,7 +2451,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           // On the phone, a live card while it works: "Searching the web", then how it went (jester/work).
           const ended = workBegun(call.name, call.input || {});
           const plugin = connections?.plugins?.toolOf?.(call.name);
-          const came = call.name === 'use_connection' ? await openPlugin(call.input, offered) : plugin ? await pluginCall(call, plugin) : await kit.call(call.name, call.input, { said, context, overheard: tainted, typed });
+          const came = call.name === 'use_connection' ? await openPlugin(call.input, offered) : plugin ? await pluginCall(call, plugin) : await kit.call(call.name, call.input, { said, context, overheard: tainted, typed, moved: over });
           if (plugin?.google) googled = true;
           ended(came);
           noteRouted(call, came);

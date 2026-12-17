@@ -12,10 +12,12 @@
  *   the extension as its own cursor's are.
  *
  * Messages are JSON objects with a `type`:
- *   from the extension: hello {version, settings}, settings {settings}, pill {voice},
+ *   from the extension: hello {version, settings, build?}, settings {settings}, pill {voice},
  *     ask {id, label, open?, options?}, done {id, ok, say, trace?, chose?, did?}, reply {id, result}, voice {},
  *     scrape {id, request}, scrape-cancel {id}, code {id, host}, code-cancel {id}
- *   to it: welcome {version, scraping, codes}, task {id, text, meant?, ways?}, answer {id, approved, text?}, cancel {},
+ *   to it: welcome {version, scraping, codes, build?}, task {id, text, meant?, ways?}, answer {id, approved, text?}, cancel {},
+ *     reload {} (a copy loaded from a folder, whose files have changed: it reloads itself, or says reload-later {why}
+ *     while it has work of its own),
  *     scrape-result {id, result}, code-result {id, ok, code?, service?, why?},
  *     request {id, op, ...}, op being knows {text}, aim {x, y, radius} or act {action, source, gesture}
  */
@@ -44,9 +46,10 @@ export const browserish = (text) => BROWSERISH.test(String(text || ''));
  * @param {(request:{host:string, said:string, since:number}, options:{signal:AbortSignal}) => Promise<{ok:boolean, code?:string, service?:string, why?:string}>} [deps.onCode]
  *   a verification code that came by text, for the site the extension's task (one of Jester's, running now) is
  *   signing in at: matched and asked about by the app (messages/codes.js), and only ever sent over this link
+ * @param {object|null} [deps.build]  which Jester the app is (build-stamp.js buildFrame), said in its welcome
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createChromeLink({ send, version, onChange = () => undefined, onPill = () => undefined, onAsk = async () => false, onVoice = () => undefined, onScrape, onCode = null, log = () => undefined }) {
+export function createChromeLink({ send, version, build = null, onChange = () => undefined, onPill = () => undefined, onAsk = async () => false, onVoice = () => undefined, onScrape, onCode = null, log = () => undefined }) {
   let linked = null;
   let browser = null;
   let next = 0;
@@ -114,8 +117,10 @@ export function createChromeLink({ send, version, onChange = () => undefined, on
     message(message) {
       switch (message?.type) {
         case 'hello':
-          linked = { version: String(message.version || ''), settings: message.settings || {} };
-          send({ type: 'welcome', version, scraping: typeof onScrape === 'function', codes: typeof onCode === 'function' });
+          // build (2026-12-17 on): whether it's loaded from a folder (a repository's copy) and since when, for an app
+          // whose copy of its files is newer to have it reload itself (self-update.js). The Web Store's updates itself.
+          linked = { version: String(message.version || ''), settings: message.settings || {}, unpacked: message.build?.unpacked === true, loadedAt: Number.isFinite(message.build?.loadedAt) ? message.build.loadedAt : 0, link: Number.isInteger(message.build?.link) ? message.build.link : 0 };
+          send({ type: 'welcome', version, scraping: typeof onScrape === 'function', codes: typeof onCode === 'function', ...(build ? { build } : {}) });
           log('chrome link: linked to Jester', linked.version);
           return onChange();
         case 'settings':
@@ -194,6 +199,10 @@ export function createChromeLink({ send, version, onChange = () => undefined, on
           coding.delete(message.id);
           return undefined;
         }
+        // Asked to reload while it had work of its own (a task typed into its popup, a page being read): later.
+        case 'reload-later':
+          log('chrome link: the extension is busy, and reloads later:', String(message.why || '').slice(0, 80));
+          return undefined;
         default:
           return undefined;
       }
@@ -220,6 +229,20 @@ export function createChromeLink({ send, version, onChange = () => undefined, on
     },
     get version() {
       return linked?.version || '';
+    },
+    /** What the linked extension said of itself: {version, unpacked, loadedAt, link}; null while unlinked. */
+    get extension() {
+      return linked ? { version: linked.version, unpacked: linked.unpacked, loadedAt: linked.loadedAt, link: linked.link } : null;
+    },
+    /**
+     * A copy loaded from a folder reloads its files (chrome.runtime.reload): only such a copy is asked, and only one
+     * from 2026-12-17 on answers. The link closes, and comes back with the new files. False when it isn't one, or
+     * when it's at work for the app (a task, a page being read, a code). Busy with its own work, the extension says
+     * `reload-later` and stays as it is: it's reloaded once it comes back on newer files, not when this is asked.
+     */
+    reload() {
+      if (!linked?.unpacked || task || scraping.size || coding.size) return false;
+      return send({ type: 'reload' }) !== false;
     },
     /** Whether the app in front is the browser the extension is in. */
     inFront: (pid) => !!linked && !!browser && pid === browser,

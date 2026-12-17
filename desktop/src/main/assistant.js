@@ -16,6 +16,7 @@ import { MSG } from '../../../jester-extension/src/common/constants.js';
 import { clearConnection, connectionSummary, saveConnection, setConnectionUses } from '../../../jester-extension/src/common/credentials.js';
 import { taskCaption } from './agent/actions.js';
 import { runPlannedAgent } from './agent/executor.js';
+import { runGuide } from './agent/loop.js';
 import { createDesktopHost } from './agent/host.js';
 import { planSummary, stepLine } from './agent/plan.js';
 import { replaySteps } from './agent/replay.js';
@@ -113,6 +114,8 @@ export function chosen(answer, options = []) {
  * @param {{show:(question:string) => void, hide:() => void}} deps.prompt  the question's window, with Allow and Don't
  * @param {number} [deps.exclude]  Jester's own process, whose windows the assistant never works in
  * @param {(task:Function) => Promise} [deps.quietly]  with the overlays hidden, as screen reading needs
+ * @param {object} [deps.marks]  what's drawn on screen of where a task acts (overlay.js marks): a ripple on each click,
+ *   an outline on what a question is about, and show mode's points (agent/host.js)
  * @param {(busy:boolean) => void} [deps.onBusy]  a task began, or the last one ended
  * @param {(chose:{about:string, choice:string}) => void} [deps.onChose]  the user answered a question a task of his
  *   asked them, which said what it was about: called as they answer, for ways.js to keep (a `run` may be given its own)
@@ -135,8 +138,8 @@ export function chosen(answer, options = []) {
  * @param {number} [deps.armMs]  how long a question is up before a yes to it counts (answer-timing.js)
  * @param {() => number} [deps.now]
  */
-export function createAssistant({ driver, openApp, activate, openUrl, dispatch, place, listen, prompt, exclude, quietly, picture = null, codes = null, behind = () => true, onChose = () => undefined, onBusy = () => undefined, log = () => undefined, logScreens = false, platform = process.platform, localModel = async () => ({ model: '', uses: [] }), modelHooks = {}, web = null, webReady = () => !!web, onVoice = null, onResearch = () => undefined, lock = actingLock, armMs = ARM_MS, now = Date.now }) {
-  const host = createDesktopHost({ driver, openApp, activate, openUrl, dispatch, place, picture, codes, quietly, exclude, platform, behind });
+export function createAssistant({ driver, openApp, activate, openUrl, dispatch, place, listen, prompt, exclude, quietly, picture = null, codes = null, marks = null, behind = () => true, onChose = () => undefined, onBusy = () => undefined, log = () => undefined, logScreens = false, platform = process.platform, localModel = async () => ({ model: '', uses: [] }), modelHooks = {}, web = null, webReady = () => !!web, onVoice = null, onResearch = () => undefined, lock = actingLock, armMs = ARM_MS, now = Date.now }) {
+  const host = createDesktopHost({ driver, openApp, activate, openUrl, dispatch, place, picture, codes, marks, quietly, exclude, platform, behind });
   /** The models set for actions in Settings, and this computer's for when they can't. */
   const model = createModelJob({
     job: 'act',
@@ -450,18 +453,19 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
 
     /**
      * @param {string} goal  what the user said
-     * @param {{note?:string, pick?:boolean, meant?:string, ways?:string[], onChose?:Function}} [options]  note: a
+     * @param {{note?:string, pick?:boolean, meant?:string, ways?:string[], show?:boolean, onChose?:Function}} [options]  note: a
      *   learned way of doing it that failed, and where; pick: a search is waiting for its result to be pressed; meant:
      *   in conversation, what the goal was taken to mean; ways: the user's earlier answers to its questions, as lines
      *   such as "Hulu profile: Krish", which it goes by without asking again; onChose: called with {about, choice} as
-     *   soon as they answer a question of this task's (createAssistant's, when none is given)
-     * @returns {Promise<{ok:boolean, text:string, trace?:object[], chose?:{about:string, choice:string}[], did?:string[], cancelled?:true}|null>}
+     *   soon as they answer a question of this task's (createAssistant's, when none is given); show: "how do I…?",
+     *   pointed out on screen and never done (agent/loop.js runGuide), coming back with `shown`, what was pointed at
+     * @returns {Promise<{ok:boolean, text:string, trace?:object[], chose?:{about:string, choice:string}[], did?:string[], shown?:{name:string, say:string}[], cancelled?:true}|null>}
      *   null: cancelled, with nothing done; cancelled: called off after doing something, `did` saying what (no words
      *   to say: it's still called off); did (not done): what it got done before it stopped, in plain words; trace (when done, and no choice of theirs decided a step): the steps, for
      *   learned.js; chose (when any, done or not): what the user answered to a question it asked them, for the caller
      *   to remember and give back as `ways`. A cancelled task returns none: onChose has had each as it was made
      */
-    async run(goal, { note = '', pick = false, meant = '', ways = [], onChose: chose = onChose } = {}) {
+    async run(goal, { note = '', pick = false, meant = '', ways = [], show = false, onChose: chose = onChose } = {}) {
       // A new command replaces one still running (but another app's never replaces the user's: beginOr).
       const task = await beginOr('');
       if (!task) return { ok: false, text: YOURS_FIRST };
@@ -501,7 +505,8 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
           return line;
         };
         // With the turn at the pointer and keys: behind anything else at work there, never beside it.
-        const result = await acting(task, 'your task', () => runPlannedAgent({
+        // `show`: "how do I…?", shown by pointing and never done (agent/loop.js runGuide), with the turn all the same.
+        const result = await acting(task, 'your task', () => (show ? runGuide : runPlannedAgent)({
           goal,
           meant,
           note,
@@ -560,14 +565,15 @@ export function createAssistant({ driver, openApp, activate, openUrl, dispatch, 
         // Stopped while it waited its turn: nothing was done.
         if (result === UNTURNED) return null;
         log('assistant:', JSON.stringify(goal), '→', result.cancelled ? 'cancelled' : result.ok ? 'done' : 'not done', JSON.stringify(result.say), `· ${result.actions} steps · ${result.calls} model calls${result.pictures ? ` · ${result.pictures} picture${result.pictures > 1 ? 's' : ''}` : ''} · ${clock.summary()}`);
-        previous = [...previous, { said: goal.slice(0, 200), result: result.cancelled ? 'cancelled' : result.ok ? 'done' : `failed: ${result.say}`.slice(0, 200) }].slice(-REMEMBERED);
+        // One only shown wasn't done: the task that may follow it ("yes, do it") isn't told it was.
+        previous = [...previous, { said: goal.slice(0, 200), result: show ? 'shown to the user, not done' : result.cancelled ? 'cancelled' : result.ok ? 'done' : `failed: ${result.say}`.slice(0, 200) }].slice(-REMEMBERED);
         // `did`: what a task that stopped part way got done (loop.js didFrom), carried to whoever asked for it, so
         // "The AI model’s replies didn’t make sense" isn't taken for nothing done (2026-12-15: chatgpt.com had opened,
         // and his brain told the user it hadn't). One called off with something done says what, and is still called off.
         const did = !result.ok && Array.isArray(result.did) && result.did.length ? { did: result.did } : {};
         if (result.cancelled) return did.did ? { ok: false, cancelled: true, text: '', ...did } : null;
         task.ok = !!result.ok;
-        return { ok: result.ok, text: result.say || (result.ok ? 'Done.' : 'That didn’t work.'), ...(result.ok && result.trace?.length ? { trace: result.trace } : {}), ...(result.chose?.length ? { chose: result.chose } : {}), ...did };
+        return { ok: result.ok, text: result.say || (result.ok ? 'Done.' : 'That didn’t work.'), ...(result.ok && result.trace?.length ? { trace: result.trace } : {}), ...(result.chose?.length ? { chose: result.chose } : {}), ...(result.shown?.length ? { shown: result.shown } : {}), ...did };
       } finally {
         end(task);
       }

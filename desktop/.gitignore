@@ -22,3 +22,8 @@ dist/
 build/bin/
 # His voice for the iPhone app: sherpa-onnx and onnxruntime for iOS (scripts/phone.mjs fetches them).
 native/jester-phone/Frameworks/
+# What a downloaded copy says it's on (src/main/build-stamp.js --write, run by scripts/pack.mjs).
+src/build-stamp.json
+# A self-update's new packages while they install, and the old ones kept aside until the next start (self-update.js).
+.update-packages/
+node_modules.before-update/

@@ -2445,3 +2445,33 @@ body.linked-mac .page:has(.computer-only) .cards > :not(.computer-only) {
     flex-wrap: wrap;
   }
 }
+
+/* Settings › General › Check everything (doctor.js): what's broken first, each with how to fix it. */
+.checkup-list {
+  margin: 0;
+  padding: 2px 16px 12px;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+.checkup-list li {
+  display: grid;
+  gap: 2px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.checkup-list li strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.checkup-list li[data-tone='bad'] strong {
+  color: var(--bad);
+}
+.checkup-list li[data-tone='warn'] strong {
+  color: var(--warn);
+}
+.checkup-list li small {
+  color: var(--text);
+}

@@ -239,6 +239,30 @@ export function validateTurn(value) {
   return { actions, memory: value.memory, task };
 }
 
+/**
+ * Show mode ("how do I…?", the user's choice of 2026-12-17): his model points at the controls on screen, one at a
+ * time, with a sentence for each, and never clicks or types. Only these are taken from it, each alone in its reply:
+ * point (a control by its id, and what to say of it), find and screenshot (which only look), and finish.
+ */
+export const GUIDE_ACTIONS = Object.freeze(['point', 'find', 'screenshot', 'finish']);
+/** How long one pointed-at control's sentence may be: one said in a breath, shown beside it. */
+export const POINT_SAY_CHARS = 160;
+const GUIDE_REFUSED = 'You are only showing the user how: never click, type, press or open anything. Use point (an id and one sentence), find, screenshot or finish.';
+
+/** A model's reply in show mode: {action, memory?} with one of GUIDE_ACTIONS. */
+export function validateGuideTurn(value) {
+  if (!isRecord(value)) throw new Error('Reply with one JSON object.');
+  if (Object.keys(value).some((key) => !['task', 'action', 'memory'].includes(key))) throw new Error('Reply with task, action and memory only: one action at a time.');
+  const input = value.action;
+  if (!isRecord(input) || !GUIDE_ACTIONS.includes(input.action)) throw new Error(GUIDE_REFUSED);
+  const task = typeof value.task === 'string' && value.task.trim() ? value.task : undefined;
+  if (input.action !== 'point') return { actions: [validateAction(input)], memory: value.memory, task };
+  if (Object.keys(input).some((key) => !['action', 'id', 'say'].includes(key))) throw new Error('point takes an id and say only.');
+  controlId(input.id, 'id');
+  text(input.say, 'say', POINT_SAY_CHARS, true);
+  return { actions: [{ action: 'point', id: input.id, say: input.say.replace(/\s+/g, ' ').trim() }], memory: value.memory, task };
+}
+
 /** The pill's caption for a task is at most this long. */
 export const CAPTION_CHARS = 32;
 

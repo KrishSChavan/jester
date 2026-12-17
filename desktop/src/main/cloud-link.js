@@ -111,8 +111,11 @@ export async function cloudKeyFor(server, password, { fetchImpl = globalThis.fet
  * @param {(frame:object) => void} [deps.onFrame]   anything else the server says (a move's answer)
  * @param {() => void} [deps.onRefused]   the server turned its key away: the user has to sign in again
  * @param {(connected:boolean) => void} [deps.onChange]
+ * @param {object|null} [deps.build]   which Jester this Mac is (build-stamp.js buildFrame), said in its hello
+ * @param {(build:object|null) => void} [deps.onWelcome]   which Jester the server is, from its welcome (null: one from
+ *   before 2026-12-17, which says nothing)
  */
-export function createCloudLink({ link: given, device = null, onVoice, onPlay, onHands, handsState, idleSeconds, makeVoice = null, voiceState = () => 'missing', voiceLoaded = () => true, onWarm = () => undefined, onChange = () => undefined, onFrame = () => undefined, onRefused = () => undefined, scripts = () => null, log = () => undefined, now = Date.now, WebSocketImpl = WebSocket, claims = () => true, quietMs = SERVER_QUIET_MS, presenceMs = PRESENCE_MS }) {
+export function createCloudLink({ link: given, device = null, build = null, onWelcome = () => undefined, onVoice, onPlay, onHands, handsState, idleSeconds, makeVoice = null, voiceState = () => 'missing', voiceLoaded = () => true, onWarm = () => undefined, onChange = () => undefined, onFrame = () => undefined, onRefused = () => undefined, scripts = () => null, log = () => undefined, now = Date.now, WebSocketImpl = WebSocket, claims = () => true, quietMs = SERVER_QUIET_MS, presenceMs = PRESENCE_MS }) {
   /** Where it connects, and with what key: changed when the user signs in again (`use`). */
   let link = given;
   /** The server said the key isn't its own (it was replaced): told once, and tried again more slowly. */
@@ -122,6 +125,13 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
   let closed = false;
   let tries = 0;
   let retry = null;
+  /** Which Jester the server is, as its welcome said (build-stamp.js); null until one does. */
+  let serverBuild = null;
+  /**
+   * When the server last did something with his voice here (played it, asked for a piece, warmed it as someone
+   * started talking): his conversation is the server's, so nothing here touched says someone's talking to him.
+   */
+  let voiceAt = 0;
   /** When his server last asked whether this Mac's still there (0: not on this line yet, or it's a server that doesn't). */
   let askedAt = 0;
   let lastState = '';
@@ -218,7 +228,7 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
       tries = 0;
       lastState = '';
       log('cloud: connected to', link.origin);
-      send({ t: 'hello', role: 'mac', device, zone: zoneName(), ...(makesVoice() ? { makesVoice: true } : {}) });
+      send({ t: 'hello', role: 'mac', device, zone: zoneName(), ...(makesVoice() ? { makesVoice: true } : {}), ...(build ? { build } : {}) });
       // The one being talked to, when it's this Mac's to say so (`claims`: they're at it). Not on every line opened:
       // until 2026-12-10 a Mac that came back after the server restarted, or after a blip in its Wi-Fi, took him
       // from the phone they were talking through, which went deaf until its page was tapped. Back at the Mac, it's
@@ -238,6 +248,17 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
       } catch {
         return;
       }
+      if (frame.t === 'welcome') {
+        // Which Jester the server is: a piece that's behind updates itself (self-update.js).
+        serverBuild = frame.build && typeof frame.build === 'object' ? frame.build : null;
+        try {
+          onWelcome(serverBuild);
+        } catch (err) {
+          log('cloud: the server’s welcome couldn’t be taken:', err.message);
+        }
+        return;
+      }
+      if (frame.t === 'play' || frame.t === 'make' || frame.t === 'warm') voiceAt = now();
       if (frame.t === 'voice') onVoice(frame.op === 'open' ? 'open' : 'close');
       else if (frame.t === 'play' && frame.made !== undefined) {
         // A piece made here: played from what's kept.
@@ -326,6 +347,14 @@ export function createCloudLink({ link: given, device = null, onVoice, onPlay, o
     /** How many pieces of his voice made here are kept, waiting to be played. */
     get voiceKept() {
       return kept.size;
+    },
+    /** Which Jester the server said it is, as it welcomed this line (null: not yet, or one from before). */
+    get serverBuild() {
+      return serverBuild;
+    },
+    /** When the server last played, made or warmed his voice here (ms; 0: not since starting). */
+    get voiceAt() {
+      return voiceAt;
     },
     /** The server turned this Mac's key away, and nothing's mended it yet. */
     get refused() {

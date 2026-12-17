@@ -76,6 +76,9 @@ if (mac) {
   collect(path.join(root, 'native/jester-driver/target/release/jester-driver.exe'), 'jester-driver.exe');
 }
 
+// What a downloaded copy says it's on (build-stamp.js): this checkout's commit, baked in, since it has no git.
+run(process.execPath, [path.join(root, 'src/main/build-stamp.js'), '--write'], 'Stamping this build');
+
 const require = createRequire(import.meta.url);
 const builder = path.join(path.dirname(require.resolve('electron-builder/package.json')), 'cli.js');
 run(process.execPath, [builder, mac ? '--mac' : '--win', '--publish', 'never', ...forBuilder], 'Packaging with electron-builder');

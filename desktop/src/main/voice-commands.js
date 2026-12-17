@@ -25,7 +25,7 @@
  *                                       app null: the window in front
  *   { kind: 'teach', phrase, then }     "when I say <phrase>, <then>": the user's own command
  *   { kind: 'forget', phrase }          a taught phrase (or a learned task) forgotten
- *   { kind: 'jester', op }              Jester's own: calibrate, settings, sleep, controls
+ *   { kind: 'jester', op }              Jester's own: calibrate, settings, sleep, controls, checkup
  *   { kind: 'cancel' } · { kind: 'unknown', text }
  */
 
@@ -157,6 +157,12 @@ const press = (label, key, ...modifiers) => ({ kind: 'press', key, modifiers, la
 const primary = (platform) => (platform === 'darwin' ? 'cmd' : 'ctrl');
 const TO = '(?:(?:go|switch|move) to )?(?:the )?';
 
+/**
+ * "Check everything", "run a checkup", "is everything working": his checkup of every piece (doctor.js), the user's
+ * words, 2026-12-17. Whole sentences only (after normalize): "check everything in my inbox" isn't this.
+ */
+export const CHECKUP = /^(?:(?:go ahead and|now) )?(?:check (?:on )?everything(?: (?:out|over|for me|is working|works|is ok(?:ay)?))?|(?:run|do|give (?:me|yourself)) (?:a |an |the |your |my )?(?:full |quick |system |self )?(?:check ?up|health ?check|self ?check|diagnostics?|system check)(?: on (?:yourself|everything))?|(?:is|are) everything (?:working|ok(?:ay)?|alright|all right|fine|good|set up right)(?: (?:with you|on your end|right now))?|(?:is|are) (?:all|everything) of you working|check yourself(?: out)?)$/;
+
 /** Fixed commands, matched against the whole normalised sentence; `make(platform, match)`. */
 const PHRASES = [
   // "Stop, stop", "cancel that", "abort": the whole sentence only, so "stop the music" is the music's.
@@ -164,6 +170,8 @@ const PHRASES = [
   [/^(?:open |show )?(?:the )?jester(?:'s)? settings$/, () => ({ kind: 'jester', op: 'settings' })],
   // His Controls window: the user's scripts (scripts.js). "Open control center" is the Mac's, not this.
   [/^(?:open|show|bring up|pull up)(?: me)? (?:my |the |jester(?:['’]s)? )?controls(?: window)?$/, () => ({ kind: 'jester', op: 'controls' })],
+  // His checkup (doctor.js): the whole sentence only, so "check everything in my inbox" stays his model's.
+  [CHECKUP, () => ({ kind: 'jester', op: 'checkup' })],
   // Jester's own sleep, before "go to" takes it for an app. The computer's isn't this.
   [/^(?:go (?:back )?to sleep|sleep(?: now)?|go to bed|take a nap|put (?:jester|yourself) to sleep|pause (?:jester|yourself))$/, () => ({ kind: 'jester', op: 'sleep' })],
   // Volume

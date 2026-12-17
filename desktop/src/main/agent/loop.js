@@ -18,9 +18,9 @@ import { createMemory, MEMORY_LIMITS, updateMemory } from '../../../../jester-ex
 import { addDid, shortName, siteOf } from '../../../../jester-extension/src/common/done-so-far.js';
 import { parseShortcut } from '../os-actions.js';
 import { secretIn } from '../vault-memory.js';
-import { ASK_LIMITS, askLabel, ASKS_SECRET, classify, describeAction, menuPath, PICTURES_PER_TASK, PLAYS, QUESTIONS_PER_TASK, quoted, READ_ACTIONS, shellLine, shellTyped, stillMeant, taskCaption, validateTurn } from './actions.js';
+import { ASK_LIMITS, askLabel, ASKS_SECRET, classify, describeAction, menuPath, PICTURES_PER_TASK, PLAYS, QUESTIONS_PER_TASK, quoted, READ_ACTIONS, shellLine, shellTyped, stillMeant, taskCaption, validateGuideTurn, validateTurn } from './actions.js';
 import { whoIsAsked, whoKept, whoMeant } from './fork.js';
-import { DESKTOP_SCHEMA, systemPrompt } from './prompt.js';
+import { DESKTOP_SCHEMA, GUIDE_SCHEMA, guidePrompt, systemPrompt } from './prompt.js';
 import { elementById, plain, SCREEN_LIMITS, screenText } from './screen.js';
 
 /**
@@ -752,7 +752,14 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
     let question = askLabel(action, judged.screen, { ...verdict, platform });
     for (let asked = 1; ; asked++) {
       onStep({ phase: 'asking', label: question });
-      const approved = await confirm({ label: question, reason: verdict.reason });
+      // The control it's about, outlined on screen for as long as the question waits (host.js hold).
+      const release = host.hold ? host.hold(action, seen.snapshot, question) : null;
+      let approved;
+      try {
+        approved = await confirm({ label: question, reason: verdict.reason });
+      } finally {
+        release?.();
+      }
       if (signal?.aborted) return { stop: run.end(false, '', { cancelled: true }) };
       if (!approved) return { stop: run.end(false, 'Okay, I didn’t do that.', { declined: true }) };
       if (!RECHECKED.has(action.action)) break;
@@ -1226,4 +1233,156 @@ export async function runDesktopAgent(options) {
   if (stop) return stop;
   if (stuck) return run.end(false, stuck.say);
   return run.end(finished.ok, finished.say, finished.ok ? { ...learnt(run), ...(finished.unconfirmed ? { unconfirmed: true } : {}) } : {});
+}
+
+/** Show mode's limits: controls pointed at, model calls, looks (find, a picture), unusable replies, and its time in all. */
+export const GUIDE_LIMITS = Object.freeze({ points: 6, calls: 10, looks: 4, invalid: 2, misses: 3, budgetMs: 2 * 60_000 });
+/** How long each point is held before the next: long enough to read its sentence beside it. */
+export const POINT_HOLD = Object.freeze({ least: 2200, perWord: 320, most: 6500 });
+/** How long the points stay up once the show is over: while they're asked whether he should do it. */
+export const SHOWN_MS = 20_000;
+/** How long one point is held, by how long its sentence is. */
+export const pointHold = (say) => Math.round(Math.min(POINT_HOLD.most, Math.max(POINT_HOLD.least, String(say ?? '').split(/\s+/).filter(Boolean).length * POINT_HOLD.perWord)));
+
+/**
+ * Show mode: "how do I…?" answered by pointing (the user, 2026-12-17: "point at each control in turn and explain in
+ * a sentence each (never click, never type), then offer 'Want me to do it?'"). The model reads the screen and
+ * points; the host outlines each control on the overlay, numbered, with its sentence beside it, and holds it long
+ * enough to read before the next. Nothing reaches the host but reads and points (actions.js validateGuideTurn): no
+ * click, key, text, scroll or app opened, whatever the model replies. It runs as any task does, with the turn at the
+ * pointer and keys (assistant.js), so nothing else acts on the screen while it's being shown.
+ * @param {object} options  createRun's, and:
+ * @param {number} [options.most]  the most controls it points at
+ * @param {object} [options.limits]  GUIDE_LIMITS's, for tests
+ * @returns {Promise<{ok:boolean, say:string, calls:number, actions:number, shown?:{name:string, say:string}[], cancelled?:true, pictures?:number}>}
+ *   shown: what it pointed at, in order, and what it said of each; say: how it summed up (or the sentences, when it didn't)
+ */
+export async function runGuide({ most = GUIDE_LIMITS.points, limits = GUIDE_LIMITS, ...options }) {
+  const run = createRun({ ...options, verify: false });
+  run.system = guidePrompt(run.platform, { see: run.see, most });
+  const { host, model, onStep, signal, goal, meant, memory, now } = run;
+  const shown = [];
+  const pointedAt = new Set();
+  let looks = 0;
+  let invalid = 0;
+  let misses = 0;
+  // What was pointed at stays up a while after (SHOWN_MS), while they're asked whether he should do it; the next task takes it down.
+  const close = (ok, say) => {
+    if (shown.length) host.unmark?.(SHOWN_MS);
+    const summary = tidy(say, 300) || shown.map((one) => one.say).join(' ');
+    return { ...run.end(ok, summary), calls: run.calls, ...(run.pictures ? { pictures: run.pictures } : {}), ...(shown.length ? { shown } : {}) };
+  };
+  const cancelled = () => {
+    host.unmark?.(0);
+    return { ...run.end(false, '', { cancelled: true }), calls: run.calls };
+  };
+  onStep({ phase: 'task', caption: taskCaption(goal), by: 'goal' });
+  for (;;) {
+    if (signal?.aborted) return cancelled();
+    if (run.calls >= limits.calls || now() - run.startedAt > limits.budgetMs) return close(shown.length > 0, shown.length ? '' : 'That was taking too long, so I stopped.');
+    onStep({ phase: 'thinking' });
+    const seen = run.next ? { ok: true, snapshot: run.next } : await host.observe();
+    run.next = null;
+    if (signal?.aborted) return cancelled();
+    if (!seen.ok) {
+      onStep({ phase: 'unseen', detail: tidy(seen.detail, 400) });
+      return close(shown.length > 0, shown.length ? '' : unseen(seen.detail));
+    }
+    const rest = {
+      howTo: meant ? `${goal} (taken in conversation to mean: ${meant})` : goal,
+      ...(shown.length ? { shown: shown.map((one) => one.say) } : {}),
+      memory: { subgoal: memory.subgoal, facts: memory.facts },
+      ...(run.lastResult ? { lastResult: run.lastResult } : {}),
+      ...(run.picture ? { picture: pictureNote(run.pictureSize) } : {})
+    };
+    const picture = run.picture;
+    run.picture = null;
+    run.pictureSize = null;
+    const screen = screenText(seen.snapshot, { goal: [goal, meant].filter(Boolean).join(' '), chars: await screenChars(run, rest) });
+    onStep({ phase: 'seen', app: seen.snapshot.app?.name, window: seen.snapshot.window?.title, elements: seen.snapshot.elements?.length ?? 0, screen });
+    run.calls += 1;
+    let reply = null;
+    let unusable = null;
+    try {
+      reply = await model({ system: run.system, prompt: JSON.stringify({ ...rest, screen }), signal, schema: GUIDE_SCHEMA, asCall: true, ...(picture ? { images: [picture] } : {}) });
+    } catch (err) {
+      if (aborted(err) || signal?.aborted) return cancelled();
+      // A reply that wasn't JSON (or was cut off) is the model's to fix; anything else ends it.
+      if (!UNREADABLE.has(err?.code)) return close(shown.length > 0, shown.length ? '' : modelTrouble(err));
+      unusable = err;
+    }
+    let turn;
+    try {
+      if (unusable) throw unusable;
+      turn = validateGuideTurn(reply?.json);
+    } catch (err) {
+      invalid += 1;
+      onStep({ phase: 'invalid', detail: tidy(err?.message, 200), ...(err?.code ? { code: err.code } : {}) });
+      if (invalid > limits.invalid) return close(shown.length > 0, shown.length ? '' : 'The AI model’s replies didn’t make sense, so I stopped.');
+      run.lastResult = { ok: false, detail: `Your reply was not usable: ${tidy(err?.message, 200)}` };
+      run.next = seen.snapshot;
+      continue;
+    }
+    invalid = 0;
+    updateMemory(memory, turn.memory ?? {});
+    if (turn.task && !run.captioned) {
+      run.captioned = true;
+      onStep({ phase: 'task', caption: taskCaption(turn.task), by: 'model' });
+    }
+    const [action] = turn.actions;
+    if (action.action === 'finish') return close(action.success === true, action.say);
+    if (action.action === 'point') {
+      const element = elementById(seen.snapshot, action.id);
+      const key = element ? `${element.role}|${plain(element.label)}|${element.frame ? `${Math.round(element.frame.x)},${Math.round(element.frame.y)}` : element.id}` : '';
+      const marked = !element
+        ? { ok: false, detail: `There is no element ${action.id} on this screen.` }
+        : pointedAt.has(key)
+          ? { ok: false, detail: 'You already pointed at that one: point at the next, or finish.' }
+          : host.point
+            ? host.point(seen.snapshot, action.id, action.say)
+            : { ok: false, detail: 'Nothing can be drawn on the screen here.', none: true };
+      run.next = seen.snapshot;
+      if (!marked.ok) {
+        onStep({ phase: 'acted', label: `Point at ${action.id}`, ok: false, detail: tidy(marked.detail, 160) });
+        if (marked.none) return close(false, 'I can’t draw on your screen here, so I couldn’t point at it.');
+        misses += 1;
+        if (misses >= limits.misses) return close(shown.length > 0, shown.length ? '' : 'I couldn’t find it on your screen to point at.');
+        run.lastResult = { action: 'point', ok: false, detail: tidy(marked.detail, 240) };
+        continue;
+      }
+      pointedAt.add(key);
+      shown.push({ name: marked.name || '', say: action.say });
+      const label = marked.name ? `Point at “${marked.name}”` : 'Point at a control';
+      onStep({ phase: 'acting', label: action.say });
+      onStep({ phase: 'acted', label, ok: true });
+      run.lastResult = { action: label, ok: true, detail: 'Shown to the user, with your sentence beside it. Point at the next control, or finish.' };
+      // Held for them to read before the next: the screen is as it was (nothing was done), so it isn't read again.
+      await run.wait(pointHold(action.say));
+      if (signal?.aborted) return cancelled();
+      if (shown.length >= most) return close(true, '');
+      continue;
+    }
+    // find and screenshot only look: the screen is the same one after.
+    looks += 1;
+    if (looks > limits.looks || (action.action === 'screenshot' && (!run.see || run.pictures >= run.limits.pictures))) {
+      run.lastResult = { action: action.action, ok: false, detail: 'No more looking: point at what you can see, or finish and say where it is.' };
+      run.next = seen.snapshot;
+      continue;
+    }
+    let result;
+    try {
+      result = await host.execute(action, seen.snapshot, { verify: false, signal, goal: [goal, meant].filter(Boolean).join(' ') });
+    } catch (err) {
+      result = { ok: false, detail: tidy(err?.message || err, 200) };
+    }
+    if (signal?.aborted) return cancelled();
+    if (result.ok && result.image) {
+      run.pictures += 1;
+      run.picture = result.image;
+      run.pictureSize = result.size || null;
+    }
+    run.next = result.snapshot || seen.snapshot;
+    onStep({ phase: 'acted', label: action.action === 'find' ? `Find ${quoted(action.query)}` : 'Look at the window', ok: result.ok === true, detail: tidy(result.detail, 160) });
+    run.lastResult = { action: action.action, ok: result.ok === true, detail: tidy(result.detail, 240), ...(result.found ? { found: result.found } : {}) };
+  }
 }

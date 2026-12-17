@@ -1876,6 +1876,41 @@ $('restart').addEventListener('click', (event) => {
   event.target.textContent = 'Restarting…';
   chrome.runtime.sendMessage({ type: 'jester/desktop-restart' });
 });
+// His checkup (main/doctor.js): every piece looked at, what's broken first, each with exactly how to fix it.
+const CHECKUP_AREAS = { server: 'Server', mac: 'Mac', phone: 'iPhone', chrome: 'Chrome', here: 'This computer' };
+$('checkup').addEventListener('click', async (event) => {
+  const button = event.target;
+  button.disabled = true;
+  button.textContent = 'Checking…';
+  $('checkup-words').textContent = 'Looking at every piece: the models take a few seconds.';
+  const reply = await chrome.runtime.sendMessage({ type: 'jester/desktop-checkup' }).catch(() => null);
+  button.disabled = false;
+  button.textContent = 'Check again';
+  const findings = Array.isArray(reply?.findings) ? reply.findings : [];
+  const broken = findings.filter((finding) => !finding.ok && !finding.minor).length;
+  $('checkup-words').textContent = !reply ? 'The checkup couldn’t run. Try again in a moment.'
+    : !findings.length ? String(reply.summary || 'Nothing to check yet.')
+      : broken ? `${broken === 1 ? 'One thing needs' : `${broken} things need`} you, below. Each says how to fix it.`
+        : `Everything that matters works: ${findings.length} things checked.`;
+  const rank = (finding) => (finding.ok ? 2 : finding.minor ? 1 : 0);
+  const list = $('checkup-findings');
+  list.replaceChildren(...[...findings].sort((a, b) => rank(a) - rank(b)).map((finding) => {
+    const item = document.createElement('li');
+    item.dataset.tone = finding.ok ? 'ok' : finding.minor ? 'warn' : 'bad';
+    const head = document.createElement('strong');
+    head.textContent = `${finding.ok ? '✓' : finding.minor ? '•' : '✗'} ${CHECKUP_AREAS[finding.area] || 'Jester'} · ${finding.name}`;
+    const what = document.createElement('span');
+    what.textContent = finding.text;
+    item.append(head, what);
+    if (finding.fix) {
+      const fix = document.createElement('small');
+      fix.textContent = `Fix: ${finding.fix}`;
+      item.append(fix);
+    }
+    return item;
+  }));
+  list.hidden = !findings.length;
+});
 $('cameraDeviceId').addEventListener('change', (event) => save({ cameraDeviceId: event.target.value }));
 $('windowedBindingsEnabled').addEventListener('change', (event) => save({ windowedBindingsEnabled: event.target.checked }));
 

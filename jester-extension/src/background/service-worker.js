@@ -2438,6 +2438,8 @@ const desktop = createDesktopLink({
     return handleVoiceCommand(text,false,{fromDesktop:true,meant,skipResearch:options?.skipResearch === true,ways:options?.ways});
   },
   cancel: () => cancelAssistant(),
+  // A task of its own at work (the popup's, a typed one, one going on): the app's ask to reload waits for it.
+  busy: () => !!assistantRun,
   request: async (op, args, options) => {
     // A desktop read never delegates back to the desktop: signed-in data comes directly from Chrome.
     if (op === 'web') return browserWebReader(args.request,options);

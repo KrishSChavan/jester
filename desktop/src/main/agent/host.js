@@ -124,6 +124,11 @@ export const WATCH = Object.freeze({
 const GLANCE_CHANGE = 1.5;
 /** The pointer on a control, before it's pressed: how it looks hovered over is in the "before", so isn't the change. */
 const HOVER_MS = 60;
+/**
+ * A click's ripple, played this long before the click lands: most clicks are accessibility presses, done with
+ * Jester's overlays hidden (quietly), and a ring drawn just before one would play out unseen (380 ms, overlay.css).
+ */
+export const RIPPLE_LEAD_MS = 220;
 /** Screen Recording refused: not looked for again for this long. */
 const GLANCE_RETRY_MS = 60_000;
 const PIXELS_CHANGED = 'The screen changed where it was clicked, though no control reads differently.';
@@ -231,6 +236,9 @@ export function glanceChanged(before, after, least = GLANCE_CHANGE) {
  * @param {() => number} [deps.now]
  * @param {() => boolean} [deps.behind]  whether an app that isn't in front may be clicked and typed into where it
  *   is (Settings › Assistant, "Work behind your windows"); off, it's brought to the front first, as before
+ * @param {{ripple:(point:{x:number, y:number}) => void, mark:(frame:{x:number, y:number, w:number, h:number}, options:{label?:string, step?:number, tone?:string, ms?:number}) => (string|null), unmark:(id:string) => void, clear:() => void}} [deps.marks]
+ *   what the user sees of where he acts, drawn on the overlay in the driver's own coordinates (overlay.js marks): a
+ *   ripple where each click lands, an outline held on the control a question of his is about, and show mode's points
  */
 /**
  * A snapshot with every recent verification code's figures taken out of its words (messages/codes.js scrub): a code
@@ -312,8 +320,18 @@ export function pageHost(snapshot) {
   }
 }
 
-export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch, place = null, picture = null, codes = null, wait = pause, quietly = (task) => task(), exclude, pid, platform = process.platform, now = Date.now, behind = () => true }) {
+export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch, place = null, picture = null, codes = null, marks = null, wait = pause, quietly = (task) => task(), exclude, pid, platform = process.platform, now = Date.now, behind = () => true }) {
   const primary = platform === 'darwin' ? 'cmd' : 'ctrl';
+  /** Something drawn on the overlay (marks): never a reason for a step to fail. */
+  const drawn = (draw) => {
+    try {
+      return draw() ?? null;
+    } catch {
+      return null;
+    }
+  };
+  /** Show mode's points on screen, in order: each one's mark, its frame and its number. */
+  let points = [];
   /** An accessibility action on an element of the snapshot (none: its window). */
   const act = (snapshot, element, action, value, after) =>
     quietly(() =>
@@ -558,7 +576,12 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
    */
   async function clicked(snapshot, element, action, verify) {
     const spot = action.at || middle(element?.frame);
+    // Where it lands, a moment before it does (the user, 2026-12-17: "a brief ripple on every click target of a task").
+    // Played before it, in the same moment as the glance (which never sees Jester's own windows): the press that
+    // follows hides the overlays while it runs, and the ring would play out unseen.
+    const lead = spot && marks ? (drawn(() => marks.ripple(spot)), wait(RIPPLE_LEAD_MS)) : null;
     const before = verify && spot ? await glance(spot) : null;
+    if (lead) await lead;
     // Only a watched click is worth the pointer's detour (pointerClick); one whose "before" couldn't be had isn't.
     const looked = before ? { spot, before } : null;
     const result = await (element ? click(snapshot, element, action, looked) : clickSpot(snapshot, action, looked));
@@ -1445,13 +1468,62 @@ export function createDesktopHost({ driver, openApp, activate, openUrl, dispatch
     ahead: () => ahead.take(),
     seek,
 
-    /** A task begins: nothing of the last one's app is held on to. What a menu-bar icon opened, if still open, is still the screen. */
+    /**
+     * A task begins: nothing of the last one's app is held on to. What a menu-bar icon opened, if still open, is still
+     * the screen. What the last one drew is taken down: a show's points, kept up a while after it, go once anything begins.
+     */
     begin() {
       stay = null;
       shot = null;
       fieldFocus = null;
       placed = null;
       frontOnly.clear();
+      points = [];
+      drawn(() => marks?.clear());
+    },
+
+    /**
+     * An outline held on the control a question of his is about (the user, 2026-12-17: "an outline held on the
+     * target while one of his questions waits"), with the question beside it: which Send it means is there to see.
+     * A step with no control of its own (a key, a menu command) has none. Returns what takes it down again.
+     * @returns {() => void}
+     */
+    hold(action, snapshot, label = '') {
+      const id = action?.id ?? action?.from;
+      const element = id === undefined ? null : elementById(snapshot, id);
+      const spot = action?.at;
+      const frame = element?.frame && middle(element.frame) ? element.frame : spot ? { x: spot.x - 18, y: spot.y - 18, w: 36, h: 36 } : null;
+      if (!frame || !marks) return () => undefined;
+      const mark = drawn(() => marks.mark(frame, { label: tidy(label, 140), tone: 'ask' }));
+      return () => {
+        if (mark) drawn(() => marks.unmark(mark));
+      };
+    },
+
+    /**
+     * Show mode (loop.js runGuide): one control outlined, numbered, with what to do with it beside it. Nothing is
+     * clicked, typed or moved: the overlay is all that changes. Those pointed at before it stay, dimmed, in order.
+     * @returns {{ok:true, name:string}|{ok:false, detail:string}}
+     */
+    point(snapshot, id, say = '') {
+      const element = elementById(snapshot, id);
+      if (!element) return { ok: false, detail: `There is no element ${id} on this screen.` };
+      if (!middle(element.frame)) return { ok: false, detail: 'It has no place on screen to point at: point at another, or say where it is when you finish.' };
+      if (!marks) return { ok: false, detail: 'Nothing can be drawn on the screen here.' };
+      for (const before of points) drawn(() => marks.mark(before.frame, { step: before.step, tone: 'done', id: before.mark }));
+      const step = points.length + 1;
+      const mark = drawn(() => marks.mark(element.frame, { label: tidy(say, 160), step, tone: 'show' }));
+      if (!mark) return { ok: false, detail: 'It couldn’t be drawn on the screen.' };
+      points.push({ mark, frame: element.frame, step });
+      return { ok: true, name: tidy(element.label || element.value || '', 60) };
+    },
+
+    /** Every point of a show kept up a while longer, then taken down (`ms`), or at once (0). */
+    unmark(ms = 0) {
+      if (!marks) return;
+      if (ms > 0) for (const one of points) drawn(() => marks.mark(one.frame, { step: one.step, tone: 'done', id: one.mark, ms }));
+      else drawn(() => marks.clear());
+      points = [];
     },
 
     /**

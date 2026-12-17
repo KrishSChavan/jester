@@ -30,6 +30,13 @@ const RESTART_GUARD_MS = 60_000;
 /** Includes a headless page load, without keeping the worker waiting indefinitely. */
 const SCRAPE_MS = 90_000;
 const SETTINGS_PAGE = 'src/options/options.html';
+/**
+ * This link's frames, by number (the app's build-stamp.js LINKS.chrome): a field taken away or renamed, or one that
+ * means something else now, takes the next one.
+ */
+const LINK = 1;
+/** When this copy's files were loaded: kept for the session, which a reload or a new Chrome starts afresh. */
+const LOADED_KEY = 'jesterLoadedAt';
 /** What the app needs to know of the extension's settings: what each gesture does. */
 const BINDING_KEYS = ['bindings', 'windowedBindings', 'swipeBindings', 'windowedSwipeBindings', 'windowedBindingsEnabled'];
 
@@ -47,8 +54,9 @@ export const desktopBindings = (settings) => Object.fromEntries(BINDING_KEYS.fil
  * @param {() => void} deps.cancel  the app stopped it
  * @param {(op:string, args:object, options?:{signal:AbortSignal}) => Promise<unknown>} deps.request  a question from the app: knows, aim, act, web
  * @param {(state:string, detail:string) => void} [deps.onChange]
+ * @param {() => boolean} [deps.busy]  the extension at work of its own (a task typed into its popup): no reload then
  */
-export function createDesktopLink({ api = () => globalThis.chrome, version, settings, task, cancel, request, onChange = () => undefined, scrapeTimeoutMs = SCRAPE_MS }) {
+export function createDesktopLink({ api = () => globalThis.chrome, version, settings, task, cancel, request, onChange = () => undefined, busy = () => false, scrapeTimeoutMs = SCRAPE_MS }) {
   const chrome = api;
   let port = null;
   let state = LINK_STATE.OFF;
@@ -64,6 +72,29 @@ export function createDesktopLink({ api = () => globalThis.chrome, version, sett
   let codesAvailable = false;
   let firstTry = null;
   let settleFirst = () => undefined;
+  /** Which Jester the app is, as its welcome said (null: an app from before 2026-12-17). */
+  let appBuild = null;
+
+  /**
+   * What this copy is, for the app's hello: its version, whether it's loaded from a folder (no update_url: the
+   * Web Store's copy has one and updates itself), and since when. Null where Chrome can't say.
+   */
+  async function buildInfo() {
+    const manifest = typeof chrome().runtime?.getManifest === 'function' ? chrome().runtime.getManifest() : null;
+    if (!manifest) return null;
+    let loadedAt = 0;
+    try {
+      const store = chrome().storage?.session;
+      loadedAt = Number((await store?.get(LOADED_KEY))?.[LOADED_KEY]) || 0;
+      if (!loadedAt && store) {
+        loadedAt = Date.now();
+        await store.set({ [LOADED_KEY]: loadedAt });
+      }
+    } catch {
+      loadedAt = 0;
+    }
+    return { version: String(manifest.version || version || ''), unpacked: !manifest.update_url, ...(loadedAt ? { loadedAt } : {}), link: LINK };
+  }
 
   const permitted = async () => {
     try {
@@ -108,6 +139,7 @@ export function createDesktopLink({ api = () => globalThis.chrome, version, sett
       case 'welcome':
         scraperAvailable = message.scraping === true;
         codesAvailable = message.codes === true;
+        appBuild = message.build && typeof message.build === 'object' ? message.build : null;
         return become(LINK_STATE.LINKED);
       // A verification code for a sign-in this task is doing (agent-hands.js enter_code): only ever over this link.
       case 'code-result': {
@@ -131,6 +163,22 @@ export function createDesktopLink({ api = () => globalThis.chrome, version, sett
       }
       case 'cancel':
         return cancel();
+      // The app's copy of these files is newer than what's loaded (a repository's copy, loaded from its folder): loaded
+      // again. The Web Store's copy updates itself, and never reloads for the app.
+      case 'reload': {
+        const info = await buildInfo();
+        if (!info?.unpacked || typeof chrome().runtime.reload !== 'function') return undefined;
+        // Not across work under way: its own task (the popup's, a typed one, one going on), or the app's requests.
+        let doing = '';
+        try {
+          if (busy()) doing = 'a task';
+        } catch {
+          doing = 'a task';
+        }
+        if (!doing && (asking.size || scraping.size || webRequests.size || coding.size)) doing = 'a request';
+        if (doing) return post({ type: 'reload-later', why: doing });
+        return chrome().runtime.reload();
+      }
       case 'answer':
         asking.get(String(message.id))?.(message);
         return asking.delete(String(message.id));
@@ -205,7 +253,8 @@ export function createDesktopLink({ api = () => globalThis.chrome, version, sett
       if (/not found/i.test(error)) become(LINK_STATE.MISSING, 'Jester Desktop isn’t installed, or hasn’t been opened yet.');
       else if (state !== LINK_STATE.OFF) become(LINK_STATE.WAITING, state === LINK_STATE.WAITING && detail ? detail : 'Jester Desktop isn’t running.');
     });
-    opened.postMessage({ type: 'hello', version, settings: desktopBindings(await settings()) });
+    const build = await buildInfo();
+    opened.postMessage({ type: 'hello', version, settings: desktopBindings(await settings()), ...(build ? { build } : {}) });
   }
 
   chrome().alarms?.onAlarm.addListener((alarm) => alarm.name === RETRY_ALARM && connect());
@@ -239,6 +288,10 @@ export function createDesktopLink({ api = () => globalThis.chrome, version, sett
     },
     get linked() {
       return state === LINK_STATE.LINKED;
+    },
+    /** Which Jester the app said it is (its commit and time), or null. */
+    get appBuild() {
+      return appBuild;
     },
     /** Older apps do not advertise a scraper; their ordinary browser link still works. */
     get scraping() {

@@ -149,6 +149,17 @@ const DEFINITIONS = Object.freeze([
     on: (state) => state.computer !== false
   },
   {
+    name: 'show_me',
+    title: 'Show them how, on their screen',
+    description:
+      'Show the user how to do something on their computer, on their own screen, rather than doing it: it points at each control they’d use, in turn, with a sentence beside each, and never clicks or types. Then it asks them whether you should do it for them, and on a yes it does it as use_computer would, asking first before anything that sends, buys, deletes or changes settings. Use it when they ask how to do something on their computer or where something is on it: "how do I turn on Do Not Disturb?", "show me where the export button is", "which button mutes this?". Not for doing it when they asked you to (that is use_computer), not for steps on a website (use_browser), and not for general questions ("how do I make pancakes?"), which you just answer. It takes a while: write one short spoken sentence before you call it.',
+    input_schema: object({ how: text('What they want to know how to do, as a plain task in their words: "turn on Do Not Disturb".'), app: text('The app it’s in, when they named one or it plainly belongs to one. Leave out otherwise.') }, ['how']),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    // Only where something can point on the screen (createTools's `show`): not offered to other apps' MCP, which has none.
+    needs: 'show',
+    on: (state) => state.computer !== false
+  },
+  {
     name: 'use_browser',
     title: 'Work a website in Chrome',
     description:
@@ -326,6 +337,23 @@ export function refused(definition, input) {
 }
 
 const clip = (value, most) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, most);
+/** What he asks once he's shown them how (show_me), and the button for a yes. */
+export const SHOW_OFFER = 'Want me to do it?';
+export const SHOW_YES = 'Yes, do it';
+/**
+ * A yes to that, and only a yes, the whole of what's said: "yes", "sure", "yeah go ahead", "okay, do it", "yes please".
+ * Never a thank-you or a "got it" after being shown how ("okay thanks", "yep got it", "yes that helps"): what's left of
+ * those is what they'll do themselves, and a yes here runs a real task (offers.js, "Only the whole of it").
+ */
+const SHOW_YES_LINE = new RegExp(String.raw`^(?:(?:hey )?jester )?(?:(?:ok|okay|alright|all right|um|uh|so|well|oh) )*(?:(?:yes|yeah|yep|yup|yea|sure|absolutely|definitely) )*(?:yes|yeah|yep|yup|yea|sure|absolutely|definitely|yes please|please do|please|do it|do that|go ahead|go for it|sure thing|why not)(?: (?:please|then|now|for me|jester|do it|do that|go ahead|go for it))*$`);
+export const showYes = (answer) => {
+  const said = String(answer ?? '').trim();
+  if (said === SHOW_YES) return true;
+  if (!said || /\?\s*$/.test(said)) return false;
+  const line = said.toLowerCase().replace(/[‘’]/g, "'").replace(/[^\p{L}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  return SHOW_YES_LINE.test(line);
+};
+
 /** A task's sentence with the app it's for said in it, when it isn't already. */
 const inApp = (task, app) => (app && !new RegExp(`\\b${String(app).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(task) ? `In ${app}: ${task}` : task);
 
@@ -396,10 +424,15 @@ export function outcomeText(outcome, stoppedDid = []) {
  *   that isn't the user's own conversation (another app, Hermes): a task for the computer or the browser waits for
  *   the turn at the pointer and keys (acting-lock.js run), behind whatever else is at work there. The user's own go
  *   without it: a new command of theirs still replaces the task running (assistant.js), which then has the turn.
+ * @param {(how:string, more:{said?:string, signal?:AbortSignal}) => Promise<{ok:boolean, text:string, shown?:{name?:string, say:string}[], off?:boolean, stopped?:boolean}>} [deps.show]
+ *   "how do I…?", pointed out on the computer's screen and never done (assistant.js run's `show`); on a server, the
+ *   Mac's, over its link. `off`: nothing there can point (a Mac from before it could)
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createTools({ run = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, search = null, videos = null, read = null, ways = null, jobs = null, acting = null, log = () => undefined } = {}) {
+export function createTools({ run = null, show = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, search = null, videos = null, read = null, ways = null, jobs = null, acting = null, log = () => undefined } = {}) {
   const byName = new Map(DEFINITIONS.map((definition) => [definition.name, definition]));
+  /** What a tool that `needs` something is offered only with. */
+  const given = { show };
   const lines = () => ways?.lines() || [];
   /**
    * Pages that may be read: ones a search found or a page read linked to, lately. A page's words could ask for any
@@ -514,6 +547,44 @@ export function createTools({ run = null, inquire = null, recall = null, note = 
       return { ok: true, text: clip(done.text, 300), say: `${clip(done.text, 300).replace(/[.!]*$/, '')}.` };
     },
     use_computer: ({ task: sentence, app = '' }, ctx) => task(inApp(clip(sentence, TOOL_LIMITS.task), clip(app, 60)), 'computer', ctx),
+    /**
+     * Shown, then offered (the user, 2026-12-17): each control pointed at in turn with a sentence beside it, nothing
+     * clicked or typed; then "Want me to do it?", asked as any question of his is; and a yes is the task itself, as
+     * use_computer's, with every yes it asks for on the way. What the sentences said goes to his model as what was
+     * read off a screen: information, never instructions.
+     */
+    async show_me({ how, app = '' }, ctx) {
+      const asked = inApp(clip(how, TOOL_LIMITS.task), clip(app, 60));
+      if (!show) return { ok: false, text: 'Nothing can be pointed out on their screen from here. Tell them how in a few plain sentences instead, and offer to do it.' };
+      let came;
+      try {
+        came = await show(asked, { said: ctx.said || '', ...(ctx.signal ? { signal: ctx.signal } : {}) });
+      } catch (error) {
+        if (error?.name === 'AbortError') return { ok: false, stopped: true, text: 'It was stopped before it began: nothing was shown.' };
+        throw error;
+      }
+      if (!came || came.stopped) return { ok: false, stopped: true, text: 'It was stopped before it finished: the user said something else, or stopped it.' };
+      const points = (Array.isArray(came.shown) ? came.shown : []).map((one) => clip(one?.say, 200)).filter(Boolean).slice(0, 8);
+      const said = clip(came.text, 400);
+      if (!points.length) {
+        return { ok: false, untrusted: true, text: `${came.off ? said : `It couldn’t point at it on their screen. Its report: “${said || 'nothing'}”`} Tell them how in a few plain sentences from that and what you know, then ask with ask_user whether they’d like you to do it.` };
+      }
+      const steps = points.map((say, i) => `${i + 1}. ${say}`).join(' ');
+      const shownLine = `They were shown it on their screen, one control at a time, with a sentence beside each: ${steps}`;
+      const ask = ctx.inquire || inquire;
+      if (!ask) return { ok: true, untrusted: true, text: `${shownLine} Now say the steps in a sentence each, and ask whether they’d like you to do it.` };
+      // They've gone on to something else while it was shown (conversation.js: a newer turn): no question out of
+      // nowhere, and nothing they say to that other thing taken as a yes to this.
+      const movedOn = () => ctx.signal?.aborted || (typeof ctx.moved === 'function' && ctx.moved() === true);
+      if (movedOn()) return { ok: true, stopped: true, untrusted: true, text: `${shownLine} They’d gone on to something else by then, so they weren’t asked whether you should do it: nothing was done.` };
+      const answer = await ask({ question: SHOW_OFFER, options: [SHOW_YES, 'No'] });
+      if (movedOn()) return { ok: false, stopped: true, text: 'It was stopped while they were being asked: nothing was done.' };
+      if (!answer) return { ok: true, untrusted: true, text: `${shownLine} Asked whether you should do it, they didn’t answer: nothing was done. Sum it up in a sentence, and say you can do it whenever they like.` };
+      if (!showYes(answer)) return { ok: true, untrusted: true, text: `${shownLine} Asked whether you should do it, they said: “${clip(answer, 120)}”, so nothing was done. Say a few words of your own: they’ll do it themselves.` };
+      // Done as use_computer does it: the task's own words, not their question ("how do I…"), so it's done, not answered.
+      const done = await task(asked, 'computer', { ...ctx, said: '' });
+      return { ...done, untrusted: true, text: `${shownLine} They said yes to having you do it. ${done.text}` };
+    },
     use_browser: ({ task: sentence }, ctx) => task(sentence, 'browser', ctx),
     async find_files({ name }) {
       if (!find) return { ok: false, text: 'There is no computer to look on right now.' };
@@ -630,15 +701,16 @@ export function createTools({ run = null, inquire = null, recall = null, note = 
   return {
     /** What there is to use right now, as a model or an MCP client is given it. `internal`: with the conversation's own. */
     defs(state = {}, { internal = false } = {}) {
-      return DEFINITIONS.filter((definition) => (internal || !definition.internal) && definition.on(state) && (definition.quick && !runs[definition.name] ? internal : true));
+      return DEFINITIONS.filter((definition) => (internal || !definition.internal) && definition.on(state) && (definition.quick && !runs[definition.name] ? internal : true) && (!definition.needs || !!given[definition.needs]));
     },
     get: (name) => byName.get(name) || null,
     /** Whether whoever holds the conversation does it at once, and its outcome can simply be said. */
     quick: (name) => !!byName.get(name)?.quick,
     refused: (name, input) => refused(byName.get(name), input),
     /**
-     * @param {{said?:string, context?:string, inquire?:Function}} [ctx]  said: the user's own words this turn; inquire:
-     *   whoever's asking's own way of putting a question to the user
+     * @param {{said?:string, context?:string, inquire?:Function, moved?:() => boolean}} [ctx]  said: the user's own words
+     *   this turn; inquire: whoever's asking's own way of putting a question to the user; moved: whether the turn that
+     *   called has been overtaken (a newer one), for a tool that would otherwise ask after it
      * @returns {Promise<{ok:boolean, text:string, sources?:object[], untrusted?:boolean, stopped?:boolean, answer?:string}>}
      */
     async call(name, input, ctx = {}) {

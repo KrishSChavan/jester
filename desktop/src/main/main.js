@@ -60,6 +60,8 @@ import { createFileSealer } from './file-sealer.js';
 import { createRemoteVoice, createRemoteVoicePage, createWebGateway, landingAddress, makeKey } from './web-gateway.js';
 import { createRemoteHands } from './remote-hands.js';
 import { cloudKeyFor, createCloudLink, parseCloudLink, serverOrigin } from './cloud-link.js';
+import { buildFrame, checkoutVersions, cleanBuild, compareVersions, extensionChangedAt, linkGap, ownStamp, REPO_DIR, stampWords, versionLines } from './build-stamp.js';
+import { createSelfUpdate, createUpdateTeller } from './self-update.js';
 import { createBriefs, CHECKIN_MIN, EVENING_AT, EVENING_KEEP_MS, MORNING_ENDS, MORNING_KEEP_MS } from './briefs.js';
 import { callOffer, createOfferRunner, createOffers, mailOffers, openerLine } from './offers.js';
 import { briefingRequest, createBriefingManager } from './briefing-manager.js';
@@ -74,6 +76,8 @@ import { createChatKeeper } from './chat-keeper.js';
 import { askModel, createConversation, LOCAL_KEEP_ALIVE, NEW_AFTER_MS, ollamaModels, pickModel, warmOllama } from './conversation.js';
 import { createConversationLog } from './conversation-log.js';
 import { createDispatcher } from './dispatch.js';
+import { checkupAsked, createDoctor, START_AFTER_MS } from './doctor.js';
+import { createMicWatch } from './mic-watch.js';
 import { driverPath, startDriver, toDipFrame, toOsFrame } from './driver.js';
 import { desktopSettings, loadSettings, startEngineHost } from './engine-host.js';
 import { createLearned } from './learned.js';
@@ -433,6 +437,9 @@ let checkinsTold = {};
 let talking = null;
 /** The Chrome extension, linked (chrome-link.js), and where Chrome finds the relay to it. */
 let chromeLink = null;
+/** His checkup (doctor.js), and whether the always-on mic is really hearing anything (mic-watch.js). */
+let doctor = null;
+let micWatch = null;
 const webScraper = createWebScraper();
 /** The user's SerpApi key (Settings › Models › Web search): kept sealed (chrome-bridge.js PRIVATE_KEYS webSearch), and here. */
 let webSearchKey = '';
@@ -1044,6 +1051,8 @@ function heardAloud(text, heard) {
   // Said across him, it has his voice in it too: not a way they sound.
   const across = conversation.speaking || conversation.overlapped(heard?.startedAt);
   const turned = conversation.heard(text, { unsure: !!heard?.unsure, lag: heard?.afterMs, startedAt: heard?.startedAt });
+  // Talked to: someone's using him, keys or no keys (a calm moment to update waits: self-update.js).
+  if (turned) noteVoice();
   // Their voice, or words he took as said to him: they're there, wherever in the room.
   if (turned || (voiceprint && !heard?.unsure)) presence?.seen('voice');
   if (turned && !across && heard?.learn && heard.voice && voiceprint) learnVoice(heard.voice);
@@ -2381,7 +2390,10 @@ function startChromeLink() {
   chromeLink = createChromeLink({
     send: (message) => !!linkTransport?.send(message),
     version: app.getVersion(),
+    build: buildFrame(myStamp(), 'chrome'),
     onChange: () => {
+      // Linked: a copy of the extension that's behind this checkout's is reloaded, or the user told (extensionBehind).
+      extensionBehind();
       useBrowserBindings();
       refresh();
     },
@@ -3399,6 +3411,137 @@ function onJester(op) {
   else if (op === 'settings') showSettings();
   else if (op === 'sleep') sleep(true);
   else if (op === 'controls') showControlsScreen();
+  else if (op === 'checkup') void checkupTold();
+}
+
+// ---------------------------------------------------------------------------
+// His checkup (doctor.js), and the always-on mic watched (mic-watch.js)
+// ---------------------------------------------------------------------------
+
+/** The extension this Jester came with, for the checkup's "Chrome is older" (its manifest, in the checkout). */
+function builtExtension() {
+  try {
+    return String(JSON.parse(fs.readFileSync(new URL('../../../jester-extension/manifest.json', import.meta.url), 'utf8')).version || '');
+  } catch {
+    return '';
+  }
+}
+
+/** His checkup: what each piece is, read when it runs. On a server, a Mac's own part is asked of it (handsAsked). */
+function startDoctor() {
+  const built = builtExtension();
+  const saved = async () => (await loadConnections().catch(() => [])) || [];
+  doctor = createDoctor({
+    server: SERVER,
+    platform: process.platform,
+    listedAs: listedAsFor(process.execPath, process.platform),
+    permissions: SERVER ? null : () => permissions,
+    settings: () => settings || {},
+    driver: SERVER ? null : async () => {
+      const present = !!env.JESTER_DRIVER_DRY || fs.existsSync(driverPath({ resourcesPath: BIN }));
+      if (!driver) return { present, answered: null, error: present ? 'not running' : '', packaged: PACKAGED };
+      let timer;
+      const late = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error('no answer in 3 s')), 3000)));
+      try {
+        return { present, answered: await Promise.race([driver.call('hello'), late]), packaged: PACKAGED };
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    mic: SERVER ? null : () => micWatch?.state() ?? null,
+    voiceOn: () => settings?.enabled !== false && settings?.voiceEnabled !== false,
+    speechState: () => speech?.state || '',
+    kokoroState: () => kokoro?.state || '',
+    // On his server, a linked Mac makes his voice itself (cloud-link.js makeVoice): the server's own is a backup.
+    voiceElsewhere: () => SERVER && !!remoteHands?.connected,
+    connections: saved,
+    localUses: () => localUses(settings),
+    ollama: SERVER ? null : () => ollamaModels(),
+    hearing: async () => cloudHearingConfig({ settings, connections: await saved() }),
+    chrome: SERVER ? null : () => ({ linked: !!chromeLink?.linked, version: chromeLink?.version || '', built }),
+    serverLink: SERVER || !cloudTarget ? null : () => ({ linked: !!cloudLink?.connected, address: cloudTarget.origin }),
+    macs: SERVER ? () => remoteHands?.list() || [] : null,
+    askMacs: SERVER ? async ({ ping }) => (await remoteHands?.checkup({ ping })) || [] : null,
+    phones: SERVER ? () => ({ appleReady: !!push?.appleReady, phones: (devices?.list() || []).filter((device) => device.kind === 'phone' || device.kind === 'tablet').map((device) => ({ name: device.name, app: !!device.app, notifies: !!push?.has(device.id) })) }) : null,
+    // What each piece is on (build-stamp.js): said in the checkup as plain lines, never as something broken.
+    more: async () => versionsNow().map((text, index) => ({ area: SERVER ? 'server' : 'mac', id: `version-${index}`, name: 'Versions', ok: true, text })),
+    onUsed: (used) => void spend?.record(used).catch((err) => log('spend: couldn’t count a checkup:', err.message)),
+    // What the silent checkups told, kept: a restart (a self-update's) doesn't tell it all again.
+    keep: { load: async () => (await storage.local.get('checkupTold')).checkupTold || null, save: (told) => storage.local.set({ checkupTold: told }) },
+    log
+  });
+  // The silent one, a minute in: only what costs nothing, and only what's broken is told.
+  setTimeout(() => void checkupQuiet().catch((err) => log('checkup: the one at the start couldn’t run:', err.message)), Number(env.JESTER_CHECKUP_AFTER_MS) || START_AFTER_MS).unref?.();
+}
+
+/** What a checkup found that needs them, told as any line of his is (tell.js): said, sent to their phone, or held. */
+function tellCheckup(text, id = 'checkup') {
+  if (!text) return;
+  if (clock) clock.add({ id, kind: 'say', inMs: 0, keepFor: 6 * 3600_000, payload: { text, title: 'Checkup', priority: 3 } });
+  else overlays?.toast(text, { tone: 'warn', detail: 'Checkup' });
+}
+
+async function checkupQuiet() {
+  if (!doctor) return;
+  const { line } = await doctor.quiet();
+  // A Mac linked to his server tells only its own part, on its screen: the server tells the rest, and asks it too.
+  if (cloudTarget && !SERVER) return void (line && overlays?.toast(line, { tone: 'warn', detail: 'Checkup' }));
+  tellCheckup(line, 'checkup-start');
+}
+
+/** "Check everything", or Settings' button: the whole checkup, each model asked a few tokens' worth. */
+async function checkupNow() {
+  if (!doctor) return { ok: false, summary: 'I’m still starting: ask me again in a moment.', findings: [] };
+  return doctor.run({ ping: true });
+}
+
+/** Asked for by a gesture or the menu, not in a conversation: what it found is told when it's done. */
+async function checkupTold() {
+  try {
+    const report = await checkupNow();
+    tellCheckup(report.summary);
+  } catch (err) {
+    log('checkup: couldn’t run:', err.message);
+  }
+}
+
+/** "Check everything", said to him: what it found, as the command's outcome he says (with each fix, numbered). */
+async function checkupOutcome() {
+  try {
+    return { ok: true, text: (await checkupNow()).summary };
+  } catch (err) {
+    log('checkup: couldn’t run:', err.message);
+    return { ok: false, text: 'My checkup couldn’t run just now. Try again in a minute.' };
+  }
+}
+
+/**
+ * His server: a Mac's part of the checkup, once it's linked. What's broken there is told (not told again for a
+ * while); one from before 2026-12-17 doesn't know the op, and nothing is said.
+ */
+function macCheckupSoon() {
+  if (!SERVER || !doctor) return;
+  setTimeout(async () => {
+    try {
+      for (const answer of (await remoteHands?.checkup()) || []) {
+        if (answer.error) continue;
+        tellCheckup(await doctor.toldOf(answer.findings), `checkup-${answer.id}`);
+      }
+    } catch (err) {
+      log('checkup: a Mac’s part couldn’t be asked:', err.message);
+    }
+  }, 20_000).unref?.();
+}
+
+/**
+ * The always-on mic, dead or back (mic-watch.js): on this Mac's screen and to their phone, once each way. Linked to
+ * his server, the phone's notification is the server's (remote-hands.js 'mic').
+ */
+function micTold(incident, dead) {
+  overlays?.toast(incident.text, { tone: dead ? 'warn' : 'info', detail: 'Microphone' });
+  if (cloudLink?.connected) return void cloudLink.send({ t: 'mic', dead, why: incident.why, text: incident.text });
+  // Never `anyway`: their own switch for phone alerts holds (phone.js).
+  void Promise.resolve(phone?.send({ title: 'Microphone', text: incident.text, priority: dead ? 4 : 3 })).catch((err) => log('mic watch: the phone wasn’t told:', err.message));
 }
 
 /**
@@ -3613,7 +3756,8 @@ async function onVoiceCommand(text) {
   if (listening) return void conversation.told(text);
   const mine = ++commandCount;
   // How they like things done goes with it, and what they choose on the way is kept, as in conversation.
-  const { outcome } = await voiceRunner.run(text, { ways: ways?.lines() || [] });
+  // "Check everything": his checkup's findings, with how to fix each, as the answer (doctor.js).
+  const { outcome } = checkupAsked(text) ? { outcome: await checkupOutcome() } : await voiceRunner.run(text, { ways: ways?.lines() || [] });
   for (const { about, choice } of outcome?.chose || []) await ways?.set(about, choice).catch(() => undefined);
   if (mine !== commandCount) return;
   // `command`: his window says so too, which a conversation's own answers (in the chat already) aren't.
@@ -3729,6 +3873,179 @@ async function onTrayAction(id, checked, item) {
 function restart() {
   app.relaunch();
   app.quit();
+}
+
+/** Which Jester this is (build-stamp.js): read once, from git in a checkout or the stamp baked into a packaged build. */
+const myStamp = () => ownStamp({ packaged: PACKAGED });
+/** His own copy kept up to date (self-update.js): null in a test run. */
+let selfUpdate = null;
+
+/**
+ * When he was last talked to by voice, or in a conversation: talking touches no key, so the computer's own idle time
+ * never sees it, and on the server nor does the website's (a Mac's or a phone's mic comes as audio).
+ */
+let voiceActiveAt = 0;
+function noteVoice() {
+  voiceActiveAt = Date.now();
+}
+/** The latest of those, and on a Mac linked to his server, when the server last used his voice here. */
+const lastTalkedAt = () => Math.max(voiceActiveAt, cloudLink?.voiceAt || 0);
+
+/**
+ * Why now isn't a calm moment to update or reload ('' when it is): a task of his running or asking, a conversation
+ * mid-turn, listening or talking, someone mid-sentence, anything holding the acting lock, Chrome's task, or a Mac's
+ * (on the server).
+ */
+function updateBusy() {
+  if (assistant?.running) return 'a task is running';
+  if (assistant?.asking) return 'a question is waiting';
+  if (chromeLink?.running) return 'Chrome is doing a task';
+  const acting = actingLock.state;
+  if (acting.holder || acting.waiting) return 'something is using the computer';
+  for (const session of sessions?.list() || []) {
+    if (session.conversation?.busy || session.conversation?.speaking) return (noteVoice(), 'he’s in a conversation');
+  }
+  if (speech?.utterance != null) return (noteVoice(), 'someone is talking');
+  for (const mac of remoteHands?.list() || []) if (mac.running || mac.asking) return `${mac.name} is doing a task`;
+  return '';
+}
+
+/**
+ * Said to the user, about his own updates (self-update.js createUpdateTeller): as any line of his is (said, sent to
+ * their phone, or held till they're back); a Mac linked to his server shows it and has the server tell it.
+ */
+const updateTeller = createUpdateTeller({
+  linked: () => !!cloudTarget && !SERVER,
+  send: (text) => !!cloudLink?.send({ t: 'update', text }),
+  say: (text) => {
+    if (!clock) return false;
+    clock.add({ kind: 'say', inMs: 0, keepFor: 24 * 3600_000, payload: { text, title: 'Jester', priority: 3 } });
+    return true;
+  },
+  show: (text) => overlays?.toast('Jester', { tone: 'warn', detail: text }),
+  log
+});
+const tellUpdate = (text) => updateTeller.tell(text);
+
+/**
+ * On the server: an update that changes how it and a Mac talk is held while a linked Mac isn't on it yet (the Mac
+ * goes first, and the server follows: its newer hello brings the server's look forward). ''  to take it.
+ */
+function linkHold(links, { toTime }) {
+  if (!SERVER || !links.some((name) => name === 'cloud' || name === 'web')) return '';
+  const behind = (remoteHands?.list() || []).find((mac) => !(Number(cleanBuild(mac.build)?.time) >= toTime));
+  if (!behind) return '';
+  return `There’s a newer Jester for the server, but it changes how the server and ${behind.name} talk, and ${behind.name} isn’t on it yet, so I left the server as it is. Once Jester on ${behind.name} is updated, the server follows.`;
+}
+
+/** Another piece on another number of a link than this one's (build-stamp.js linkGap): told once for each. */
+function linkMismatch(build, link, who) {
+  const gap = linkGap(build, link);
+  if (!gap || !selfUpdate) return;
+  const number = cleanBuild(build)?.link;
+  log(`version: ${who}’s link is ${gap} than this one’s (${number})`);
+  const me = SERVER ? 'the server' : 'this Mac';
+  const older = gap === 'older' ? who : me;
+  selfUpdate.tellOnce(`link-${link}:${who}:${number}`, `${who.charAt(0).toUpperCase()}${who.slice(1)} and ${me} are on different versions of how they talk to each other, so some things between them may not work. ${older.charAt(0).toUpperCase()}${older.slice(1)} has the older one: update it.`);
+}
+
+function startSelfUpdate() {
+  // Not in a test run (its own data folder), nor where it's turned off.
+  if (env.JESTER_DATA_DIR || env.JESTER_SELFTEST || env.JESTER_NO_SELF_UPDATE) return;
+  const stamp = myStamp();
+  log(`version: ${stampWords(stamp) || 'unknown'} (${stamp.source})`);
+  selfUpdate = createSelfUpdate({
+    root: REPO_DIR,
+    role: SERVER ? 'server' : 'mac',
+    stamp,
+    busy: updateBusy,
+    // Talked to by voice (here, or through a Mac or phone linked to the server), as much as a key pressed.
+    activeAt: lastTalkedAt,
+    linkHold,
+    // How long since anyone touched anything: on the server, its website or a linked Mac (as presence counts it).
+    idleSeconds: () => (SERVER ? Math.min((Date.now() - webActiveAt) / 1000, remoteHands?.idleSeconds() ?? Infinity) : powerMonitor.getSystemIdleTime()),
+    // The server's service starts him again by itself (setup.sh: Restart=always), once he's quit, tidily if he can;
+    // a Mac as his menu's Restart does.
+    restart: SERVER ? () => (app.quit(), setTimeout(() => app.exit(0), 15_000).unref?.()) : restart,
+    tell: tellUpdate,
+    file: path.join(app.getPath('userData'), 'self-update.json'),
+    log
+  });
+  // A downloaded Jester has no git: it only says when a linked piece is newer (peer).
+  selfUpdate.start({ auto: !PACKAGED });
+  // What linked before this was ready: Chrome's extension, the server, and on the server the Macs.
+  extensionBehind();
+  if (cloudLink?.serverBuild) linkMismatch(cloudLink.serverBuild, 'web', 'the server');
+  for (const mac of remoteHands?.list() || []) {
+    selfUpdate.peer(mac.build, mac.name);
+    linkMismatch(mac.build, 'cloud', mac.name);
+  }
+}
+
+/** The extension copy last looked at ("version:loadedAt"), and the files a reload was asked for ("version:changedAt"). */
+let extensionSeen = '';
+let extensionReloadFor = '';
+let extensionReloadTimer = null;
+/** A reload asked for and not yet seen (the extension back, on its new files): told only once it is. */
+let extensionReloadAsked = false;
+/**
+ * Chrome's Jester extension, as it links: one loaded from a folder whose files in this checkout are newer than it is
+ * reloads itself, at a calm moment, and the user is told after; the Web Store's copy updates itself, so a version
+ * behind this checkout's is only said, once.
+ */
+function extensionBehind() {
+  const ext = chromeLink?.extension;
+  if (!ext || SERVER || !selfUpdate) return;
+  const seen = `${ext.version}:${ext.loadedAt}`;
+  if (seen === extensionSeen) return;
+  extensionSeen = seen;
+  const ours = checkoutVersions(REPO_DIR).extension;
+  log(`chrome link: the extension is ${ext.version || 'of no version'}${ext.unpacked ? ', loaded from a folder' : ''}; this copy’s is ${ours || 'not here'}`);
+  linkMismatch({ link: ext.link }, 'chrome', 'Chrome’s Jester extension');
+  if (!ext.unpacked || PACKAGED) {
+    if (ours && ext.version && compareVersions(ours, ext.version) > 0) {
+      const text = `Chrome’s Jester extension is on ${ext.version}, and ${ours} is out. The Web Store’s copy updates itself once ${ours} is published there.`;
+      selfUpdate.tellOnce(`extension:${ours}`, text);
+    }
+    return;
+  }
+  const changedAt = extensionChangedAt(REPO_DIR);
+  const stale = (ours && ext.version && compareVersions(ours, ext.version) !== 0) || (ext.loadedAt > 0 && changedAt > ext.loadedAt);
+  // Back on its new files after a reload asked for: said now, not as it was asked (it may have been at work).
+  if (!stale && extensionReloadAsked) {
+    extensionReloadAsked = false;
+    clearInterval(extensionReloadTimer);
+    log('chrome link: the extension reloaded, onto its newest files');
+    tellUpdate('I reloaded Chrome’s Jester extension, so it runs its newest files. A page you were using it on may need reloading too.');
+    return;
+  }
+  const key = `${ours}:${changedAt}`;
+  // Once for these files: one loaded from another folder would ask again and again.
+  if (!stale || key === extensionReloadFor) return;
+  extensionReloadFor = key;
+  clearInterval(extensionReloadTimer);
+  let tries = 0;
+  // Asked at a calm moment, and again each minute while it's at work of its own (it says reload-later), for an hour.
+  const tryReload = () => {
+    if ((tries += 1) > 60) return void clearInterval(extensionReloadTimer);
+    if (selfUpdate?.quietNow() !== '') return;
+    if (!chromeLink?.reload()) return;
+    if (!extensionReloadAsked) log('chrome link: the extension’s files are newer here: it’s asked to reload');
+    extensionReloadAsked = true;
+  };
+  extensionReloadTimer = setInterval(tryReload, 60_000);
+  extensionReloadTimer.unref?.();
+}
+
+/** What each piece is on, in plain words (build-stamp.js versionLines): for a checkup, and the log. */
+function versionsNow() {
+  return versionLines({
+    self: myStamp(),
+    server: cloudLink?.serverBuild || null,
+    macs: SERVER ? (remoteHands?.list() || []).map((mac) => ({ name: mac.name, build: mac.build })) : [],
+    extension: chromeLink?.extension || null,
+    phones: SERVER ? (webGateway?.clients || []).filter((client) => client.build?.app === 'iphone').map((client) => ({ name: client.device?.name || 'The iPhone app', build: client.build })) : []
+  });
 }
 
 function listenToPages() {
@@ -3877,6 +4194,11 @@ function listenToPages() {
       case 'jester/desktop-restart':
         restart();
         return { ok: true };
+      // Settings › General › Check everything (doctor.js): the whole checkup, found and said.
+      case 'jester/desktop-checkup': {
+        const report = await checkupNow();
+        return { ok: report.ok, summary: report.summary, findings: report.findings };
+      }
       case 'jester/desktop-state':
         researchPresentation.sync();
         return { ...desktopState(), research: researchPresentation.stateFor(SERVER && sender?.remote ? viewingOf(sender.remote) : undefined) };
@@ -5150,7 +5472,19 @@ function startWebGateway() {
   remoteHands = createRemoteHands({
     // His settings, one set everywhere (settings-sync.js): sent to a Mac as it links; a Mac's own change kept here and
     // sent on to any other Mac; nothing more for one that's gone.
-    onJoin: (client) => settingsToMacs(client).catch((err) => log('settings: couldn’t send them to the Mac:', err.message)),
+    onJoin: (client) => {
+      settingsToMacs(client).catch((err) => log('settings: couldn’t send them to the Mac:', err.message));
+      // Its part of his checkup, once it's settled in: only what's broken is told (doctor.js).
+      macCheckupSoon();
+    },
+    // What its Jester did about updating itself: told as any line of his is, naming the Mac.
+    onUpdate: (text, computer) => tellUpdate(text.replace(/\bthis Mac\b/g, computer.name || 'your Mac')),
+    // Its always-on mic went dead, or came back (mic-watch.js): to their phone, once each way.
+    onMic: (mic, computer) => {
+      log(`mic watch: ${computer.name}’s mic is ${mic.dead ? `dead (${mic.why})` : 'back'}`);
+      // Never `anyway`: the same words lately are one notification (push.js), and mic-watch.js holds a flapping mic.
+      void push?.send({ title: 'Microphone', text: mic.text, tag: 'mic', priority: mic.dead ? 4 : 3 }).catch(() => undefined);
+    },
     onSettings: (values, client) => takeMacSettings(values, client).catch((err) => log('settings: couldn’t keep the Mac’s:', err.message)),
     onLeave: (client) => serverSync.forget(client),
     // Kept, so after a restart with the Mac shut his connections to it are away, not off (connections.js).
@@ -5202,6 +5536,8 @@ function startWebGateway() {
   webGateway = createWebGateway({
     key,
     login: webLogin,
+    // Which Jester this server is, in its welcome to each device; a Mac newer than it brings its look for an update forward.
+    build: buildFrame(myStamp(), 'web'),
     // His iPhone app's own side, for the lock screen: woken by iOS, with no page open (live-activities.js).
     onLive: (asked) => liveFromPhone(asked),
     onZone: (zone) => deviceZone.use(zone),
@@ -5213,7 +5549,14 @@ function startWebGateway() {
       // Which of the user's devices it is, for where he's open and whose chat is whose (devices.js).
       devices.join(client);
       // A computer is his hands (and maybe his ears); a browser is his window.
-      if (client.role === 'mac') return remoteHands.join(client);
+      if (client.role === 'mac') {
+        selfUpdate?.peer(client.build, client.device?.name || 'your Mac');
+        linkMismatch(client.build, 'cloud', client.device?.name || 'your Mac');
+        return remoteHands.join(client);
+      }
+      // His iPhone app can't update itself: an older one than this checkout's is said, once for each version.
+      const phoneApp = client.build?.app === 'iphone' ? checkoutVersions(REPO_DIR).iphone : '';
+      if (phoneApp && compareVersions(phoneApp, client.build.version) > 0) selfUpdate?.tellOnce(`iphone:${phoneApp}`, `Your iPhone app is on ${client.build.version}, and ${phoneApp} is out. It can’t update itself: plug the iPhone into your Mac and run npm run phone in Jester’s desktop folder.`);
       webActiveAt = Date.now();
       client.leave ||= addRemotePage(client);
       return undefined;
@@ -5388,6 +5731,15 @@ function startCloudLink() {
   let voiceOpen = false;
   cloudLink = createCloudLink({
     link: cloudTarget,
+    // Which Jester each is (build-stamp.js): the server newer than this Mac brings its look for an update forward.
+    build: buildFrame(myStamp(), 'cloud'),
+    onWelcome: (build) => {
+      log('cloud: the server is on', stampWords(build) || 'a version from before they were said');
+      selfUpdate?.peer(build, 'the server');
+      linkMismatch(build, 'web', 'the server');
+      // What self-update had to say while the line was closed (he'd just started again): the server tells it.
+      updateTeller.flush();
+    },
     // The one he's talked to as its line opens only with them at it: away, a phone they're talking through keeps him.
     claims: () => presence?.where !== 'away',
     // Which of the user's computers this is, for where he's open (devices.js).
@@ -5492,6 +5844,21 @@ async function refreshMacAbilities() {
 }
 
 /** The server's conversation asks the Mac's hands (remote-hands.js): done as this Mac's own conversation would have. */
+/**
+ * "How do I…?", pointed out on this computer's screen and never done (show_me, agent/loop.js runGuide): for his own
+ * conversation here, and for his brain on the server (op 'show'). Plain data only goes back.
+ */
+async function showHow(text) {
+  const how = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 600);
+  if (!how) return { ok: false, text: 'Nothing was asked to be shown.' };
+  if (!assistant) return { ok: false, text: 'Jester is still starting on this computer.' };
+  if (!(await Promise.resolve(assistant.ready()).catch(() => false))) return { ok: false, text: 'There’s no model for actions to read the screen with: one is chosen in Settings › Models.' };
+  const came = await assistant.run(how, { show: true });
+  if (!came || came.cancelled) return { ok: false, stopped: true, text: '' };
+  const shown = (Array.isArray(came.shown) ? came.shown : []).slice(0, 8).map((one) => ({ name: String(one?.name ?? '').slice(0, 60), say: String(one?.say ?? '').slice(0, 200) }));
+  return { ok: came.ok === true, text: String(came.text || '').slice(0, 600), ...(shown.length ? { shown } : {}) };
+}
+
 async function handsAsked(frame) {
   const text = String(frame.text || '').slice(0, 4000);
   switch (frame.op) {
@@ -5596,6 +5963,12 @@ async function handsAsked(frame) {
       const { ok, text } = await findFiles(String(frame.name || '').slice(0, 200));
       return { ok, text };
     }
+    // "How do I…?" from his brain on the server: shown here, on this Mac's screen (show_me).
+    case 'show':
+      return showHow(text);
+    // His checkup, on the server: this Mac's own part (doctor.js macPart), plain data.
+    case 'checkup':
+      return doctor ? JSON.parse(JSON.stringify(await doctor.macPart())) : [];
     default:
       throw new Error(`Not something the Mac does: ${frame.op}`);
   }
@@ -5722,6 +6095,11 @@ async function start() {
     onDone: (action, plan) => voiceRunner?.quickDone(action, plan) });
   // Switched on by refresh(), from the settings.
   speech = startSpeech({ log });
+  // Whether the always-on mic is really hearing anything: told on the screen and to their phone when it isn't.
+  if (!SERVER) {
+    micWatch = createMicWatch({ log, onDead: (incident) => micTold(incident, true), onBack: (incident) => micTold(incident, false) });
+    speech.watchMic(micWatch);
+  }
   // Training mode: the camera's side is this computer's (a server has none); the voice's, wherever it's heard.
   if (!SERVER) {
     faceWitness = createFaceWitness({ onSeen: () => post(desktopState()) });
@@ -5780,6 +6158,8 @@ async function start() {
     listen: (label, more, asked) => (cloudLink?.connected ? cloudLink.ask(label, more, asked) : listening || conversation.typing ? conversation.ask(label, more) : !voiceProblem() && engineHost.voice('start')),
     // macOS reads no app's controls while a Jester overlay is up (README): the pill blinks out meanwhile.
     quietly: (task) => overlays.whileHidden(task),
+    // Where a task acts, drawn on the overlay: a ripple on each click, an outline on what a question is about, show mode's points.
+    marks: overlays.marks,
     // A picture of the window, when its words aren't enough: with Screen Recording allowed, and not turned off in Settings.
     picture: windowShot(),
     // Verification codes that came by text: never in a read or a picture a model gets, and typed by enter_code.
@@ -6213,15 +6593,19 @@ async function start() {
           // His own web search and page reader, here on his server: no Mac needed (the user, 2026-12-06).
           ...ownWeb(),
           // The older way's "search the web for …" (a model without tools): searched here too, the rest the Mac's.
-          run: async (text, said, context, more = {}) => (await searchedHere(text)) || hands.commands.run(text, said, context, more),
+          // "Check everything": his checkup, run here on his server, which asks each Mac its part (doctor.js).
+          knows: async (text) => checkupAsked(text) || hands.commands.knows(text),
+          run: async (text, said, context, more = {}) => (checkupAsked(text) ? { outcome: await checkupOutcome() } : (await searchedHere(text)) || hands.commands.run(text, said, context, more)),
           // Big jobs, handed to Hermes where it's set up beside him (hermes-jobs.js).
           ...(HERMES ? { jobs: jobsFor(key) } : {})
         }
       : {
           ...ownWeb(),
-          knows: (text) => voiceRunner.knows(text),
+          knows: async (text) => checkupAsked(text) || voiceRunner.knows(text),
           risky: (text) => voiceRunner.risky(text),
           scriptsAsk: (text) => voiceRunner.scriptsAsk(text),
+          // "How do I…?", pointed out on this screen (show_me).
+          show: (how) => showHow(how),
           // Files and folders by name, read-only (find-files.js): "look through my Mac for that file".
           find: async (name) => {
             const { ok, text } = await findFiles(name);
@@ -6235,7 +6619,7 @@ async function start() {
             log('settings:', String(request?.setting ?? '').slice(0, 40), done.ok ? 'done' : `not done (${done.text})`);
             return done;
           },
-          run: (text, said, context, more = {}) => voiceRunner.run(text, { talking: true, said, context, ...more }),
+          run: async (text, said, context, more = {}) => (checkupAsked(text) ? { outcome: await checkupOutcome() } : voiceRunner.run(text, { talking: true, said, context, ...more })),
           ...(HERMES ? { jobs: jobsFor(key) } : {})
         },
     // What he remembers and the user's notes, for each turn; "remember this"; notes made and opened.
@@ -6629,6 +7013,10 @@ async function start() {
     if (area === 'local' && macSync && changes.settings) storage.local.get('settings').then(({ settings: stored }) => macSync?.changed(stored || {})).catch(() => undefined);
   });
 
+  // Kept up to date by itself, at calm moments (self-update.js); what it did before a restart is said now.
+  startSelfUpdate();
+  // His checkup (doctor.js): a silent one a minute in, telling only what's broken.
+  startDoctor();
   if (cloudTarget) {
     thisDevice = await deviceIdentity();
     watchCloudSignIn();
