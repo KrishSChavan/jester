@@ -4053,6 +4053,30 @@ None tried with your Messages.
      goes back where it was. Move the mouse mid-way: he stops and says how many he'd moved. Nothing ever lands in a
      folder or a window (he stops if a spot isn't bare desktop).
 
+226. **The email box, on your iPhone (2026-12-18).** Say "email Sam and ask about lunch Friday": the approval is an
+     email box (From, To chip, Cc/Bcc link, Subject, the words) with a full-width **Send** under it and a quiet
+     **Cancel**, not a Yes/No. The server and the iPhone app must be updated first (the page comes from the server), and
+     the app reloaded. Tap the subject, a recipient chip, the words: each is editable in place; the keyboard comes up
+     and the line you're typing stays visible above the Send bar. Send: the email that arrives is exactly what the box
+     held (check its subject, a changed To, a changed word). Cancel: nothing is sent and the box says "Not sent".
+227. **A long button used to cover everything.** Ask something that makes him offer long answers ("email my teacher",
+     with two accounts): the answers are wrapped, full-width buttons you can read and tap, never text over the card.
+     Check a few other cards (timers, mail steps, a briefing, Settings pages) for text running past an edge or a
+     button too small to hit; on an iPhone SE-sized screen the email's words may sit below the fold: scroll inside it.
+228. **Voice and the box.** While the box is open and untouched, saying "yes" within a minute sends it. After you've
+     edited anything (or after a minute), a bare "yes" does NOT send: he says to review it and tap Send (or say "send
+     it"). On the lock screen / Dynamic Island an email approval has no Yes button, only "Open Jester to answer".
+229. **The Mac's Allow window for an email** names every recipient (to, cc, bcc), the attachments, the subject and, with
+     two Google accounts, the account it goes from, and shows no body: check it reads well. It's the only way a
+     Mac-side approval happens (the box itself shows on the Mac window and the website too).
+230. **Replies under an incoming email.** A new email's reply draft is the same box (the sender in To, Re: subject
+     dimmed, since Gmail's reply can't change a subject). Edit the words or To, Send: you get "Sending… Undo" for ten
+     seconds, then "Sent". Undo brings the box back with your edits. Cancel declines it. Real Gmail's handling of a
+     changed To/Cc on a reply (it takes them as overrides) was never run against Google, only against a pretend Gmail.
+231. **Emails with HTML.** If he ever writes an email as HTML (links, a table), the box says "Sends as plain text:
+     formatting dropped" and what you see is what goes, with links as "words (address)". Forwards say the original's
+     attachments go too (listed read-only, if Gmail's read of them worked).
+
 
 ### Hermes, for big jobs (2026-12-10)
 

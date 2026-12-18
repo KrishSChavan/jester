@@ -2029,7 +2029,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       // A yes said or tapped while the box was left with nobody to send to, or nothing to say.
       const fit = draft.check();
       if (!fit.ok) {
-        const why = { 'bad-address': 'an address in it isn’t a real one', 'too-many': 'it has more people or files in it than can be sent in one email', 'no-recipient': 'it has nobody to go to', empty: 'it has no words' }[fit.error] || 'it isn’t complete';
+        const why = { 'bad-address': 'an address in it isn’t a real one', 'too-many': 'it has more people or files in it than can be sent in one email', 'no-recipient': 'it has nobody to go to', 'too-long': 'it is too long to be sent as written, and it needs shortening', empty: 'it has no words' }[fit.error] || 'it isn’t complete';
         drafts.settle(draft.id, 'failed', `Not sent: ${why}`);
         return { ok: false, text: `The user said yes, but the email as they left it can’t go: ${why}. Nothing was sent. Tell them so in a few words.` };
       }
@@ -3812,7 +3812,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       const found = composing ? drafts?.get(composing) : null;
       const kept = composing ? (found ? lockLine(found.view()) : GENERIC_LINE) : '';
       const question = kept || askingQuestion(label);
-      const options = composing && !found ? [] : askingOptions(more);
+      // An email's question has no Yes or No to tap in any case, found or not: the box has the Send and the Cancel, and a card
+      // kept without it (another chat's history, an older page) must not offer a one-tap yes to an email nobody read.
+      const options = composing ? [] : askingOptions(more);
       let id = '';
       try {
         id = question ? String(onAsking({ question, options, ...(composing ? { compose: composing } : {}) }) || '') : '';

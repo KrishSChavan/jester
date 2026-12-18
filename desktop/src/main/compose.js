@@ -41,8 +41,13 @@ const WHOLE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
  * until 2026-12-17 an edit of any one word of a body took them out of the whole of it. (offers.js strips the same.)
  */
 export const BIDI = /[\u202a-\u202e\u2066-\u2069]/g;
-/** Everything invisible that could pass for a letter or hide in a name: out of an address, and of a name or label shown beside one. */
-const INVISIBLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+/**
+ * Everything invisible that could pass for a letter or hide in a name: out of an address, and of a name or label shown
+ * beside one. Every format character (Unicode Cf: the zero-width and direction ones, the soft hyphen, the Arabic and
+ * musical marks, the tag characters), and the few that format nothing but still draw nothing: the Mongolian vowel
+ * separator, the variation selectors and the unassigned tag-block code points.
+ */
+const INVISIBLE = /[\p{Cf}\u00ad\u180e\ufe00-\ufe0f\u{e0000}-\u{e007f}]/gu;
 
 /** Prose (a subject): one line, control and direction characters out, at most `most` characters. */
 const one = (text, most) => String(text ?? '').replace(WHOLE, ' ').replace(BIDI, '').replace(/\s+/g, ' ').trim().slice(0, most);
@@ -65,40 +70,115 @@ function decoded(text) {
 
 /** A link's address and its words as one: the same address (without its scheme, "www." or a closing slash) reads as the address alone. */
 const sameLink = (text, url) => {
-  const bare = (value) => value.toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
+  // The closing slashes are counted back from the end: a pattern for them (/\/+$/) tries every slash of a long run in turn.
+  const bare = (value) => {
+    const plain = value.toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/^www\./, '');
+    let end = plain.length;
+    while (end > 0 && plain[end - 1] === '/') end -= 1;
+    return plain.slice(0, end);
+  };
   return bare(text) === bare(url);
 };
 
+/** The most an `htmlBody` is read to (composeOf): longer, and what's shown is the first of it and it can't be sent until it's shortened. */
+export const MOST_HTML = 60000;
+
+/**
+ * What a tag pattern is run over: the text up to its last ">", the rest left as it is. Every tag ends in ">", so no tag
+ * is in what comes after it; and in what comes before it every "<" has a ">" somewhere after, so a pattern that reads
+ * to the next ">" never reads to the end of the text and finds nothing there. Without this, a body of 30 000 "<a "
+ * or a hundred thousand "<" read to the end for each one: three seconds in the main process (2026-12-17 re-verification).
+ */
+const tagged = (text, change) => {
+  const cut = text.lastIndexOf('>') + 1;
+  return cut === text.length ? change(text) : change(text.slice(0, cut)) + text.slice(cut);
+};
+/** Every tag out of some text, its words kept. */
+const withoutTags = (text) => tagged(text, (head) => head.replace(/<[^>]*>/g, ''));
+
+/** <script> and <style>, and what's between them and their closing tag, out. A kind with no closing tag left after the one just read has none after any later one: not searched for again. */
+function withoutScripts(text) {
+  const open = /<(script|style)[^>]*>/gi;
+  const closes = { script: /<\/script\s*>/gi, style: /<\/style\s*>/gi };
+  const unclosed = new Set();
+  let out = '';
+  let at = 0;
+  let found;
+  while ((found = open.exec(text))) {
+    const name = found[1].toLowerCase();
+    if (unclosed.has(name)) continue;
+    closes[name].lastIndex = open.lastIndex;
+    const close = closes[name].exec(text);
+    if (!close) {
+      unclosed.add(name);
+      continue;
+    }
+    out += text.slice(at, found.index);
+    at = closes[name].lastIndex;
+    open.lastIndex = at;
+  }
+  return out + text.slice(at);
+}
+
+/** Each <a …>…</a> made `change(attributes, inner)`; one with no </a> after it is left, and so is every one after it. */
+function withLinks(text, change) {
+  const open = /<a\b([^>]*)>/gi;
+  const close = /<\/a\s*>/gi;
+  let out = '';
+  let at = 0;
+  let found;
+  while ((found = open.exec(text))) {
+    close.lastIndex = open.lastIndex;
+    const end = close.exec(text);
+    if (!end) break;
+    out += text.slice(at, found.index) + change(found[1], text.slice(open.lastIndex, end.index));
+    at = close.lastIndex;
+    open.lastIndex = at;
+  }
+  return out + text.slice(at);
+}
+
+/** What each kind of tag becomes, in this order (each a pattern for plainOf, run by `tagged`). A table's cells are told apart by " | " and its rows by a line. */
+const TAG_WORDS = [
+  [/<br\s*\/?>/gi, '\n'],
+  [/<\/t[dh]\s*>\s*(?=<t[dh]\b)/gi, ' | '],
+  [/<(?:p|div|h[1-6]|blockquote|ul|ol|table|caption)\b[^>]*>/gi, '\n'],
+  [/<\/(?:p|div|h[1-6]|blockquote|ul|ol|table|caption)\s*>/gi, '\n\n'],
+  [/<\/(?:li|tr)\s*>/gi, '\n'],
+  [/<li[^>]*>/gi, '• '],
+  [/<[^>]*>/g, '']
+];
+
 /**
  * An HTML body as plain words, for showing it and sending it (an email with an `htmlBody` always goes as these words,
- * never as the HTML: see composeOf): tags go; a paragraph ends in a blank line and a line break in a new one; a link
- * keeps where it goes, "the agenda (https://…)", or just the address when its words are the address; common entities
- * are read, and the control and direction characters are taken out AFTER that, so "&#x202E;" is no way to get an
- * override into the words. It is not an HTML parser and doesn't pretend to be: what it makes is what's shown and what's
- * sent, so however the HTML hides a link (an unclosed <a>, a data-href, a title), the recipient reads what the box says.
+ * never as the HTML: see composeOf): tags go; a paragraph ends in a blank line and a line break in a new one; a table's
+ * cells are told apart by " | " and its rows by a line; a link keeps where it goes, "the agenda (https://…)", or just
+ * the address when its words are the address; common entities are read, and the control and direction characters are
+ * taken out AFTER that, so "&#x202E;" is no way to get an override into the words. It is not an HTML parser and doesn't
+ * pretend to be: what it makes is what's shown and what's sent, so however the HTML hides a link (an unclosed <a>, a
+ * data-href, a title), the recipient reads what the box says. Its cost is in step with the text's length however the
+ * tags are broken (an unclosed "<", a hundred thousand "<a "): composeOf also cuts what it reads at MOST_HTML.
  */
 export function plainOf(html) {
-  const out = String(html ?? '')
-    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
-    .replace(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi, (whole, attributes, inner) => {
-      const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(attributes);
-      const url = decoded(href?.[1] ?? href?.[2] ?? href?.[3] ?? '').trim();
-      const words = decoded(inner.replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
-      // Kept as the text it was (entities still encoded), with nothing in it that a later pass would take for a tag.
-      const safe = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      if (!url || url.startsWith('#')) return safe(words);
-      if (!words || sameLink(words, url)) return safe(url);
-      return `${safe(words)} (${safe(url)})`;
-    })
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<(?:p|div|h[1-6]|blockquote|ul|ol|table|tr)\b[^>]*>/gi, '\n')
-    .replace(/<\/(?:p|div|h[1-6]|blockquote|ul|ol|table)\s*>/gi, '\n\n')
-    .replace(/<\/(?:li|tr)\s*>/gi, '\n')
-    .replace(/<li[^>]*>/gi, '• ')
-    .replace(/<[^>]*>/g, '');
-  // Last, and on the decoded text: an entity ("&#x202E;", "&#7;") turns into the character it names only here.
-  return decoded(out).replace(WHOLE, ' ').replace(BIDI, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  let text = tagged(String(html ?? ''), withoutScripts);
+  text = tagged(text, (head) => withLinks(head, (attributes, inner) => {
+    const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(attributes);
+    const url = decoded(href?.[1] ?? href?.[2] ?? href?.[3] ?? '').trim();
+    const words = decoded(withoutTags(inner)).replace(/\s+/g, ' ').trim();
+    // Kept as the text it was (entities still encoded), with nothing in it that a later pass would take for a tag.
+    const safe = (value) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    if (!url || url.startsWith('#')) return safe(words);
+    if (!words || sameLink(words, url)) return safe(url);
+    return `${safe(words)} (${safe(url)})`;
+  }));
+  for (const [pattern, words] of TAG_WORDS) text = tagged(text, (head) => head.replace(pattern, words));
+  // Last, and on the decoded text: an entity ("&#x202E;", "&#7;") turns into the character it names only here. A run of
+  // spaces before a line's end is told from its start (a lookbehind): the pattern tried every space of a long run in turn.
+  return decoded(text).replace(WHOLE, ' ').replace(BIDI, '').replace(/(?<![ \t])[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
+
+/** The first `most` characters of some text, without the half of a surrogate pair at its end. */
+const cutAt = (text, most) => (/[\ud800-\udbff]/.test(text[most - 1] ?? '') ? text.slice(0, most - 1) : text.slice(0, most));
 
 /** A body as it's kept: line endings made plain and control and direction characters out (the joiners and marks stay: BIDI). */
 const bodyOf = (text) => String(text ?? '').replace(/\r\n?/g, '\n').replace(WHOLE, '').replace(BIDI, '');
@@ -195,6 +275,8 @@ export const composable = (service, tool, args) => service === 'gmail' && Object
 
 /** What the box says when what's sent has no formatting: shown beside the words, so it isn't a surprise. */
 const PLAIN_NOTICE = 'Sends as plain text: formatting dropped';
+/** What the box says when the `htmlBody` was too long to read all of (MOST_HTML): what's shown is the first of it, and it isn't sent as it stands. */
+const LONG_NOTICE = 'This email is too long to show: shortening it is needed';
 
 /**
  * A draft of the email a Gmail tool call is about to send, or null when the call isn't one the user can change (not
@@ -226,10 +308,14 @@ export function composeOf(service, tool, args, ctx = {}, { id = 'cmp-0', now = D
   const forwarding = mode === 'forward';
   const textual = (value) => typeof value === 'string' && value.trim() !== '';
 
+  // A reply-all whose model wrote an empty cc: Gmail reads an empty list as none given and adds its own Cc people, so
+  // it is the same as none written, and the box shows those people (it isn't to hide who gets it). Sent without the empty list.
+  const defaultedCc = mode === 'replyAll' && given.cc !== undefined && (given.cc === null || given.cc === '' || (Array.isArray(given.cc) && !given.cc.length)) && shownList(ctx.cc).length > 0;
+
   // What's shown first: the model's own words, and for a reply the recipients Gmail would use if it wrote none.
   const base = {
     to: shownList(replying && given.to === undefined ? ctx.to : given.to),
-    cc: shownList(replying && given.cc === undefined ? ctx.cc : given.cc),
+    cc: shownList(replying && (given.cc === undefined || defaultedCc) ? ctx.cc : given.cc),
     bcc: shownList(given.bcc),
     subject: mode === 'new' ? one(given.subject, LIMITS.subject) : one(prefixed(ctx.subject, forwarding ? 'Fwd' : 'Re'), LIMITS.subject),
     body: ''
@@ -240,7 +326,9 @@ export function composeOf(service, tool, args, ctx = {}, { id = 'cmp-0', now = D
   // of it is to be trusted over the recipient's own mail program. So an email that carries ANY `htmlBody` isn't sent as
   // HTML at all: the box shows the plain words made of it (plainOf: its links as "words (address)", its paragraphs as
   // blank lines), says so ("Sends as plain text: formatting dropped"), and what goes is exactly those words, with the
-  // `htmlBody` left out. Then however the HTML was written, the recipient reads what the user did.
+  // `htmlBody` left out. Then however the HTML was written, the recipient reads what the user did. One with no words at
+  // all (an image, an empty paragraph) leaves the model's own words as the box's; one past MOST_HTML characters is read
+  // that far, shown so, and can't go until the user has shortened it.
   const typed = forwarding ? given.forwardText : given.body;
   const hasText = textual(typed);
   const hasHtml = textual(given.htmlBody);
@@ -248,9 +336,15 @@ export function composeOf(service, tool, args, ctx = {}, { id = 'cmp-0', now = D
   const carriesHtml = given.htmlBody !== undefined && given.htmlBody !== null && given.htmlBody !== '';
   // A forward's `body` isn't a parameter of Gmail's tool: if it's all the model wrote, it's what it meant as the comment.
   const stray = forwarding && Object.hasOwn(given, 'body');
-  if (hasHtml) base.body = bodyOf(plainOf(given.htmlBody));
-  else if (hasText) base.body = bodyOf(typed);
-  else if (stray && typeof given.body === 'string') base.body = bodyOf(given.body);
+  // A forward whose comment the model left empty (`forwardText: ''`, or only spaces) sends none: Gmail's tool is not promised to take an empty string.
+  const emptyComment = forwarding && typeof given.forwardText === 'string' && given.forwardText.trim() === '';
+  // An `htmlBody` too long to read all of (MOST_HTML) is read as far as that, shown so, and not sent until the user has
+  // shortened it (check): the tag patterns are never run over a model's runaway page.
+  const tooLong = hasHtml && given.htmlBody.length > MOST_HTML;
+  const fromHtml = hasHtml ? bodyOf(plainOf(tooLong ? cutAt(given.htmlBody, MOST_HTML) : given.htmlBody)) : '';
+  // The model's own words, for an `htmlBody` that has none (an image, an empty paragraph): its words aren't lost with it.
+  const ownWords = hasText ? bodyOf(typed) : stray && typeof given.body === 'string' ? bodyOf(given.body) : '';
+  base.body = fromHtml.trim() ? fromHtml : ownWords;
   // Whether anything the model wrote was changed on its way into the box, so what's sent is the box's and not its own.
   const subjectChanged = mode === 'new' && String(given.subject ?? '') !== base.subject;
   const bodyChanged = hasText && bodyOf(typed) !== typed;
@@ -260,9 +354,12 @@ export function composeOf(service, tool, args, ctx = {}, { id = 'cmp-0', now = D
   for (const key of ['to', 'cc', 'bcc']) {
     const wrote = given[key];
     const items = wrote === undefined || wrote === null || wrote === '' ? [] : Array.isArray(wrote) ? wrote : [wrote];
-    rewritten[key] = wrote !== undefined && (items.length !== base[key].length || items.some((item, at) => item !== base[key][at]));
+    // A list written as one string (even a lone address) goes as a list, as the box shows it, not as a string.
+    rewritten[key] = wrote !== undefined && (!Array.isArray(wrote) && items.length > 0 || items.length !== base[key].length || items.some((item, at) => item !== base[key][at]));
   }
-  const normalised = subjectChanged || bodyChanged || carriesHtml || stray || rewritten.to || rewritten.cc || rewritten.bcc;
+  // The model's empty cc on a reply-all is no rewrite of its list: it is dropped, so Gmail's own Cc people go as the box shows them.
+  if (defaultedCc) rewritten.cc = false;
+  const normalised = subjectChanged || bodyChanged || carriesHtml || stray || emptyComment || defaultedCc || rewritten.to || rewritten.cc || rewritten.bcc;
   const files = Array.isArray(given.attachments) ? given.attachments : [];
   // A reply always goes to someone: Gmail's default, which the box shows only if the read of the message said it. With no
   // one shown, the user hasn't been told who it goes to, so it isn't sent until they say.
@@ -288,6 +385,8 @@ export function composeOf(service, tool, args, ctx = {}, { id = 'cmp-0', now = D
     attachments: () => fields.removed.length > 0
   };
   const anyEdit = () => Object.values(edited).some((changed) => changed());
+  // Too long to show, and still the cut text the box was opened with: shortening it (any change to its words) is what lets it go.
+  const stillTooLong = () => tooLong && !edited.body();
   const kept = () => files.map((file, at) => ({ file, at })).filter(({ at }) => !fields.removed.includes(at));
   const quoted = ctx.quoted && typeof ctx.quoted === 'object' && (replying || forwarding)
     ? { from: nameOf(ctx.quoted.from, 120), subject: nameOf(ctx.quoted.subject, 200), snippet: nameOf(ctx.quoted.snippet, 300) }
@@ -317,7 +416,8 @@ export function composeOf(service, tool, args, ctx = {}, { id = 'cmp-0', now = D
     /**
      * The compose view the pages draw (the contract's): no attachment content, only names and sizes. Beyond the
      * contract, each there only when it applies: `blind` (a reply whose recipients couldn't be read: nobody is shown
-     * and Send waits for a To), `notice` (a line to show beside the words: the formatting is dropped), `normalised`
+     * and Send waits for a To), `notice` (a line to show beside the words: the formatting is dropped, or the `htmlBody`
+     * was too long to show all of and has to be shortened first), `normalised`
      * (what goes isn't the model's own object, but the words shown), `originalAttachments` (a forward's own files,
      * sent as they are: not removable) and `removedAttachments` (see below).
      */
@@ -345,7 +445,7 @@ export function composeOf(service, tool, args, ctx = {}, { id = 'cmp-0', now = D
         ...(originals.length ? { originalAttachments: originals.map((file) => ({ ...file })) } : {}),
         ...(quoted && (quoted.from || quoted.subject || quoted.snippet) ? { quoted } : {}),
         ...(blind && !fields.to.length ? { blind: true } : {}),
-        ...(carriesHtml ? { notice: PLAIN_NOTICE } : {}),
+        ...(stillTooLong() ? { notice: LONG_NOTICE } : carriesHtml ? { notice: PLAIN_NOTICE } : {}),
         ...(normalised ? { normalised: true } : {}),
         edited: anyEdit(),
         status,
@@ -412,13 +512,15 @@ export function composeOf(service, tool, args, ctx = {}, { id = 'cmp-0', now = D
      * the user adds, and its To can't be sent empty because Gmail takes an empty list as none given and would use its
      * own); and words, or a file, or a forward (which may carry none of its own).
      * The page's Send applies the same rule (compose-box.js sendCheck).
-     * @returns {{ok:true}|{ok:false, error:'bad-address'|'too-many'|'no-recipient'|'empty'}}
+     * An `htmlBody` too long to read all of (MOST_HTML) can't go until the user has changed the words the box shows of it.
+     * @returns {{ok:true}|{ok:false, error:'bad-address'|'too-many'|'no-recipient'|'too-long'|'empty'}}
      */
     check() {
       const everyone = [...fields.to, ...fields.cc, ...fields.bcc];
       if (everyone.some((address) => address.length > LIMITS.address || !ADDRESS.test(address))) return { ok: false, error: 'bad-address' };
       if (fields.to.length > LIMITS.addresses || fields.cc.length > LIMITS.addresses || fields.bcc.length > LIMITS.addresses || kept().length > LIMITS.attachments) return { ok: false, error: 'too-many' };
       if (replying ? !fields.to.length : !everyone.length) return { ok: false, error: 'no-recipient' };
+      if (stillTooLong()) return { ok: false, error: 'too-long' };
       if (!forwarding && !fields.body.trim() && !kept().length) return { ok: false, error: 'empty' };
       return { ok: true };
     },
@@ -436,6 +538,7 @@ export function composeOf(service, tool, args, ctx = {}, { id = 'cmp-0', now = D
       const out = { ...given };
       if (edited.to() || rewritten.to) out.to = [...fields.to];
       if (edited.bcc() || rewritten.bcc) out.bcc = [...fields.bcc];
+      if (defaultedCc && !edited.cc()) delete out.cc;
       if (edited.cc() || rewritten.cc) {
         // Gmail reads an empty `cc` as none given and adds its own: a reply-all with its cc people all taken off (or
         // none left that the box could read) is sent as a plain reply to exactly the people in To, which is what the box shows.
@@ -449,10 +552,13 @@ export function composeOf(service, tool, args, ctx = {}, { id = 'cmp-0', now = D
       // it, unseen. It goes as a plain reply to just who the box shows.
       if (blind && mode === 'replyAll' && edited.to()) out.replyAll = false;
       if (edited.subject() || subjectChanged) out.subject = fields.subject;
-      if (edited.body() || bodyChanged || carriesHtml || (stray && !hasText)) {
-        const text = fields.body.replace(/\s+$/, '');
-        if (forwarding) out.forwardText = text;
-        else out.body = text;
+      if (edited.body() || bodyChanged || carriesHtml || emptyComment || (stray && !hasText)) {
+        const text = fields.body.trimEnd();
+        // A forward with no words of its own sends none (not an empty one, and never the model's: it is replaced).
+        if (forwarding) {
+          if (text) out.forwardText = text;
+          else delete out.forwardText;
+        } else out.body = text;
       }
       // The model's rich text is never sent: the box can't show what an HTML says, only what its words come to.
       if (carriesHtml) delete out.htmlBody;
@@ -467,10 +573,13 @@ export function composeOf(service, tool, args, ctx = {}, { id = 'cmp-0', now = D
 
     /**
      * For his model, when the user changed the email: what went, so he doesn't tell them about his own first draft.
-     * '' when it went as he wrote it (or as the box had to show it, which the user didn't do).
+     * And, whenever it had an `htmlBody`, that it went as plain text without it. '' when it went as he wrote it (or as
+     * the box had to show it, which the user didn't do).
      */
     changes() {
-      if (!anyEdit()) return '';
+      // The model's `htmlBody` never goes (composeOf): it's told so even when the user changed nothing, or it would say it sent formatting or a link.
+      const dropped = carriesHtml ? 'Your htmlBody was not sent: the email went as plain text.' : '';
+      if (!anyEdit()) return dropped;
       const list = (label, people) => (people.length ? `${label} ${people.join(', ')}` : '');
       const sent = this.finalArgs();
       const text = typeof sent.forwardText === 'string' ? sent.forwardText : typeof sent.body === 'string' ? sent.body : fields.body;
@@ -481,7 +590,7 @@ export function composeOf(service, tool, args, ctx = {}, { id = 'cmp-0', now = D
         start ? `it begins “${start}${one(text, 5000).length > 80 ? '…' : ''}”` : 'with no words of its own',
         fields.removed.length ? `${fields.removed.length} attachment${fields.removed.length === 1 ? '' : 's'} taken off` : ''
       ].filter(Boolean);
-      return `The user changed the email before it went, so it isn’t what you wrote. What was sent: ${what.join('; ')}. Tell them what went, not your first draft.`;
+      return `The user changed the email before it went, so it isn’t what you wrote. What was sent: ${what.join('; ')}. Tell them what went, not your first draft.${dropped ? ` ${dropped}` : ''}`;
     },
 
     /** @private the store's: sending, sent, cancelled, failed (each only after what it can follow). */

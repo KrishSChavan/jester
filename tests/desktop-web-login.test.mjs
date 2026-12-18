@@ -162,6 +162,8 @@ test('a Mac signs in with the password, no link: turned away with an old key, it
   link.use(parseCloudLink(`${origin}/?key=${key}`));
   await until(() => link.connected);
   assert.equal(link.refused, false);
+  // The link says it's connected when its socket opens; the gateway's own record of the client comes a moment after (under load, later).
+  await until(() => joined.length === 1);
   assert.deepEqual(joined, ['mac']);
   assert.equal(refusals, 1);
 });

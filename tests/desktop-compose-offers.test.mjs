@@ -315,16 +315,32 @@ test('gmailCall sends what compose.js’s own draft sends, for the emails his mo
     [{ replyAll: true }, { cc: ['jo@y.org', 'lee@y.com'], to: ['sam@x.edu'] }]
   ];
   for (const [mode, patch] of cases) {
-    const item = { ...EMAIL, ...mode };
-    const people = replyPeople({ address: item.address, to: item.to, cc: item.cc, self: item.self, replyAll: item.replyAll });
-    const model = { messageId: 'm1abcdef', body: item.reply, ...(item.replyAll ? { replyAll: true } : {}) };
-    const draft = composeOf('gmail', 'reply', model, { to: people.to, cc: people.cc, subject: item.subject, from: { email: item.self } });
-    assert.equal(draft.edit(patch).ok, true);
-    const theirs = draft.finalArgs();
-    const ours = (await sent(item, patch)).args;
-    // The words as written, but for the trailing space: both send them trimmed.
-    assert.deepEqual(ours, theirs, JSON.stringify([mode, patch]));
+    // 2026-12-18: a reply-all the model wrote with an EMPTY cc is, to Gmail, one with none written (it adds its own Cc people), so
+    // it is the same reply as the offer's, which shows those people and sends none of its own: one rule for both.
+    for (const emptyCc of mode.replyAll ? [false, true] : [false]) {
+      const item = { ...EMAIL, ...mode };
+      const people = replyPeople({ address: item.address, to: item.to, cc: item.cc, self: item.self, replyAll: item.replyAll });
+      const model = { messageId: 'm1abcdef', body: item.reply, ...(item.replyAll ? { replyAll: true } : {}), ...(emptyCc ? { cc: [] } : {}) };
+      const draft = composeOf('gmail', 'reply', model, { to: people.to, cc: people.cc, subject: item.subject, from: { email: item.self } });
+      if (emptyCc) assert.deepEqual(draft.view().cc, people.cc, 'the box shows the Cc people Gmail would add, not an empty list');
+      assert.equal(draft.edit(patch).ok, true);
+      const theirs = draft.finalArgs();
+      const ours = (await sent(item, patch)).args;
+      // The words as written, but for the trailing space: both send them trimmed.
+      assert.deepEqual(ours, theirs, JSON.stringify([mode, patch, emptyCc]));
+      // …and what each says the call is the same call: with the Cc people shown and not taken off, no empty list rides along to hide them.
+      if (emptyCc && !('cc' in patch)) assert.equal('cc' in theirs, false, JSON.stringify([mode, patch]));
+    }
   }
+});
+
+test('an address with an invisible character in it is the same address in a reply’s box as in the emails he writes (2026-12-18: every Unicode format character, the soft hyphen, variation selectors and tag characters)', async () => {
+  const action = mailOffers({ ...EMAIL, replyAll: true }, at(8))[0].action;
+  for (const hidden of ['kim\u00ad@z.org', 'kim\u180e@z.org', 'kim\ufe0f@z.org', 'kim\u{e0041}@z.org', 'kim\u0600@z.org', 'kim\u200b@z.org']) {
+    const done = changeReply(action, { to: [hidden] });
+    assert.deepEqual([done.ok, done.action.override.to], [true, ['kim@z.org']], hidden);
+  }
+  assert.deepEqual(validAddresses(['sam\u00ad@x.edu', 'Sam <sam\u{e0041}@x.edu>']), ['sam@x.edu']);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

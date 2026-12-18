@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 import vm from 'node:vm';
 import {
-  ADDRESS, askLine, addressList, COMPOSE_IDLE_MS, composable, composeOf, createAskSource, createComposeRouter, createDrafts, GENERIC_LINE, LIMITS, lockLine, logLine, plainAddress, plainOf, shortAddress
+  ADDRESS, askLine, addressList, COMPOSE_IDLE_MS, composable, composeOf, createAskSource, createComposeRouter, createDrafts, GENERIC_LINE, LIMITS, lockLine, logLine, MOST_HTML, plainAddress, plainOf, shortAddress
 } from '../desktop/src/main/compose.js';
 import { createConversation } from '../desktop/src/main/conversation.js';
 import { createGoogleMcp } from '../desktop/src/main/google-mcp.js';
@@ -1025,7 +1025,7 @@ test('through the real assistant: a page’s edit, then Send, is a yes to his qu
   await until(() => assistant.asking);
   const id = shown.at(-1).more.compose;
   assert.equal(shown.at(-1).text, 'Send this email to sam@x.edu about “Lunch”?');
-  assert.deepEqual(j.askings.at(-1), { question: 'Send an email?', options: ['Yes', 'No'], compose: id }, 'his written question carries the draft’s id for the card, and no one’s name');
+  assert.deepEqual(j.askings.at(-1), { question: 'Send an email?', options: [], compose: id }, 'his written question carries the draft’s id for the card, and no one’s name, and no Yes or No to tap (2026-12-18: found or not)');
   assert.deepEqual(await route({ op: 'edit', id, source: 'ask', patch: { cc: ['lee@y.com'] } }), { ok: true, compose: j.drafts.view(id) });
   const done = await route({ op: 'send', id, source: 'ask', patch: { cc: ['lee@y.com'], body: 'Noon works for me, see you there.' } });
   assert.equal(done.ok, true);
@@ -1592,7 +1592,8 @@ test('R8: the chat kept, the card and a push have only that an email waits; his 
   const kept = j.entries.filter((entry) => entry.who === 'jester' && /Send/.test(entry.text));
   assert.deepEqual(kept.map((entry) => entry.text), ['Send an email?']);
   assert.equal(kept[0].more[0].cards[0].question, 'Send an email?');
-  assert.deepEqual(j.askings.at(-1), { question: 'Send an email?', options: ['Yes', 'No'], compose: shown.at(-1).more.compose });
+  assert.deepEqual(j.askings.at(-1), { question: 'Send an email?', options: [], compose: shown.at(-1).more.compose });
+  assert.deepEqual(kept[0].more[0].cards[0].options, [], 'the card kept in the chat has no one-tap Yes or No either, though its draft is there');
   assert.doesNotMatch(JSON.stringify(j.entries), /sam@x|quiet@z|Lunch plans|SECRET/);
   assert.doesNotMatch(lines.concat(j.logged).join('\n'), /sam@x|quiet@z|Lunch plans|SECRET/, 'nor in either log');
   await conversation.told('Yes', { typed: true });
@@ -1874,8 +1875,17 @@ test('H4: a recipient the box had to rewrite is sent as shown: a display name, a
   // clean lists, a string that is just the address, and a reply with none written (Gmail's own to) are untouched
   const clean = { to: ['sam@x.edu'], cc: ['lee@y.com'], bcc: [], body: 'hi' };
   assert.equal(draftOf('send_message', clean).finalArgs(), clean);
+  // A bare string for a list goes as a list, as the box shows it (2026-12-18): Gmail's schema takes an array.
   const bare = { to: 'sam@x.edu', body: 'hi' };
-  assert.equal(draftOf('send_message', bare).finalArgs(), bare);
+  const barely = draftOf('send_message', bare);
+  assert.deepEqual([barely.view().normalised, barely.edited, barely.changes()], [true, false, '']);
+  assert.deepEqual(barely.finalArgs(), { to: ['sam@x.edu'], body: 'hi' });
+  assert.deepEqual(bare, { to: 'sam@x.edu', body: 'hi' }, 'the model’s object is untouched');
+  assert.deepEqual(draftOf('send_message', { to: ['a@b.co'], cc: 'lee@y.com', bcc: 'kim@z.org', body: 'hi' }).finalArgs(), { to: ['a@b.co'], cc: ['lee@y.com'], bcc: ['kim@z.org'], body: 'hi' });
+  assert.equal(draftOf('reply', { messageId: 'm', body: 'ok', to: 'sam@x.edu' }).finalArgs().to.constructor, Array);
+  // …but nothing written is nothing, and an empty string is no list to rewrite
+  const nothing = { to: ['a@b.co'], cc: '', body: 'hi' };
+  assert.equal(draftOf('send_message', nothing).finalArgs(), nothing);
   const reply = { messageId: 'm', body: 'ok', replyAll: true };
   const own = draftOf('reply', reply, { to: ['Sam <sam@x.edu>'], cc: ['lee@y.com'] });
   assert.equal(own.finalArgs(), reply, 'recipients Gmail picks are not the model’s to rewrite');
@@ -1909,4 +1919,279 @@ test('H5: an email question whose draft can’t be found is kept as the generic 
   assert.deepEqual(rig.askings.at(-1), { question: 'Run the lights script?', options: ['Yes', 'No'] });
   assert.equal(lockLine(null), GENERIC_LINE);
   assert.equal(lockLine(undefined), 'Send an email?');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 2026-12-18: the last hardening fixes of the re-verification (J0-J8: tables, an html with no words, plainOf's cost and the
+// 60 000-character cap, a reply-all's empty cc, telling the model, invisible and bare-string recipients, the kept card, an
+// empty forwardText; J8 is the flaky desktop-web-login test, mended in its own file)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** The least time of a few runs, in milliseconds: one slow turn of a busy machine isn't a slow function. */
+const fastest = (run, times = 3) => Math.min(...Array.from({ length: times }, () => {
+  const began = performance.now();
+  run();
+  return performance.now() - began;
+}));
+
+test('J0: a table’s cells are told apart by " | " and its rows by a line, so a table is no longer one fused word', () => {
+  assert.equal(plainOf('<table><tr><td>Name</td><td>Qty</td></tr><tr><td>Pen</td><td>3</td></tr></table>'), 'Name | Qty\nPen | 3');
+  assert.equal(plainOf('<table><tr><th>Name</th><th>Qty</th></tr><tr><td>Pen</td><td>3</td></tr></table>'), 'Name | Qty\nPen | 3');
+  assert.equal(plainOf('<table><tr><td>a</td><td>b</td><td>c</td></tr></table>'), 'a | b | c');
+  assert.equal(plainOf('<table><tr><td>only</td></tr></table>'), 'only', 'one cell has nothing to be told apart from');
+  assert.equal(plainOf('<table>\n  <tr>\n    <th>A</th>\n    <th>B</th>\n  </tr>\n</table>'), 'A | B', 'the source’s own line breaks and indents between cells are not words');
+  assert.equal(plainOf('<TABLE><TR><TD>x</TD><TD>y</TD></TR></TABLE>'), 'x | y');
+  assert.equal(plainOf('<table><tr><td class="n" colspan=2>x</td ><td>y</td></tr></table>'), 'x | y');
+  assert.equal(plainOf('<table><caption>Totals</caption><tr><td>a</td><td>b</td></tr></table>'), 'Totals\n\na | b', 'a caption is its own line');
+  // a table in a message, as the model writes one
+  const mixed = draftOf('send_message', { to: ['a@b.co'], htmlBody: '<p>Hi <b>there</b></p><table><tr><td>a</td><td>b</td></tr></table>' });
+  assert.equal(mixed.view().body, 'Hi there\n\na | b');
+  assert.deepEqual(wentAsText(mixed), { to: ['a@b.co'], body: 'Hi there\n\na | b' });
+  // the cell that carries a link keeps where it goes, and a cell with a literal bar is its own words
+  assert.equal(plainOf('<table><tr><td><a href="https://x.example/a">doc</a></td><td>a | b</td></tr></table>'), 'doc (https://x.example/a) | a | b');
+});
+
+test('J1: an htmlBody with no words (an image, an empty paragraph, only entities) leaves the model’s own words standing, and still never goes', () => {
+  for (const html of ['<img src="cid:a">', '<p></p>', '<p>&nbsp;</p>', '<div><br></div>', '<style>p{}</style>', '<hr><p> </p>']) {
+    const mail = draftOf('send_message', { to: ['a@b.co'], subject: 'S', body: 'Hello', htmlBody: html });
+    assert.equal(mail.view().body, 'Hello', html);
+    assert.deepEqual([mail.view().notice, mail.view().normalised, mail.edited, mail.check()], [NOTICE, true, false, { ok: true }], html);
+    assert.deepEqual(wentAsText(mail), { to: ['a@b.co'], subject: 'S', body: 'Hello' }, html);
+  }
+  // a reply, a forward (its words are forwardText), and a forward whose only words are a stray `body`
+  assert.deepEqual(wentAsText(draftOf('reply', { messageId: 'm', body: 'ok', htmlBody: '<img src="cid:a">' }, { to: ['sam@x.edu'] })), { messageId: 'm', body: 'ok' });
+  assert.deepEqual(wentAsText(draftOf('forward', { messageId: 'm', to: ['a@b.co'], forwardText: 'FYI', htmlBody: '<p></p>' })), { messageId: 'm', to: ['a@b.co'], forwardText: 'FYI' });
+  assert.deepEqual(wentAsText(draftOf('forward', { messageId: 'm', to: ['a@b.co'], body: 'stray words', htmlBody: '<p></p>' })), { messageId: 'm', to: ['a@b.co'], forwardText: 'stray words' });
+  // words in the html still win over the model's body; and with no words anywhere it is what it was: nothing to send
+  assert.equal(draftOf('send_message', { to: ['a@b.co'], body: 'Hello', htmlBody: '<p>Other</p>' }).view().body, 'Other');
+  const none = draftOf('send_message', { to: ['a@b.co'], htmlBody: '<p></p>' });
+  assert.deepEqual([none.view().body, none.check()], ['', { ok: false, error: 'empty' }]);
+  const blank = draftOf('send_message', { to: ['a@b.co'], body: '   ', htmlBody: '<img src="cid:a">' });
+  assert.deepEqual(blank.check(), { ok: false, error: 'empty' });
+  // the user can still change the words the model's own gave
+  const mail = draftOf('send_message', { to: ['a@b.co'], body: 'Hello', htmlBody: '<img src="cid:a">' });
+  mail.edit({ body: 'Hello again' });
+  assert.deepEqual(wentAsText(mail), { to: ['a@b.co'], body: 'Hello again' });
+});
+
+test('J2: plainOf costs in step with its text, however the tags are broken; an htmlBody past 60 000 characters is cut, shown cut, and not sent until it is shortened', async () => {
+  // Each of these took seconds at this size (a pattern that reads to the next ">" for every "<", to the end of the text when there is none).
+  const shapes = {
+    '90 KB of "<a "': '<a '.repeat(30000),
+    '90 KB of "<"': '<'.repeat(90000),
+    '60 KB of "<a>" with no </a>': '<a>'.repeat(20000),
+    '60 KB of "<script>"': '<script>'.repeat(7500),
+    '70 KB of "<style "': '<style '.repeat(10000),
+    '80 KB of "<br "': '<br '.repeat(20000),
+    '80 KB of "</p "': '</p '.repeat(20000),
+    '60 KB of "<p "': '<p '.repeat(20000),
+    '80 KB of "<li "': '<li '.repeat(20000),
+    '60 KB of spaces then a word': `${' '.repeat(60000)}x`,
+    '60 KB of tabs then a word': `${'\t'.repeat(60000)}x`,
+    '60 KB of "<br" and spaces': `<br${' '.repeat(60000)}x`,
+    'a 60 KB link address': `<a href="${'/'.repeat(60000)}x">y</a>`,
+    'a 60 KB link text': `<a href="x">${'/'.repeat(60000)}x</a>`,
+    '"<a " then ">" then "<"': `${'<a '.repeat(15000)}>${'<'.repeat(30000)}`,
+    '"<b " then one link': `${'<b '.repeat(15000)}<a>x</a>`,
+    '60 KB of "<td></td>"': '<td></td>'.repeat(6000)
+  };
+  for (const [name, html] of Object.entries(shapes)) {
+    assert.ok(fastest(() => plainOf(html)) < 50, `${name}: ${fastest(() => plainOf(html)).toFixed(0)} ms`);
+  }
+  // …and what they say is what they said: a tag with nothing to close it is left as the words it is
+  assert.equal(plainOf('a<script>b'), 'ab');
+  assert.equal(plainOf('a<script>b</script>c<style>d</style>e'), 'ace');
+  assert.equal(plainOf('x < y and <b>z</b>'), 'x z', 'a "<" that a later ">" closes is a tag to this reading, as it always was');
+  assert.equal(plainOf('1 < 2 and no more'), '1 < 2 and no more');
+  assert.equal(plainOf('<a href="https://x.example">go</a> <a href="https://y.example">never closed'), 'go (https://x.example) never closed');
+  assert.equal(plainOf('<a href="https://x.example">a</a><a href="https://y.example">b</a>'), 'a (https://x.example)b (https://y.example)');
+
+  // The cap: 60 000 characters are read whole; past that the box shows the first of it, says so, and Send waits for a shorter one.
+  assert.equal(MOST_HTML, 60000);
+  const words = (count) => `<p>${'w'.repeat(count)}</p>`;
+  const exact = draftOf('send_message', { to: ['a@b.co'], htmlBody: words(60000 - 7) });
+  assert.deepEqual([exact.view().notice, exact.check()], [NOTICE, { ok: true }], 'at the limit it is read whole');
+  const long = draftOf('send_message', { to: ['a@b.co'], subject: 'S', htmlBody: words(60000 - 6) });
+  assert.equal(long.view().notice, 'This email is too long to show: shortening it is needed');
+  assert.deepEqual(long.check(), { ok: false, error: 'too-long' });
+  assert.ok(long.view().body.length <= 60000 && long.view().body.length > 59000, `the first of it is shown: ${long.view().body.length}`);
+  assert.equal(long.view().normalised, true);
+  // the cut never leaves half of a character, and never reads the rest
+  const emoji = draftOf('send_message', { to: ['a@b.co'], htmlBody: `${'a'.repeat(59999)}😀${'b'.repeat(100)}` });
+  assert.doesNotMatch(emoji.view().body, /[\ud800-\udbff](?![\udc00-\udfff])/, 'no lone half of a pair');
+  assert.doesNotMatch(emoji.view().body, /b/);
+  // 90 KB of "<a " as a whole htmlBody: the box is made at once, and says too long
+  const began = performance.now();
+  const runaway = draftOf('send_message', { to: ['a@b.co'], htmlBody: '<a '.repeat(30000) });
+  assert.ok(performance.now() - began < 100, `${(performance.now() - began).toFixed(0)} ms`);
+  assert.deepEqual(runaway.check(), { ok: false, error: 'too-long' });
+  // a Send before it's shortened is refused with the code the page knows; once any of its words are changed, it can go, as plain text
+  const asked = [];
+  const source = createAskSource({ drafts: { get: () => long, state: () => 'open' }, waiting: () => long.id, answer: async (_sender, yes) => asked.push(yes), touch: () => undefined, armMs: 0 });
+  assert.deepEqual(await source.send({ id: long.id }, {}), { ok: false, error: 'too-long', compose: long.view() });
+  assert.deepEqual(asked, [], 'nothing was answered');
+  assert.equal(long.edit({ body: 'Short and to the point.' }).ok, true);
+  assert.deepEqual([long.view().notice, long.check()], [NOTICE, { ok: true }]);
+  assert.deepEqual(wentAsText(long), { to: ['a@b.co'], subject: 'S', body: 'Short and to the point.' });
+  // an edit that leaves the words as they were doesn't shorten anything
+  const same = draftOf('send_message', { to: ['a@b.co'], htmlBody: words(60000) });
+  same.edit({ body: same.view().body });
+  assert.deepEqual(same.check(), { ok: false, error: 'too-long' });
+
+  // Through his conversation: a yes to it settles failed with a clear note, sends nothing, and he is told why.
+  const j = mailer({ script: sending('send_message', { to: ['sam@x.edu'], subject: 'Hi', htmlBody: words(70000) }, 'It didn’t go.') });
+  await j.conversation.told('email sam hello');
+  assert.deepEqual(sent(j), []);
+  assert.match(results(j.requests[2])[0].text, /the email as they left it can’t go: it is too long to be sent as written, and it needs shortening\. Nothing was sent/);
+  assert.deepEqual(j.told.map((one) => [one.status, one.note]).at(-1), ['failed', 'Not sent: it is too long to be sent as written, and it needs shortening']);
+  assert.equal(j.drafts.size, 0);
+  // …and one the user shortened first goes
+  const fixed = mailer({ script: sending('send_message', { to: ['sam@x.edu'], subject: 'Hi', htmlBody: words(70000) }), onConfirm: (_label, more, drafts) => void drafts.edit(more.compose, { body: 'Short.' }) });
+  await fixed.conversation.told('email sam hello');
+  assert.deepEqual(sent(fixed).map((call) => call.args), [{ to: ['sam@x.edu'], subject: 'Hi', body: 'Short.' }]);
+});
+
+test('J3: a reply-all the model wrote with an empty cc shows Gmail’s own Cc people and sends nothing that hides them', () => {
+  const ctx = { to: ['o@x.com'], cc: ['c@x.com'], subject: 'Hi', from: { email: 'me@x.com' } };
+  const args = { messageId: 'm', body: 'ok', replyAll: true, cc: [] };
+  const draft = draftOf('reply', args, ctx);
+  assert.deepEqual([draft.view().to, draft.view().cc], [['o@x.com'], ['c@x.com']], 'the box shows everyone who gets it');
+  assert.match(askLine(draft.view()), /to o@x\.com, cc c@x\.com/);
+  assert.deepEqual([draft.view().normalised, draft.edited, draft.changes()], [true, false, '']);
+  assert.deepEqual(draft.finalArgs(), { messageId: 'm', body: 'ok', replyAll: true }, 'no empty list rides along: Gmail adds its own, which are the people shown');
+  assert.deepEqual(args, { messageId: 'm', body: 'ok', replyAll: true, cc: [] }, 'the model’s object is untouched');
+  assert.equal(draft.check().ok, true);
+  // it is what "none written" does
+  assert.deepEqual(draftOf('reply', { messageId: 'm', body: 'ok', replyAll: true }, ctx).finalArgs(), { messageId: 'm', body: 'ok', replyAll: true });
+  assert.deepEqual(draftOf('reply', { messageId: 'm', body: 'ok', replyAll: true, cc: null }, ctx).view().cc, ['c@x.com']);
+  // the user's edits of it are the same as ever: taking the Cc people off is a plain reply to the people in To; another Cc is sent
+  const off = draftOf('reply', args, ctx);
+  off.edit({ cc: [] });
+  assert.deepEqual(off.finalArgs(), { messageId: 'm', body: 'ok', replyAll: false, to: ['o@x.com'] });
+  const other = draftOf('reply', args, ctx);
+  other.edit({ cc: ['d@x.com'] });
+  assert.deepEqual(other.finalArgs(), { messageId: 'm', body: 'ok', replyAll: true, cc: ['d@x.com'] });
+  const to = draftOf('reply', args, ctx);
+  to.edit({ to: ['new@x.com'] });
+  assert.deepEqual(to.finalArgs(), { messageId: 'm', body: 'ok', replyAll: true, to: ['new@x.com'] });
+  const words = draftOf('reply', args, ctx);
+  words.edit({ body: 'ok then' });
+  assert.deepEqual(words.finalArgs(), { messageId: 'm', body: 'ok then', replyAll: true });
+  // a cc the model wrote that is nothing once the box has read it (a zero-width character) is still told apart: shown as none, sent as a plain reply
+  assert.deepEqual(draftOf('reply', { messageId: 'm', body: 'ok', replyAll: true, to: ['sam@x.edu'], cc: ['​'] }, ctx).finalArgs(), { messageId: 'm', body: 'ok', replyAll: false, to: ['sam@x.edu'] });
+  // nothing to hide (no Cc people on the message, or none read): the model's own object goes as it was
+  const bare = { messageId: 'm', body: 'ok', replyAll: true, cc: [] };
+  assert.equal(draftOf('reply', bare, { ...ctx, cc: [] }).finalArgs(), bare);
+  assert.equal(draftOf('reply', bare, {}).finalArgs(), bare);
+  // a plain reply's empty cc, and the model's own cc on a reply-all, are as they were
+  const plain = { messageId: 'm', body: 'ok', cc: [] };
+  assert.equal(draftOf('reply', plain, { ...ctx, cc: [] }).finalArgs(), plain);
+  const own = { messageId: 'm', body: 'ok', replyAll: true, cc: ['x@y.com'] };
+  assert.equal(draftOf('reply', own, ctx).finalArgs(), own);
+});
+
+test('J4: when the model’s htmlBody was dropped, its tool result says so, with or without the user’s changes', async () => {
+  const note = 'Your htmlBody was not sent: the email went as plain text.';
+  const html = { to: ['a@b.co'], body: 'x', htmlBody: '<p>Hi <b>there</b></p>' };
+  assert.equal(draftOf('send_message', html).changes(), note);
+  assert.equal(draftOf('send_message', { to: ['a@b.co'], htmlBody: { evil: 1 }, body: 'x' }).changes(), note, 'any htmlBody at all');
+  assert.equal(draftOf('send_message', { to: ['a@b.co'], body: 'x', htmlBody: '' }).changes(), '', 'an empty one is nothing: nothing was dropped');
+  assert.equal(draftOf('send_message', { to: ['a@b.co'], body: 'x' }).changes(), '');
+  const both = draftOf('send_message', html);
+  both.edit({ body: 'Changed' });
+  assert.match(both.changes(), /^The user changed the email before it went, so it isn’t what you wrote\. What was sent: .*it begins “Changed”.*Tell them what went, not your first draft\. Your htmlBody was not sent: the email went as plain text\.$/);
+  // through his conversation: what Gmail said, with the line first
+  const j = mailer({ script: sending('send_message', { to: ['sam@x.edu'], subject: 'Hi', body: 'x', htmlBody: '<p>Hi <b>there</b></p>' }) });
+  await j.conversation.told('email sam hello');
+  assert.equal(results(j.requests[2])[0].text, `${note}\n${JSON.stringify({ id: 'sent-1', threadId: 't1' })}`);
+  assert.deepEqual(sent(j)[0].args, { to: ['sam@x.edu'], subject: 'Hi', body: 'Hi there' });
+  // refused by Gmail: nothing of it
+  const refused = mailer({ script: sending('send_message', { to: ['sam@x.edu'], subject: 'Hi', htmlBody: '<p>Hi</p>' }, 'No.') });
+  refused.google.mcp.callAs = async () => ({ ok: false, text: 'Gmail couldn’t do it.', untrusted: true });
+  await refused.conversation.told('email sam hello');
+  assert.equal(results(refused.requests[2])[0].text, 'Gmail couldn’t do it.');
+  // a plain email says nothing of the kind
+  const plain = mailer({ script: sending('send_message', { to: ['sam@x.edu'], subject: 'Hi', body: 'x' }) });
+  await plain.conversation.told('email sam hello');
+  assert.equal(results(plain.requests[2])[0].text, JSON.stringify({ id: 'sent-1', threadId: 't1' }));
+});
+
+test('J5: a recipient hidden by any invisible character is sent as shown, and a bare string is sent as a list', () => {
+  const addresses = { 'soft hyphen': 'sam­@x.edu', 'Mongolian vowel separator': 'sam᠎@x.edu', 'variation selector': 'sam️@x.edu', 'tag character': 'sam\u{e0041}@x.edu', 'tag block start': 'sam\u{e0000}@x.edu', 'Arabic number sign': 'sam؀@x.edu', 'Arabic letter mark': 'sam؜@x.edu', 'word joiner': 'sam⁠@x.edu', 'invisible times': 'sam⁢@x.edu', 'byte order mark': '﻿sam@x.edu', 'Hangul filler-free zero-width': 'sam​@x.edu' };
+  for (const [name, wrote] of Object.entries(addresses)) {
+    const mail = draftOf('send_message', { to: [wrote], body: 'hi' });
+    assert.deepEqual(mail.view().to, ['sam@x.edu'], name);
+    assert.equal(mail.view().normalised, true, name);
+    assert.deepEqual(mail.finalArgs().to, ['sam@x.edu'], name);
+    assert.equal(mail.check().ok, true, name);
+    // the same in a name beside an address
+    assert.equal(askLine(draftOf('send_message', { to: ['sam@x.edu'], subject: `Lun­ch\u{e0041}`, body: 'hi' }, { from: { email: 'me@x.edu' } }).view()), 'Send this email to sam@x.edu about “Lunch”', name);
+  }
+  assert.equal(plainAddress('Sam <sam­@x.edu>'), 'sam@x.edu');
+  assert.equal(plainAddress('sam️@x.edu᠎'), 'sam@x.edu');
+  // letters that look the same are letters, and a person who reads the shown address sees them as they are: not stripped, not taken for the same
+  assert.equal(plainAddress('sаm@x.edu'), 'sаm@x.edu');
+  // the joiners an emoji or a Persian word is made of still survive in words that are read (BIDI only is taken out of words), and so do ordinary letters
+  assert.equal(draftOf('send_message', { to: ['a@b.co'], body: '👨‍👩‍👧 می‌خواهم' }).view().body, '👨‍👩‍👧 می‌خواهم');
+  // a bare string goes as a list, for each of the three lists and in a reply; nothing, and an empty string, stay as they were
+  const asString = draftOf('send_message', { to: 'a@x.edu', cc: 'b@x.edu', bcc: 'c@x.edu', body: 'hi' });
+  assert.deepEqual([asString.view().normalised, asString.edited, asString.changes()], [true, false, '']);
+  assert.deepEqual(asString.finalArgs(), { to: ['a@x.edu'], cc: ['b@x.edu'], bcc: ['c@x.edu'], body: 'hi' });
+  assert.deepEqual(draftOf('reply', { messageId: 'm', body: 'ok', to: 'a@x.edu' }).finalArgs(), { messageId: 'm', body: 'ok', to: ['a@x.edu'] });
+  assert.deepEqual(draftOf('forward', { messageId: 'm', to: 'a@x.edu', forwardText: 'FYI' }).finalArgs(), { messageId: 'm', to: ['a@x.edu'], forwardText: 'FYI' });
+  const none = { to: ['a@x.edu'], bcc: '', body: 'hi' };
+  assert.equal(draftOf('send_message', none).finalArgs(), none);
+  const list = { to: ['a@x.edu'], cc: ['b@x.edu'], body: 'hi' };
+  assert.equal(draftOf('send_message', list).finalArgs(), list, 'an array of clean addresses is the model’s own');
+});
+
+test('J6: the card kept in the chat for an email’s question has no Yes or No in any case, found draft or not', async () => {
+  const full = 'Send this email to sam@x.edu, bcc boss@work.com about “Lunch”?';
+  const rig = mailer({ script: [] });
+  const draft = rig.drafts.open('gmail', 'send_message', { to: ['sam@x.edu'], bcc: ['boss@work.com'], subject: 'Lunch', body: 'SECRET' });
+  await rig.conversation.ask(full, { compose: draft.id });
+  assert.deepEqual(rig.askings.at(-1), { question: 'Send an email?', options: [], compose: draft.id });
+  const kept = rig.entries.filter((entry) => entry.who === 'jester');
+  assert.deepEqual(kept.map((entry) => entry.text), ['Send an email?']);
+  assert.deepEqual(kept[0].more[0].cards[0], { kind: 'ok', id: 'ask-1', question: 'Send an email?', options: [], status: 'open' });
+  assert.doesNotMatch(JSON.stringify([rig.entries, rig.askings]), /sam@x|boss@work|Lunch|SECRET/);
+  // a reply's and a forward's draft the same
+  for (const [tool, args] of [['reply', { messageId: 'm', body: 'ok', to: ['sam@x.edu'] }], ['forward', { messageId: 'm', to: ['sam@x.edu'], forwardText: 'FYI' }]]) {
+    const other = rig.drafts.open('gmail', tool, args);
+    await rig.conversation.ask(full, { compose: other.id });
+    assert.deepEqual(rig.askings.at(-1).options, [], tool);
+  }
+  // and a question that is not about an email is as it was
+  await rig.conversation.ask('Run the lights script?');
+  assert.deepEqual(rig.askings.at(-1), { question: 'Run the lights script?', options: ['Yes', 'No'] });
+});
+
+test('J7: a forward with no words of its own sends no forwardText at all, not an empty one, and never the model’s own after the user took it away', async () => {
+  // html with no words, and none written
+  assert.deepEqual(draftOf('forward', { messageId: 'm', to: ['a@b.co'], htmlBody: '<p></p>' }).finalArgs(), { messageId: 'm', to: ['a@b.co'] });
+  // the model itself wrote an empty comment and the user changed nothing: none is sent (Gmail's tool is not promised to take '')
+  assert.deepEqual(draftOf('forward', { messageId: 'm', to: ['a@b.co'], forwardText: '' }).finalArgs(), { messageId: 'm', to: ['a@b.co'] });
+  assert.deepEqual(draftOf('forward', { messageId: 'm', to: ['a@b.co'], forwardText: '   ' }).finalArgs(), { messageId: 'm', to: ['a@b.co'] });
+  assert.equal(draftOf('forward', { messageId: 'm', to: ['a@b.co'], forwardText: '' }).check().ok, true, 'a forward may carry none');
+  assert.equal('forwardText' in draftOf('forward', { messageId: 'm', to: ['a@b.co'], htmlBody: '<img src="cid:a">' }).finalArgs(), false);
+  // the user cleared what the model wrote: it is gone, not left as the model's own and not sent empty
+  const cleared = draftOf('forward', { messageId: 'm', to: ['a@b.co'], forwardText: 'FYI' });
+  cleared.edit({ body: '' });
+  assert.deepEqual(cleared.finalArgs(), { messageId: 'm', to: ['a@b.co'] });
+  assert.equal(cleared.check().ok, true, 'a forward may carry none');
+  assert.match(cleared.changes(), /with no words of its own/);
+  const strayCleared = draftOf('forward', { messageId: 'm', to: ['a@b.co'], body: 'stray' });
+  strayCleared.edit({ body: ' ' });
+  assert.deepEqual(strayCleared.finalArgs(), { messageId: 'm', to: ['a@b.co'] });
+  // with words it is as ever; a new mail or a reply is unchanged (their words are checked, never empty)
+  const worded = draftOf('forward', { messageId: 'm', to: ['a@b.co'], forwardText: 'FYI' });
+  worded.edit({ body: 'Look at this' });
+  assert.deepEqual(worded.finalArgs(), { messageId: 'm', to: ['a@b.co'], forwardText: 'Look at this' });
+  const file = draftOf('send_message', { to: ['a@b.co'], body: 'x', attachments: [{ filename: 'a.pdf', content: PDF }] });
+  file.edit({ body: '' });
+  assert.deepEqual(file.finalArgs().body, '', 'a mail with a file and no words goes with its file, as it did');
+  // through his conversation
+  const j = mailer({ script: sending('forward', { messageId: 'm1', to: ['kim@z.org'], forwardText: 'FYI' }), onConfirm: (_label, more, drafts) => void drafts.edit(more.compose, { body: '' }) });
+  await j.conversation.told('forward it to kim');
+  assert.deepEqual(sent(j).map((call) => call.args), [{ messageId: 'm1', to: ['kim@z.org'] }]);
 });
