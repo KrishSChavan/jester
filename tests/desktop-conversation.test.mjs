@@ -615,6 +615,24 @@ test('the pill hidden with its ×: he stops listening on without his name, and o
   assert.equal(j.shown.at(-1).called, true);
 });
 
+// 2026-12-17, the user: "go away, stop listening, shut up, thank you, bye, goodnight" should stop him listening.
+test('told to go, he stops listening on and makes no turn of it', async () => {
+  for (const words of ['Jester, go away.', 'Jester, stop listening.', 'Jester, thank you.', 'Jester, bye!', 'Jester, goodnight.', 'Jester shut up', 'Okay thanks, Jester']) {
+    const j = jester({ knowsYou: true, reply: { say: 'Hello there.', do: '' } });
+    await j.conversation.heard('Jester.');
+    await j.conversation.heard(words, { startedAt: j.pass(1000) });
+    assert.deepEqual(j.said, [], words);
+    assert.equal(j.shown.at(-1).active, false, `${words}: the pill goes`);
+    const shown = j.shown.length;
+    j.conversation.hearing({ startedAt: j.pass(1000) });
+    assert.equal(j.shown.length, shown, `${words}: his window is closed`);
+  }
+  // Said to someone else, with no name and no window, it's nothing of his; and a thanks inside a request is a request.
+  const k = jester({ knowsYou: true, reply: { say: 'Hello there.', do: '' } });
+  await k.conversation.heard('Thanks, what time is it, Jester?');
+  assert.deepEqual(k.said, ['Hello there.']);
+});
+
 test('a different utterance cannot keep an old wake indicator alive', () => {
   const j = jester();
   j.conversation.woken({ startedAt: 1000 });

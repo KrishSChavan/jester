@@ -191,6 +191,18 @@ export const LOCAL_KEEP_ALIVE = '2m';
 const ROOMY_BYTES = 12e9;
 const STOP = /^\W*(?:(?:please|ok(?:ay)?|hey|jester|no|oh|wait|just|now|so)\W+)*(?:stop(?: (?:it|that|now|everything|talking))?|cancel|abort|halt|never ?mind|shut up|be quiet|quiet|that['’]?s enough)(?:\W+(?:stop(?: (?:it|that|now|talking))?|cancel|abort|halt))*(?:\W+(?:please|now|jester|then|already|right now))*\W*$/i;
 /**
+ * Told to go and not to listen on (the user, 2026-12-17: "go away, stop listening, shut up, thank you, bye, goodnight"):
+ * the whole sentence, with his name or the usual padding around it. "Shut up" is STOP's, which also stops what he's
+ * saying; this closes his listening too, as the pill's × does.
+ */
+const LEAVE_WORDS = '(?:go away|shut up|be quiet|stop listening(?: to me)?|stop (?:hearing|paying attention)(?: to me)?|leave me alone|get lost|be gone|you can go|you(?:\'?re| are) dismissed|dismissed|i(?:\'?m| am) done(?: now| here)?|we(?:\'?re| are) done(?: here| now)?|bye(?: bye)?|goodbye|good ?night|night night|see (?:you|ya)(?: (?:later|tomorrow|soon|around))?|talk to you (?:later|tomorrow|soon)|(?:catch|ttyl) (?:you )?later|later)';
+const LEAVE_PAD = '(?:(?:ok(?:ay)?|alright|all right|hey|well|so|yeah|yep|right|um|uh|just|ok then|okay then)\\W+)*';
+const LEAVE_TAIL = '(?:\\W+(?:jester|please|now|then|thanks|thank you|for now|for today|for tonight|everyone|all))*\\W*$';
+export const LEAVE = new RegExp(`^\\W*${LEAVE_PAD}${LEAVE_WORDS}${LEAVE_TAIL}`, 'i');
+/** Thanks or "that's all": a goodbye only when nothing waits on an answer, as a thanks can also be a yes. */
+const THANKS_WORDS = '(?:thank you(?: (?:so|very))?(?: (?:much|a lot))?|thanks(?: (?:so|very))?(?: (?:much|a lot))?|thanks a (?:lot|bunch)|many thanks|cheers|that(?:\'?s| is| will be) (?:all|it|everything|enough)(?: (?:for now|for today|i needed|i wanted|thanks))?|that(?:\'?s| is) all for (?:now|today)|nothing else|no more|(?:i )?appreciate it|great thanks|perfect thanks|cool thanks|okay thanks|ok thanks)';
+export const THANKS = new RegExp(`^\\W*${LEAVE_PAD}${THANKS_WORDS}${LEAVE_TAIL}`, 'i');
+/**
  * A question's answer is all of what's said: "okay so what" isn't a yes. Said the ways people say it, since he no
  * longer tells them to "say yes or no" (the user, 2026-11-21, on how he talks: robotic): "yeah, go ahead", "send it".
  */
@@ -1596,6 +1608,24 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   }
 
   /** The pill listens on, for what's said next. */
+  /**
+   * He stops listening on for what's said next without his name, and waits on no answer: the pill's ×, or told to go
+   * (LEAVE). What he's saying or doing goes on. His name brings him back.
+   */
+  function stopListeningOn() {
+    openUntil = 0;
+    tappedUntil = 0;
+    heldFor = undefined;
+    wokenEarly = false;
+    question = null;
+    // Nor on a yes to what he'd offered, as when he's told to stop listening: until 2026-12-10 these were left, and
+    // with the pill hidden a "Yes." from anyone in the room still took up "Want me to send the reply to Sam Lee?".
+    // The offers themselves stand, on their cards and for his name.
+    workOffer = null;
+    briefingOffer = null;
+    expect(0);
+  }
+
   function stayOpen(ms = OPEN_MS) {
     openSince = now();
     openUntil = openSince + ms;
@@ -3153,6 +3183,25 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // Short output echoes such as "yes" still need screening after the quiet
     // guard expires; they must never become an approval of his own question.
     if (overlapped && !cutIn && !sure && playbackEcho(meant)) return passed(text, 'playback echo');
+    // Told to go: he stops listening on, as the pill's × does, and stops saying what he was. His name, or surely their
+    // voice in the window just after he spoke; never his own voice carried back, nor an overheard "bye" to someone else.
+    // A scene named "goodnight" is theirs to run, not this, and a thanks may be a yes to what he's asked.
+    const leaving = !!meant && !playbackEcho(meant) && (LEAVE.test(meant) || (THANKS.test(meant) && !asking && !question && !workOffer && !briefingOffer && !searchClarification))
+      && !scripts?.mentions?.(meant)
+      && (woken || (sure && (talking || now() < quietUntil || withinWindow(startedAt))) || (!talking && now() >= quietUntil && !overlapped && withinWindow(startedAt)));
+    if (leaving) {
+      log(`told to go (“${meant}”): he stops listening on`);
+      if (talking || now() < quietUntil) {
+        if (!cutIn) listenInstead({ startedAt, verified: sure });
+      }
+      searchClarification = null;
+      if (assistant.asking) assistant.answer(false);
+      else if (assistant.running && STOP.test(meant)) assistant.cancel();
+      stopListeningOn();
+      show({ phase: 'speaking', done: true });
+      if (!assistant.running) show({ active: false });
+      return Promise.resolve();
+    }
     // A verified speaker or a screened early transcript can take the floor
     // without his name. Bare VAD, an unsure speaker and playback cannot.
     if (talking || now() < quietUntil) {
@@ -3731,19 +3780,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
      * The pill hidden with its ×: he stops listening on for what's said next without his name, and waits on no
      * answer. What he's saying or doing goes on. His name brings him, and the pill, back.
      */
-    dismiss() {
-      openUntil = 0;
-      tappedUntil = 0;
-      heldFor = undefined;
-      wokenEarly = false;
-      question = null;
-      // Nor on a yes to what he'd offered, as when he's told to stop listening: until 2026-12-10 these were left, and
-      // with the pill hidden a "Yes." from anyone in the room still took up "Want me to send the reply to Sam Lee?".
-      // The offers themselves stand, on their cards and for his name.
-      workOffer = null;
-      briefingOffer = null;
-      expect(0);
-    },
+    dismiss: stopListeningOn,
     /**
      * Listening has ended: everything he was saying or doing about what was heard goes with it, and so does his pill.
      * A task's stays, and so does a typed turn at work: it never needed the mic.
