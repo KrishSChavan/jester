@@ -15,7 +15,7 @@
  * it's drawn big in #reply instead, from the same lines.
  */
 
-import { cardElement, mediaTick, refreshCards, refreshMedia, tookAsking, updateCard, watchCards } from './cards.js';
+import { cardElement, hasCompose, mediaTick, refreshCards, refreshMedia, tookAsking, updateCard, watchCards } from './cards.js';
 import { lineCards } from './chats.js';
 import { dismiss, haptic, isUp, onPhone, toast } from './toasts.js';
 import { suggestionsFor } from './suggest.js';
@@ -141,7 +141,8 @@ export function rowOf({ asking = null, work = [], replies = [], scope = '', clos
     if (closed.has(closeKey)) return;
     row.push({ key, closeKey, card, ...(go ? { go } : {}) });
   };
-  if (asking?.id) add({ kind: 'ok', id: String(asking.id), question: asking.question, options: asking.options, status: 'open' }, 'asking');
+  // An email waiting on their OK comes with its box's view (cards.js draws it as the box, with its own Send and Cancel).
+  if (asking?.id) add({ kind: 'ok', id: String(asking.id), question: asking.question, options: asking.options, status: 'open', ...(asking.compose && typeof asking.compose === 'object' ? { compose: asking.compose } : {}) }, 'asking');
   for (const one of work.filter(isMacTask)) add(macTaskCard(one, stopping.has(String(one.id))), `mac-${one.id}`);
   const rest = work.filter((one) => !isMacTask(one));
   if (rest.length) add({ kind: 'tool', id: 'work', items: rest.map((one) => ({ tool: one.tool, label: one.label, text: one.text, state: toolState(one.state) })) }, 'work');
@@ -170,6 +171,55 @@ export function answerCards(line) {
     const ids = Array.isArray(card?.offerIds) ? card.offerIds.filter((id) => typeof id === 'string' && id) : [];
     return ids.length ? [{ kind: 'offers', ids }] : [];
   });
+}
+
+/**
+ * Where the caret is in a textarea that has grown to hold its words: its top and height, from the top of the box. A
+ * copy of the words up to the caret is laid out the same way off to the side, and where its end falls is where the caret
+ * is; a textarea that doesn't scroll inside itself has no other way to be asked.
+ * @param {HTMLTextAreaElement} area
+ * @returns {{top:number, height:number}|null}
+ */
+export function caretBox(area) {
+  try {
+    const style = getComputedStyle(area);
+    const mirror = document.createElement('div');
+    for (const name of ['boxSizing', 'width', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'wordSpacing', 'textTransform', 'textIndent', 'tabSize', 'lineHeight', 'whiteSpace', 'overflowWrap', 'wordBreak']) mirror.style[name] = style[name];
+    mirror.style.cssText += ';position:absolute;top:0;left:-9999px;visibility:hidden;overflow:hidden;height:auto;border:0;';
+    mirror.textContent = area.value.slice(0, area.selectionEnd ?? area.value.length);
+    const marker = document.createElement('span');
+    marker.textContent = '\u200b';
+    mirror.append(marker);
+    document.body.append(mirror);
+    const top = marker.offsetTop + (parseFloat(style.borderTopWidth) || 0);
+    const height = parseFloat(style.lineHeight) || marker.offsetHeight || 22;
+    mirror.remove();
+    return { top, height };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What the pill says of a question waiting on their OK while they're on another screen, and what its buttons do. An
+ * email to send is never answered from the pill: its one button is Review, which takes them to the email (never a Yes
+ * for something they've not read). Any other question has its first two answers as buttons; with none, a tap takes
+ * them to the box to write one (every yes-or-no question comes with Yes and No).
+ * @param {{question?:string, options?:string[]}} asking  (an email's question is never put on the pill: it names who it's to)
+ * @param {boolean} [composing]  it's an email waiting to be sent
+ * @returns {{title:string, text:string, tap:'review'|'main'|'write', buttons:{title:string, do:'review'|'answer'}[]}}
+ */
+export function askingToast(asking, composing = false) {
+  // The pill is drawn over whatever screen they're on, not in front of the email: so its words are the same whatever the
+  // email says (the question names who it's to and what it's about), and who and what are in the box they're taken to.
+  if (composing) return { title: 'Review this email', text: 'Look it over before it’s sent', tap: 'review', buttons: [{ title: 'Review', do: 'review' }] };
+  const options = (Array.isArray(asking?.options) ? asking.options : []).slice(0, 2).map(String);
+  return {
+    title: String(asking?.question || 'Should I go ahead?'),
+    text: options.length ? 'Jester needs your OK' : 'Jester needs your answer',
+    tap: options.length ? 'main' : 'write',
+    buttons: options.map((title) => ({ title, do: 'answer' }))
+  };
 }
 
 /**
@@ -203,6 +253,10 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
   let chat = { id: '', lines: [] };
   let exchangeKey = '';
   let askingNow = null;
+  /** The question whose email box they were taken to by its Review (so the screen is scrolled to it once it's drawn). */
+  let reviewing = '';
+  /** The email box in the row that the area's been scrolled to (by its key), so it's done once, not at every redraw. */
+  let composeAligned = '';
   /** The request the question waiting was raised in (requestScope): its card is in the row only while that's newest. */
   let askingScope = '';
   /** When the last question stopped waiting: their answer's line, coming just after, carries on the same request. */
@@ -300,6 +354,26 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
     // scrollable right off the start").
     const earlier = lineItems().some((item) => !item.classList.contains('in-reply'));
     $('reply').style.minHeight = earlier ? `${live.clientHeight}px` : '';
+    // An email box is as tall as the area it's scrolled into, less a little: its Send and Cancel are in sight, with
+    // the box to scroll above them, whatever's above the keyboard (compose.css reads this).
+    $('card-row').style.setProperty('--compose-max', `${Math.max(140, live.clientHeight - 20)}px`);
+  }
+
+  /** Scrolled to an email box now, and again as it settles: its message is sized once it's on the page, and the card slides in. */
+  function alignComposeSoon(still = () => true) {
+    for (const ms of [0, 160, 480]) setTimeout(() => requestAnimationFrame(() => still() && alignCompose()), ms);
+  }
+
+  /**
+   * An email box in the row: the area is scrolled so the box is at the top of it, its Send and Cancel in sight under
+   * the fields. Once when it comes, when they're taken to it (Review), and when a field of it is gone into.
+   */
+  function alignCompose({ smooth = false } = {}) {
+    const box = $('card-row').querySelector('.compose-card, .has-compose');
+    if (!box || $('card-row').hidden) return;
+    const by = box.getBoundingClientRect().top - live.getBoundingClientRect().top - 8;
+    if (Math.abs(by) < 2) return;
+    live.scrollBy({ top: by, behavior: smooth && !calm() ? 'smooth' : 'auto' });
   }
 
   // ——— Nothing going on: what to try ———
@@ -416,6 +490,8 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
   // ——— The row of cards ———
 
   const row = $('card-row');
+  // A card already on the page that's just been given an email box (cards.js): the area scrolls to it.
+  row.addEventListener('jester-compose-shown', () => alignComposeSoon());
   const calm = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   function drawRow() {
     const scope = requestScope(chat);
@@ -459,6 +535,16 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
     elements.forEach((el, index) => {
       if (row.children[index] !== el) row.insertBefore(el, row.children[index] || null);
     });
+    // An email box that's just come, or that they were sent to by Review: the area's scrolled to it, once.
+    const composeKey = list.find((item) => {
+      const card = kept.get(item.key)?.el;
+      return (item.card.kind === 'ok' && hasCompose(item.card.id)) || card?.classList?.contains?.('compose-card') || card?.classList?.contains?.('has-compose');
+    })?.key || '';
+    if (composeKey && (composeKey !== composeAligned || reviewing === composeKey.slice(3))) {
+      composeAligned = composeKey;
+      reviewing = '';
+      alignComposeSoon(() => composeAligned === composeKey);
+    } else if (!composeKey) composeAligned = '';
     // Something new at the front: the row's back to its start, to show it (in a moment, with less motion asked for).
     const first = list[0]?.key || '';
     if (first !== rowFirst) {
@@ -1015,23 +1101,92 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
   /**
    * In the app WebKit no longer scrolls what's focused into sight over the keyboard: a field low on another screen
    * (Settings, a chat's) is scrolled up in its own list. The box on his screen rides up with the screen itself.
+   *
+   * Every scrolling thing the field's in is scrolled to show it, the innermost first: a field in an email box is in
+   * the box's card, which is in the area (`#live`), and scrolling only the card (as this did until 2026-12-17) left
+   * the field under the keyboard. The card's own Send and Cancel (sticky at its foot) are kept clear of it too, and a
+   * field taller than what's left (a long message) isn't moved unless it's out of sight altogether: where they
+   * touched it is where they're writing.
    */
-  function revealFocused() {
+  function revealFocused({ instant = false } = {}) {
     const el = document.activeElement;
     if (!ownKeyboard || !html.classList.contains('keyboard') || !el?.matches?.('textarea, input, [contenteditable]')) return;
     if (el.closest('#main .bottom')) return;
-    let scroller = el.parentElement;
-    while (scroller && scroller !== document.body) {
-      const y = getComputedStyle(scroller).overflowY;
-      if ((y === 'auto' || y === 'scroll') && scroller.scrollHeight > scroller.clientHeight) break;
-      scroller = scroller.parentElement;
-    }
-    if (!scroller || scroller === document.body) return;
-    const room = scroller.getBoundingClientRect();
+    const above = innerHeight - keyboardPx;
+    const box = el.closest('.compose-box');
+    const sticky = (part) => (part && !part.hidden && getComputedStyle(part).position === 'sticky' ? part.offsetHeight : 0);
+    const footPx = sticky(box?.querySelector?.('.cb-foot'));
+    const headPx = sticky(box?.querySelector?.('.cb-head'));
     const at = el.getBoundingClientRect();
-    const floor = Math.min(room.bottom, innerHeight - keyboardPx) - 16;
-    const by = at.bottom > floor ? at.bottom - floor : at.top < room.top + 16 ? at.top - room.top - 16 : 0;
-    if (by) scroller.scrollBy({ top: by, behavior: calm() ? 'auto' : 'smooth' });
+    let { top, bottom } = at;
+    // The message of an email grows with its words and never scrolls inside itself, so where they're writing is the line
+    // the caret's on, not the box: that's what's kept in sight (the whole box is taller than what's left, always).
+    const caret = box && el.matches('textarea') ? caretBox(el) : null;
+    if (caret) {
+      top = at.top + caret.top - el.scrollTop;
+      bottom = top + caret.height;
+    }
+    const moves = [];
+    for (let scroller = el.parentElement; scroller && scroller !== document.body; scroller = scroller.parentElement) {
+      const y = getComputedStyle(scroller).overflowY;
+      if (!((y === 'auto' || y === 'scroll') && scroller.scrollHeight > scroller.clientHeight)) continue;
+      const room = scroller.getBoundingClientRect();
+      const floor = Math.min(room.bottom, above) - 16 - (moves.length === 0 ? footPx : 0);
+      const ceiling = room.top + 16 + (moves.length === 0 ? headPx : 0);
+      const tall = bottom - top > floor - ceiling;
+      let by = 0;
+      if (!tall) by = bottom > floor ? bottom - floor : top < ceiling ? top - ceiling : 0;
+      else if (bottom < ceiling || top > floor) by = top - ceiling;
+      // As far as it can go: a scroller already at its end moves nothing, and what's left is for the next one out.
+      by = by > 0 ? Math.min(by, scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) : Math.max(by, -scroller.scrollTop);
+      if (!by) continue;
+      moves.push([scroller, by]);
+      top -= by;
+      bottom -= by;
+    }
+    // Smoothly, but each from where the one inside it has left it: all measured above, before any moved. Not while they're
+    // typing: a line at a time, each would be chasing the last.
+    for (const [scroller, by] of moves) scroller.scrollBy({ top: by, behavior: instant || calm() || moves.length > 1 ? 'auto' : 'smooth' });
+  }
+
+  /**
+   * Typing in an email's message: the caret is kept above Send and Cancel as the words grow. The card is the scroller and
+   * its foot sticks over its bottom edge, so the browser's own reveal (which stops at the card's edge) leaves the line being
+   * written behind them (compose.css gives the card scroll padding for that; this is the same in WebKit, whose caret
+   * reveal may not read it, and for a caret moved by a tap). Once a frame, however many keys.
+   */
+  let revealingSoon = 0;
+  const revealWhileTyping = () => {
+    if (revealingSoon || !document.activeElement?.closest?.('.compose-box')) return;
+    revealingSoon = requestAnimationFrame(() => {
+      revealingSoon = 0;
+      revealFocused({ instant: true });
+    });
+  };
+  document.addEventListener('input', revealWhileTyping, true);
+  document.addEventListener('selectionchange', revealWhileTyping, true);
+
+  /** Whether the keyboard (or a hardware one's cursor) is in a field of an email box: not on its buttons, which a mouse focuses. */
+  const composingNow = () => !!document.activeElement?.matches?.('input, textarea') && !!document.activeElement.closest?.('.compose-box');
+  /**
+   * Writing an email: the orb and the box under it make way (compose.css), so the email has the screen above the
+   * keyboard, with its Send and Cancel at its foot; the area's scrolled to it.
+   */
+  let pressing = false;
+  let pressTimer = 0;
+  function markComposing() {
+    const on = composingNow();
+    // Not while a finger or the pointer is down in the box: a mouse press on Send or Cancel moves the focus off the
+    // field first, and the orb and the box coming back (the area changing height) would move the button out from under
+    // the press, so its click would never come.
+    if (!on && pressing) return;
+    if (html.classList.contains('composing') === on) return;
+    html.classList.toggle('composing', on);
+    fitReply();
+    // The area has a different height with the orb and the box back (or gone): the email is scrolled to again, once
+    // the keyboard's finished with its own move.
+    requestAnimationFrame(() => alignCompose());
+    if (!on) setTimeout(() => alignCompose(), 420);
   }
   addEventListener('jester-keyboard', (event) => {
     const height = Math.max(0, Number(event.detail?.height) || 0);
@@ -1045,6 +1200,8 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
       html.classList.remove('keyboard-moving');
       fitKeyboard();
       revealFocused();
+      // The area's height has changed with the keyboard: an email box is kept at its top, Send and Cancel in sight.
+      if (composingNow() || html.classList.contains('composing') || composeAligned) alignCompose();
     }, ms + 80);
     if (height > 120 && typingNow()) {
       html.classList.add('keyboard');
@@ -1060,12 +1217,35 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
     view?.addEventListener('resize', fitKeyboard);
     view?.addEventListener('scroll', fitKeyboard);
   }
-  document.addEventListener('focusin', () => setTimeout(() => {
-    if (moving) return;
-    fitKeyboard();
-    revealFocused();
-  }, 60));
-  document.addEventListener('focusout', () => setTimeout(() => moving || fitKeyboard(), 60));
+  const pressed = (event) => {
+    if (!event.target?.closest?.('.compose-box')) return;
+    pressing = true;
+    clearTimeout(pressTimer);
+  };
+  const released = () => {
+    if (!pressing) return;
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(() => {
+      pressing = false;
+      markComposing();
+    }, 350);
+  };
+  document.addEventListener('pointerdown', pressed, true);
+  document.addEventListener('pointerup', released, true);
+  document.addEventListener('pointercancel', released, true);
+  document.addEventListener('focusin', () => {
+    markComposing();
+    setTimeout(() => {
+      if (moving) return;
+      fitKeyboard();
+      revealFocused();
+    }, 60);
+  });
+  // Not at once: going from one field of the box to the next is a focusout and then a focusin.
+  document.addEventListener('focusout', () => {
+    setTimeout(markComposing, 0);
+    setTimeout(() => moving || fitKeyboard(), 60);
+  });
   addEventListener('resize', () => {
     if (landed) orb.resize(PHONE_ORB_PX);
     // Turned: the home indicator's room is measured again.
@@ -1235,24 +1415,30 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
       if (was?.id && was.id !== askingNow?.id) dismiss(`ask-${was.id}`);
       // Asked while they're on another screen: the question, and its first two answers, where they are.
       if (askingNow && current() !== 'main') {
-        // No options: a question they answer in their own words (every yes-or-no one comes with Yes and No). No
-        // buttons, then, that would send "Yes" as their answer: a tap takes them to the box to write it.
-        const options = (Array.isArray(askingNow.options) ? askingNow.options : []).slice(0, 2).map(String);
+        const prompt = askingToast(askingNow, !!(askingNow.compose || hasCompose(askingNow.id)));
         const answer = (text) => () => chrome.runtime.sendMessage({ type: 'jester/talk-type', text }).catch(() => undefined);
+        // To the email, scrolled to, not answered from here (the user, 2026-12-17: they should "see how the email will
+        // be formatted ... before it is sent"): its own Send and Cancel are the answer.
+        const review = () => {
+          go('main');
+          reviewing = askingNow?.id || '';
+          setTimeout(() => alignCompose({ smooth: true }), 60);
+        };
         // In the tap: the box out and focused while it lasts, so iOS raises the keyboard.
         const write = () => {
           go('main');
           openBox();
         };
+        const act = (button) => (button.do === 'review' ? review : answer(button.title));
         toast({
           id: `ask-${askingNow.id}`,
           type: 'warning',
-          title: String(askingNow.question || 'Should I go ahead?'),
-          text: options.length ? 'Jester needs your OK' : 'Jester needs your answer',
+          title: prompt.title,
+          text: prompt.text,
           ms: null,
-          ...(options[0] ? { button: { title: options[0], onClick: answer(options[0]) } } : {}),
-          ...(options[1] ? { secondary: { title: options[1], onClick: answer(options[1]) } } : {}),
-          onTap: options.length ? () => go('main') : write
+          ...(prompt.buttons[0] ? { button: { title: prompt.buttons[0].title, onClick: act(prompt.buttons[0]) } } : {}),
+          ...(prompt.buttons[1] ? { secondary: { title: prompt.buttons[1].title, onClick: act(prompt.buttons[1]) } } : {}),
+          onTap: prompt.tap === 'review' ? review : prompt.tap === 'write' ? write : () => go('main')
         });
       }
       drawRow();

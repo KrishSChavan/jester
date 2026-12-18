@@ -30,6 +30,12 @@ function button(label, reply, kind = '', id = '') {
 function show({ text, options = [], open = false, id = '', armMs = 500 }) {
   if (String(id) !== asked.id || (!id && text !== asked.text)) asked = { id: String(id), text, at: Date.now(), armMs: Number.isFinite(armMs) ? armMs : 500 };
   $('question').textContent = text;
+  // A long question (an email's, naming every person it goes to: compose.js askLine, up to about 160 characters) is
+  // read whole, on two lines and then three in smaller type, instead of cut at the first with "…": a recipient that's
+  // clipped off the end is one the user wasn't shown. The window is the same height (src/main/approval.js).
+  const length = String(text ?? '').length;
+  document.body.classList.toggle('long', length > 62 && length <= 110);
+  document.body.classList.toggle('longer', length > 110);
   const answers = $('answers');
   const which = open || options.length > 0;
   document.body.classList.toggle('which', which);

@@ -22,6 +22,7 @@ import { planSummary, stepLine } from './agent/plan.js';
 import { replaySteps } from './agent/replay.js';
 import { createStepClock, took } from './agent/step-clock.js';
 import { post } from './chrome-bridge.js';
+import { COMPOSE_IDLE_MS, REVIEW_FIRST } from './compose.js';
 import { LOCAL_KEEP_ALIVE } from './conversation.js';
 import { createModelJob } from './model-jobs.js';
 import { researchWeb, signedInAsked } from '../../../jester-extension/src/background/web-research.js';
@@ -46,6 +47,8 @@ const WAITING_ANSWER = 'Waiting for your answer';
 const TOO_SOON = 'That was too quick. Answer again';
 /** A 👍 still up from before the question (the volume's, say): not taken until it's made again. */
 const THUMB_HELD = 'Put your hand down, then 👍 again';
+/** A yes aloud or a 👍 for an email that's been changed or has waited isn't taken (compose.js voiceMayApprove): the pill says what to do. */
+const REVIEW_PILL = REVIEW_FIRST.replace(/\.$/, '');
 /** The most ways to answer a question that are offered: more can't be taken in by ear. */
 export const MOST_OPTIONS = 4;
 const PLANNING = 'Planning…';
@@ -252,11 +255,15 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
    * there are `options`), an answer in their own words to a question only they can settle: which profile, which of
    * two people, which app (the user, 2026-11-21: "you see two accounts: stop the task and ask what I would want you
    * to do"). What was answered is never logged: it may be a name.
-   * @param {{options?:string[], open?:boolean}} [more]
+   * @param {{options?:string[], open?:boolean, compose?:string, idleMs?:number, quiet?:boolean, voiceOk?:() => boolean}} [more]  compose: the id of the
+   *   email draft (compose.js) this question is about, which its page edits meanwhile: the question isn't timed out while
+   *   they do, but after `idleMs` with none (touch); and its words are kept out of the log, as `quiet` (an email's words
+   *   asked about as a sentence) keeps them. `voiceOk`: whether a yes said aloud or made with 👍 may approve it now
+   *   (compose.js voiceMayApprove); a click, a typed yes and the box's Send always may
    * @returns {Promise<boolean|string|null>} yes or no; or, to an open question, the option chosen or their own words,
    *   null when it went unanswered or was called off
    */
-  function ask(label, signal, { options = [], open = false } = {}) {
+  function ask(label, signal, { options = [], open = false, compose = '', idleMs = 0, quiet = false, voiceOk = null } = {}) {
     const choices = (Array.isArray(options) ? options : []).map((option) => String(option ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean).slice(0, MOST_OPTIONS);
     const which = open === true || choices.length > 0;
     const none = which ? null : false;
@@ -269,6 +276,10 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
     approval?.settle(approval.open ? null : false, false);
     // Its own id, and when it was put up: an answer carries the one, and a yes is too soon before the other's half a second.
     const id = `q${now().toString(36)}-${(questions += 1).toString(36)}`;
+    // An email being edited waits for as long as it's being worked on: a minute with nobody touching it is a no for
+    // everything else, five for this.
+    const idle = idleMs > 0 ? idleMs : APPROVAL_MS;
+    const draft = typeof compose === 'string' && compose ? { compose } : {};
     return new Promise((resolve) => {
       // `given`: answered by the user (a click, a gesture, a word), not timed out or called off.
       const settle = (answer, given = true) => {
@@ -278,17 +289,26 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
         const value = which ? (typeof answer === 'string' && answer.trim() ? chosen(answer, choices) : null) : answer === true;
         // What they answered, for the question's card (main.js askingPrompt): nothing when no one did.
         prompt.hide(given ? value : undefined);
-        log('assistant approval:', label, which ? (value ? 'answered' : 'left unanswered') : value ? 'allowed' : 'refused');
+        // An email's own words (who, what about) stay out of the log.
+        log('assistant approval:', draft.compose ? 'an email' : quiet ? 'a private question' : label, which ? (value ? 'answered' : 'left unanswered') : value ? 'allowed' : 'refused');
         working(value && !which ? label : '');
         resolve(value);
       };
-      approval = { id, askedAt: now(), resolve, label, settle, choices, open: which, timer: setTimeout(() => settle(none, false), APPROVAL_MS) };
+      const mine = { id, askedAt: now(), resolve, label, settle, choices, open: which, ...draft, ...(draft.compose && typeof voiceOk === 'function' ? { voiceOk } : {}), timer: null, rearm: () => undefined };
+      const wait = () => setTimeout(() => settle(none, false), idle);
+      mine.timer = wait();
+      // Each accepted edit of an email starts its wait over (touch).
+      mine.rearm = () => {
+        clearTimeout(mine.timer);
+        mine.timer = wait();
+      };
+      approval = mine;
       signal?.addEventListener('abort', () => settle(none, false), { once: true });
       // The question in its own window (clickable); the pill listens for a spoken answer. Its id goes with it, for
       // whatever answers it (the window's buttons, the server's conversation) to send back.
-      prompt.show(`${label}?`, { options: choices, open: which }, { id });
+      prompt.show(`${label}?`, { options: choices, open: which, ...draft }, { id });
       working(which ? WAITING_ANSWER : WAITING);
-      listen(label, { options: choices, open: which }, { id });
+      listen(label, { options: choices, open: which, ...draft }, { id });
     });
   }
 
@@ -301,7 +321,7 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
    * @param {boolean|string|null} value
    * @param {{id?:string, startedAt?:number, at?:number, spokenMs?:number, how?:string}} [when]
    */
-  function give(value, { id = '', startedAt, at, spokenMs: took, how = 'answer' } = {}) {
+  function give(value, { id = '', startedAt, at, spokenMs: took, how = 'answer', voice = false } = {}) {
     if (!approval) return false;
     if (id && String(id) !== approval.id) {
       log(`assistant approval: ${how} to another question, not taken`);
@@ -309,6 +329,12 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
     }
     const answer = approval.open ? (typeof value === 'string' ? value : null) : value === true;
     const giving = approval.open ? typeof answer === 'string' && !!answer.trim() : answer === true;
+    // An email that's been changed, or has waited: a yes aloud isn't the one to send it (compose.js voiceMayApprove). It stays open.
+    if (giving && voice && approval.voiceOk && !approval.voiceOk()) {
+      log(`assistant approval: ${how} to an email that was changed or has waited, not taken`);
+      working(REVIEW_PILL);
+      return false;
+    }
     if (giving) {
       const began = begunAt({ startedAt, at, spokenMs: took }, now);
       if (tooSoon(approval.askedAt, began, armMs)) {
@@ -410,7 +436,7 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
     },
     /** The question that's waiting, or null: `open`, it wants an answer of their own (one of `options`, when there are any), not a yes or a no. */
     get asked() {
-      return approval ? { label: approval.label, options: [...approval.choices], open: approval.open } : null;
+      return approval ? { label: approval.label, options: [...approval.choices], open: approval.open, ...(approval.compose ? { compose: approval.compose } : {}) } : null;
     },
     /** The waiting question's id ('' with none), for an answer from elsewhere to name (remote-hands.js). */
     get askedId() {
@@ -439,16 +465,32 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
     /**
      * The same question, for a command the matcher knows, heard on the always-on mic:
      * 👍, Allow or a spoken yes; no answer is a no; "stop" and the × end it.
+     * @param {{compose?:string, idleMs?:number, quiet?:boolean}} [more]  an email waiting on this question (compose.js):
+     *   `compose` is its draft's id, and the question waits COMPOSE_IDLE_MS (or `idleMs`) with nobody editing it, not a
+     *   minute. `quiet`: its words are private (an email asked about whole): they stay out of the log
      */
-    async confirm(label) {
+    async confirm(label, more = {}) {
       // A question, not work: his window's card of what he's doing doesn't show it as a task (main.js assistantWork).
       const task = await beginOr(taskCaption(label), { kind: 'question' });
       if (!task) return false;
+      const compose = typeof more?.compose === 'string' ? more.compose.slice(0, 120) : '';
+      const idleMs = Number(more?.idleMs) > 0 ? Number(more.idleMs) : compose ? COMPOSE_IDLE_MS : 0;
       try {
-        return await ask(label, task.controller.signal);
+        return await ask(label, task.controller.signal, compose || idleMs || more?.quiet === true ? { compose, idleMs, quiet: more?.quiet === true, voiceOk: typeof more?.voiceOk === 'function' ? more.voiceOk : null } : {});
       } finally {
         end(task);
       }
+    },
+
+    /**
+     * An email waiting on this question was changed by its page: the question isn't left to time out while it's
+     * being worked on. `id`: the draft's or the question's.
+     * @returns {boolean} whether there was such a question
+     */
+    touch(id) {
+      if (!approval?.compose || ![approval.compose, approval.id].includes(String(id))) return false;
+      approval.rearm();
+      return true;
     },
 
     /**
@@ -679,8 +721,9 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
     /** Its question, asked again: what came back wasn't a yes or a no. @returns {boolean} whether one's waiting */
     reask() {
       if (!approval) return false;
-      prompt.show(`${approval.label}?`, { options: approval.choices, open: approval.open, again: true }, { id: approval.id });
-      listen(approval.label, { options: approval.choices, open: approval.open, again: true }, { id: approval.id });
+      const draft = approval.compose ? { compose: approval.compose } : {};
+      prompt.show(`${approval.label}?`, { options: approval.choices, open: approval.open, again: true, ...draft }, { id: approval.id });
+      listen(approval.label, { options: approval.choices, open: approval.open, again: true, ...draft }, { id: approval.id });
       return true;
     },
 
@@ -697,10 +740,11 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
       }
       if (approval) {
         const answer = approvalAnswer(text);
-        if (answer) give(answer === 'yes', said);
+        if (answer) give(answer === 'yes', { ...said, voice: true });
         else {
-          prompt.show(`${approval.label}?`, { again: true }, { id: approval.id });
-          listen(approval.label, { again: true }, { id: approval.id });
+          const draft = approval.compose ? { compose: approval.compose } : {};
+          prompt.show(`${approval.label}?`, { again: true, ...draft }, { id: approval.id });
+          listen(approval.label, { again: true, ...draft }, { id: approval.id });
         }
         return true;
       }
@@ -745,6 +789,12 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
         // Said once a hold, not at each of its repeats.
         if (!pose.held) log(`assistant approval: a 👍 begun ${Math.round(pose.startedAt - approval.askedAt)} ms after the question, not taken`);
         working(pose.startedAt < approval.askedAt ? THUMB_HELD : TOO_SOON);
+        return true;
+      }
+      // An email that's been changed, or has waited: a 👍 isn't the one to send it (compose.js voiceMayApprove).
+      if (approval.voiceOk && !approval.voiceOk()) {
+        if (!pose.held) log('assistant approval: a 👍 to an email that was changed or has waited, not taken');
+        working(REVIEW_PILL);
         return true;
       }
       approval.settle(true);

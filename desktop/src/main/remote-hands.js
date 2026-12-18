@@ -55,6 +55,7 @@
 import { createRemoteScripts, snapshotIn } from './scripts.js';
 import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
 import { ARM_MS, begunAt, tooSoon } from './answer-timing.js';
+import { COMPOSE_IDLE_MS } from './compose.js';
 
 /** Quick questions about words: a Mac that doesn't answer in this long is taken as not knowing them. */
 const QUICK_MS = 5000;
@@ -117,7 +118,9 @@ export function namedIn(text, computers) {
 
 /**
  * @param {object} deps
- * @param {(label:string, chat:string) => void} [deps.onAsk]   a computer's task has a question for the user: ask it in the chat that started it
+ * @param {(label:string, chat:string, more?:{open?:boolean, options?:string[], again?:boolean, compose?:string}) => void} [deps.onAsk]   a computer's task
+ *   has a question for the user: ask it in the chat that started it. `compose`: the question is about an email being edited
+ *   here (compose.js), asked on this server and never on a computer
  * @param {(gone:{name:string, since:number, abilities:object, scripts:object|null}) => void} [deps.onGone]   a computer went:
  *   what's known of it, kept so his connections are away rather than off, even after a restart (main.js)
  * @param {(chat:string, answered?:boolean|string) => void} [deps.onSettled]   that question's over (answered, left, or its computer gone): the phone's
@@ -238,13 +241,19 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
       return [...macs.values()].find((mac) => mac.owner === chat || (!mac.owner && adopt() === chat)) || null;
     };
 
-    /** `more`: a question answered in the user's own words, with its options: resolves to their answer, or null. */
-    function askHere(label, more = null) {
+    /**
+     * `more`: a question answered in the user's own words, with its options: resolves to their answer, or null.
+     * `compose`: an email being edited (compose.js), whose draft this question is about, and `idleMs` how long it waits
+     * with nobody editing it (touch): asked here, on this server, never on a Mac, whose own minute and 300 characters
+     * a box that's being typed into can't be held to.
+     */
+    function askHere(label, more = null, { compose = '', idleMs = 0 } = {}) {
       localAsk?.settle(localAsk.open ? null : false);
       const open = !!more;
       const options = Array.isArray(more?.options) ? more.options.slice(0, 4).map(String) : [];
+      const idle = idleMs > 0 ? idleMs : ASK_MS;
       return new Promise((resolve) => {
-        const timer = setTimeout(() => settle(open ? null : false), ASK_MS);
+        let timer = setTimeout(() => settle(open ? null : false), idle);
         const settle = (answer) => {
           clearTimeout(timer);
           if (localAsk?.settle === settle) {
@@ -253,8 +262,12 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
           }
           resolve(open ? (typeof answer === 'string' && answer.trim() ? answer.trim() : null) : answer === true);
         };
-        localAsk = { label, settle, open, options, askedAt: now() };
-        onAsk(label, chat, open ? { open: true, options } : {});
+        localAsk = { label, settle, open, options, askedAt: now(), ...(compose ? { compose } : {}),
+          rearm: () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => settle(open ? null : false), idle);
+          } };
+        onAsk(label, chat, { ...(open ? { open: true, options } : {}), ...(compose ? { compose } : {}) });
       });
     }
 
@@ -347,11 +360,13 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
         },
         /** The question waiting, as far as it's known here: `open`, it wants their own words, not a yes or a no. */
         get asked() {
-          if (localAsk) return { label: localAsk.label, options: [...localAsk.options], open: localAsk.open };
+          if (localAsk) return { label: localAsk.label, options: [...localAsk.options], open: localAsk.open, ...(localAsk.compose ? { compose: localAsk.compose } : {}) };
           const mac = current();
           return mac?.state.asking ? { label: mac.asked?.label || '', options: [...(mac.asked?.options || [])], open: !!mac.asked?.open } : null;
         },
-        confirm(label) {
+        /** `more.compose`: an email waiting on this question (compose.js): asked here, with its own long wait. */
+        confirm(label, more = {}) {
+          if (typeof more?.compose === 'string' && more.compose) return askHere(String(label), null, { compose: more.compose.slice(0, 120), idleMs: Number(more.idleMs) > 0 ? Number(more.idleMs) : COMPOSE_IDLE_MS });
           const mac = own(target(''));
           if (!mac) return askHere(String(label));
           return request(mac, 'confirm', { label: String(label) }, ASK_MS + QUICK_MS).then((yes) => !!yes, () => false);
@@ -384,9 +399,15 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
           if (mac) request(mac, 'answer', told).catch(() => undefined);
           return undefined;
         },
+        /** An email waiting on this question was changed on a page: its wait starts over. @returns {boolean} whether there was one */
+        touch(id) {
+          if (!localAsk?.compose || localAsk.compose !== String(id)) return false;
+          localAsk.rearm();
+          return true;
+        },
         reask() {
           if (localAsk) {
-            onAsk(localAsk.label, chat, { ...(localAsk.open ? { open: true, options: localAsk.options } : {}), again: true });
+            onAsk(localAsk.label, chat, { ...(localAsk.open ? { open: true, options: localAsk.options } : {}), ...(localAsk.compose ? { compose: localAsk.compose } : {}), again: true });
             return true;
           }
           const mac = current();

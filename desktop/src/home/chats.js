@@ -8,7 +8,7 @@
  * the phone is here on the Mac too.
  */
 
-import { cardElement } from './cards.js';
+import { cardElement, hasCompose } from './cards.js';
 import { sourceCardsElement } from './research.js';
 import { fitBox } from './typing.js';
 
@@ -47,7 +47,11 @@ export function lineElement(line) {
   if (line.earlier) classes.push('earlier');
   // Only on a phone (phone.css, phone.js): the Mac's windows draw a line as they always have, its one card and its
   // sources, and ask their questions in their own window.
-  const more = globalThis.document?.documentElement?.classList?.contains('phone') ? lineCards(line) : [];
+  const onPhone = !!globalThis.document?.documentElement?.classList?.contains('phone');
+  // An email waiting on their OK is the exception: its box (cards.js, compose-box.js) is drawn on the Mac's window and
+  // his website too, where they can read it and change it before it goes. Any other question's card stays out, as
+  // they have always been asked in their own window.
+  const more = onPhone ? lineCards(line) : lineCards(line).filter((card) => card.kind === 'ok' && hasCompose(card.id));
   if (line.card || more.length) classes.push('carded');
   item.className = classes.join(' ');
   item.textContent = line.text;

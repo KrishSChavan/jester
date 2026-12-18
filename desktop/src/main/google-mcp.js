@@ -16,6 +16,7 @@
 
 import { createMcpClient, errorWords } from './mcp/client.js';
 import { toolNameOf } from './plugins.js';
+import { plainAddress } from './compose.js';
 
 /** Words that plainly mean a service, for its tools to be on offer from the start of a turn (conversation.js). */
 const WORDS = Object.freeze({ gmail: ['gmail', 'email', 'emails', 'inbox', 'mail'], calendar: ['calendar', 'calendars', 'event', 'events', 'meeting', 'invite', 'invitation'], drive: ['drive', 'file', 'files', 'folder'], docs: ['doc', 'docs', 'document'], sheets: ['sheet', 'sheets', 'spreadsheet'], slides: ['slides', 'presentation', 'deck'], tasks: [], people: ['contacts'], chat: [] });
@@ -38,6 +39,8 @@ const DENY_ONCE = 'DENY_ONCE';
 const MOST_TOOLS = 40;
 const MOST_SCHEMA = 9000;
 const TOOLS_MS = 24 * 3600_000;
+/** How long the read of a message being answered may take before the box is shown without it. */
+const COMPOSING_MS = 4000;
 /** A day's calls to one service past which the log says so (5,000 units a day each, for a Personal mode client). */
 const BUSY_DAY = 300;
 
@@ -326,6 +329,72 @@ export function createGoogleMcp({ google, version = '0.0.0', makeClient = create
       const found = risk(where.service, tool, args, { annotations, shared });
       const other = google.accounts().length > 1 ? ` (${where.email || where.label})` : '';
       return found.ask ? { ask: true, line: `${found.line}${other}` } : found;
+    },
+    /**
+     * What the box he shows for an email needs besides the model's own words (compose.js): which account it goes from,
+     * and for a reply or a forward the message it's about, read from Gmail (who it's from, its subject and opening
+     * words, and who a plain reply goes to: Gmail's own default, which a reply's To and Cc show until they're changed).
+     * Only reads, so Google's pause for it is answered yes; and it fails soft, after a few seconds: a message that
+     * couldn't be read gives only `from`, and the box shows no recipients for a reply, which then goes to Gmail's own.
+     * It changes nothing of needs() or risk(), which ask about the same call as ever.
+     * @returns {Promise<{from:{email:string, label:string}, quoted?:{from:string, subject:string, snippet:string}, to?:string[], cc?:string[], subject?:string, originalAttachments?:{name:string, size?:number}[]}|null>}
+     *   null for a connection that isn't a Gmail account
+     */
+    async composing(id, tool, args) {
+      const where = connectionOf(id);
+      if (!where || where.service !== 'gmail') return null;
+      const out = { from: { email: where.email || '', label: where.label || '' }, accounts: google.accounts().length };
+      const messageId = clip(args?.messageId, 300);
+      if (!['reply', 'forward'].includes(String(tool)) || !messageId) return out;
+      const stop = new AbortController();
+      const timer = setTimeout(() => stop.abort(), COMPOSING_MS);
+      // A forward carries the original's own files too ("in addition to any attachments on the original message"), which
+      // MINIMAL leaves out: a second read, at the same time, that fails on its own (the box then lists none of them).
+      const files = String(tool) === 'forward'
+        ? invoke(where.account, 'gmail', 'get_message', { messageId, messageFormat: 'PLAIN_TEXT' }, { signal: stop.signal, answer: async () => 'always' })
+          .then((got) => {
+            const data = got?.ok ? got.result?.structuredContent || JSON.parse(got.text || '{}') : null;
+            const message = data?.message || data;
+            const listed = Array.isArray(message?.attachments) ? message.attachments : [];
+            const known = listed.map((file) => ({ name: clip(file?.filename ?? file?.name ?? file?.fileName, 120), ...(Number.isFinite(Number(file?.size ?? file?.sizeBytes)) && Number(file?.size ?? file?.sizeBytes) >= 0 ? { size: Number(file.size ?? file.sizeBytes) } : {}) }));
+            // Told only that there were files (their ids): a count is still worth saying.
+            return known.length ? known : (Array.isArray(message?.attachmentIds) ? message.attachmentIds : []).map(() => ({ name: '' }));
+          })
+          .catch(() => [])
+        : Promise.resolve([]);
+      try {
+        const got = await invoke(where.account, 'gmail', 'get_message', { messageId, messageFormat: 'MINIMAL' }, { signal: stop.signal, answer: async () => 'always' });
+        const attached = await files;
+        if (attached.length) out.originalAttachments = attached.slice(0, 20);
+        const data = got?.ok ? got.result?.structuredContent || JSON.parse(got.text || '{}') : null;
+        const message = data?.message || data;
+        if (!message || typeof message !== 'object') return out;
+        const sender = plainAddress(message.sender ?? message.from);
+        const names = Array.isArray(message.addressDisplayNames) ? message.addressDisplayNames : [];
+        const nameOf = (address) => clip(names.find((one) => String(one?.emailAddress ?? '').toLowerCase() === address.toLowerCase())?.displayName, 80);
+        const listed = (list) => (Array.isArray(list) ? list : []).map(plainAddress).filter(Boolean);
+        const mine = String(where.email || '').toLowerCase();
+        const others = (list, ...except) => listed(list).filter((address) => address.toLowerCase() !== mine && !except.some((one) => one.toLowerCase() === address.toLowerCase()));
+        out.subject = clip(message.subject, 300);
+        out.quoted = { from: sender ? nameOf(sender) || sender : '', subject: clip(message.subject, 200), snippet: clip(message.snippet, 300) };
+        if (String(tool) === 'reply' && sender) {
+          const everyone = args?.replyAll === true;
+          // Gmail's own default: the sender, and with Reply All everyone else on it (a message of their own goes to
+          // whoever it went to).
+          if (sender.toLowerCase() === mine) {
+            out.to = listed(message.toRecipients);
+            out.cc = everyone ? listed(message.ccRecipients) : [];
+          } else {
+            out.to = [sender];
+            out.cc = everyone ? others([...listed(message.toRecipients), ...listed(message.ccRecipients)], sender) : [];
+          }
+        }
+      } catch {
+        // Fails soft: the box shows what it has.
+      } finally {
+        clearTimeout(timer);
+      }
+      return out;
     },
     /**
      * One of Google's tools, called on an account. `approved`: the user already said yes to this very call (a Send on

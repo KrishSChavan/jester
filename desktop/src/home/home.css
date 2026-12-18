@@ -359,17 +359,21 @@ button:disabled {
 .banner span {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .banner button {
   flex: none;
-  height: 30px;
-  padding: 0 14px;
+  max-width: 55%;
+  min-height: 30px;
+  padding: 5px 14px;
   border: 0;
   border-radius: 15px;
   background: var(--warn);
   color: #1a1206;
   font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 .stage {
@@ -932,6 +936,9 @@ body.opening .hint {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  /* Whatever's in a card is words that came from somewhere (a model, an email, a web page): an address or a link is
+     one long word, and breaks where the card ends rather than past it. */
+  overflow-wrap: anywhere;
 }
 
 .card .label {
@@ -1037,28 +1044,37 @@ body.opening .hint {
 .card .acts {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+  /* Three answers on a narrow card go to a second line rather than run off it. */
+  max-width: 100%;
 }
 
+/* A button's height is a floor, not a fixed height, and its words wrap: a model-written answer can be 80 characters
+   long (2026-12-17: on a nowrap button of a fixed height it squeezed to 56px wide and its words ran over the whole
+   screen). A short label looks exactly as it did: one line, centred, 30px high. */
 .card .act {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
   min-width: 30px;
-  height: 30px;
-  padding: 0 7px;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 4px 7px;
   border: 0;
   border-radius: 9px;
   background: transparent;
   color: var(--dim);
   font-size: 12.5px;
-  white-space: nowrap;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .card .act.worded {
-  padding: 0 10px 0 8px;
+  padding: 4px 10px 4px 8px;
   border: 1px solid var(--edge-hi);
 }
 
@@ -1088,7 +1104,7 @@ body.opening .hint {
   font-size: 13px;
 }
 
-.card:has(.facts) {
+.card:has(.facts, .ok-options, .mail-offers) {
   align-items: flex-start;
 }
 
@@ -1550,6 +1566,15 @@ body.researching .screen > .top {
   color: var(--ok);
 }
 
+/* A question's answers (cards.js okOptions). Side by side with a gap, and a long one wraps in its own button; on the
+   Mac's lines they stood against each other, with no room between. */
+.ok-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 .card .act.yes {
   border-color: var(--ring-fill);
   background: var(--ring-fill);
@@ -1617,8 +1642,9 @@ body.researching .screen > .top {
 }
 
 .card.compact .act {
-  height: 26px;
+  min-height: 26px;
   min-width: 26px;
+  padding-block: 0;
 }
 
 .chip.more {
@@ -1707,6 +1733,19 @@ body.researching .screen > .top {
   padding: 11px 16px;
 }
 
+/* What a row says can be an address, a path or a model's name: one long word, broken where the row ends. */
+.row,
+.permission,
+.page small,
+.page .intro,
+.page .error,
+.page code,
+.help,
+.note,
+.empty {
+  overflow-wrap: anywhere;
+}
+
 /* A row's words, one above another. Not the icon tile in Settings' list, which centres its icon. :where keeps the
    rule as weak as it was, so a gesture row's emoji and name stay side by side. */
 .row > span:first-child:where(:not(.glyph)),
@@ -1738,9 +1777,15 @@ small {
 }
 
 .value {
+  /* Its own width and no shrinking: sharing a row with a long hint it would be squeezed, and with the break-anywhere
+     below, "Off" would stand as "Of" over "f". It's kept whole up to 60% of the row. */
+  flex: none;
+  max-width: 60%;
+  margin-left: auto;
   color: var(--dim);
   text-align: right;
-  white-space: nowrap;
+  /* A path or an address is one long word: past that 60% it wraps on its right, rather than running off the row. */
+  overflow-wrap: anywhere;
 }
 
 .intro {
@@ -1795,7 +1840,8 @@ small {
 
 .index .label {
   flex: 1;
-  min-width: 0;
+  /* Wraps at a space, never inside a word: it's the summary on its right that gives way (it ends in …). */
+  min-width: min-content;
 }
 
 .index .aside {
@@ -1985,11 +2031,12 @@ select:focus-visible {
 /* The topic to type into a phone: easy to read, and picked up whole by a double-click. */
 #phone-topic {
   display: inline-block;
+  max-width: 100%;
   margin: 2px 0;
   color: var(--text);
   font-size: 14px;
   letter-spacing: 0.04em;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   user-select: all;
 }
 
@@ -2058,6 +2105,7 @@ code {
 }
 
 /* A long vault name is cut short on its button, not left to squeeze the words beside it. */
+.actions > button,
 .buttons > button {
   max-width: 220px;
   overflow: hidden;
@@ -2127,6 +2175,19 @@ code {
 /* Models. */
 #connection-form input:not([type='checkbox']) {
   width: 220px;
+}
+
+/* Models and calendars: a model's menu and its ticks wrap under it when the row is narrow, rather than run off it. */
+@media (max-width: 560px) {
+  .row.model .controls,
+  .binding .controls {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .row.model .controls select {
+    max-width: 100%;
+  }
 }
 
 /* Web search: the key's field, and on a phone the row stacks so the field has room. */

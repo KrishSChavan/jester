@@ -12,7 +12,14 @@
  *
  * What a card shows is worked out apart from the page (cardView, shelfOf), so
  * it can be tested without one.
+ *
+ * An email Jester means to send is the one card that isn't read-only: it's drawn as the email box (compose-box.js),
+ * every part of it a field to change, with Send and Cancel under it. It comes two ways, both as main's `compose` view:
+ * with a question waiting on the user's OK (`jester/asking`, `jester/compose-changed`), and on the reply drafted under
+ * an email that came in (`jester/offers`).
  */
+
+import { cleanView, composeBox, captureFocus, disposeBox, forgetCompose, isEditing, restoreFocus, takeCompose, update as updateComposeBox } from './compose-box.js';
 
 /** "3:20", "1:05:09": what's left of a timer. */
 export function countdown(ms) {
@@ -384,6 +391,10 @@ export function mediaNext(card, op, value, now = Date.now()) {
  */
 export function okView(card, asking = null) {
   const id = String(card.id ?? '');
+  // An email waiting on their OK is the email box, to change and send (or its ending, once it's over), not a question
+  // with buttons: its own Send and Cancel are the answer.
+  const compose = composeOf(id, card, asking);
+  if (compose) return composeOkView(compose);
   let status = ['open', 'answered', 'gone'].includes(card.status) ? card.status : 'open';
   // Asked live, and not any more: it's been answered, here or by voice.
   if (status === 'open' && id && asking?.seen?.has(id) && asking.current?.id !== id) status = 'answered';
@@ -402,6 +413,73 @@ export function okView(card, asking = null) {
     options: status !== 'open' ? [] : options,
     status
   };
+}
+
+/** The statuses of an email box, as the card's label says them. */
+const COMPOSE_LABELS = { open: 'Review and send', sending: 'Sending', sent: 'Sent', cancelled: 'Not sent', failed: 'Didn’t send' };
+
+/**
+ * The email box's view for a question, if it has one worth drawing: asked now (the view came with it, or since), or
+ * over and ended in a way the box knows (sent, cancelled, on its way, failed). A question that ended with its email
+ * still open (answered by voice, or timed out) is just an answered question again.
+ * @returns {object|null} main's `compose` view
+ */
+function composeOf(id, card, asking) {
+  if (!id || !asking) return null;
+  const live = asking.current?.id === id;
+  const view = asking.composed?.get?.(id) || (live && asking.current.compose) || (live && card?.compose) || null;
+  if (!view || typeof view !== 'object' || !cleanView(view)) return null;
+  const status = cleanView(view).status;
+  return live || status !== 'open' ? view : null;
+}
+
+/** The card's shape for an email box: its words are the box's own, so it has none of its own. */
+function composeOkView(compose) {
+  const status = cleanView(compose).status;
+  return {
+    label: COMPOSE_LABELS[status],
+    title: '',
+    detail: '',
+    icon: 'i-mail',
+    tick: null,
+    tone: status === 'open' ? '' : 'settled',
+    actions: [],
+    options: [],
+    status: status === 'open' ? 'open' : 'answered',
+    compose
+  };
+}
+
+/** Whether an email box is kept for a question (its id) or an email (the id of its compose view). */
+export function hasCompose(id) {
+  const key = String(id ?? '');
+  return asking.composed.has(key) || composedBy.has(key) || (asking.current?.id === key && !!asking.current.compose);
+}
+
+/** The newer of two views of one email (by `rev`; sent and cancelled are final). */
+function newer(was, next) {
+  if (!was) return next;
+  const a = cleanView(was);
+  const b = cleanView(next);
+  if (!b) return was;
+  if (!a) return next;
+  if (b.rev < a.rev) return was;
+  if ((a.status === 'sent' || a.status === 'cancelled') && b.status !== a.status) return was;
+  return next;
+}
+
+/** Keeps an email's view for the question it came with (so the card can show how it ended). */
+function rememberCompose(cardId, compose) {
+  const view = cleanView(compose);
+  if (!view) return;
+  composedBy.set(view.id, cardId);
+  asking.composed.set(cardId, newer(asking.composed.get(cardId), compose));
+  if (asking.current?.id === cardId) asking.current = { ...asking.current, compose: asking.composed.get(cardId) };
+  while (asking.composed.size > 30) {
+    const oldest = asking.composed.keys().next().value;
+    composedBy.delete(cleanView(asking.composed.get(oldest))?.id);
+    asking.composed.delete(oldest);
+  }
 }
 
 const dayStart = (ms) => {
@@ -462,7 +540,9 @@ let briefingSnapshotKnown = false;
 /** What he's offered to do, by id (offers.js), as main last said. */
 const offersKnown = new Map();
 /** What's being asked now (`jester/asking`), and every question asked live this time the page has been open. */
-const asking = { current: null, seen: new Set() };
+const asking = { current: null, seen: new Set(), /** the email box's view for each question, by its id: kept once the question's over, to show how it ended */ composed: new Map() };
+/** Which question an email's view belongs to: the email's id → the question's id. */
+const composedBy = new Map();
 
 const ask = (message) => chrome.runtime.sendMessage({ type: 'jester/tasks', ...message }).catch(() => null);
 
@@ -640,6 +720,35 @@ function stepButton(el, offer) {
   return wordButton(offer.label, glyph, '', offer.why ? `${offer.label} (${offer.why})` : offer.label, () => offerAction(el, 'yes', [offer.id]), !!el.offerPending);
 }
 
+/**
+ * A reply's `compose` view, with how its offer stands: an offer that's over (done, declined, gone, failed, on its way)
+ * says so even if its view hasn't caught up. An offer still waiting never takes a view back from sent or sending.
+ */
+export function composeOfOffer(offer) {
+  const compose = offer?.compose;
+  if (!compose || typeof compose !== 'object') return null;
+  const status = { done: 'sent', declined: 'cancelled', expired: 'cancelled', failed: 'failed' }[offer.status] || (offer.status === 'doing' && cleanView(compose)?.status === 'open' ? 'sending' : '');
+  const undoUntil = Number.isFinite(Number(offer.undoUntil)) && Number(offer.undoUntil) > 0 ? Number(offer.undoUntil) : compose.undoUntil;
+  return { ...compose, source: 'offer', id: String(compose.id ?? offer.id), ...(status && cleanView(compose)?.status !== status ? { status } : {}), ...(undoUntil ? { undoUntil } : {}), ...(!compose.note && offer.status === 'failed' && offer.result ? { note: String(offer.result) } : {}) };
+}
+
+/**
+ * A reply drafted under an email: the email box, to change and send. Kept from one drawing of the card to the next
+ * (the same element, moved), so a field in use keeps its caret.
+ */
+function composeBlock(el, offer) {
+  const compose = composeOfOffer(offer);
+  const same = el.composeEl && el.composeEl.composeId === String(compose.id);
+  if (same) updateComposeBox(el.composeEl, compose);
+  else {
+    disposeBox(el.composeEl);
+    el.composeEl = composeBox(compose, composeTransport(cleanView(compose)), composeOptions());
+    el.composeFresh = true;
+  }
+  el.composeUsed = true;
+  return el.composeEl;
+}
+
 /** Under a person's email: its reply, then its other steps. */
 function mailBlock(el, ids) {
   const known = ids.map((id) => offersKnown.get(id)).filter(Boolean);
@@ -647,7 +756,11 @@ function mailBlock(el, ids) {
   const box = document.createElement('div');
   box.className = 'mail-offers';
   const reply = known.find((offer) => offer.kind === 'reply');
-  if (reply) box.append(replyBlock(el, reply));
+  // Drafted by main as an email to change (`compose`): the box. Without one (main's older shape): Send, Edit, Undo.
+  if (reply?.compose && cleanView(composeOfOffer(reply))) {
+    box.append(composeBlock(el, reply));
+    box.hasCompose = true;
+  } else if (reply) box.append(replyBlock(el, reply));
   const steps = known.filter((offer) => offer !== reply);
   if (steps.length) {
     const row = document.createElement('div');
@@ -1256,9 +1369,141 @@ function mediaBody(el, view) {
  * live that isn't being asked any more shows it answered.
  */
 export function tookAsking(next) {
+  const before = asking.current;
   asking.current = next && typeof next === 'object' && next.id ? { ...next, id: String(next.id) } : null;
-  if (asking.current) asking.seen.add(asking.current.id);
+  if (asking.current) {
+    asking.seen.add(asking.current.id);
+    // An email waiting on their OK comes with its box's view.
+    if (asking.current.compose) rememberCompose(asking.current.id, asking.current.compose);
+  }
+  // A question that's over: its email's draft is let go, once there's nothing more to come of it (on its way, it
+  // stays, for main to say it's gone).
+  if (before?.id && before.id !== asking.current?.id) {
+    const view = cleanView(asking.composed.get(before.id));
+    if (view && (view.status === 'open' || view.status === 'sent' || view.status === 'cancelled')) forgetCompose(view.id);
+  }
   for (const node of document.querySelectorAll('.card')) if (node.card?.kind === 'ok') fill(node);
+}
+
+/**
+ * An email's box changed: `jester/compose-changed` (an edit from another of their screens, a send finishing or
+ * failing), or main's answer to a tap here. The view is kept for its question or its reply, the box drawn again in
+ * place (a field in use keeps its caret) and any card that shows it follows.
+ * @param {{source?:string, compose?:object}} message
+ * @returns {boolean} whether it's an email's view
+ */
+export function tookCompose(message) {
+  const compose = message?.compose;
+  const view = cleanView(compose);
+  if (!view) return false;
+  if (message.source === 'offer' || view.source === 'offer') {
+    const offer = offersKnown.get(view.id);
+    if (offer) offersKnown.set(view.id, { ...offer, compose: newer(offer.compose, compose) });
+    takeCompose(compose);
+    for (const node of document.querySelectorAll('.card')) if (node.card?.offerIds?.includes?.(view.id) || (node.card?.kind === 'offers' && node.card.ids?.includes?.(view.id))) fill(node);
+    return true;
+  }
+  const cardId = composedBy.get(view.id) || (asking.current?.compose && String(asking.current.compose.id) === view.id ? asking.current.id : view.id);
+  rememberCompose(cardId, compose);
+  takeCompose(compose);
+  for (const node of document.querySelectorAll('.card')) if (node.card?.kind === 'ok' && String(node.card.id) === cardId) fill(node);
+  return true;
+}
+
+// The page hears of an email's box changing on its own (main: jester/compose-changed), and of a question that came with
+// its email beside it rather than in it.
+try {
+  globalThis.chrome?.runtime?.onMessage?.addListener?.((message) => {
+    if (message?.type === 'jester/compose-changed') tookCompose(message);
+    else if (message?.type === 'jester/asking' && message.compose && message.asking?.id) rememberCompose(String(message.asking.id), message.compose);
+  });
+} catch {
+  /* a page with no messages: nothing to hear */
+}
+
+/** The email box's way to main: each op is one `jester/compose` message, and its answer is taken in as it comes. */
+function composeTransport(view) {
+  const call = async (op, extra, rev) => {
+    try {
+      const reply = await chrome.runtime.sendMessage({ type: 'jester/compose', op, id: view.id, source: view.source, rev, ...extra });
+      if (reply?.compose) tookCompose({ source: view.source, compose: reply.compose });
+      return reply && typeof reply === 'object' ? reply : { ok: false, error: 'offline' };
+    } catch {
+      return { ok: false, error: 'offline' };
+    }
+  };
+  return {
+    edit: (patch, rev) => call('edit', { patch }, rev),
+    send: (patch, rev) => call('send', { patch }, rev),
+    cancel: (rev) => call('cancel', {}, rev),
+    undo: (rev) => call('undo', {}, rev)
+  };
+}
+
+/** What the email box counts the undo seconds by: main's clock, as everything timed here is. */
+const composeOptions = () => ({ now: () => Date.now() + skew, feel });
+
+const onPhone = () => !!globalThis.document?.documentElement?.classList?.contains?.('phone');
+
+/**
+ * A card that is an email box. The box is made once for its email and kept: drawn again, it's updated in place, so a
+ * field in use keeps its caret, and the draft is the user's own (compose-box.js), whatever the card does around it.
+ */
+function fillCompose(el, view) {
+  const compose = view.compose;
+  const id = cleanView(compose).id;
+  // The × only once it's over (sent, not sent, failed). While it's open or going, the card can't be put away: closing sends
+  // and cancels nothing, so the email would stay waiting on a spoken yes with the box they'd have read it in gone.
+  const closable = !!el.onClose && SETTLED.has(cleanView(compose).status);
+  el.dataset.kind = 'ok';
+  el.className = `card compose-card${closable ? ' closable' : ''}${view.tone ? ` ${view.tone}` : ''}`;
+  el.hidden = false;
+  if (el.composeEl?.composeId === id) {
+    updateComposeBox(el.composeEl, compose);
+    // Its status may have changed since (it's sent, or failed): the × comes, or goes, with it.
+    syncClose(el, closable);
+    return undefined;
+  }
+  // A box made afresh (the first time, or another email's): its keyboard, if it had it, put back.
+  const held = captureFocus();
+  disposeBox(el.composeEl);
+  el.composeEl = composeBox(compose, composeTransport(cleanView(compose)), composeOptions());
+  el.composeClose = null;
+  // Its × first, so it can stay at the corner (sticky, compose.css) while the box scrolls under it.
+  el.replaceChildren(...(closable ? [(el.composeClose = closeButton(el))] : []), el.composeEl);
+  restoreFocus(held);
+  el.composeFresh = true;
+  announceCompose(el);
+  return undefined;
+}
+
+/** The statuses of an email box in which nothing more can come of it: its card may be put away. */
+const SETTLED = new Set(['sent', 'cancelled', 'failed']);
+
+/** A card's × added or taken off in place (the box under it is left alone, so a field in use keeps its keyboard). */
+function syncClose(el, wanted) {
+  if (wanted && !el.composeClose) {
+    el.composeClose = closeButton(el);
+    el.prepend(el.composeClose);
+  } else if (!wanted && el.composeClose) {
+    el.composeClose.remove();
+    el.composeClose = null;
+  }
+}
+
+/**
+ * An email box has just come onto a card that may already be on the page (a reply drafted under an email that came a
+ * moment ago): the page is told, so its screen can scroll to it (phone.js). A card made with its box is placed by the
+ * page itself.
+ */
+function announceCompose(el) {
+  if (!el.composeFresh) return;
+  el.composeFresh = false;
+  try {
+    el.dispatchEvent?.(new CustomEvent('jester-compose-shown', { bubbles: true }));
+  } catch {
+    /* no events here */
+  }
 }
 
 function fill(el) {
@@ -1269,6 +1514,14 @@ function fill(el) {
   // His line can reach the page before the list that holds what it made: until the list's been asked again, a card
   // that isn't in it is shown as what it's of, and not as finished.
   if (view.gone && !el.settled) view = { ...view, detail: '', tone: '', gone: false };
+  // An email waiting on their OK: the email box, which keeps itself up to date in place.
+  if (view.compose) return fillCompose(el, view);
+  // Their keyboard's in this card's email box: not drawn again under their fingers, but once it's put away.
+  if (el.composeEl && isEditing(el)) {
+    el.composeStale = true;
+    return undefined;
+  }
+  el.composeUsed = false;
   // A person's email draws its offers its own way (mailBlock): its reply's words, Send, Edit, Undo, its steps.
   const mailed = card.kind === 'mail' && card.offerIds?.length > 0;
   const offered = mailed ? null : view.rows || (card.offerIds?.length ? offerRows(card.offerIds.map(String), offersKnown) : null);
@@ -1348,7 +1601,9 @@ function fill(el) {
   const details = briefingDetails(el, view);
   if (details) words.append(details);
   const rows = offered ? offerList(el, offered) : mailed ? mailBlock(el, card.offerIds.map(String)) : null;
-  if (rows) words.append(rows);
+  // A reply drafted as an email box has the card's whole width, under the email's own words.
+  const wide = rows?.hasCompose === true;
+  if (rows && !wide) words.append(rows);
   if (el.offerError) {
     const error = document.createElement('span');
     error.className = 'briefing-error';
@@ -1364,6 +1619,10 @@ function fill(el) {
     words.append(error);
   }
   parts.push(words);
+  if (wide) {
+    rows.classList.add('mail-compose');
+    parts.push(rows);
+  }
   // Its player's buttons and volume, across the card under the song.
   if (view.media) parts.push(mediaBody(el, view));
   const acts = document.createElement('div');
@@ -1397,6 +1656,16 @@ function fill(el) {
   if (acts.childElementCount) parts.push(acts);
   if (el.onClose) parts.push(closeButton(el));
   el.replaceChildren(...parts);
+  el.classList?.toggle?.('has-compose', wide);
+  announceCompose(el);
+  // Asked for on a phone (phone.css); the Mac's window asks its questions in its own: until it has an email box to
+  // show, a question's card isn't there.
+  if (card.kind === 'ok') el.hidden = !onPhone();
+  if (el.composeEl && !el.composeUsed) {
+    disposeBox(el.composeEl);
+    el.composeEl = null;
+  }
+  el.composeStale = false;
   if (caret !== null) {
     const again = el.querySelector('textarea.mail-reply-edit');
     again?.focus();
@@ -1419,6 +1688,12 @@ export function cardElement(card, { compact = false, go = '', close = null, stop
   if (go && GO_PLACES[go]) el.goTo = go;
   if (typeof close === 'function') el.onClose = close;
   if (typeof stop === 'function') el.onStop = stop;
+  // Drawn again, now, what waited while their keyboard was in an email box.
+  el.addEventListener?.('focusout', () =>
+    setTimeout(() => {
+      if (el.composeStale && !isEditing(el)) fill(el);
+    }, 0)
+  );
   fill(el);
   // Once it's on the page: a timer on it starts the count. One the list doesn't hold yet asks for the list.
   queueMicrotask(counting);

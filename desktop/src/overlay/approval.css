@@ -99,3 +99,38 @@ button.quiet {
   color: rgba(232, 236, 242, 0.7);
   margin-left: auto;
 }
+
+/*
+ * A long question is read whole, not cut off at one line (an email names every person it goes to). The window's height
+ * stays 64: two lines at 12.5px, or three at 11px, with the hint ("or 👍, or say yes") left out to make room.
+ */
+body.long #question,
+body.longer #question {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+body.long #question {
+  -webkit-line-clamp: 2;
+  font-size: 12.5px;
+  line-height: 1.25;
+}
+
+body.longer #question {
+  -webkit-line-clamp: 3;
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+body.long .hint,
+body.longer .hint {
+  display: none;
+}
+
+body.long .ask,
+body.longer .ask {
+  min-height: 0;
+}

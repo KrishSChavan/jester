@@ -13,6 +13,7 @@
  *   JESTER_LOG_SCREENS=1      log the screen the assistant's model is shown, each step
  *   JESTER_DATA_DIR=path      keep settings somewhere other than the user's
  *   JESTER_SPIKE_SECONDS=n    quit after n seconds
+ *   JESTER_SEND_DELAY_MS=n    how long a reply waits to be called back (Undo) before it's sent: 10000
  *   JESTER_LOG=1              log engine status, gestures, telemetry and CPU
  *   JESTER_OPEN_SETTINGS=1    open Settings at launch
  *   JESTER_SELFTEST=1         check Settings ⇄ engine, logging what it sees
@@ -63,7 +64,7 @@ import { cloudKeyFor, createCloudLink, parseCloudLink, serverOrigin } from './cl
 import { buildFrame, checkoutVersions, cleanBuild, compareVersions, extensionChangedAt, linkGap, ownStamp, REPO_DIR, stampWords, versionLines } from './build-stamp.js';
 import { createSelfUpdate, createUpdateTeller } from './self-update.js';
 import { createBriefs, CHECKIN_MIN, EVENING_AT, EVENING_KEEP_MS, MORNING_ENDS, MORNING_KEEP_MS } from './briefs.js';
-import { callOffer, createOfferRunner, createOffers, mailOffers, openerLine } from './offers.js';
+import { callOffer, createOfferRunner, createOfferSource, createOffers, gmailCall, mailOffers, openerLine, replyFit } from './offers.js';
 import { briefingRequest, createBriefingManager } from './briefing-manager.js';
 import { openBriefingItem } from './briefing-actions.js';
 import { researchWeb } from '../../../jester-extension/src/background/web-research.js';
@@ -130,6 +131,8 @@ import { cloudHearingConfig } from './speech/cloud-stt.js';
 import { createStopButton } from './stop-button.js';
 import { createEscStop } from './esc-stop.js';
 import { createLiveActivities, DONE_KEPT_S, privateQuestion } from './live-activities.js';
+import { ARM_MS } from './answer-timing.js';
+import { createAskSource, createComposeRouter, createDrafts, lockLine } from './compose.js';
 import { createPhoneAlarms } from './phone-alarms.js';
 import { createTasks } from './tasks.js';
 import { createScripts } from './scripts.js';
@@ -399,7 +402,8 @@ let mail = null;
  * "don't send it"), the user's choice, 2026-12-08: "Tap or voice, with undo".
  */
 const outbox = new Map();
-const SEND_DELAY_MS = 10_000;
+/** JESTER_SEND_DELAY_MS: only for live-check, which can't wait ten seconds for every reply it sends. */
+const SEND_DELAY_MS = Number(env.JESTER_SEND_DELAY_MS) > 0 ? Number(env.JESTER_SEND_DELAY_MS) : 10_000;
 /** He's said Google signed him out, this time round: not said again until they've signed back in. */
 let signInTold = false;
 /** A sign-in is being finished: Gmail isn't looked at until his place in the new inbox is made. */
@@ -647,7 +651,8 @@ function askingPrompt(window_) {
       window_.show(question, more, asked);
       macAnswered = null;
       const options = Array.isArray(more?.options) && more.options.length ? more.options : more?.open === true ? [] : ['Yes', 'No'];
-      showAsking('local', { question: `${String(question ?? '').replace(/[.?!]+$/, '')}?`, options });
+      // An email waiting on this question (compose.js): its draft's id goes with it, for the card to show its box.
+      showAsking('local', { question: `${String(question ?? '').replace(/[.?!]+$/, '')}?`, options, ...(typeof more?.compose === 'string' && more.compose ? { compose: more.compose } : {}) });
     },
     /** `answer`: what the user answered (Allow, Don't, 👍, an option, their words), undefined when no one did. */
     hide(answer) {
@@ -1689,6 +1694,8 @@ async function liveButton(id, action, choice) {
     const entry = [...liveQuestions.values()].find((waiting) => waiting.look.id === id);
     const words = String(choice || '').replace(/\s+/g, ' ').trim().slice(0, 80);
     if (!entry || !words) return { ok: false, error: entry ? 'Choose an answer.' : 'He isn’t asking that any more.' };
+    // A question put up with no answers to tap (an email: its box has to be read first) takes none from here either.
+    if (!entry.look.options.length) return { ok: false, error: 'Open Jester to answer that one.' };
     sessions?.get(entry.key).conversation.told(words, { typed: true });
     return { ok: true };
   }
@@ -1804,9 +1811,19 @@ const workNow = new Map();
  */
 const chatLive = (key) => ({ working: workNow.get(key) || null, asking: askingNow.get(key) || null });
 
-/** Each chat's question waiting on the user, as the phone's card shows it: {id, question, options, chat}. */
+/**
+ * Each chat's question waiting on the user, as the phone's card shows it: {id, question, options, chat}, and for an
+ * email he's asking about (compose.js), `compose`: its box as it stands now (composeChanged keeps it current). That
+ * is the only place an email's words go, besides the pages of that chat: never the lock screen, a chat kept, or the log.
+ */
 const askingNow = new Map();
 const askingTimers = new Map();
+/** The emails his model wrote, held while he asks about them (compose.js). Their changes are told to the chat's pages. */
+const composeDrafts = createDrafts({ onChange: (view) => composeChanged(view) });
+/** Each chat's compose question waiting now: its draft's id. */
+const askingCompose = new Map();
+/** Which chat each draft's question was in, kept until it's sent, failed or called off: its states are told there. */
+const composeKeys = new Map();
 /** How questions that were waiting ended, by id, for their cards: {status:'answered', answer} or {status:'gone'}. */
 const askingEnded = new Map();
 /** Each chat's answer to its question, as the user gave it aloud or typed (conversation.js onAnswered): {id, answer}. */
@@ -1825,6 +1842,55 @@ function askingAnswered(key = 'local', answer) {
 /** A question no one settled is taken down after this: its computer may have gone without saying. */
 const ASKING_KEPT_MS = 10 * 60 * 1000;
 let askings = 0;
+/** A question's wait for being taken down starts over: an email being edited is a question still being worked on. */
+function keepAsking(key) {
+  if (!askingNow.has(key)) return;
+  clearTimeout(askingTimers.get(key));
+  const timer = setTimeout(() => showAsking(key, null), ASKING_KEPT_MS);
+  timer.unref?.();
+  askingTimers.set(key, timer);
+}
+/**
+ * An email's box changed (compose.js): edited on a page, or sending, sent, failed or called off. Told to every page of
+ * the chat it's in, and kept as the question card has it (jester/chats current). The pages ignore a rev older than theirs.
+ */
+function composeChanged(view) {
+  const key = composeKeys.get(view.id);
+  if (!key) return;
+  const waiting = askingNow.get(key);
+  if (waiting && askingCompose.get(key) === view.id) askingNow.set(key, { ...waiting, compose: view });
+  toChat({ type: 'jester/compose-changed', id: view.id, source: 'ask', compose: view }, key);
+  if (['sent', 'failed', 'cancelled'].includes(view.status)) composeKeys.delete(view.id);
+}
+/**
+ * The emails' edits, from the pages (jester/compose, listenToPages). Two sources: `ask`, an email his model wrote while he
+ * waits on his question about it, here; `offer`, a reply drafted under incoming mail (offers.js createOfferSource), put
+ * in its place where the offers are made (below, with runOffer). A source is {edit, send, cancel, undo}, each
+ * (request, sender) => reply (compose.js createComposeRouter).
+ */
+const composeSources = {
+  ask: createAskSource({
+    drafts: composeDrafts,
+    // The compose question waiting in the chat the page is on: an edit for another chat's, or an old one's, is refused.
+    waiting: (sender) => askingCompose.get(sessionOf(sender).key) || '',
+    // Send is a yes and Cancel a no to his question: the same words as typed, so every way of answering ends alike.
+    // As a typed one is (jester/talk-type): they were here, and the device it came from is the one in use.
+    answer: (sender, yes) => {
+      presence?.seen('typed');
+      if (SERVER && sender?.remote) typedFrom = { device: devices?.idOf(sender.remote) || '', at: Date.now() };
+      return sessionOf(sender).conversation.told(yes ? 'Yes' : 'No', { typed: true });
+    },
+    // An edit counts as the question still being worked on, for his wait and for the card's.
+    touch: (sender, id) => {
+      const session = sessionOf(sender);
+      session.conversation.touchAsked(id);
+      keepAsking(session.key);
+    },
+    armMs: ARM_MS
+  }),
+  offer: null
+};
+const composeRoute = createComposeRouter({ sources: composeSources, log: (...parts) => log(...parts) });
 /**
  * A question of the assistant's waiting on the user (approval.js's window on the Mac, the conversation's on his
  * server): the phone's card to answer with a tap, or null when it's answered or gone. Asked again, it keeps its id.
@@ -1838,6 +1904,7 @@ function showAsking(key = 'local', asking = null) {
   if (!asking) {
     if (!was) return '';
     askingNow.delete(key);
+    askingCompose.delete(key);
     // How it ended, for its card in the chat: answered by what the user said after it (typed, or their own words to
     // a question only they can settle), or just over (a spoken yes isn't kept as a line, nor is a question let go).
     // Their answer as given (a spoken yes, or typed: askingAnswered) is what it was, before any line of theirs.
@@ -1854,17 +1921,34 @@ function showAsking(key = 'local', asking = null) {
     livelySafe(() => liveAsking(key, null));
     return '';
   }
-  const question = String(asking.question || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-  const options = (Array.isArray(asking.options) ? asking.options : []).map((option) => String(option ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean).slice(0, 4);
+  // An email's question (compose.js) names its draft. Found or not (it may be closed already), it is an email's: what the
+  // pages and the lock screen get of it is only that one waits, with no Yes or No to tap (nobody tapping one has read it).
+  const wanted = typeof asking.compose === 'string' && asking.compose ? asking.compose : '';
+  const options = wanted ? [] : (Array.isArray(asking.options) ? asking.options : []).map((option) => String(option ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean).slice(0, 4);
+  // An email waiting on it: the card shows its box. Asked again (the Mac's window and his window both ask), the draft's
+  // id says it's the same question, as its words do for any other.
+  const compose = wanted && composeDrafts.get(wanted) ? wanted : '';
+  // The question the pages have for an email is only that one waits (lockLine; the generic one with no draft to read it
+  // from): they show its recipients in the box, and what a page keeps of a question (its card in Chats, a toast's title,
+  // a push) never has them. His spoken line and the Mac's Allow window, which have no box, name every recipient
+  // (compose.js askLine).
+  const question = wanted ? lockLine(compose ? composeDrafts.view(compose) : null) : String(asking.question || '').replace(/\s+/g, ' ').trim().slice(0, 300);
   if (!question) return '';
-  const id = was && was.question === question ? was.id : `ask-${Date.now().toString(36)}-${(askings += 1).toString(36)}`;
-  const shown = { id, question, options, chat: chatIdOf(key) };
+  const again = compose ? askingCompose.get(key) === compose : !askingCompose.has(key) && was?.question === question;
+  const id = was && again ? was.id : `ask-${Date.now().toString(36)}-${(askings += 1).toString(36)}`;
+  const shown = { id, question, options, chat: chatIdOf(key), ...(compose ? { compose: composeDrafts.view(compose) } : {}) };
+  if (compose) {
+    askingCompose.set(key, compose);
+    composeKeys.set(compose, key);
+    if (composeKeys.size > 40) composeKeys.delete(composeKeys.keys().next().value);
+  } else askingCompose.delete(key);
   askingNow.set(key, shown);
-  const timer = setTimeout(() => showAsking(key, null), ASKING_KEPT_MS);
-  timer.unref?.();
-  askingTimers.set(key, timer);
+  keepAsking(key);
   toChat({ type: 'jester/asking', asking: shown }, key);
-  livelySafe(() => liveAsking(key, shown));
+  // The lock screen is told that an email waits, not who or what (live-activities.js: "What, not the words"), and gets no
+  // Yes or No to tap: a one-tap answer from a screen that can't show the email is a send nobody read (the app's
+  // activity says "Open Jester to answer", and tapping it opens the box).
+  livelySafe(() => liveAsking(key, wanted ? { id, question, options: [], chat: shown.chat } : shown));
   return id;
 }
 
@@ -2611,6 +2695,10 @@ function queueReply(offer) {
   const action = offer?.action;
   if (!googleMcp || !action) return { ok: false, text: 'Google isn’t connected here.' };
   if (outbox.has(offer.id)) return { ok: true, text: 'It’s already on its way.', after: outbox.get(offer.id).done };
+  // A reply in the email box may have been cleared, or left with no one to go to, while it was being rewritten: such a
+  // one is never sent, whichever way it was said yes to (the box's own Send has told them already).
+  const fit = replyFit(action);
+  if (!fit.ok) return { ok: false, text: { 'no-recipient': 'There’s no one to send it to.', 'bad-address': 'One of the addresses isn’t valid.', empty: 'There’s nothing in it to send.' }[fit.error] };
   const until = Date.now() + SEND_DELAY_MS;
   let settle;
   const done = new Promise((resolve) => (settle = resolve));
@@ -2619,7 +2707,9 @@ function queueReply(offer) {
   entry.timer = setTimeout(async () => {
     entry.state = 'sending';
     await offers?.started(offer.id);
-    const sent = await googleMcp.call(action.account, 'gmail', 'reply', { messageId: action.messageId, body: action.body, ...(action.replyAll ? { replyAll: true } : {}) }, { approved: true });
+    // As the user left it: Gmail's own recipients unless they changed them (offers.js gmailCall).
+    const call = gmailCall(action);
+    const sent = await googleMcp.call(action.account, 'gmail', call.tool, call.args, { approved: true });
     outbox.delete(offer.id);
     log(`mail: a reply ${sent.ok ? 'sent' : `didn’t go (${String(sent.text).slice(0, 80)})`}`);
     if (sent.ok) {
@@ -2631,7 +2721,8 @@ function queueReply(offer) {
   }, SEND_DELAY_MS);
   entry.timer.unref?.();
   outbox.set(offer.id, entry);
-  void offers?.sending(offer.id, until);
+  // Its seconds noted on its offer: the email box counts them down (a Send from it waits for this, entry.marked).
+  entry.marked = Promise.resolve(offers?.sending(offer.id, until)).catch(() => undefined);
   // Its own words said back before they go, as what's sent: a yes by voice was to a question, not to the letter.
   const words = action.body.replace(/\s+/g, ' ').trim();
   const heard = words.length > 280 ? `${words.slice(0, 260).replace(/\s+\S*$/, '')}… and the rest, on its card` : words;
@@ -2676,7 +2767,7 @@ async function mailPush(id, action, text) {
     const item = mail?.toldOf(messageId);
     if (action !== 'reply' || !String(text || '').trim()) return { ok: false, error: 'There was nothing to send.' };
     if (!item || item.account !== account || !offers) return { ok: false, over: true, error: 'That email isn’t one he has any more.' };
-    const [made] = await offers.propose(mailOffers({ accountId: account, id: messageId, thread: item.thread, from: item.from, subject: item.subject, gist: item.gist, reply: String(text).slice(0, 4000) }), { source: 'mail', most: 1 });
+    const [made] = await offers.propose(mailOffers({ accountId: account, label: item.label, id: messageId, thread: item.thread, from: item.from, address: item.address, to: item.to, cc: item.cc, self: item.self, subject: item.subject, gist: item.gist, reply: String(text).slice(0, 4000) }), { source: 'mail', most: 1 });
     if (!made) return { ok: false, error: 'That reply couldn’t be made.' };
     return mailPush(made.id, 'send', '');
   }
@@ -2695,16 +2786,29 @@ async function mailPush(id, action, text) {
   const [taken] = await offers.answer([id], 'yes');
   if (!taken) return { ok: false, over: true, error: 'That’s been answered already.' };
   conversation?.offersSettled?.([id]);
-  const begun = await Promise.resolve(runOffer(taken)).catch((err) => ({ ok: false, text: err.message }));
-  if (!begun?.after) {
-    await offers.finish(id, { ok: !!begun?.ok, text: begun?.text || '' });
-    return { ok: !!begun?.ok };
-  }
+  const begun = await beginSend(taken);
+  if (!begun.after) return { ok: begun.ok };
   pushedSends.add(id);
   // On the lock screen meanwhile: "Sending… Undo", replaced by how it went.
   if (SERVER && push) void push.send({ title: 'Email', text: `Sending your reply to ${taken.action?.to || 'them'}…`, tag: `send-${id}`.slice(0, 60), priority: 3, push: { category: 'JESTER_SENDING', offer: id } }, { anyway: true }).catch(() => undefined);
-  void begun.after.then((outcome) => (outcome?.undone ? undefined : offers.finish(id, { ok: !!outcome?.ok, text: outcome?.text || '' }))).catch(() => undefined);
   return { ok: true };
+}
+
+/**
+ * A reply taken up, begun without a word (the lock screen's Send, the email box's Send): handed to the outbox for its
+ * seconds, and how it went kept on its offer when they're over. Not said aloud: they're looking at it.
+ * @returns {Promise<{after:boolean, ok:boolean}>}  after: it's on its way (else it failed, or was done, at once)
+ */
+async function beginSend(taken) {
+  const begun = await Promise.resolve(runOffer(taken)).catch((err) => ({ ok: false, text: err.message }));
+  if (!begun?.after) {
+    await offers.finish(taken.id, { ok: !!begun?.ok, text: begun?.text || '' });
+    return { after: false, ok: !!begun?.ok };
+  }
+  void begun.after.then((outcome) => (outcome?.undone ? undefined : offers.finish(taken.id, { ok: !!outcome?.ok, text: outcome?.text || '' }))).catch(() => undefined);
+  // Its seconds are on its offer before this says it's begun: the box shows them from the reply it's given.
+  await outbox.get(taken.id)?.marked;
+  return { after: true, ok: true };
 }
 
 /**
@@ -4518,6 +4622,9 @@ function listenToPages() {
         } catch (err) {
           return { ok: false, error: err.message, ...desktopState() };
         }
+      // An email's box, read and changed on a page (compose.js): an edit, Send (a yes), or Cancel (a no).
+      case 'jester/compose':
+        return composeRoute(message, sender);
       // His window. A sentence typed is a command given on purpose, and he writes back.
       case 'jester/talk-type':
         presence?.seen('typed');
@@ -6463,6 +6570,15 @@ async function start() {
   // Google's tools are made further down (they need the sign-ins): asked for when an offer's done, not now.
   runOffer = createOfferRunner({ tasks, calendars, openExternal: (url) => (SERVER ? openOnFront(url) : shell.openExternal(url)), reply: queueReply,
     google: { call: (...args) => (googleMcp ? googleMcp.call(...args) : Promise.resolve({ ok: false, text: 'Google isn’t connected here.' })) } });
+  // The email box on a reply under an email that came in (jester/compose, source 'offer'): its edits, Send, Cancel and Undo.
+  // Only his own windows (the Mac's, his website, his phone) may; the offers are changed in place and every page told.
+  composeSources.offer = createOfferSource({
+    store: () => offers,
+    begin: beginSend,
+    undo: undoReply,
+    settled: (ids) => conversation?.offersSettled?.(ids),
+    allowed: (sender) => String(sender?.url || '').startsWith('jester://app/home/')
+  });
   // Past its time an offer is over, with nothing else changing: his window is told, looked at each minute.
   setInterval(() => offers.ready && offersKey() !== offersShown && publishOffers(), 60_000).unref?.();
   situation = createSituation({
@@ -6693,7 +6809,9 @@ async function start() {
         opening: (id) => (googleMcp?.connectionOf(id) ? googleMcp.opening(id) : plugins.opening(id)),
         toolOf: (name) => googleMcp?.toolOf(name) || plugins?.toolOf(name) || null,
         call: (id, tool, args, options) => (googleMcp?.connectionOf(id) ? googleMcp.callAs(id, tool, args, options) : plugins.call(id, tool, args, options)),
-        needs: (id, tool, args) => googleMcp?.needs(id, tool, args) || null
+        needs: (id, tool, args) => googleMcp?.needs(id, tool, args) || null,
+        // What an email's box needs besides the model's words: which account, and the message answered (google-mcp.js).
+        composing: (id, tool, args) => googleMcp?.composing?.(id, tool, args) || null
       }
     },
     assistant: SERVER ? hands.assistant : assistant,
@@ -6709,6 +6827,8 @@ async function start() {
     weatherCard: (text) => weatherCardFor(text),
     eventCards: (text) => eventCardsFor(text),
     mediaCard: (text) => mediaCardFor(text, key),
+    // The emails he writes are held as boxes the user can read and change before they go (compose.js).
+    drafts: composeDrafts,
     log
   });
   return { conversation: own, log: memory };

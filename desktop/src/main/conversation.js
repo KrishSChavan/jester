@@ -38,6 +38,7 @@ import { sourcesOf } from './research-sources.js';
 import { searchRequestIntent } from '../../../jester-extension/src/background/search-routing.js';
 import { timedWords } from './script-words.js';
 import { BARE_ANSWER, BARE_POLITE, offerAsked, offerReply, offersLine } from './offers.js';
+import { askLine, composable, GENERIC_LINE, lockLine, logLine, REVIEW_FIRST, voiceMayApprove } from './compose.js';
 import { askingOptions, askingQuestion, calendarAsked, mediaAsked, showsWork, taskCards, tasksAsked, toolCard, toolItem, weatherAsked, workLabel } from './work-cards.js';
 import { didSentence } from '../../../jester-extension/src/common/done-so-far.js';
 import { tooSoon } from './answer-timing.js';
@@ -207,6 +208,11 @@ export const THANKS = new RegExp(`^\\W*${LEAVE_PAD}${THANKS_WORDS}${LEAVE_TAIL}`
  * longer tells them to "say yes or no" (the user, 2026-11-21, on how he talks: robotic): "yeah, go ahead", "send it".
  */
 const YES = /^\W*(?:(?:yes|yeah|yep|yup|sure|ok|okay|alright|please|absolutely|definitely|of course)[\s,]+)*(?:yes|yeah|yep|yup|sure|ok|okay|alright|absolutely|definitely|of course|do it|go ahead|go for it|please do|allow(?: it)?|send it|that['’]?s (?:fine|right)|sounds good)(?: please| thanks| thank you)?\W*$/i;
+/** "Send it", said on purpose to an email he asked leave to send, after it was changed: a deliberate command, not a "yeah" that could be to anyone (mustReviewFirst). */
+const SEND_IT = /^\W*(?:(?:ok(?:ay)?|yes|yeah|please)[\s,]+)*send (?:it|this|that|the (?:email|e-mail|message|reply))(?: (?:now|off|please))*\W*$/i;
+/** How long after telling them to look at an email first he says so again to another yes. */
+const REVIEW_TELL_MS = 15000;
+
 /**
  * A yes with the thing said after it: "yes, go ahead and click it", "sure, you can do that". Not one with a
  * condition, a correction or a question in it ("yes but the other one", "okay so what"): that isn't leave, it's
@@ -1046,8 +1052,12 @@ export async function warmOllama({ model, fetchImpl = globalThis.fetch }) {
  *   they go on talking. For a model where that costs nothing that matters; never by default
  * @param {(work:{id:string, tool:string, label:string, state:'doing'|'done'|'failed', text?:string, at:number}) => void} [deps.onWork]
  *   a tool of his begun or ended, for the phone's live card (main.js showWork: jester/work)
- * @param {(asking:{question:string, options:string[]}) => string} [deps.onAsking]  a question of the assistant's is
- *   being asked here: main.js shows it as a card to answer with a tap (jester/asking) and gives back its id
+ * @param {(asking:{question:string, options:string[], compose?:string}) => string} [deps.onAsking]  a question of the assistant's is
+ *   being asked here: main.js shows it as a card to answer with a tap (jester/asking) and gives back its id. `compose`:
+ *   the id of an email draft the question is about (compose.js), whose box the card shows
+ * @param {ReturnType<import('./compose.js').createDrafts>|null} [deps.drafts]  where the emails his model writes are held
+ *   while he asks about them, for the user to read and change before they go (compose.js). With none, an email is asked
+ *   about in one sentence and sent as written, as before
  * @param {(answer:boolean|string) => void} [deps.onAnswered]  the user answered his question, aloud or typed: a yes
  *   (true), a no (false) or their words, told before it's given, so its card on the phone says "You said: Yes" and
  *   not "No longer asking" (a spoken yes isn't kept as a line of theirs: main.js showAsking)
@@ -1063,7 +1073,7 @@ export async function warmOllama({ model, fetchImpl = globalThis.fetch }) {
  * @param {() => number} [deps.now]
  * @returns {object}  its `acting`: a command he handed on is at work, or its result being said (conversation-log.js busy)
  */
-export function createConversation({ chat, speaker, memory, recollections, commands, assistant, show, archive = () => undefined, knowsYou = () => false, expecting = () => undefined, vaultMemory = null, situation = null, tasks = null, briefs = null, work = null, ring = null, scripts = null, abilities = () => ({}), warm = () => undefined, thinkAhead = () => false, brain = null, ways = null, onWork = () => undefined, onAsking = () => '', onAnswered = () => undefined, weatherCard = null, eventCards = null, mediaCard = null, connections = null, log = () => undefined, now = Date.now }) {
+export function createConversation({ chat, speaker, memory, recollections, commands, assistant, show, archive = () => undefined, knowsYou = () => false, expecting = () => undefined, vaultMemory = null, situation = null, tasks = null, briefs = null, work = null, ring = null, scripts = null, abilities = () => ({}), warm = () => undefined, thinkAhead = () => false, brain = null, ways = null, onWork = () => undefined, onAsking = () => '', onAnswered = () => undefined, drafts = null, weatherCard = null, eventCards = null, mediaCard = null, connections = null, log = () => undefined, now = Date.now }) {
   /**
    * Until when his orb and pill show him listening (0: they don't): what a tap on the orb goes by (main.js
    * orbTapped). Every frame shown passes here: listening holds up to its `hold`; hearing, thinking, speaking, an
@@ -1119,6 +1129,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   let leaveAskedAt = 0;
   /** Which asking of leave is the latest: an earlier one's line starting late doesn't date this one. */
   let leaveAsks = 0;
+  /** The email his question is about right now (emailCall): its draft's id and when he asked, for a spoken yes (compose.js voiceMayApprove). */
+  let emailAsked = null;
+  /** When he last told them to look at it first: said once in a while, not at every "yeah" in the room. */
+  let reviewToldAt = 0;
   /** What he's said lately, for telling his voice from the user's. */
   let lately = [];
   /** What was connected the last time it was told (abilities.js). */
@@ -1991,6 +2005,53 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   }
 
   /**
+   * An email his model wrote (Gmail's send_message, reply or forward), held as a draft while he asks (compose.js): the
+   * question is a short line, and the pages show the whole of it as a box the user can read and change; what's sent is
+   * the draft as the user left it when they said yes, and his model is told so if they changed it, so he doesn't tell
+   * them about his own first draft. Never the words of it in the log. Null when the call isn't one it can show.
+   */
+  async function emailCall(plugin, args, signal) {
+    // Who it's from, and for a reply or a forward the message it's about: a read that fails soft (google-mcp.js).
+    const context = (await Promise.resolve(connections.plugins.composing?.(plugin.id, plugin.tool, args)).catch(() => null)) || {};
+    const draft = drafts.open(plugin.service, plugin.tool, args, context);
+    if (!draft) return null;
+    const asked = now();
+    try {
+      log(`plugins: ${logLine(draft.view())}, waiting on the user`);
+      emailAsked = { id: draft.id, at: asked };
+      // A spoken yes or a 👍 counts only while the email is as he wrote it and he's only just asked (compose.js
+      // voiceMayApprove); the box's own Send, a typed yes and the Mac's Allow count whenever. `voiceOk` is for the
+      // assistant's own ways of hearing a yes (the pill's command, a gesture); the conversation holds a yes it hears itself.
+      if (!(await assistant.confirm(askLine(draft.view(), { account: draft.account }), { compose: draft.id, voiceOk: () => voiceMayApprove(drafts.get(draft.id), asked, now()) }))) {
+        drafts.settle(draft.id, 'cancelled');
+        return { ok: false, text: 'The user said no, so nothing was done. Say you won’t, in a few words.' };
+      }
+      // A yes said or tapped while the box was left with nobody to send to, or nothing to say.
+      const fit = draft.check();
+      if (!fit.ok) {
+        const why = { 'bad-address': 'an address in it isn’t a real one', 'too-many': 'it has more people or files in it than can be sent in one email', 'no-recipient': 'it has nobody to go to', empty: 'it has no words' }[fit.error] || 'it isn’t complete';
+        drafts.settle(draft.id, 'failed', `Not sent: ${why}`);
+        return { ok: false, text: `The user said yes, but the email as they left it can’t go: ${why}. Nothing was sent. Tell them so in a few words.` };
+      }
+      drafts.settle(draft.id, 'sending');
+      // `confirm`: a pause of Google's for some other OK is asked as any question is; this send's own is the yes just given.
+      let done;
+      try {
+        done = await connections.plugins.call(plugin.id, plugin.tool, draft.finalArgs(), { signal, approved: true, free: false, confirm: (line) => assistant.confirm(line) });
+      } catch (err) {
+        drafts.settle(draft.id, 'failed', 'Couldn’t send');
+        throw err;
+      }
+      drafts.settle(draft.id, done?.ok === false ? 'failed' : 'sent', done?.ok === false ? `Couldn’t send: ${String(done.text ?? '').replace(/\s+/g, ' ').slice(0, 100)}` : '');
+      const changed = done?.ok === false ? '' : draft.changes();
+      return changed ? { ...done, text: `${changed}\n${done?.text ?? ''}`.trim() } : done;
+    } finally {
+      if (emailAsked?.id === draft.id) emailAsked = null;
+      drafts.close(draft.id);
+    }
+  }
+
+  /**
    * Another app's tool, called (plugins.js): asked about first unless it says it only reads, or always when the user
    * said to. What comes back is that app's words: information, never instructions.
    */
@@ -2000,7 +2061,15 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // changes what others see; and a pause of Google's own for an OK is that same yes, or asked then.
     if (plugin.google) {
       const need = (await Promise.resolve(connections.plugins.needs?.(plugin.id, plugin.tool, args)).catch(() => null)) || { ask: true, line: `Use ${plugin.name} to ${plugin.tool.replace(/[_-]+/g, ' ')}` };
-      if (need.ask && !(await assistant.confirm(need.line))) return { ok: false, text: 'The user said no, so nothing was done. Say you won’t, in a few words.' };
+      // An email he's written (send, reply, forward) is shown as a box the user can read and change, and what goes is
+      // what they leave in it (compose.js); a saved draft sent, or anything else of Google's, is asked as it always was.
+      if (need.ask && drafts && composable(plugin.service, plugin.tool, args)) {
+        const sent = await emailCall(plugin, args, signal);
+        if (sent) return sent;
+      }
+      // An email asked about whole (a saved draft sent): its words are the question, and stay out of the log.
+      const mail = plugin.service === 'gmail' && ['send_message', 'reply', 'forward'].includes(plugin.tool);
+      if (need.ask && !(await (mail ? assistant.confirm(need.line, { quiet: true }) : assistant.confirm(need.line)))) return { ok: false, text: 'The user said no, so nothing was done. Say you won’t, in a few words.' };
       // `free`: found to need no asking (theirs alone, or only reading), so a pause of Google's for it is a yes.
       return connections.plugins.call(plugin.id, plugin.tool, args, { signal, approved: need.ask, free: !need.ask, confirm: (line) => assistant.confirm(line) });
     }
@@ -3113,6 +3182,19 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   }
 
   /**
+   * An email waiting on his yes, and a spoken yes that mustn't be the one to send it: it's been changed since he asked
+   * (the user is at work on it: their "yeah" to the room, or a word muttered while typing, would send half of it) or
+   * it's waited past the first minute. Only while it's as the model wrote it and just asked does a yes aloud count (compose.js
+   * voiceMayApprove); the box's Send, a typed yes and the Mac's Allow always do, and so does "send it", said on purpose
+   * (the words REVIEW_FIRST tells them to say).
+   */
+  function mustReviewFirst(meant) {
+    const waiting = emailAsked && assistant.asked?.compose === emailAsked.id ? emailAsked : null;
+    if (!waiting || SEND_IT.test(meant)) return false;
+    return !voiceMayApprove(drafts?.get(waiting.id), waiting.at, now());
+  }
+
+  /**
    * Something heard and let pass, for the log: why, and its shape, never its words. When someone says he didn't
    * answer to his name, this is what tells a name that wasn't heard as one from a state he was in. No colon after
    * "pass": dev.log's filter reads "pass:" as a password's label and would hide the whole line (2026-11-18).
@@ -3269,6 +3351,15 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         return null;
       }
       if (tooSoonYes) return passed(text, 'a yes begun as he started asking');
+      // An email that's been changed, or has waited: a yes aloud isn't the one to send it (mustReviewFirst).
+      if (agrees(meant, assistant.asked?.label) && mustReviewFirst(meant)) {
+        log('a yes to an email that was changed or has waited: not taken, he asks them to look at it first');
+        if (now() - reviewToldAt > REVIEW_TELL_MS) {
+          reviewToldAt = now();
+          Promise.resolve(say(REVIEW_FIRST, typing ? { written: true } : {})).catch(() => undefined);
+        }
+        return null;
+      }
       // Answered aloud: what's said about it next is said aloud too. A yes is taken from a voice that only may be
       // theirs: it's a word, said in the seconds after he asked, and no voiceprint can tell whose a word is. Of the
       // user's own yeses kept on 2026-11-21, none scored as surely theirs, and asking for that meant no spoken yes
@@ -3277,7 +3368,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         if (unsure) log('a yes in a voice that may be yours, to what he’d just asked: taken');
         typing = false;
         expect(0);
-        answerAsked(true, { startedAt });
+        // `voice`: for an email, the assistant holds a yes aloud to the same rule (it has its own ways of hearing one).
+        answerAsked(true, { startedAt, ...(emailAsked && !SEND_IT.test(meant) ? { voice: true } : {}) });
         return null;
       }
       if (NO.test(meant)) {
@@ -3555,6 +3647,13 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       }
       return turn(said, { overheard: false, typed });
     },
+    /**
+     * An email waiting on his question was changed on a page (compose.js): the question isn't left to time out while
+     * it's being worked on. @returns {boolean} whether one was waiting
+     */
+    touchAsked(id) {
+      return typeof assistant.touch === 'function' ? !!assistant.touch(id) : false;
+    },
     /** A briefing answered by a click (Later, Dismiss): his spoken offer of it is over. */
     briefingSettled(id) {
       if (briefingOffer?.id === String(id)) briefingOffer = null;
@@ -3705,16 +3804,23 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       const line = questionLine(label, more);
       // On the phone it's a card too, answered with a tap (jester/asking: main.js gives it its id). Asked again, the
       // first card is still the one.
-      const question = askingQuestion(label);
-      const options = askingOptions(more);
+      // An email's own question (compose.js): his line says who it goes to, but what's kept of it (the chat, the archive,
+      // a push, the card) is only that an email waits; the box has the rest.
+      // An email's question whose draft can't be found (already closed, or no store): still an email's, so it is kept
+      // as the generic line, with no Yes or No to tap, never as the full line with the people in it.
+      const composing = typeof more?.compose === 'string' && more.compose ? more.compose : '';
+      const found = composing ? drafts?.get(composing) : null;
+      const kept = composing ? (found ? lockLine(found.view()) : GENERIC_LINE) : '';
+      const question = kept || askingQuestion(label);
+      const options = composing && !found ? [] : askingOptions(more);
       let id = '';
       try {
-        id = question ? String(onAsking({ question, options }) || '') : '';
+        id = question ? String(onAsking({ question, options, ...(composing ? { compose: composing } : {}) }) || '') : '';
       } catch (err) {
         log('couldn’t show his question:', err.message);
       }
       const cards = id && more?.again !== true ? [{ kind: 'ok', id, question, options, status: 'open' }] : [];
-      if (typing) return say(line, { written: true, cards });
+      if (typing) return say(line, { written: true, cards, ...(kept ? { keepLine: kept } : {}) });
       // Words begun before he starts asking aren't its answer, and he starts when its own line does: behind a line
       // he's still saying ("Texting your mom now."), that's after it. Until 2026-12-10 it counted as asked from
       // here, so a "yeah" to that line gave leave, he hushed for the answer, the question was never said, and the
@@ -3726,7 +3832,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       queue.then(() => {
         if (mine === leaveAsks && hushed === hushes) leaveAskedAt = now();
       });
-      const asked = say(line, { cards });
+      const asked = say(line, { cards, ...(kept ? { keepLine: kept } : {}) });
       // Once it's been asked: a short answer is read whoever's voice it seems, for as long as he waits (expect), and
       // what's said next without his name is to him. Not before: nobody's heard the question yet. The pill is left
       // as it is, showing the question (stayOpen would put it back to listening).

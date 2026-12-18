@@ -131,7 +131,16 @@ html.phone #main .banner {
 }
 
 html.phone #main .banner button {
-  height: 32px;
+  position: relative;
+  min-height: 32px;
+  padding-block: 6px;
+}
+
+/* 32px to look at, 44px to hit: the banner stays a slim line. */
+html.phone #main .banner button::after {
+  content: '';
+  position: absolute;
+  inset: -6px -4px;
 }
 
 html.phone #main .others {
@@ -415,22 +424,28 @@ html.phone .card-row > .card > .acts {
   gap: 8px;
 }
 
-/* Fingers, not a pointer: everything to tap is 44 px. */
-html.phone .card-row .card .act {
+/* Fingers, not a pointer: everything to tap is 44 px, on a card anywhere (the row, a chat's line, the Tasks screen).
+   44 is a floor, never a fixed height: a long answer wraps (home.css) and the button grows with its words. */
+html.phone .card .act {
   min-width: 44px;
-  height: 44px;
+  min-height: 44px;
+  padding-block: 10px;
   border-radius: 14px;
   font-size: 14px;
+  line-height: 1.25;
+}
+
+html.phone .card .act.worded {
+  padding-inline: 12px 14px;
 }
 
 html.phone .card-row .card .act.worded {
-  padding: 0 14px 0 12px;
   border-color: color-mix(in srgb, var(--card-edge) 35%, var(--edge-hi));
 }
 
-html.phone .card-row .card .act.go {
+html.phone .card .act.go {
   gap: 2px;
-  padding: 0 8px 0 14px;
+  padding-inline: 14px 8px;
   color: var(--text);
 }
 
@@ -690,7 +705,7 @@ html.phone .media-volume {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 40px;
+  min-height: 44px;
   color: var(--faint);
 }
 
@@ -703,7 +718,7 @@ html.phone .media-volume input[type='range'] {
   --level: 50%;
   flex: 1;
   min-width: 0;
-  height: 28px;
+  height: 44px;
   margin: 0;
   background: transparent;
   -webkit-appearance: none;
@@ -1021,6 +1036,9 @@ html.phone .step-words strong {
   font-weight: 600;
 }
 
+/* The answers to a question: those that are short share a line, and a long one (a model-written answer can be 80
+   characters) takes a line of its own and wraps in its button. `auto`, not `0`, for the basis: a basis of 0 let every
+   button squeeze to the same sliver however long its words, and they ran over the screen (2026-12-17). */
 html.phone .ok-options {
   display: flex;
   flex-wrap: wrap;
@@ -1029,7 +1047,16 @@ html.phone .ok-options {
 }
 
 html.phone .ok-options .act {
-  flex: 1 1 0;
+  flex: 1 1 auto;
+}
+
+/* In the row the card's words sit beside its icon; the answers take the card's whole width instead, under both. */
+html.phone .card-row > .card > .words > .ok-options {
+  margin-left: -42px;
+}
+
+html.phone .card-row > .card.closable > .words > .ok-options {
+  margin-right: -24px;
 }
 
 html.phone .card.settled .title {
@@ -1274,24 +1301,31 @@ html.phone .toast-words span {
   color: var(--dim);
   font-size: 13px;
   line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
+/* Two answers that don't fit side by side go one over the other, each at the right. */
 html.phone .toast-buttons {
   grid-column: 1 / -1;
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   margin-top: 6px;
 }
 
 html.phone .toast-button {
-  min-height: 40px;
-  padding: 0 16px;
+  min-width: 44px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 10px 16px;
   border: 1px solid var(--edge-hi);
   border-radius: 14px;
   background: transparent;
   color: var(--text);
   font-weight: 500;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 html.phone .toast-button.primary {
@@ -1714,4 +1748,233 @@ html.phone .suggest-now.in {
   html.phone .suggest-now.in {
     animation: none;
   }
+}
+
+/* ——— 2026-12-17, the phone audit: nothing runs past its box, and everything to tap is 44 px ———
+   The user: the Send button on an email "was so long it overflowed and covered everything" (a model-written answer on a
+   nowrap button squeezed to a sliver). A button's height and width are floors here, never fixed, and its words wrap
+   (home.css `.card .act`, below for the rest); 44 is Apple's smallest target. Where growing the thing itself would
+   bulk the layout (a 26px tick, a 36px back arrow) its hit area is made 44px with a pseudo-element instead, the
+   look unchanged. */
+
+/* A card's box to tick (Tasks, a chat's line, the row's): 26px (30 in the row) to look at, 44 to hit. */
+html.phone .card .tick {
+  position: relative;
+}
+
+/* The ::after is measured from inside the tick's 1.6px border, so these reach 44px outside it. */
+html.phone .card .tick::after {
+  content: '';
+  position: absolute;
+  inset: -11px;
+}
+
+html.phone .card-row > .card > .tick::after {
+  inset: -9px;
+}
+
+/* A question waiting on them: room enough to see its answers without scrolling inside the card. */
+html.phone .card-row > .card[data-kind='ok'] {
+  max-height: min(56vh, 460px);
+}
+
+/* A chat's cards (the Chats screen) run the screen's width, as the row's do, and their icon sits at the top. */
+html.phone #chat-lines .line.carded {
+  max-width: 100%;
+}
+
+html.phone #chat-lines .line.carded .card {
+  width: 100%;
+}
+
+/* The box to type in on the Chats and Tasks screens: its field the whole 44. */
+html.phone .type:not(.grown, .tall) {
+  height: 46px;
+}
+
+/* Narrow phones (iPhone SE): six hours across a card's width. */
+@media (max-width: 360px) {
+  html.phone .wx-hour {
+    font-size: 10px;
+    letter-spacing: -0.02em;
+  }
+}
+
+/* Send, in a box to type in (his screen's, a chat's, the Tasks'): 34-36px round, 44px to hit. */
+html.phone .send {
+  position: relative;
+}
+
+html.phone .send::after {
+  content: '';
+  position: absolute;
+  inset: -5px;
+}
+
+/* A screen's back arrow, the others' ×: 36px to look at, 44 to hit (the corners' own are 44 already). */
+html.phone .top:not(.main-top) .icon,
+html.phone .others .icon {
+  position: relative;
+}
+
+html.phone .top:not(.main-top) .icon::after,
+html.phone .others .icon::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+}
+
+html.phone .others-see {
+  position: relative;
+}
+
+html.phone .others-see::after {
+  content: '';
+  position: absolute;
+  inset: -4px 0;
+}
+
+/* A disclosure's line ("See more", "Where to find a calendar"): one line high, its hit area 44. (Not Connections' own,
+   which are rows already, 52px high: a hit area reaching out of those would cover the button under them.) */
+html.phone summary:not(.row) {
+  position: relative;
+}
+
+html.phone summary:not(.row)::after {
+  content: '';
+  position: absolute;
+  inset: -12px 0;
+}
+
+/* A link in a line of words (Settings' hints): the words stay, the finger gets room. */
+html.phone .page a:not(.button) {
+  position: relative;
+}
+
+html.phone .page a:not(.button)::after {
+  content: '';
+  position: absolute;
+  inset: -15px -6px;
+}
+
+html.phone a.button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+html.phone .chip {
+  min-height: 44px;
+}
+
+html.phone .chat-older,
+html.phone .setup-step button {
+  min-height: 44px;
+}
+
+/* An email's other steps ("Add 'Quarterly review…' to my calendar"): each as wide as its words, or the whole row
+   when they're long, wrapping inside its button. */
+html.phone .mail-steps .act.worded {
+  flex: 1 1 auto;
+}
+
+/* ——— Settings, at a phone's width ——— */
+
+html.phone .page button:not(.icon),
+html.phone .page .row > button,
+html.phone #calendars button,
+html.phone #connections button {
+  min-width: 44px;
+  min-height: 44px;
+  padding-block: 10px;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* In a row of its own (not in .buttons or .actions, whose own 220px cap home.css keeps): never wider than the row. */
+html.phone .page .row > button {
+  max-width: 100%;
+}
+
+/* A menu keeps home.css's own cap (230px): a percentage can't cap it where its box is as wide as it is. */
+html.phone select,
+html.phone .page input:where([type='text'], [type='password'], [type='url'], [type='number']) {
+  min-height: 44px;
+}
+
+html.phone .page input:where([type='text'], [type='password'], [type='url'], [type='number']) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* A menu that hasn't been filled yet is no sliver. */
+html.phone select {
+  min-width: 96px;
+}
+
+html.phone .row > input[type='time'] {
+  height: 44px;
+}
+
+html.phone input[type='range'] {
+  height: 44px;
+  max-width: 100%;
+}
+
+/* A switch is 40×24 to look at; its hit area reaches 52×44 (::after is its knob). */
+html.phone .row > input[type='checkbox']::before {
+  content: '';
+  position: absolute;
+  inset: -10px -6px;
+}
+
+/* The tick boxes beside a word (Talking, Actions, Repeat): bigger to see, the whole label to hit. */
+html.phone .use,
+html.phone .binding .repeat {
+  min-height: 44px;
+}
+
+html.phone .use input[type='checkbox'],
+html.phone .repeat input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+}
+
+/* A field in a row of its own (a device's name, a server's address, a key) is the row's whole width under its words, not
+   a 140px box that cuts what's in it. (flex-basis beats the 220px widths the forms give their fields.) */
+html.phone .page label.row > input:where([type='text'], [type='password'], [type='url'], [type='number']) {
+  flex: 1 1 100%;
+}
+
+/* Fields and their buttons side by side wrap instead of running off the row. */
+html.phone .page .controls {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+html.phone .page .controls input:not([type='checkbox']) {
+  max-width: 100%;
+}
+
+/* ——— The keyboard up ———
+   His screen is what's left above it (phone.js). A field in the reply, or in a card (an email being changed), has
+   the whole of it: the orb and the box to type in go till the keyboard does, so the card isn't squeezed into what's
+   between them and the top. The box to type in stays where it is while it's what's focused. What's under the orb
+   (the home indicator's room) stays, so the card's last line isn't under the keyboard. */
+html.phone.keyboard #main:has(.live :is(input, textarea, select, [contenteditable='true']):focus) .bottom > :is(.orb-dock, .type, .dock-edge) {
+  display: none;
+}
+
+/* The card with the field in it stops being a scroll box of its own (it was capped at 40vh, and scrolled inside itself
+   where the keyboard left no room to see it): his screen's one scroll area carries it, so a field is scrolled into
+   sight whole, with its buttons under it. */
+html.phone.keyboard #card-row > .card:has(:is(input, textarea, select, [contenteditable='true']):focus) {
+  max-height: none;
+  overflow-y: visible;
+}
+
+/* The sign-in's pasted address, and other bars of the website's: over the keyboard, not under it. */
+html.phone.keyboard .jester-landing:not(.jester-hear) {
+  inset: auto 12px calc(100% - var(--vv-top, 0px) - var(--vv-height, 100%) + var(--safe-bottom) + 16px) 12px;
 }

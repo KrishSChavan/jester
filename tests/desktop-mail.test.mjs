@@ -182,7 +182,10 @@ test('watching: the first look only marks what’s there; after it, only a perso
   w.arrive('m3', 'sam@school.edu', 'Lee, Sam', 'Thursday?');
   const found = await w.mail.check();
   assert.equal(found.length, 1);
-  assert.deepEqual({ ...found[0] }, { accountId: 'g1', label: 'personal', id: 'm3', thread: 'tm3', from: 'Sam Lee', address: 'sam@school.edu', subject: 'Thursday?', at: w.time, gist: PERSON.gist, needs: 'reply', reply: PERSON.reply, replyAll: false, ask: PERSON.ask, askAbout: 'reply', steps: [{ kind: 'archive' }] });
+  // 2026-12-17: who it went to and the account it came to ride with it (to, cc, self), so the reply drafted under it can show who it goes to.
+  assert.deepEqual({ ...found[0] }, { accountId: 'g1', label: 'personal', id: 'm3', thread: 'tm3', from: 'Sam Lee', address: 'sam@school.edu', to: ['me@gmail.com'], cc: [], self: 'me@gmail.com', subject: 'Thursday?', at: w.time, gist: PERSON.gist, needs: 'reply', reply: PERSON.reply, replyAll: false, ask: PERSON.ask, askAbout: 'reply', steps: [{ kind: 'archive' }] });
+  // And what he's told of keeps them too (the lock screen's Reply makes its offer from it).
+  assert.deepEqual([w.mail.toldOf('m3').address, w.mail.toldOf('m3').to, w.mail.toldOf('m3').cc, w.mail.toldOf('m3').self], ['sam@school.edu', ['me@gmail.com'], [], 'me@gmail.com']);
   // Only the person's was opened: the newsletter and the sale weren't read at all.
   assert.deepEqual(w.asked.filter((one) => one.tool === 'get_thread').map((one) => one.args.threadId), ['tm3']);
   assert.ok(w.logs.some((line) => /2 new on personal; not people: 1 newsletter padding, 1 a bulk-mail domain/.test(line) || /3 new on personal/.test(line)));
@@ -191,6 +194,26 @@ test('watching: the first look only marks what’s there; after it, only a perso
   assert.deepEqual(w.mail.unsaid().map((one) => one.id), ['m3']);
   await w.mail.said(['m3']);
   assert.deepEqual(w.mail.unsaid(), []);
+});
+
+test('who it went to rides with what he tells of, and a reply drafted under it is an email box to them (2026-12-17)', async () => {
+  const { createOffers, mailOffers } = await import('../desktop/src/main/offers.js');
+  const w = watching({ judge: async () => ({ ...PERSON, replyAll: true }) });
+  await w.mail.check();
+  w.time += 60_000;
+  w.arrive('m7', 'sam@school.edu', 'Sam Lee', 'Thursday?', { to: ['Me@Gmail.com', 'jo@school.edu'], cc: ['lee@school.edu'] });
+  const [found] = await w.mail.check();
+  // As the message had them (lowercased), and the account's own address: what a reply's people are worked out from.
+  assert.deepEqual([found.address, found.to, found.cc, found.self], ['sam@school.edu', ['me@gmail.com', 'jo@school.edu'], ['lee@school.edu'], 'me@gmail.com']);
+  assert.equal(found.replyAll, true, 'others are on it, so Reply all');
+  const told = w.mail.toldOf('m7');
+  assert.deepEqual([told.address, told.to, told.cc, told.self], [found.address, found.to, found.cc, found.self]);
+  // The offer made from either is the same box: the sender, the others on Cc but them.
+  const offers = createOffers({ storage: { get: async () => ({}), set: async () => undefined }, now: () => w.time, newId: () => 'r1' });
+  const [fromFound] = await offers.propose(mailOffers(found, w.time), { source: 'mail' });
+  assert.deepEqual([fromFound.compose.to, fromFound.compose.cc, fromFound.compose.from, fromFound.compose.subject], [['sam@school.edu'], ['jo@school.edu', 'lee@school.edu'], { email: 'me@gmail.com', label: 'personal' }, 'Re: Thursday?']);
+  const lock = mailOffers({ accountId: told.account, label: told.label, id: told.id, thread: told.thread, from: told.from, address: told.address, to: told.to, cc: told.cc, self: told.self, subject: told.subject, gist: told.gist, reply: 'Yes.', replyAll: true }, w.time);
+  assert.deepEqual(lock[0].action.defaults, { to: ['sam@school.edu'], cc: ['jo@school.edu', 'lee@school.edu'] }, 'the lock screen’s Reply makes it the same');
 });
 
 test('what the model is shown: the email as data, their calendar, how they write, and links by number', async () => {

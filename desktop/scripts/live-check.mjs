@@ -40,6 +40,12 @@
  *            here); only a person's email read, said with what they want and asked about; its reply sent after ten
  *            seconds through a pretend Gmail server that pauses it for an OK, and another called back with Undo; and
  *            said once. Nothing real is signed in to, read or sent.
+ *   compose  the email box on an email his model writes (2026-12-17): edited on a page, sent as left through a pretend
+ *            Gmail's pause for an OK by a typed yes, or called off; a reply's people read from Gmail.
+ *   offer    the email box on a reply drafted under an email that came in (2026-12-17): its people as Gmail works them
+ *            out, typed into in his window and sent as left after its seconds, Undo bringing it back with the edits,
+ *            Cancel, one sent unchanged with no recipients of its own, and one Gmail refused and tried again.
+ *            (Run alone its seconds are three, JESTER_SEND_DELAY_MS; with `mail` they're the ten.)
  *   setup    Getting started says what's needed and what can be added, each with where it's done, and how it stands.
  *   permissions  asked to type, or to do a task by hand, without Accessibility, he says what's missing and where
  *            it's switched on, macOS is asked and its settings opened there (logged, not done), and his model is told;
@@ -103,7 +109,7 @@ if (!process.versions.electron) {
   const realFetch = globalThis.fetch;
   const gmail = { historyId: 100, added: [], messages: {}, tokenAsks: [], revoked: false };
   /** Google's Gmail server for AI assistants, pretended (mail): its inbox, the calls made to it, and what it sent. */
-  const gmailMcp = { inbox: [], calls: [], sent: [], paused: 0 };
+  const gmailMcp = { inbox: [], calls: [], sent: [], sentAs: [], paused: 0, tools: null, refuse: false };
   // And a phone's server, likewise: what's published to it is kept here, and it fails when told to.
   const ntfy = { url: 'https://ntfy.jester.test', got: [], status: 200 };
   globalThis.fetch = async (input, init) => {
@@ -123,20 +129,24 @@ if (!process.versions.electron) {
       const answer = (result) => new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }), { status: 200, headers: { 'content-type': 'application/json' } });
       if (gmail.revoked) return new Response('{}', { status: 401 });
       if (body.method === 'server/discover') return answer({ resultType: 'complete', supportedVersions: ['2026-07-28'] });
-      if (body.method !== 'tools/call') return answer({ resultType: 'complete', tools: [] });
+      if (body.method !== 'tools/call') return answer({ resultType: 'complete', tools: gmailMcp.tools || [] });
       const { name, arguments: args = {}, inputResponses, requestState } = body.params;
       gmailMcp.calls.push({ name, args, inputResponses, auth: init.headers?.Authorization || '' });
       const data = (value) => answer({ resultType: 'complete', content: [{ type: 'text', text: JSON.stringify(value) }] });
       if (name === 'search_threads') return data({ threads: /in:sent/.test(args.query) ? [] : gmailMcp.inbox.map((one) => ({ id: one.threadId, messages: [one] })) });
       if (name === 'get_thread') return data({ messages: gmailMcp.inbox.filter((one) => one.threadId === args.threadId).map((one) => ({ ...one, plaintextBody: one.body })) });
-      if (name === 'reply') {
+      if (name === 'get_message') return data({ id: args.messageId, threadId: 't1', sender: 'Sam Lee <sam@x.edu>', subject: 'Lunch Friday', snippet: 'Are you free on Friday?', toRecipients: ['you@example.com'], ccRecipients: ['lee@y.com', 'YOU@example.com'], addressDisplayNames: [{ emailAddress: 'sam@x.edu', displayName: 'Sam Lee' }] });
+      if (['reply', 'send_message', 'forward'].includes(name)) {
         // A send waits for the user's OK, as Google's does.
         if (!inputResponses) {
           gmailMcp.paused += 1;
           return answer({ resultType: 'input_required', requestState: 'pretend-state', inputRequests: { approve: { method: 'elicitation/create', params: { mode: 'form', message: 'Send this reply?', requestedSchema: { type: 'object', properties: { decision: { type: 'string', enum: ['ALLOW_ONCE', 'DENY_ONCE'] } } } } } } });
         }
         if (inputResponses.approve?.content?.decision !== 'ALLOW_ONCE' || requestState !== 'pretend-state') return answer({ resultType: 'complete', content: [{ type: 'text', text: 'Not sent.' }], isError: true });
+        // Gmail having a bad moment (the offer scenario's failed reply, tried again).
+        if (gmailMcp.refuse) return answer({ resultType: 'complete', content: [{ type: 'text', text: 'Gmail is having a problem.' }], isError: true });
         gmailMcp.sent.push(args);
+        gmailMcp.sentAs.push({ name, args, decision: inputResponses.approve?.content?.decision });
         return data({ id: `sent-${gmailMcp.sent.length}` });
       }
       return data({ ok: true });
@@ -428,6 +438,130 @@ if (process.argv[2] === 'serve') {
   };
 
   const SCENARIOS = {
+    async compose() {
+      const uses = (id, list) => inPage(`return chrome.runtime.sendMessage({ type: 'jester/desktop-connections', op: 'uses', id: ${JSON.stringify(id)}, uses: ${JSON.stringify(list)} });`);
+      await uses('paid', ['act']);
+      await uses('free', ['act']);
+      await uses('tooled', ['talk']);
+      shell.openExternal = async (target) => {
+        const url = new URL(target);
+        // (A real browser doesn't keep its connection to a port that's closed for the next sign-in; this one's `fetch` would.)
+        if (url.hostname === 'accounts.google.com') setTimeout(() => realFetch(`${url.searchParams.get('redirect_uri')}?code=pretend-code&state=${url.searchParams.get('state')}`, { headers: { connection: 'close' } }).catch(() => undefined), 300);
+      };
+      await inPage(`window.jesterHome.go('settings/mail', { instant: true });`);
+      const file = JSON.stringify({ web: { client_id: '1234-pretend.apps.googleusercontent.com', client_secret: 'pretend-client-secret', redirect_uris: ['https://jester.example.ts.net/google/back', 'http://localhost:8771/google/back'] } });
+      const added = await inPage(`return chrome.runtime.sendMessage({ type: 'jester/google', op: 'client', text: ${JSON.stringify(file)} });`);
+      await inPage(`return chrome.runtime.sendMessage({ type: 'jester/google', op: 'connect', account: ${JSON.stringify(added.added)}, origin: location.origin });`);
+      await until('signed in', () => inPage(`const text = document.getElementById('mail-status').textContent; return /^Signed in/.test(text) ? text : '';`), 15000);
+      await inPage(`window.jesterHome.go('main', { instant: true });`);
+      gmailMcp.tools = ['send_message', 'reply', 'forward', 'get_message', 'search_threads'].map((name) => ({ name, description: `Gmail’s ${name}`, inputSchema: { type: 'object' } }));
+      const send = (message) => inPage(`return chrome.runtime.sendMessage(${JSON.stringify({ type: 'jester/compose', source: 'ask', ...message })});`);
+      const current = () => inPage(`return chrome.runtime.sendMessage({ type: 'jester/chats', op: 'current' });`);
+      const waitCompose = (what) => until(what, () => current().then((r) => (r.asking?.compose ? r : null)), 20000);
+      const approvalText = async () => {
+        const win = BrowserWindow.getAllWindows().find((one) => /overlay\/approval\.html/.test(one.webContents.getURL()) && !one.webContents.isLoading());
+        return win ? win.webContents.executeJavaScript('document.body.innerText') : '';
+      };
+      let step = 0;
+      let script = { tool: 'gmail__send_message', input: { to: ['sam@x.edu'], subject: 'Lunch', body: 'Noon on Friday?' } };
+      claude.answer = (asked) => {
+        step += 1;
+        const told = asked.messages.at(-1)?.content;
+        const result = Array.isArray(told) ? told.find((block) => block.type === 'tool_result') : null;
+        if (result) {
+          const text = typeof result.content === 'string' ? result.content : JSON.stringify(result.content);
+          if (/Its tools are yours to call now/.test(text)) return { content: [{ type: 'tool_use', id: `toolu_${step}`, name: script.tool, input: script.input }] };
+          return { content: [{ type: 'text', text: `Result: ${text.slice(0, 400)}` }] };
+        }
+        return { content: [{ type: 'text', text: 'On it.' }, { type: 'tool_use', id: `toolu_${step}`, name: 'use_connection', input: { id: 'gmail' } }] };
+      };
+      const last = () => claude.requests.at(-1)?.messages?.at(-1)?.content?.[0]?.content || '';
+
+      // 1. Edited on the page, then Send.
+      const ask = (text) => inPage(`await chrome.runtime.sendMessage({ type: 'jester/talk-type', text: ${JSON.stringify(text)} });`);
+      await ask('email sam about lunch');
+      const first = await waitCompose('his question about the email');
+      const id = first.asking.compose.id;
+      check('the question the pages have is only that an email waits, with no Yes or No, and it carries the email’s box with the right account and words', first.asking.question === 'Send an email?' && first.asking.options.length === 0 && first.asking.compose.body === 'Noon on Friday?' && first.asking.compose.from?.email === 'you@example.com' && first.asking.compose.mode === 'new' && first.asking.compose.subjectEditable === true && first.asking.compose.rev === 0, JSON.stringify(first.asking).slice(0, 400));
+      check('the chat’s own lines and cards hold none of its words', !/Noon on Friday/.test(JSON.stringify(first.chat)), JSON.stringify(first.chat).slice(0, 300));
+      const window1 = await until('the Mac’s own Allow window', async () => (await approvalText()) || null);
+      check('the Mac’s window asks the line that names who it goes to, not the words', /Send this email to sam@x\.edu about “Lunch”\?/.test(window1) && !/Noon/.test(window1), window1);
+      const edited = await send({ op: 'edit', id, rev: 0, patch: { body: 'Noon on Friday works for me.', cc: ['Lee <lee@y.com>'], subject: 'Lunch Friday' } });
+      check('an edit is kept, a rev on, addresses plain', edited.ok === true && edited.compose.rev === 1 && edited.compose.cc.join() === 'lee@y.com' && edited.compose.edited === true, JSON.stringify(edited).slice(0, 300));
+      const refused = await send({ op: 'edit', id, rev: 1, patch: { to: ['not an address'] } });
+      check('a bad address is refused, and nothing else of the box is lost by it', refused.ok === false && refused.error === 'bad-address' && refused.compose.rev === 1 && refused.compose.body === 'Noon on Friday works for me.', JSON.stringify(refused).slice(0, 200));
+      const again = await current();
+      check('another page asking now sees the latest', again.asking.compose.rev === 1 && again.asking.compose.body === 'Noon on Friday works for me.' && again.asking.compose.cc.join() === 'lee@y.com');
+      const sentOk = await send({ op: 'send', id, rev: 1, patch: { to: ['sam@x.edu'], cc: ['lee@y.com'], subject: 'Lunch Friday', body: 'Noon on Friday works for me.' } });
+      check('Send is taken', sentOk.ok === true, JSON.stringify(sentOk).slice(0, 300));
+      await until('the send', () => gmailMcp.sentAs[0], 20000);
+      check('what went is what was left in the box, answered by the user’s yes, through Google’s pause for it', gmailMcp.sentAs.length === 1 && gmailMcp.sentAs[0].name === 'send_message' && JSON.stringify(gmailMcp.sentAs[0].args) === JSON.stringify({ to: ['sam@x.edu'], subject: 'Lunch Friday', body: 'Noon on Friday works for me.', cc: ['lee@y.com'] }) && gmailMcp.sentAs[0].decision === 'ALLOW_ONCE', JSON.stringify(gmailMcp.sentAs));
+      await until('his words after', () => his().at(-1)?.startsWith('Result:'), 20000);
+      check('his model is told it was changed, and what went', /The user changed the email before it went/.test(last()) && /to sam@x\.edu; cc lee@y\.com; subject “Lunch Friday”; it begins “Noon on Friday works for me\.”/.test(last()), last().slice(0, 400));
+      const late = await send({ op: 'edit', id, rev: 2, patch: { body: 'too late' } });
+      check('after it went, an edit is already done', late.ok === false && late.error === 'already-done', JSON.stringify(late));
+      // (His own words as the pretend model gave them are logged as he said them: it repeats what it was told went.)
+      const leaks = logLines().split('\n').filter((line) => !/^\[jester\] jester: /.test(line)).filter((line) => /Noon on Friday|sam@x\.edu|Lunch Friday|Lunch/.test(line));
+      const kept = said().filter((entry) => !/^Result:/.test(entry.text)).filter((entry) => /Noon on Friday/.test(JSON.stringify(entry)));
+      check('and nothing of it is in the log or the chat kept (but the short line he asked with)', leaks.length === 0 && kept.length === 0, `${leaks.join(' / ')} || ${JSON.stringify(kept).slice(0, 300)}`);
+
+      // 2. Edited, then a typed yes.
+      script = { tool: 'gmail__send_message', input: { to: ['kim@z.org'], subject: 'Notes', body: 'Here are the notes.' } };
+      await ask('email kim the notes');
+      const second = await waitCompose('his question about the second');
+      await send({ op: 'edit', id: second.asking.compose.id, rev: 0, patch: { bcc: ['boss@work.com'] } });
+      await pause(800);
+      const yes = await inPage(`return chrome.runtime.sendMessage({ type: 'jester/talk-type', text: 'yes', asking: ${JSON.stringify(second.asking.id)} });`);
+      await until('the second send', () => gmailMcp.sentAs[1], 20000);
+      check('a typed yes sends the latest saved edit', yes.ok === true && JSON.stringify(gmailMcp.sentAs[1].args) === JSON.stringify({ to: ['kim@z.org'], subject: 'Notes', body: 'Here are the notes.', bcc: ['boss@work.com'] }), JSON.stringify(gmailMcp.sentAs[1]));
+      await until('his words after', () => his().filter((line) => line.startsWith('Result:')).length === 2, 20000);
+
+      // 3. Cancel.
+      script = { tool: 'gmail__send_message', input: { to: ['sam@x.edu'], subject: 'Never', body: 'Not this one.' } };
+      await ask('email sam never');
+      const third = await waitCompose('his question about the third');
+      const cancelled = await send({ op: 'cancel', id: third.asking.compose.id });
+      check('Cancel is a no', cancelled.ok === true, JSON.stringify(cancelled));
+      await until('his words after', () => his().filter((line) => line.startsWith('Result:')).length === 3, 20000);
+      check('nothing was sent, and his model is told no', gmailMcp.sentAs.length === 2 && /The user said no, so nothing was done/.test(last()), last().slice(0, 200));
+      const gone = await send({ op: 'send', id: third.asking.compose.id, patch: {} });
+      check('a Send after it’s called off is already done', gone.ok === false && gone.error === 'already-done', JSON.stringify(gone));
+      check('the question is over on the page', (await current()).asking === null);
+
+      // 3b. The Mac's window and his voice name every person, the bcc too; what the pages keep says only that an email waits.
+      script = { tool: 'gmail__send_message', input: { to: ['sam@x.edu'], bcc: ['quiet@z.org'], subject: 'Lunch plans', body: 'Not this one either.' } };
+      await ask('email sam about the plans');
+      const fourth = await waitCompose('his question about the fourth');
+      const window4 = await until('the Allow window naming everyone', async () => { const text = await approvalText(); return /bcc quiet@z\.org/.test(text) ? text : null; });
+      check('the Mac’s Allow window names the bcc by role, never "and 1 more"', /Send this email to sam@x\.edu, bcc quiet@z\.org about “Lunch plans”\?/.test(window4) && !/and \d+ more|Not this one/.test(window4), window4);
+      check('and what the pages and the chat kept say only that an email waits', fourth.asking.question === 'Send an email?' && !/quiet@z|Lunch plans/.test(JSON.stringify(fourth.chat)), JSON.stringify(fourth.chat).slice(0, 300));
+      await send({ op: 'cancel', id: fourth.asking.compose.id });
+      await until('his words after', () => his().filter((line) => line.startsWith('Result:')).length === 4, 20000);
+      check('and said no, nothing went', gmailMcp.sentAs.length === 2, JSON.stringify(gmailMcp.sentAs).slice(0, 200));
+
+      // 4. A reply: who it goes to is read from Gmail; unedited, it goes as he wrote it, with no recipients of its own.
+      script = { tool: 'gmail__reply', input: { messageId: 'm1', body: 'Friday works.', replyAll: true } };
+      await ask('reply to sam');
+      const reply = await waitCompose('his question about the reply');
+      const view = reply.asking.compose;
+      check('a reply’s box shows Gmail’s own recipients, a dimmed subject, and the message it answers', view.mode === 'replyAll' && view.to.join() === 'sam@x.edu' && view.cc.join() === 'lee@y.com' && view.subject === 'Re: Lunch Friday' && view.subjectEditable === false && view.quoted?.from === 'Sam Lee', JSON.stringify(view).slice(0, 400));
+      const full = await send({ op: 'send', id: view.id, rev: 0, patch: { to: view.to, cc: view.cc, bcc: view.bcc, subject: view.subject, body: view.body } });
+      await until('the reply', () => gmailMcp.sentAs[2], 20000);
+      check('sent unedited, it carries no recipients of its own', full.ok === true && gmailMcp.sentAs[2].name === 'reply' && JSON.stringify(gmailMcp.sentAs[2].args) === JSON.stringify({ messageId: 'm1', body: 'Friday works.', replyAll: true }), JSON.stringify(gmailMcp.sentAs[2]));
+      await until('his words after', () => his().filter((line) => line.startsWith('Result:')).length === 5, 20000);
+      check('and his model isn’t told it was changed', !/The user changed the email/.test(last()), last().slice(0, 200));
+      // Put back as it was found, for the scenarios after this one: no account, and the models as they were.
+      await inPage(`return chrome.runtime.sendMessage({ type: 'jester/google', op: 'forget', account: ${JSON.stringify(added.added)} });`);
+      gmailMcp.tools = null;
+      // And the pretend Gmail as it was: nothing in its inbox, nothing sent, nothing asked of it.
+      Object.assign(gmailMcp, { inbox: [], paused: 0 });
+      gmailMcp.calls.length = 0;
+      gmailMcp.sent.length = 0;
+      gmailMcp.sentAs.length = 0;
+      await uses('paid', ['talk', 'act']);
+      await uses('free', ['talk', 'act']);
+      await uses('tooled', []);
+    },
     /** Step 8: timers on their own words, reminders through the model, only the user ticking off, and the panel. */
     async tasks({ paid }) {
       paid.answer = () => ({ say: 'This should not be said.', do: '', new: false });
@@ -632,7 +766,7 @@ if (process.argv[2] === 'serve') {
       shell.openExternal = async (target) => {
         opened.push(target);
         const url = new URL(target);
-        if (url.hostname === 'accounts.google.com') setTimeout(() => realFetch(`${url.searchParams.get('redirect_uri')}?code=pretend-code&state=${url.searchParams.get('state')}`).catch(() => undefined), 300);
+        if (url.hostname === 'accounts.google.com') setTimeout(() => realFetch(`${url.searchParams.get('redirect_uri')}?code=pretend-code&state=${url.searchParams.get('state')}`, { headers: { connection: 'close' } }).catch(() => undefined), 300);
       };
       await inPage(`window.jesterHome.go('settings/mail', { instant: true });`);
       const before = await until('the Google page', () => inPage(`return document.getElementById('mail-status').textContent;`));
@@ -681,7 +815,8 @@ if (process.argv[2] === 'serve') {
       check('every call to Google’s server carries a token of its own, asked for afresh', gmailMcp.calls.every((call) => /^Bearer pretend-access-\d+$/.test(call.auth)), gmailMcp.calls.map((call) => call.auth).join(','));
       const ids = told.card?.offerIds || [];
       check('its card: who, what and the buttons (the reply, archive)', told.card?.kind === 'mail' && told.card.title === 'From Sarah Lee' && ids.length === 2, JSON.stringify(told.card));
-      await until('the card in his window', () => inPage(`return !![...document.querySelectorAll('#live-lines .card')].find((el) => /^Email/.test(el.querySelector('.label')?.textContent || '') && el.querySelector('.mail-reply-text'));`));
+      // The reply under it is the email box now (2026-12-17); with its sender's address unknown it's still the plain reply.
+      await until('the card in his window', () => inPage(`return !![...document.querySelectorAll('#live-lines .card')].find((el) => /^Email/.test(el.querySelector('.label')?.textContent || '') && (el.querySelector('.compose-box') || el.querySelector('.mail-reply-text')));`));
       await shot('mail');
       // Send, by its card: on its way for ten seconds, then sent through Gmail's pause for an OK.
       await inPage(`await chrome.runtime.sendMessage({ type: 'jester/offers', op: 'yes', ids: [${JSON.stringify(ids[0])}] });`);
@@ -716,6 +851,159 @@ if (process.argv[2] === 'serve') {
       await inPage(`await chrome.runtime.sendMessage({ type: 'jester/google', op: 'forget', account: ${JSON.stringify(added.added)} });`);
       const left = await inPage(`return chrome.runtime.sendMessage({ type: 'jester/offers', op: 'list' }).then((reply) => reply.offers.filter((offer) => offer.kind === 'reply').length);`);
       check('forgotten: nothing’s left on his clock for it, nor its offers', !jobs()?.some((job) => job.id === 'mail-check') && left === 0, String(left));
+      paid.answer = () => ({ say: 'Hello from paid.', do: '', new: false });
+      await setting({ offerWork: false });
+    },
+
+    /**
+     * 2026-12-17: the email box on a reply drafted under an email that came in. Its people as Gmail would work them out;
+     * changed in the page itself (typed into, and Send pressed), sent as it was left after its seconds and answered by
+     * Google's pause with their OK; Undo bringing the box back with the edits; Cancel; an unchanged one sent as Jester wrote
+     * it, with no recipients of its own; and one Gmail refused, tried again. Nothing of the words or people in the log.
+     */
+    async offer({ paid }) {
+      const entries = () => said().filter((entry) => entry.who === 'jester');
+      // What's been said before this scenario (the compose one's short line names who its email goes to) isn't its to answer for.
+      const spoken = said().length;
+      const setting = (patch) => inPage(`const { settings } = await chrome.storage.local.get('settings'); await chrome.storage.local.set({ settings: { ...settings, ...${JSON.stringify(patch)} } });`);
+      await setting({ offerWork: true });
+      const delay = Number(process.env.JESTER_SEND_DELAY_MS) || 10_000;
+      // As found: nothing of another scenario's mail.
+      Object.assign(gmailMcp, { inbox: [], paused: 0, refuse: false });
+      gmailMcp.calls.length = 0;
+      gmailMcp.sent.length = 0;
+      gmailMcp.sentAs.length = 0;
+      shell.openExternal = async (target) => {
+        const url = new URL(target);
+        if (url.hostname === 'accounts.google.com') setTimeout(() => realFetch(`${url.searchParams.get('redirect_uri')}?code=pretend-code&state=${url.searchParams.get('state')}`, { headers: { connection: 'close' } }).catch(() => undefined), 300);
+      };
+      const marks = () => (logLines().match(/mail: watching \w+ from now/g) || []).length;
+      const marked = marks();
+      await inPage(`window.jesterHome.go('settings/mail', { instant: true });`);
+      await until('the Google page', () => inPage(`return document.getElementById('mail-status').textContent;`));
+      const file = JSON.stringify({ web: { client_id: '1234-pretend.apps.googleusercontent.com', client_secret: 'pretend-client-secret', redirect_uris: ['https://jester.example.ts.net/google/back', 'http://localhost:8771/google/back'] } });
+      gmailMcp.inbox.push({ id: 'old0', threadId: '18f3a2b4old0', sender: 'friend@psu.example', addressDisplayNames: [{ displayName: 'Old Friend', emailAddress: 'friend@psu.example' }], subject: 'From before', snippet: 'Hi', labelIds: ['INBOX', 'CATEGORY_PERSONAL'], toRecipients: ['you@example.com'], date: new Date(Date.now() - 3600_000).toISOString(), body: 'Hi' });
+      const added = await inPage(`return chrome.runtime.sendMessage({ type: 'jester/google', op: 'client', text: ${JSON.stringify(file)} });`);
+      const began = await inPage(`return chrome.runtime.sendMessage({ type: 'jester/google', op: 'connect', account: ${JSON.stringify(added.added)}, origin: location.origin });`);
+      await until('signed in', () => inPage(`const text = document.getElementById('mail-status').textContent; return /^Signed in/.test(text) ? text : '';`), 15000).catch((err) => { throw new Error(`${err.message} (${JSON.stringify(began).slice(0, 300)}; ${JSON.stringify(added).slice(0, 200)})`); });
+      await inPage(`window.jesterHome.go('main', { instant: true });`);
+      await until('his mark in the inbox', () => marks() > marked);
+
+      // Mail arrives. The model's reading of each is by its subject.
+      const arrive = (id, sender, name, subject, { to = ['you@example.com'], cc = [] } = {}) => {
+        gmailMcp.inbox.push({ id, threadId: `18f3a2b4${id}`, sender, addressDisplayNames: [{ displayName: name, emailAddress: sender }], subject, snippet: 'Hi', labelIds: ['INBOX', 'UNREAD', 'CATEGORY_PERSONAL', 'IMPORTANT'], toRecipients: to, ccRecipients: cc, date: new Date().toISOString(), body: `Hi,\nAbout ${subject}: can you let me know?\n${name}` });
+      };
+      const REPLIES = { 'Lunch Friday': 'Hi Sam,\nFriday at noon works for me.\nK', Notes: 'Hi Jo,\nHere you go, the notes.\nK', Slides: 'Hi Ana,\nI will send the slides tonight.\nK', Budget: 'Hi Bo,\nThe budget is attached to the folder.\nK' };
+      paid.answer = (request) => {
+        const system = request?.messages?.[0]?.content || '';
+        if (/how one person writes email/.test(system)) return { guide: 'Short. Starts with Hi, signs off K.' };
+        if (!/You read one email for the user/.test(system)) return { say: 'Hello from paid.', do: '', new: false };
+        const prompt = request.messages.at(-1).content;
+        const subject = Object.keys(REPLIES).find((one) => new RegExp(`Subject: ${one}`).test(prompt));
+        return { person: true, gist: `They’re asking about ${subject}.`, needs: 'reply', reply: REPLIES[subject] || '', replyAll: subject === 'Lunch Friday', ask: 'Want me to send the reply?', askAbout: 'reply', steps: [] };
+      };
+      const tell = async (name) => {
+        const before = entries().length;
+        await inPage(`await chrome.runtime.sendMessage({ type: 'jester/mail', op: 'check' });`);
+        return until(`${name} told`, () => entries().slice(before).find((entry) => new RegExp(`${name} emailed`).test(entry.text)), 15000).catch(() => null);
+      };
+      const offerOf = (id) => inPage(`return chrome.runtime.sendMessage({ type: 'jester/offers', op: 'list' }).then((reply) => reply.offers.find((offer) => offer.id === ${JSON.stringify(id)}) || null);`);
+      /** The page's own box for an offer: what's in it, as the page draws it. */
+      const boxOf = (id) => inPage(`const box = document.querySelector('.compose-box[data-id=${JSON.stringify(id)}]'); if (!box) return null; const field = (name) => box.querySelector(name); return { state: box.dataset.state, mode: box.dataset.mode, body: field('.cb-body')?.value ?? '', to: [...box.querySelectorAll('.cb-to .cb-chip-text')].map((chip) => chip.textContent), cc: [...box.querySelectorAll('.cb-cc .cb-chip-text')].map((chip) => chip.textContent), summary: field('.cb-summary-text')?.textContent || '', note: field('.cb-note')?.textContent || '', sendDisabled: !!field('.cb-send')?.disabled, undoShown: !!field('.cb-undo') && !field('.cb-undo').hidden && field('.cb-undo').offsetParent !== null };`);
+      const fill = (id, selector, value) => inPage(`const node = document.querySelector('.compose-box[data-id=${JSON.stringify(id)}] ${selector}'); if (!node) return false; node.focus(); node.value = ${JSON.stringify(value)}; node.dispatchEvent(new Event('input', { bubbles: true })); return true;`);
+      const press = (id, selector) => inPage(`const node = document.querySelector('.compose-box[data-id=${JSON.stringify(id)}] ${selector}'); if (!node || node.disabled) return false; node.click(); return true;`);
+      const waitBox = (id, what, test) => until(what, async () => { const box = await boxOf(id); return box && test(box) ? box : null; }, 8000);
+      const sentCount = () => gmailMcp.sentAs.length;
+
+      // 1. Sam, to them and Jo with Lee on copy: Reply all. The box, then changed in the page and sent.
+      arrive('cc01', 'sam@x.edu', 'Sam Lee', 'Lunch Friday', { to: ['you@example.com', 'jo@y.org'], cc: ['lee@y.com'] });
+      const sam = await tell('Sam Lee');
+      const samId = sam?.card?.offerIds?.[0];
+      const first = (await offerOf(samId))?.compose;
+      check('the reply under an email is an email box: who it goes to as Gmail works it out (the sender, the others on it on Cc but them), from their account, its subject dimmed',
+        first?.mode === 'replyAll' && first.to.join() === 'sam@x.edu' && first.cc.join() === 'jo@y.org,lee@y.com' && first.from?.email === 'you@example.com' && first.subject === 'Re: Lunch Friday' && first.subjectEditable === false && first.body === REPLIES['Lunch Friday'] && first.status === 'open' && first.rev === 0 && first.attachments.length === 0 && first.source === 'offer', JSON.stringify(first));
+      const drawn = await waitBox(samId, 'its box in his window', (box) => box.body === REPLIES['Lunch Friday']).catch(() => null);
+      check('his window draws it as the box, not the old reply and its Edit', !!drawn && drawn.to.join() === 'sam@x.edu' && drawn.cc.join() === 'jo@y.org,lee@y.com' && drawn.state === 'open' && (await inPage(`return !document.querySelector('.mail-reply-text');`)), JSON.stringify(drawn));
+      await shot('offer-box');
+      const WORDS = 'Friday at noon, and bring Ana along.\nK';
+      await fill(samId, '.cb-body', WORDS);
+      await fill(samId, '.cb-to input.cb-input', 'ana@z.org');
+      const saved = await until('the edit saved', async () => { const view = await offerOf(samId); return view?.compose?.body === WORDS ? view : null; }, 5000).catch(() => null);
+      check('what’s typed is kept as it’s typed (saved a moment after), on the offer itself', saved?.compose?.rev >= 1 && saved.text === WORDS && saved.compose.edited === true && saved.compose.to.join() === 'sam@x.edu', JSON.stringify(saved?.compose));
+      const bad = await inPage(`return chrome.runtime.sendMessage({ type: 'jester/compose', op: 'edit', id: ${JSON.stringify(samId)}, source: 'offer', patch: { cc: ['not an address'] } });`);
+      check('a bad address is refused whole, from any page', bad.ok === false && bad.error === 'bad-address' && bad.compose?.body === WORDS, JSON.stringify(bad).slice(0, 200));
+      await press(samId, '.cb-send');
+      const sending = await until('on its way', async () => { const view = await offerOf(samId); return view?.status === 'doing' && view.compose?.undoUntil ? view : null; }, 5000).catch(() => null);
+      const folded = await waitBox(samId, 'its box folded, counting its seconds', (box) => box.state === 'undo' && /Sending to .* in \d+ s/.test(box.summary)).catch(() => null);
+      check('Send, in the page: the box says it’s on its way, with its seconds to Undo and nothing sent yet', !!sending && sending.compose.status === 'sending' && sending.compose.to.join() === 'sam@x.edu,ana@z.org' && sentCount() === 0 && !!folded?.undoShown && /sam@x\.edu/.test(folded.summary), `${JSON.stringify(sending?.compose)} ${JSON.stringify(folded)}`);
+      await until('sent', () => gmailMcp.sentAs[0], delay + 15000).catch(() => null);
+      check('then sent exactly as left in the box (the words, and To changed, so it’s given; Cc never touched, so it isn’t), through Google’s pause for an OK, as their reply to that very message',
+        sentCount() === 1 && gmailMcp.sentAs[0].name === 'reply' && JSON.stringify(gmailMcp.sentAs[0].args) === JSON.stringify({ messageId: 'cc01', body: WORDS, replyAll: true, to: ['sam@x.edu', 'ana@z.org'] }) && gmailMcp.sentAs[0].decision === 'ALLOW_ONCE' && gmailMcp.paused === 1, JSON.stringify(gmailMcp.sentAs));
+      const done = await until('it says it went', async () => { const view = await offerOf(samId); return view?.status === 'done' ? view : null; }, 5000).catch(() => null);
+      const final = await waitBox(samId, 'the box saying so', (box) => /^Sent/.test(box.summary)).catch(() => null);
+      check('and the box says Sent, with nothing left to change', done?.compose?.status === 'sent' && done.result === 'Sent to Sam Lee.' && final?.state === 'sent', `${JSON.stringify(done?.compose)} ${JSON.stringify(final)}`);
+      const late = await inPage(`return chrome.runtime.sendMessage({ type: 'jester/compose', op: 'edit', id: ${JSON.stringify(samId)}, source: 'offer', patch: { body: 'too late' } });`);
+      check('an edit after it went is already done', late.ok === false && late.error === 'already-done', JSON.stringify(late).slice(0, 200));
+
+      // 2. Jo: Undo in its seconds brings the box back with the edits; then Cancel.
+      arrive('cc02', 'jo2@psu.example', 'Jo Park', 'Notes');
+      const jo = await tell('Jo Park');
+      const joId = jo?.card?.offerIds?.[0];
+      check('a plain reply: to the sender alone, no Cc', (await offerOf(joId))?.compose?.to.join() === 'jo2@psu.example' && (await offerOf(joId)).compose.cc.length === 0 && (await offerOf(joId)).compose.mode === 'reply');
+      await waitBox(joId, 'Jo’s box', (box) => box.body === REPLIES.Notes);
+      await fill(joId, '.cb-body', 'Hi Jo,\nHere is the file, not the notes.\nK');
+      await pause(600);
+      await press(joId, '.cb-send');
+      await waitBox(joId, 'Jo’s box folded', (box) => box.state === 'undo');
+      const before = sentCount();
+      await pause(800);
+      await press(joId, '.cb-undo');
+      const back = await waitBox(joId, 'Jo’s box open again', (box) => box.state === 'open' && box.body === 'Hi Jo,\nHere is the file, not the notes.\nK').catch(() => null);
+      await pause(delay + 1500);
+      const joOffer = await offerOf(joId);
+      check('Undo in its seconds: the box is back with the edits kept, and it was never sent', !!back && !back.sendDisabled && joOffer?.status === 'open' && joOffer.compose.status === 'open' && joOffer.compose.undoUntil === undefined && sentCount() === before, `${JSON.stringify(back)} ${JSON.stringify(joOffer?.compose)} ${sentCount()}`);
+      await press(joId, '.cb-cancel');
+      const off = await until('called off', async () => { const view = await offerOf(joId); return view?.status === 'declined' ? view : null; }, 5000).catch(() => null);
+      const cancelledBox = await waitBox(joId, 'Jo’s box saying so', (box) => box.state === 'cancelled').catch(() => null);
+      check('Cancel calls it off: Not sent, and nothing went', off?.compose?.status === 'cancelled' && /^Not sent/.test(cancelledBox?.summary || '') && sentCount() === before, JSON.stringify(cancelledBox));
+
+      // 3. Ana, nothing changed: exactly what Jester wrote, with no recipients of its own.
+      arrive('cc03', 'ana2@psu.example', 'Ana Ruiz', 'Slides');
+      const ana = await tell('Ana Ruiz');
+      const anaId = ana?.card?.offerIds?.[0];
+      await waitBox(anaId, 'Ana’s box', (box) => box.body === REPLIES.Slides);
+      await press(anaId, '.cb-send');
+      await until('Ana’s sent', () => gmailMcp.sentAs[before], delay + 15000).catch(() => null);
+      check('sent as written, nothing changed: the message and the words, and no recipients of its own for Gmail to take as overrides', sentCount() === before + 1 && JSON.stringify(gmailMcp.sentAs[before].args) === JSON.stringify({ messageId: 'cc03', body: REPLIES.Slides }), JSON.stringify(gmailMcp.sentAs.at(-1)));
+
+      // 4. Bo: Gmail refuses it; the box says so, and Send again tries once more.
+      arrive('cc04', 'bo@psu.example', 'Bo Chen', 'Budget');
+      const bo = await tell('Bo Chen');
+      const boId = bo?.card?.offerIds?.[0];
+      await waitBox(boId, 'Bo’s box', (box) => box.body === REPLIES.Budget);
+      gmailMcp.refuse = true;
+      await press(boId, '.cb-send');
+      const failed = await until('Gmail says no', async () => { const view = await offerOf(boId); return view?.status === 'failed' ? view : null; }, delay + 15000).catch(() => null);
+      const failedBox = await waitBox(boId, 'Bo’s box saying so', (box) => box.state === 'failed').catch(() => null);
+      check('Gmail refused it: the box says it didn’t go, and the words are still there', failed?.compose?.status === 'failed' && failed.compose.body === REPLIES.Budget && !!failedBox && sentCount() === before + 1, `${JSON.stringify(failed?.compose)} ${JSON.stringify(failedBox)}`);
+      gmailMcp.refuse = false;
+      // Send on a failed one opens it again (to look over); changed, and Send once more.
+      await press(boId, '.cb-send');
+      await waitBox(boId, 'Bo’s box open again', (box) => box.state === 'open');
+      await fill(boId, '.cb-body', 'Hi Bo,\nThe budget is in the folder now.\nK');
+      await pause(600);
+      await press(boId, '.cb-send');
+      await until('Bo’s sent', () => gmailMcp.sentAs[before + 1], delay + 15000).catch(() => null);
+      check('Send again after it failed goes, as it was left', sentCount() === before + 2 && JSON.stringify(gmailMcp.sentAs[before + 1].args) === JSON.stringify({ messageId: 'cc04', body: 'Hi Bo,\nThe budget is in the folder now.\nK' }), JSON.stringify(gmailMcp.sentAs.at(-1)));
+      await until('Bo’s done', async () => (await offerOf(boId))?.status === 'done', 5000).catch(() => null);
+
+      // Nothing of any of it in the log (his own words as the pretend model gave them are logged as said, and aren't any).
+      const kept = logLines().split('\n').filter((line) => !/^\[jester\] jester: /.test(line)).filter((line) => /Friday at noon|bring Ana|ana@z\.org|sam@x\.edu|jo@y\.org|lee@y\.com|jo2@psu|ana2@psu|bo@psu|the budget is|Lunch Friday/.test(line));
+      check('nothing of the words or the people is in the log', kept.length === 0, kept.join(' / ').slice(0, 300));
+      // And the chat kept holds no address.
+      check('nor in what’s kept of the conversation', !/ana@z\.org|sam@x\.edu|lee@y\.com|jo@y\.org|Friday at noon|bring Ana/.test(JSON.stringify(said().slice(spoken))), JSON.stringify(said().slice(spoken)).slice(0, 300));
+
+      await inPage(`return chrome.runtime.sendMessage({ type: 'jester/google', op: 'forget', account: ${JSON.stringify(added.added)} });`);
       paid.answer = () => ({ say: 'Hello from paid.', do: '', new: false });
       await setting({ offerWork: false });
     },
@@ -2086,6 +2374,9 @@ if (process.argv[2] === 'serve') {
       });
       Object.assign(process.env, { JESTER_HERMES_URL: hermesWorld.fake.base, JESTER_HERMES_KEY: hermesWorld.fake.key, JESTER_HERMES_SOCKET: hermesWorld.socket, JESTER_HERMES_DOOR_PORT: String(hermesWorld.door), JESTER_HERMES_DOOR_TOKEN: hermesWorld.token });
     }
+    // The ten seconds a reply waits to be called back (Undo) are three when the offer scenario runs without the mail one,
+    // which looks at the replies it sends in their first seconds: both run in a full check, with the ten.
+    if (wanted.includes('offer') && !wanted.includes('mail')) process.env.JESTER_SEND_DELAY_MS = '3000';
     await import(path.join(desktop, 'src/main/main.js'));
     await app.whenReady();
     home = await until('his window', () => BrowserWindow.getAllWindows().find((win) => /\/home\/home\.html/.test(win.webContents.getURL()) && !win.webContents.isLoading()), 30000);

@@ -386,7 +386,7 @@ export function mailCard(item) {
 export function createMail({ gmail, google, storage, read = null, calendar = () => '', zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone, now = Date.now, log = () => undefined }) {
   /** By account: {since, seen: {id: at}}. */
   let watched = {};
-  /** What he's told of lately: {account, label, id, thread, from, address, subject, gist, at, said?}. */
+  /** What he's told of lately: {account, label, id, thread, from, address, to, cc, self, subject, gist, at, said?}. */
   let told = [];
   /** Addresses they've written to themselves: address → {at, yes}. */
   let known = {};
@@ -523,7 +523,7 @@ export function createMail({ gmail, google, storage, read = null, calendar = () 
     if (over()) return [];
     // The ones asking something first: they're the ones worth the question.
     found.sort((a, b) => (b.needs === 'reply') - (a.needs === 'reply') || a.at - b.at);
-    told.push(...found.map(({ accountId, label, id, thread, from, address, subject, gist, at }) => ({ account: accountId, label, id, thread, from, address, subject, gist, at })));
+    told.push(...found.map(({ accountId, label, id, thread, from, address, to, cc, self, subject, gist, at }) => ({ account: accountId, label, id, thread, from, address, to, cc, self, subject, gist, at })));
     fresh();
     await save();
     return Object.defineProperty(found, 'signedOut', { value: signedOut, enumerable: false });
@@ -588,7 +588,9 @@ export function createMail({ gmail, google, storage, read = null, calendar = () 
         const person = reading ? reading.person : message.labels.includes('CATEGORY_PERSONAL') && !SERVICE.test(message.address.split('@')[0]) && message.to.concat(message.cc).includes(account.email.toLowerCase());
         log(`mail: one on ${account.label} read: ${person ? 'a person' : 'not a person'}${reading ? '' : ' (by Gmail’s filing alone)'}`);
         if (!person) continue;
-        found.push({ accountId: account.id, label: account.label, id: message.id, thread: message.thread, from: message.from, address: message.address, subject: message.subject, at: message.at || now(), gist: reading?.gist || '', needs: reading?.needs || 'nothing', reply: reading?.reply || '', replyAll: reading?.replyAll === true, ask: reading?.ask || '', askAbout: reading?.askAbout || 'none', steps: reading?.steps || [] });
+        // Who it went to, and the account it came to (their own address): a reply drafted under it shows who it would go to
+        // (offers.js mailOffers), as Gmail would work it out, so the user can read and change that before it's sent.
+        found.push({ accountId: account.id, label: account.label, id: message.id, thread: message.thread, from: message.from, address: message.address, to: message.to, cc: message.cc, self: String(account.email || '').toLowerCase(), subject: message.subject, at: message.at || now(), gist: reading?.gist || '', needs: reading?.needs || 'nothing', reply: reading?.reply || '', replyAll: reading?.replyAll === true, ask: reading?.ask || '', askAbout: reading?.askAbout || 'none', steps: reading?.steps || [] });
       }
     }
   }
@@ -607,8 +609,8 @@ export function createMail({ gmail, google, storage, read = null, calendar = () 
     },
     /**
      * Asks Gmail what's new, once at a time.
-     * @returns {Promise<object[]>}  what people wrote, read: {accountId, label, id, thread, from, address, subject,
-     *   gist, needs, reply, replyAll, ask, steps}. Throws {code:'signin'} when an account must sign in again.
+     * @returns {Promise<object[]>}  what people wrote, read: {accountId, label, id, thread, from, address, to, cc, self,
+     *   subject, gist, needs, reply, replyAll, ask, steps}. Throws {code:'signin'} when an account must sign in again.
      */
     check({ only = '' } = {}) {
       // One account alone (just signed in: its first look only marks): not shared with a look at all of them.

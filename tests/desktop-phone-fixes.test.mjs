@@ -477,7 +477,9 @@ test('the Mac’s own answer to its question (its window, a 👍) is said on the
   assert.match(main, /handsState: \(\) => \(\{ running: assistant\.running, asking: assistant\.asking, \.\.\.\(!assistant\.asking && macAnswered !== null \? \{ answered: macAnswered \} : \{\}\),/);
   const assistantJs = fs.readFileSync(new URL('../desktop/src/main/assistant.js', import.meta.url), 'utf8');
   assert.match(assistantJs, /prompt\.hide\(given \? value : undefined\);/);
-  assert.match(assistantJs, /setTimeout\(\(\) => settle\(none, false\), APPROVAL_MS\)/);
+  // A question nobody answers is a no after APPROVAL_MS; an email being edited waits longer, and starts over with each edit (compose.js).
+  assert.match(assistantJs, /const idle = idleMs > 0 \? idleMs : APPROVAL_MS;/);
+  assert.match(assistantJs, /setTimeout\(\(\) => settle\(none, false\), idle\)/);
 });
 
 test('a Mac’s question answered there carries its answer to the server’s card', () => {

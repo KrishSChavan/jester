@@ -25,6 +25,7 @@ import { randomUUID } from 'node:crypto';
 import { dueWords, stems } from './tasks.js';
 import { secretIn } from './vault-memory.js';
 import { sourceAddress } from './research-sources.js';
+import { addressList, BIDI, LIMITS } from './compose.js';
 
 export const OFFERS_KEY = 'workOffers';
 /** What's done, failed or let go is kept this long, so "no" stays no. */
@@ -178,10 +179,169 @@ export const localIso = (ms) => {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:00`;
 };
 
+// ——— A reply as an email box: who it goes to, and what the user changed ———
+
+/** The most a reply's words may be: the card's box, the lock screen's Reply and the voice's all keep to it. */
+export const MOST_REPLY = 4000;
+/**
+ * A reply's words, made plain but not cut: its lines stay (it's a letter), control characters and the direction
+ * overrides go (compose.js BIDI: the zero-width joiners and marks stay, an emoji or Persian word is made of them).
+ */
+const cleaned = (text) => String(text ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').replace(BIDI, '').trim();
+/** A reply's words as they're kept: cleaned, and MOST_REPLY at most. */
+const replyWords = (text) => cleaned(text).slice(0, MOST_REPLY);
+const sameList = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((address, at) => address === b[at]);
+
+/**
+ * The real addresses of a list, plain ("Sam <sam@x.edu>" is "sam@x.edu"), once each, at most LIMITS.addresses: what's
+ * kept of what Gmail said and of what a stored change holds. (A page's own list is checked whole, by addressList.)
+ */
+export function validAddresses(value) {
+  const out = [];
+  for (const item of Array.isArray(value) ? value : []) {
+    const checked = addressList([item]);
+    if (!checked.ok) continue;
+    for (const address of checked.list) if (!out.some((have) => have.toLowerCase() === address.toLowerCase())) out.push(address);
+  }
+  return out.slice(0, LIMITS.addresses);
+}
+
+/**
+ * Who a reply goes to when nothing is changed, as Gmail's own reply works it out (and as google-mcp.js composing does for
+ * the emails his model writes): the sender, and with Reply all everyone else on it but the user; to an email of their
+ * own, whoever it went to. Null when the sender isn't known: nobody to show.
+ * @param {{address?:string, to?:string[], cc?:string[], self?:string, replyAll?:boolean}} message  as mail.js has it
+ * @returns {{to:string[], cc:string[]}|null}
+ */
+export function replyPeople({ address, to = [], cc = [], self = '', replyAll = false } = {}) {
+  const sender = validAddresses([address])[0] || '';
+  if (!sender) return null;
+  const mine = validAddresses([self])[0]?.toLowerCase() || '';
+  const others = (list, except) => validAddresses(list).filter((one) => one.toLowerCase() !== mine && one.toLowerCase() !== except.toLowerCase());
+  const people = mine && sender.toLowerCase() === mine
+    ? { to: validAddresses(to), cc: replyAll ? validAddresses(cc) : [] }
+    : { to: [sender], cc: replyAll ? others([...validAddresses(to), ...validAddresses(cc)], sender) : [] };
+  return people.to.length ? people : null;
+}
+
+/** "Re: " in front of a subject that hasn't one: what Gmail makes of a reply's. */
+const replySubject = (subject) => (/^re:/i.test(subject) ? subject : `Re: ${subject}`);
+
+/** What Gmail's reply goes to, and what the user has changed, of a reply kept with its people: the lists the box shows. */
+const listsOf = (action) => ({ to: action.override?.to ?? action.defaults?.to ?? [], cc: action.override?.cc ?? action.defaults?.cc ?? [], bcc: action.override?.bcc ?? [] });
+
+/** Whether the user changed anything of a reply: its words, or who it goes to. */
+const changedReply = (action) => !!action.override || (!!action.draft && hashed(action.body) !== action.draft);
+
+/**
+ * A reply with its people known, after a page's change to it: only the fields the patch names, each checked, a change
+ * that's refused refused whole. A list equal to Gmail's own is no change to it (the call carries a recipient list only
+ * when the user changed one: Gmail takes it as an override). A reply's subject is Gmail's (the tool has no parameter
+ * for it) and it has no attachments: those parts of a patch are ignored, as the page sends its whole draft with Send.
+ * @param {object} action  a gmail-reply action
+ * @param {{to?:string[], cc?:string[], bcc?:string[], subject?:string, body?:string, removeAttachments?:number[]}} patch
+ * @returns {{ok:true, action:object, changed:boolean}|{ok:false, error:'bad-address'|'too-long'|'empty', bad?:string[]}}
+ */
+export function changeReply(action, patch) {
+  const asked = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
+  const override = { ...(action.override || {}) };
+  if (action.defaults) {
+    for (const key of ['to', 'cc', 'bcc']) {
+      if (!Object.hasOwn(asked, key)) continue;
+      const list = addressList(asked[key]);
+      if (!list.ok) return { ok: false, error: 'bad-address', ...(list.bad.length ? { bad: list.bad } : {}) };
+      if (sameList(list.list, action.defaults[key] ?? [])) delete override[key];
+      else override[key] = list.list;
+    }
+  }
+  let { body } = action;
+  if (Object.hasOwn(asked, 'body') && typeof asked.body === 'string') {
+    // Too long is refused, not cut: a cut reply is worse than one that waits. A bare one has to have words (a reply kept
+    // before the box); with the box, a cleared one is a reply still being written and is refused when it's sent.
+    const typed = cleaned(asked.body);
+    if (typed.length > MOST_REPLY) return { ok: false, error: 'too-long' };
+    if (!typed && !action.defaults) return { ok: false, error: 'empty' };
+    body = typed;
+  }
+  const next = { ...action, body };
+  if (Object.keys(override).length) next.override = override;
+  else delete next.override;
+  const kept = actionOf(next);
+  if (!kept) return { ok: false, error: 'empty' };
+  const differs = (key) => (kept.override?.[key] || action.override?.[key]) && !sameList(kept.override?.[key], action.override?.[key]);
+  const changed = body !== action.body || ['to', 'cc', 'bcc'].some(differs);
+  return { ok: true, action: kept, changed };
+}
+
+/**
+ * Whether a reply can go as it stands, by the error codes the pages know: every address real, someone to send it to
+ * (a reply's To can't be sent empty: Gmail takes an empty list as none given and would use its own, so "nobody" would
+ * still go to the sender), and words.
+ * @returns {{ok:true}|{ok:false, error:'bad-address'|'no-recipient'|'empty'}}
+ */
+export function replyFit(action) {
+  const lists = listsOf(action);
+  const everyone = [...lists.to, ...lists.cc, ...lists.bcc];
+  if (everyone.some((address) => address.length > LIMITS.address || !validAddresses([address]).length)) return { ok: false, error: 'bad-address' };
+  if (action.defaults && !lists.to.length) return { ok: false, error: 'no-recipient' };
+  if (!String(action.body ?? '').trim()) return { ok: false, error: 'empty' };
+  return { ok: true };
+}
+
+/**
+ * What Gmail's tool is called with for a reply taken up: `reply`, with the message and the words, and Reply all if it was.
+ * Recipients only where the user changed them (Gmail takes a to or cc as an override of its own), the same as the emails
+ * his model writes are sent (compose.js finalArgs): a Reply all with its Cc people all taken off goes as a plain reply to
+ * exactly the people in To, because Gmail reads an empty cc as none given and would add its own.
+ * @param {object} action  a gmail-reply action
+ * @returns {{tool:'reply', args:object}}
+ */
+export function gmailCall(action) {
+  const args = { messageId: action.messageId, body: action.body, ...(action.replyAll ? { replyAll: true } : {}) };
+  const over = action.override;
+  if (over) {
+    if (over.to) args.to = [...over.to];
+    if (over.bcc) args.bcc = [...over.bcc];
+    if (over.cc) {
+      if (action.replyAll && !over.cc.length && action.defaults?.cc?.length) {
+        args.replyAll = false;
+        args.to = [...(over.to ?? action.defaults.to)];
+      } else args.cc = [...over.cc];
+    }
+  }
+  return { tool: 'reply', args };
+}
+
+/** What an offer's status is, as the email box says it. */
+const COMPOSE_STATUS = { open: 'open', asked: 'open', later: 'open', doing: 'sending', done: 'sent', declined: 'cancelled', expired: 'cancelled', failed: 'failed' };
+
+/**
+ * A reply kept with its people, as the page's email box draws it (the contract's `compose` view): never anything of an
+ * attachment (a reply has none), and `rev` goes up with every change of it or of its state, so a page keeps the newest.
+ */
+function composeView(record) {
+  const { action } = record;
+  const lists = listsOf(action);
+  const quoted = { from: action.to || '', subject: action.subject || '', snippet: action.quote || '' };
+  return {
+    id: record.id, source: 'offer', rev: record.rev || 0, mode: action.replyAll ? 'replyAll' : 'reply',
+    from: action.self ? { email: action.self, label: action.label || '' } : null,
+    to: [...lists.to], cc: [...lists.cc], bcc: [...lists.bcc],
+    subject: action.subject ? replySubject(action.subject) : '', subjectEditable: false,
+    body: action.body, attachments: [],
+    ...(quoted.from || quoted.subject || quoted.snippet ? { quoted } : {}),
+    edited: changedReply(action), status: COMPOSE_STATUS[record.status] || 'open',
+    ...(record.undoUntil && record.status === 'doing' ? { undoUntil: record.undoUntil } : {}),
+    ...(record.status === 'failed' && record.result ? { note: record.result } : {})
+  };
+}
+
 /**
  * What a person's email could have done about it (mail.js's reading), as offers: the reply first, then its steps.
  * They're grouped under the email, so its card shows them together, and they last three days.
- * @param {{accountId:string, id:string, thread:string, from:string, subject?:string, gist?:string, reply?:string, replyAll?:boolean, steps?:object[]}} item
+ * @param {{accountId:string, id:string, thread:string, from:string, subject?:string, gist?:string, reply?:string, replyAll?:boolean, steps?:object[],
+ *   label?:string, address?:string, to?:string[], cc?:string[], self?:string}} item  as mail.js found it; `address`, `to`, `cc` and `self`
+ *   (their own address) are what the reply's people are worked out from, and without `address` the reply has no box
  */
 export function mailOffers(item, now = Date.now()) {
   const from = tidy(item?.from, 60) || 'them';
@@ -190,8 +350,14 @@ export function mailOffers(item, now = Date.now()) {
   const about = tidy(item?.gist || item?.subject, 160);
   const out = [];
   if (item?.reply) {
+    // Who it would go to, as Gmail works it out: with that known the reply is an email box the user can read and change
+    // before it goes (the user, 2026-12-17). An email whose sender's address isn't known stays the plain reply it was.
+    const people = replyPeople({ address: item.address, to: item.to, cc: item.cc, self: item.self, replyAll: item.replyAll === true });
+    const own = validAddresses([item.self])[0]?.toLowerCase();
+    const quote = tidy(item.gist, 300);
     out.push({ ...base, key: `reply:${item.accountId}:${item.id}`, kind: 'reply', label: item.replyAll ? 'Reply to everyone' : `Reply to ${from}`, ask: `send the reply to ${from}`, why: about,
-      action: { type: 'gmail-reply', account: item.accountId, messageId: item.id, thread: item.thread, body: item.reply, replyAll: item.replyAll === true, to: from } });
+      action: { type: 'gmail-reply', account: item.accountId, messageId: item.id, thread: item.thread, body: item.reply, replyAll: item.replyAll === true, to: from,
+        ...(people ? { defaults: people, subject: tidy(item.subject, LIMITS.subject), ...(quote ? { quote } : {}), ...(own ? { self: own } : {}), ...(tidy(item.label, 60) ? { label: tidy(item.label, 60) } : {}), draft: hashed(replyWords(item.reply)) } : {}) } });
   }
   for (const step of Array.isArray(item?.steps) ? item.steps : []) {
     if (step.kind === 'calendar') {
@@ -490,6 +656,12 @@ const ACTIONS = new Set(['open-event', 'move-tasks', 'add-reminder', 'command', 
 const ID = /^[\w-]{1,80}$/;
 const WAITING = new Set(['open', 'asked', 'later']);
 
+/** A reply's own people as kept: real addresses, and someone to send it to; null otherwise. */
+function peopleOf(value) {
+  const to = validAddresses(value?.to);
+  return to.length ? { to, cc: validAddresses(value?.cc) } : null;
+}
+
 /** An action as it's kept: only what its type needs, in the shape it needs. @returns {object|null} */
 function actionOf(action) {
   if (!action || !ACTIONS.has(action.type)) return null;
@@ -505,11 +677,25 @@ function actionOf(action) {
   if (action.type === 'add-reminder') return tidy(action.text) && Number.isFinite(action.due) ? { type: 'add-reminder', text: tidy(action.text, 200), due: action.due } : null;
   if (action.type === 'gmail-reply') {
     // The reply's own words keep their lines: it's a letter.
-    const body = String(action.body ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, 4000);
+    const body = replyWords(action.body);
     // Not held to secretIn: a model's reply is checked when it's read (mail.js readingOf), and words the user typed
     // themselves are theirs to send (a shared doc's long link reads like a key to it).
-    return ID.test(action.account ?? '') && ID.test(action.messageId ?? '') && body
-      ? { type: 'gmail-reply', account: action.account, messageId: action.messageId, thread: ID.test(action.thread ?? '') ? action.thread : '', body, replyAll: action.replyAll === true, to: tidy(action.to, 80) } : null;
+    // With its people known (the email box) a reply may be blank while it's being rewritten; a bare one may not.
+    const defaults = peopleOf(action.defaults);
+    if (!(ID.test(action.account ?? '') && ID.test(action.messageId ?? '') && (body || defaults))) return null;
+    const reply = { type: 'gmail-reply', account: action.account, messageId: action.messageId, thread: ID.test(action.thread ?? '') ? action.thread : '', body, replyAll: action.replyAll === true, to: tidy(action.to, 80) };
+    if (!defaults) return reply;
+    // Who it goes to as Gmail works it out, what the user changed of that (only the lists that differ), and what the box
+    // says of the email it answers (its subject and gist, for show: the reply tool has no subject of its own).
+    const override = {};
+    for (const key of ['to', 'cc', 'bcc']) {
+      if (!Array.isArray(action.override?.[key])) continue;
+      const list = validAddresses(action.override[key]);
+      if (!sameList(list, defaults[key] ?? [])) override[key] = list;
+    }
+    const own = validAddresses([action.self])[0]?.toLowerCase();
+    return { ...reply, defaults, subject: tidy(action.subject, LIMITS.subject), ...(tidy(action.quote, 300) ? { quote: tidy(action.quote, 300) } : {}), ...(own ? { self: own } : {}),
+      ...(tidy(action.label, 60) ? { label: tidy(action.label, 60) } : {}), ...(Object.keys(override).length ? { override } : {}), ...(/^[a-z0-9]{1,12}$/.test(String(action.draft ?? '')) ? { draft: String(action.draft) } : {}) };
   }
   if (action.type === 'gmail-tidy') return ID.test(action.account ?? '') && ID.test(action.thread ?? '') ? { type: 'gmail-tidy', account: action.account, thread: action.thread } : null;
   if (action.type === 'calendar-add') {
@@ -543,11 +729,15 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
     }
   };
   const find = (id) => records.find((record) => record.id === String(id));
+  /** Its state or its words changed: its rev goes up, so a page that held the last one takes this as the newer. */
+  const touch = (record) => {
+    record.rev = (record.rev || 0) + 1;
+  };
 
   /** Waiting past its time is over; and what's long over is let go, but for a "no", which is kept a month. */
   function tidyUp() {
     const at = now();
-    for (const record of records) if (WAITING.has(record.status) && record.expiresAt <= at) Object.assign(record, { status: 'expired', updatedAt: at });
+    for (const record of records) if (WAITING.has(record.status) && record.expiresAt <= at) Object.assign(record, { status: 'expired', updatedAt: at, rev: (record.rev || 0) + 1 });
     records = records.filter((record) => record.updatedAt >= at - OFFER_KEEP_MS).slice(-200);
   }
   function persist() {
@@ -573,17 +763,21 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
       status: record.status === 'doing' ? (unsent(record) ? 'open' : 'failed') : STATES.has(record.status) ? record.status : 'open',
       ...(tidy(record.result, 300) ? { result: tidy(record.result, 300) } : record.status === 'doing' && !unsent(record) ? { result: action.type === 'gmail-reply' ? 'It may not have gone: look in Gmail’s Sent.' : 'It was stopped before it finished.' } : {}),
       asks: Number.isInteger(record.asks) ? record.asks : 0, createdAt, updatedAt: Number.isFinite(record.updatedAt) ? record.updatedAt : createdAt,
-      expiresAt: Number.isFinite(record.expiresAt) ? record.expiresAt : createdAt + 12 * HOUR
+      expiresAt: Number.isFinite(record.expiresAt) ? record.expiresAt : createdAt + 12 * HOUR,
+      // How many times it, or what state it's in, has changed: an email box's page keeps the newest it's seen, so this
+      // only goes up (a reply that was on its way when he quit is another state now, so it counts too).
+      rev: (Number.isInteger(record.rev) && record.rev >= 0 ? record.rev : 0) + (record.status === 'doing' ? 1 : 0)
     };
   }
   /**
    * What the window and the conversation are given: no command, and of a link only where it goes. A reply's words are
-   * shown (they're the user's to read before sending, and to change), with whom it's to.
+   * shown (they're the user's to read before sending, and to change), with whom it's to; and a reply whose people are
+   * known, as the email box the page draws and changes (`compose`).
    */
   const view = (record) => record && { id: record.id, kind: record.kind, label: record.label, ask: record.ask, why: record.why, status: record.status,
     ...(record.assure ? { assure: record.assure } : {}), ...(record.result ? { result: record.result } : {}), untrusted: record.untrusted, expiresAt: record.expiresAt,
     ...(record.group ? { group: record.group } : {}), ...(record.undoUntil && record.status === 'doing' ? { undoUntil: record.undoUntil } : {}),
-    ...(record.action?.type === 'gmail-reply' ? { text: record.action.body, to: record.action.to, replyAll: record.action.replyAll } : {}),
+    ...(record.action?.type === 'gmail-reply' ? { text: record.action.body, to: record.action.to, replyAll: record.action.replyAll, ...(record.action.defaults ? { compose: composeView(record) } : {}) } : {}),
     ...(record.action?.type === 'open-link' ? { site: (() => { try { return new URL(record.action.url).hostname.replace(/^www\./, ''); } catch { return ''; } })() } : {}) };
 
   async function start() {
@@ -600,7 +794,7 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
     return starting;
   }
 
-  return {
+  const store = {
     start,
     get ready() {
       return ready;
@@ -622,7 +816,7 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
         const old = records.find((record) => record.key === fresh.key);
         if (old) {
           if (['declined', 'done', 'doing'].includes(old.status) || old.asks >= MOST_ASKS || (old.status === 'failed' && at - old.updatedAt < FAILED_REST_MS)) continue;
-          Object.assign(old, { ...fresh, id: old.id, asks: old.asks, createdAt: old.createdAt, status: 'open' });
+          Object.assign(old, { ...fresh, id: old.id, asks: old.asks, createdAt: old.createdAt, status: 'open', rev: (old.rev || 0) + 1 });
           delete old.result;
           out.push(old);
         } else {
@@ -666,7 +860,10 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
       const hit = [...new Set((ids || []).map(String))].map(find).filter((record) => record && WAITING.has(record.status));
       const status = op === 'yes' ? 'doing' : op === 'later' ? 'later' : op === 'no' ? 'declined' : '';
       if (!status) return [];
-      for (const record of hit) Object.assign(record, { status, updatedAt: at });
+      for (const record of hit) {
+        Object.assign(record, { status, updatedAt: at });
+        touch(record);
+      }
       if (hit.length) {
         await persist();
         notify();
@@ -680,6 +877,7 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
       const record = find(id);
       if (!record || record.status !== 'doing') return;
       Object.assign(record, { status: ok ? 'done' : 'failed', result: tidy(text, 300), updatedAt: now() });
+      touch(record);
       delete record.undoUntil;
       delete record.started;
       await persist();
@@ -687,17 +885,101 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
       log(`offers: one ${ok ? 'done' : 'not done'}`);
     },
     /**
-     * A reply's words, changed by the user before it's sent (its card's Edit). Only while it's still waiting on them.
-     * @returns {Promise<boolean>}
+     * A reply changed by the user before it's sent. Given a string it's the reply's words (its card's Edit, the lock
+     * screen's Reply), and only while it's still waiting on them: true when it was changed. Given a patch (the email box:
+     * {to, cc, bcc, body}) it's `change`'s, and answers as that does.
+     * @param {string} id
+     * @param {string|object} what
+     * @returns {Promise<boolean|object>}
      */
-    async edit(id, text) {
+    async edit(id, what) {
+      if (what && typeof what === 'object') return store.change(id, what);
       await start();
       const record = find(id);
       if (!record || !WAITING.has(record.status) || record.action?.type !== 'gmail-reply') return false;
-      const action = actionOf({ ...record.action, body: String(text ?? '') });
+      // An empty reply isn't one, whatever it's kept with.
+      if (!replyWords(what)) return false;
+      const action = actionOf({ ...record.action, body: String(what ?? '') });
       if (!action) return false;
       record.action = action;
       record.updatedAt = now();
+      touch(record);
+      await persist();
+      notify();
+      return true;
+    },
+    /**
+     * The email box's change to a reply: only what the patch names, each field checked (changeReply); one that's refused
+     * is refused whole. Allowed while it waits on them, and after it failed (to look it over and send again).
+     * @param {string} id
+     * @param {{to?:string[], cc?:string[], bcc?:string[], subject?:string, body?:string, removeAttachments?:number[]}} patch
+     * @returns {Promise<{ok:true, changed:boolean, compose:object}|{ok:false, error:string, bad?:string[], compose?:object}>}
+     */
+    async change(id, patch) {
+      await start();
+      tidyUp();
+      const record = find(id);
+      if (!record || record.action?.type !== 'gmail-reply' || !record.action.defaults) return { ok: false, error: 'gone' };
+      if (!WAITING.has(record.status) && record.status !== 'failed') return { ok: false, error: 'already-done', compose: composeView(record) };
+      const done = changeReply(record.action, patch);
+      if (!done.ok) return { ok: false, error: done.error, ...(done.bad ? { bad: done.bad } : {}), compose: composeView(record) };
+      if (done.changed) {
+        record.action = done.action;
+        record.updatedAt = now();
+        touch(record);
+        await persist();
+        notify();
+      }
+      return { ok: true, changed: done.changed, compose: composeView(record) };
+    },
+    /**
+     * Send, from the email box: the page's whole draft is taken (so nothing still waiting to be saved is missed), checked,
+     * and the reply taken up, all before anything else can come between: the words that go are the words in the box.
+     * One that failed is tried again. What's taken is handed back with its action, for doing (queueReply); asked again
+     * while it's on its way, it's the same one.
+     * @returns {Promise<{ok:true, taken?:object, compose:object}|{ok:false, error:string, bad?:string[], compose?:object}>}
+     */
+    async submit(id, patch = {}) {
+      await start();
+      tidyUp();
+      const record = find(id);
+      if (!record || record.action?.type !== 'gmail-reply' || !record.action.defaults) return { ok: false, error: 'gone' };
+      if (record.status === 'doing') return { ok: true, compose: composeView(record) };
+      if (!WAITING.has(record.status) && record.status !== 'failed') return { ok: false, error: 'already-done', compose: composeView(record) };
+      const was = record.status;
+      const done = changeReply(record.action, patch);
+      if (!done.ok) return { ok: false, error: done.error, ...(done.bad ? { bad: done.bad } : {}), compose: composeView(record) };
+      const changed = done.changed;
+      if (changed) {
+        record.action = done.action;
+        record.updatedAt = now();
+        touch(record);
+      }
+      const fit = replyFit(record.action);
+      if (!fit.ok) {
+        // What was written is kept, though it can't go yet.
+        if (changed) {
+          await persist();
+          notify();
+        }
+        return { ok: false, error: fit.error, compose: composeView(record) };
+      }
+      Object.assign(record, { status: 'doing', updatedAt: now() });
+      if (was === 'failed') delete record.result;
+      touch(record);
+      await persist();
+      notify();
+      log('offers: 1 taken up');
+      return { ok: true, taken: clone({ ...view(record), action: record.action }), compose: composeView(record) };
+    },
+    /** One that failed, waiting on them again: to look over and send again, or to call off. @returns {Promise<boolean>} */
+    async retry(id) {
+      await start();
+      const record = find(id);
+      if (!record || record.status !== 'failed' || record.action?.type !== 'gmail-reply') return false;
+      Object.assign(record, { status: 'open', updatedAt: now() });
+      delete record.result;
+      touch(record);
       await persist();
       notify();
       return true;
@@ -708,6 +990,7 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
       const record = find(id);
       if (!record || record.status !== 'doing') return;
       record.undoUntil = until;
+      touch(record);
       await persist();
       notify();
     },
@@ -725,6 +1008,7 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
       const record = find(id);
       if (!record || record.status !== 'doing') return false;
       Object.assign(record, { status: 'open', updatedAt: now() });
+      touch(record);
       delete record.undoUntil;
       delete record.started;
       await persist();
@@ -770,6 +1054,7 @@ export function createOffers({ storage, now = Date.now, log = () => undefined, o
       notify();
     }
   };
+  return store;
 }
 
 /**
@@ -844,5 +1129,75 @@ export function createOfferRunner({ tasks, calendars = null, openExternal, googl
       return { ok: true, text: `Okay, I’ll remind you ${dueWords(task, at)}: ${lower(task.text)}.` };
     }
     return { ok: false, text: 'That isn’t something I can do.' };
+  };
+}
+
+/**
+ * The 'offer' source of jester/compose (compose.js createComposeRouter): the reply drafted under an email that came in,
+ * read and changed in the email box on a page (the user, 2026-12-17). Edit keeps what the page changed; Send takes the
+ * page's whole draft and the reply together, checks it and begins it without a word aloud (they're looking at it), with
+ * the ten seconds to Undo that the lock screen's Send has; Cancel calls it off; Undo calls it back while it still can be.
+ * The same message from every page of theirs (the Mac's window, the website, the iPhone app): offers aren't a chat's.
+ * @param {object} deps
+ * @param {() => ReturnType<typeof createOffers>|null} deps.store  the offers (made after this, so asked for each time)
+ * @param {(taken:object) => Promise<unknown>} deps.begin  begins a reply that was taken up: handed to the outbox, how it went kept on its offer
+ * @param {(id:string) => Promise<boolean>} deps.undo  calls one on its way back (true when it was still in its seconds)
+ * @param {(ids:string[]) => unknown} [deps.settled]  those offers were answered by a click: no yes by voice is to them now
+ * @param {(sender:object) => boolean} [deps.allowed]  whether the page is one of his own windows
+ * @param {() => number} [deps.now]
+ */
+export function createOfferSource({ store, begin, undo, settled = () => undefined, allowed = () => true, now = Date.now }) {
+  const gone = { ok: false, error: 'gone' };
+  const ready = (sender) => {
+    const offers = store();
+    return allowed(sender) && offers?.ready ? offers : null;
+  };
+  const failure = (done) => ({ ok: false, error: done.error, ...(done.bad ? { bad: done.bad } : {}), ...(done.compose ? { compose: done.compose } : {}) });
+  return {
+    async edit(request, sender) {
+      const offers = ready(sender);
+      if (!offers) return gone;
+      const was = offers.get(request.id)?.compose?.rev;
+      const done = await offers.change(request.id, request.patch || {});
+      if (!done.ok) return failure(done);
+      return { ok: true, compose: done.compose, ...(typeof request.rev === 'number' && typeof was === 'number' && request.rev < was ? { stale: true } : {}) };
+    },
+    async send(request, sender) {
+      const offers = ready(sender);
+      if (!offers) return gone;
+      const done = await offers.submit(request.id, request.patch || {});
+      if (!done.ok) return failure(done);
+      if (done.taken) {
+        settled([request.id]);
+        await begin(done.taken);
+      }
+      return { ok: true, compose: offers.get(request.id)?.compose || done.compose };
+    },
+    async cancel(request, sender) {
+      const offers = ready(sender);
+      if (!offers) return gone;
+      const offer = offers.get(request.id);
+      if (!offer?.compose) return gone;
+      const compose = () => offers.get(request.id)?.compose;
+      if (offer.status === 'declined' || offer.status === 'expired') return { ok: true, compose: compose() };
+      if (!WAITING.has(offer.status) && offer.status !== 'doing' && offer.status !== 'failed') return { ok: false, error: 'already-done', compose: compose() };
+      // On its way: called back first, if it still can be (they said don't send it); else it's gone.
+      if (offer.status === 'doing' && !(offer.undoUntil > now() && (await undo(request.id)))) return { ok: false, error: 'too-late', compose: compose() };
+      if (offer.status === 'failed') await offers.retry(request.id);
+      await offers.answer([request.id], 'no');
+      settled([request.id]);
+      return { ok: true, compose: compose() };
+    },
+    async undo(request, sender) {
+      const offers = ready(sender);
+      if (!offers) return gone;
+      const offer = offers.get(request.id);
+      if (!offer?.compose) return gone;
+      const compose = () => offers.get(request.id)?.compose;
+      // Already called back (a second tap, another of their screens): it's open again, as asked.
+      if (WAITING.has(offer.status)) return { ok: true, compose: compose() };
+      if (offer.status !== 'doing' || !(offer.undoUntil > now()) || !(await undo(request.id))) return { ok: false, error: 'too-late', compose: compose() };
+      return { ok: true, compose: compose() };
+    }
   };
 }

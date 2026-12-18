@@ -1,0 +1,921 @@
+/*
+ * The email box (compose-box.js): an email Jester means to send, drawn like a mail app's compose sheet, every part of
+ * it a field to tap and change, with a full-width Send and a quieter Cancel under it (the user, 2026-12-17).
+ *
+ * Loaded after home.css and phone.css, and kept to itself: nothing here leans on a rule of theirs, and the colours are
+ * the window's own tokens (home.css :root), so it takes whatever palette the page has. The Mac's window and his
+ * website draw the box from the plain rules; a phone's own (the card as a tall sheet, the keyboard) are `html.phone`'s,
+ * as in phone.css.
+ *
+ * Two rules the box keeps everywhere: nothing in it can be wider than its card (every run of text wraps, even an
+ * address with no break in it), and Send and Cancel are two short words that never wrap or shrink.
+ */
+
+.compose-box {
+  --cb-ink: var(--text, #efe9f7);
+  --cb-dim: var(--dim, #a79bbe);
+  --cb-faint: var(--faint, #867d9d);
+  --cb-line: var(--edge, #2a2138);
+  --cb-line-hi: var(--edge-hi, #3b2f50);
+  --cb-paper: var(--raised, #110d18);
+  --cb-well: var(--field, #0c0911);
+  --cb-accent: var(--orb, #b69cf5);
+  --cb-fill: var(--ring-fill, #8259cf);
+  --cb-ok: var(--ok, #78d3a6);
+  --cb-warn: var(--warn, #f1b46a);
+  --cb-bad: var(--bad, #ff8a9b);
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--cb-ink);
+  font-size: 14.5px;
+  line-height: 1.45;
+  text-align: left;
+  /* The window keeps its text from being selected; an email is for reading and writing. */
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* `:where` keeps these at the lowest weight: each part below sets its own colour and size. */
+:where(.compose-box) :is(button, input, textarea) {
+  font: inherit;
+  color: inherit;
+}
+
+:where(.compose-box) button {
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+}
+
+.compose-box :is(input, textarea) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* ——— The card an email box is on ——— */
+
+.card.compose-card {
+  display: block;
+  width: 100%;
+  padding: 12px 14px 12px;
+  align-items: stretch;
+}
+
+/* On a line of the chat (the Mac's window, his website): wider than a timer's card, to write in. */
+.line.carded .card.compose-card {
+  width: min(560px, 100%);
+}
+
+.card.compose-card.closable {
+  position: relative;
+}
+
+/* A reply drafted under an email that came in: the box has the card's whole width, under the email's own words. */
+.card.has-compose {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.card.has-compose > .mail-compose {
+  flex: 1 0 100%;
+  order: 3;
+  min-width: 0;
+  margin-top: 4px;
+}
+
+/* The Mac's window and his website: the fields scroll inside the box, so a long message can't push Send and Cancel
+   off the screen (on a phone the card itself scrolls, under a sticky foot: below). */
+html:not(.phone) .compose-box .cb-sheet {
+  max-height: min(44vh, 340px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* ——— The heading ——— */
+
+.cb-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding-bottom: 6px;
+}
+
+.cb-mode {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--cb-accent);
+}
+
+.cb-edited {
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--cb-warn) 55%, transparent);
+  border-radius: 999px;
+  color: var(--cb-warn);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+/* The keyboard's way out, only while a field has it. */
+.cb-done {
+  margin-left: auto;
+  min-width: 44px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--cb-accent);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.card.compose-card.closable .cb-head {
+  padding-right: 40px;
+}
+
+/* ——— The sheet: From, To, Cc, Bcc, Subject, the message, what's attached ——— */
+
+.cb-sheet {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cb-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 3px 0;
+  border-top: 1px solid var(--cb-line);
+}
+
+.cb-label {
+  flex: none;
+  width: 3.6em;
+  padding-top: 7px;
+  color: var(--cb-faint);
+  font-size: 13px;
+}
+
+.cb-value {
+  min-width: 0;
+  padding-top: 7px;
+  color: var(--cb-dim);
+  overflow-wrap: anywhere;
+}
+
+/* The recipients: chips, wrapping, then the box for the next one. */
+.cb-field {
+  flex: 1 1 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.cb-chips {
+  display: contents;
+}
+
+.cb-chip {
+  display: inline-flex;
+  align-items: stretch;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--cb-line-hi);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--cb-fill) 16%, transparent);
+}
+
+.cb-chip-text {
+  min-width: 0;
+  min-height: 32px;
+  padding: 3px 4px 3px 11px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.3;
+  /* An address has no breaks in it: it wraps anywhere rather than past the card. */
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.cb-chip-x {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  border: 0;
+  border-radius: 0 14px 14px 0;
+  background: transparent;
+  color: var(--cb-faint);
+}
+
+/* Once it can't be changed (on its way, over, or failed) a chip is words, which can be selected and copied. */
+span.cb-chip-text {
+  display: inline-flex;
+  align-items: center;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* The × is small to look at and big enough to hit. */
+.cb-chip-x::after {
+  content: '';
+  position: absolute;
+  inset: -6px -4px;
+}
+
+.cb-chip-x .icon-svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.2;
+}
+
+/* A list drawn up to its limit (50 addresses, 20 files) and "+N more" after it: nothing that would go is out of sight. */
+.cb-more-items {
+  flex: none;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px dashed var(--cb-line-hi);
+  border-radius: 14px;
+  background: transparent;
+  color: var(--cb-accent);
+  font-size: 13.5px;
+  white-space: nowrap;
+}
+
+.cb-more-items.is-static {
+  display: inline-flex;
+  align-items: center;
+  color: var(--cb-dim);
+}
+
+.cb-more-row {
+  display: flex;
+}
+
+.cb-more-row .cb-more-items {
+  min-height: 40px;
+}
+
+/* A reply whose people couldn't be read: its To is the one thing to fill in. */
+.cb-row.is-blind {
+  border-top-color: var(--cb-warn);
+}
+
+/* Not an address main would take: said by its edge as well as its colour, and Send is off until it's fixed. */
+.cb-chip.is-bad {
+  border-style: dashed;
+  border-color: var(--cb-bad);
+  background: color-mix(in srgb, var(--cb-bad) 12%, transparent);
+  color: var(--cb-bad);
+}
+
+.cb-input {
+  flex: 1 1 6ch;
+  min-width: 6ch;
+  min-height: 34px;
+  padding: 4px 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: var(--cb-ink);
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.cb-input::placeholder {
+  color: var(--cb-faint);
+}
+
+.cb-input:focus-visible,
+.cb-body:focus-visible {
+  outline: none;
+}
+
+/* A row with the keyboard in it. */
+.cb-row:focus-within {
+  border-top-color: color-mix(in srgb, var(--cb-accent) 60%, var(--cb-line));
+}
+
+.cb-more {
+  flex: none;
+  min-height: 34px;
+  margin-left: auto;
+  padding: 0 2px 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--cb-accent);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.cb-subject .cb-field {
+  align-items: flex-start;
+}
+
+.cb-subject-input {
+  width: 100%;
+  flex: 1 1 100%;
+  font-weight: 600;
+}
+
+/* A reply's or a forward's subject can't be changed (Gmail has no way to): dimmed, and said. */
+.cb-fixed {
+  flex: 1 1 100%;
+  min-width: 0;
+  padding: 7px 0;
+  color: var(--cb-faint);
+  overflow-wrap: anywhere;
+}
+
+.cb-subject.is-fixed .cb-label {
+  opacity: 0.7;
+}
+
+.cb-hint {
+  margin: 0 0 4px;
+  /* Under the subject's words: the label is 3.6 × 13 px wide, and a 10 px gap. */
+  padding-left: calc(3.6 * 13px + 10px);
+  color: var(--cb-faint);
+  font-size: 12px;
+}
+
+/* The message: as it will read, growing as it's written. */
+.cb-body::placeholder {
+  color: var(--cb-faint);
+}
+
+.cb-body {
+  display: block;
+  width: 100%;
+  min-height: 7.5em;
+  margin: 0;
+  padding: 10px 0 8px;
+  border: 0;
+  border-top: 1px solid var(--cb-line);
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: var(--cb-ink);
+  font-size: 15px;
+  line-height: 1.5;
+  resize: none;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* What main says of how it'll go (it sends as plain text): under the words it's about. */
+.cb-info {
+  margin: 0;
+  padding: 0 0 8px;
+  color: var(--cb-warn);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+/* What it answers or forwards: to look at. */
+.cb-quoted {
+  margin: 2px 0 8px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--cb-line-hi);
+  color: var(--cb-faint);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.cb-quoted p {
+  margin: 0;
+}
+
+.cb-quoted-head {
+  color: var(--cb-dim);
+  font-weight: 600;
+}
+
+.cb-quoted-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+
+.cb-files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.cb-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 2px 2px 2px 10px;
+  border: 1px solid var(--cb-line-hi);
+  border-radius: 10px;
+  background: var(--cb-well);
+  font-size: 13.5px;
+}
+
+.cb-file .icon-svg {
+  width: 16px;
+  height: 16px;
+  color: var(--cb-faint);
+}
+
+.cb-file-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cb-file-size {
+  flex: none;
+  color: var(--cb-faint);
+  font-size: 12px;
+}
+
+.cb-file-tag {
+  flex: none;
+  padding-right: 8px;
+  color: var(--cb-faint);
+  font-size: 12px;
+}
+
+.cb-file-x {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--cb-faint);
+}
+
+.cb-file-x .icon-svg {
+  width: 14px;
+  height: 14px;
+  color: inherit;
+  stroke-width: 2.2;
+}
+
+/* ——— Folded to a line: sent, not sent, or on its way with its seconds to undo ——— */
+
+.cb-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 4px 0 2px;
+  color: var(--cb-dim);
+}
+
+.cb-summary-glyph {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--cb-faint) 18%, transparent);
+  color: var(--cb-dim);
+}
+
+.compose-box.is-sent .cb-summary-glyph {
+  background: color-mix(in srgb, var(--cb-ok) 18%, transparent);
+  color: var(--cb-ok);
+}
+
+.cb-summary-glyph .icon-svg {
+  width: 15px;
+  height: 15px;
+}
+
+.cb-summary-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Under the line, in line with its words: a change that came too late to go. */
+.cb-summary-note {
+  flex: 1 1 100%;
+  padding-left: 36px;
+  color: var(--cb-warn);
+  font-size: 12.5px;
+}
+
+.cb-undo {
+  flex: none;
+  min-width: 64px;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--cb-line-hi);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--cb-ink);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ——— Under the box: what's wrong, why Send is off, Send and Cancel ——— */
+
+.cb-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--cb-line);
+  background: var(--cb-paper);
+}
+
+.cb-note,
+.cb-why {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.cb-note {
+  color: var(--cb-bad);
+}
+
+.cb-why {
+  color: var(--cb-warn);
+}
+
+/* An email he asked about that didn't go: the question's over, so the way on is to ask again. */
+.cb-again {
+  margin: 0;
+  color: var(--cb-dim);
+  font-size: 14px;
+}
+
+.cb-acts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Two short, fixed words: they never wrap, shrink or get cut. */
+.cb-send,
+.cb-cancel {
+  width: 100%;
+  flex: none;
+  white-space: nowrap;
+  overflow: visible;
+  text-align: center;
+}
+
+.cb-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 0 20px;
+  border: 1px solid var(--cb-fill);
+  border-radius: 14px;
+  background: var(--cb-fill);
+  color: var(--cb-ink);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.cb-send:hover:not(:disabled) {
+  background: var(--ring, #8a63d8);
+}
+
+.cb-cancel {
+  min-height: 40px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--cb-dim);
+  font-size: 15px;
+}
+
+.cb-cancel:hover:not(:disabled) {
+  color: var(--cb-ink);
+  background: var(--raised-hi, rgba(255, 255, 255, 0.05));
+}
+
+.cb-send:disabled,
+.cb-cancel:disabled,
+.cb-undo:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.cb-spin {
+  display: none;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid color-mix(in srgb, var(--cb-ink) 30%, transparent);
+  border-top-color: var(--cb-ink);
+  border-radius: 50%;
+}
+
+.cb-send.is-busy .cb-spin {
+  display: inline-block;
+  animation: cb-spin 0.8s linear infinite;
+}
+
+.cb-send.is-busy:disabled {
+  opacity: 0.85;
+}
+
+@keyframes cb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.compose-box button:focus-visible {
+  outline: 2px solid var(--ring, #8a63d8);
+  outline-offset: 2px;
+}
+
+/* Going over is read-only: fields dimmed a little, nothing to tap. */
+.compose-box.is-sending .cb-sheet,
+.compose-box.is-failed .cb-sheet {
+  opacity: 0.7;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cb-send.is-busy .cb-spin {
+    animation-duration: 2.4s;
+  }
+}
+
+/* ——— On a phone: the card is a tall sheet (the normal one is a swipe-through 78 vw by 40 vh), fields are 16 px so
+   iOS doesn't zoom in on them, taps are 44 px, and Send and Cancel stay at the card's foot while the box scrolls ——— */
+
+html.phone .card-row > .card.compose-card,
+html.phone .card-row > .card.has-compose {
+  /* All the width; the next card, if any, is off to the side. */
+  flex: 0 0 100%;
+  max-height: var(--compose-max, min(72vh, 600px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  /* The heading and the foot stick over the card's top and bottom edges: what the browser scrolls into sight (the caret of
+     a message being written) is kept clear of them, not left behind Send and Cancel. phone.js does the same by hand,
+     for a WebKit that doesn't read this. */
+  scroll-padding-top: 56px;
+  scroll-padding-bottom: 96px;
+}
+
+html.phone .card-row > .card.compose-card {
+  display: block;
+  /* No room at the top or foot of its own: the heading and the foot (both sticky) carry theirs. */
+  padding: 0 14px;
+}
+
+/* phone.css lets a card with a field in focus grow to its whole height, for the screen's one scroll area to carry. An
+   email box is the exception: it scrolls inside the card, under its own heading and over its own Send and Cancel
+   (sticky, below), which is the one thing that keeps them in reach with a long message and the keyboard up. */
+html.phone.keyboard #card-row > .card.compose-card:has(:is(input, textarea, select, [contenteditable='true']):focus),
+html.phone.keyboard #card-row > .card.has-compose:has(:is(input, textarea, select, [contenteditable='true']):focus) {
+  max-height: var(--compose-max, min(72vh, 600px));
+  overflow-y: auto;
+}
+
+html.phone .card.compose-card[data-kind],
+html.phone .card.has-compose[data-kind] {
+  --card-edge: var(--orb, #b69cf5);
+  /* One flat ground, so the heading and foot (which cover what scrolls under them) don't show as bands. */
+  background: var(--cb-paper, var(--raised, #110d18));
+}
+
+/* A reply under an email: its words, then the box across the card, then its other steps. */
+html.phone .card-row > .card.has-compose {
+  grid-template-areas:
+    'glyph words'
+    'compose compose'
+    'acts acts';
+}
+
+html.phone .card-row > .card.has-compose > .mail-compose {
+  grid-area: compose;
+  min-width: 0;
+}
+
+html.phone .compose-box :is(input, textarea) {
+  font-size: 16px;
+}
+
+html.phone .cb-label {
+  padding-top: 11px;
+}
+
+html.phone .cb-value,
+html.phone .cb-fixed {
+  padding-top: 11px;
+  padding-bottom: 8px;
+}
+
+html.phone .cb-input {
+  min-height: 40px;
+  padding: 8px 0;
+}
+
+html.phone .cb-chip-text {
+  min-height: 36px;
+  font-size: 15px;
+}
+
+html.phone .cb-chip-x {
+  width: 34px;
+}
+
+html.phone .cb-more {
+  min-height: 40px;
+  padding: 0 2px 0 10px;
+  font-size: 14px;
+}
+
+html.phone .cb-body {
+  padding: 12px 0 10px;
+  min-height: 8.5em;
+}
+
+html.phone .cb-file-x {
+  width: 44px;
+  height: 44px;
+}
+
+html.phone .cb-done {
+  min-height: 40px;
+}
+
+html.phone .cb-undo {
+  min-height: 44px;
+}
+
+/* Folded to a line there's no foot to carry the card's bottom padding: the line has its own. */
+html.phone .card.compose-card .cb-summary {
+  padding-bottom: 12px;
+}
+
+html.phone .cb-send {
+  min-height: 50px;
+  border-radius: 16px;
+}
+
+html.phone .cb-cancel {
+  min-height: 44px;
+}
+
+/* The card's own close button, first in the card, stays in its corner over the heading and takes no room of its own. */
+html.phone .card-row > .card.compose-card > .card-close {
+  position: sticky;
+  top: 0;
+  right: auto;
+  z-index: 4;
+  margin: 0 -14px -44px auto;
+}
+
+/* The heading, with its Done, stays at the top while the box scrolls under it: the keyboard's way out is always there. */
+html.phone .cb-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  margin: 0 -14px;
+  padding: 12px 14px 6px;
+  background: var(--cb-paper);
+}
+
+/* A reply under an email has the email's own words above it: its heading is the box's, not the card's top. */
+html.phone .card.has-compose .cb-head {
+  margin: 0;
+  padding: 0 0 6px;
+}
+
+/* The foot stays in sight while the box scrolls under it. */
+html.phone .cb-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin: 0 -14px;
+  padding: 10px 14px 12px;
+  box-shadow: 0 -10px 14px -8px var(--cb-paper);
+}
+
+/* A reply under an email has its foot inside the card's own padding. */
+html.phone .card.has-compose .cb-foot {
+  margin-bottom: -12px;
+}
+
+/*
+ * Writing: the orb and the box under it make way (phone.js marks the page `composing` while a field of an email box
+ * has the keyboard), so the email has what's above the keyboard to itself. They don't leave the page, only its flow:
+ * the orb is still there for when the keyboard goes.
+ */
+html.phone.composing #main > .bottom {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* The keyboard up leaves little room: Cancel moves beside Send, so the foot is one row. Still two short words. */
+html.phone.composing .cb-acts {
+  flex-direction: row-reverse;
+  align-items: center;
+  gap: 8px;
+}
+
+html.phone.composing .cb-send {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+html.phone.composing .cb-cancel {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 88px;
+}
+
+/* A short screen (an iPhone SE's 568 pt) even with no keyboard: Send and Cancel share a row, so the foot, with a reason or
+   a note above it, leaves the fields room to show (stacked they took most of the card, and "who is this to?" had only
+   From and To to show beside it). */
+@media (max-height: 640px) {
+  html.phone .cb-acts {
+    flex-direction: row-reverse;
+    align-items: center;
+    gap: 8px;
+  }
+
+  html.phone .cb-send {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    min-height: 46px;
+  }
+
+  html.phone .cb-cancel {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 88px;
+  }
+
+  html.phone .cb-foot {
+    padding-top: 8px;
+    padding-bottom: 10px;
+  }
+}
+
+/* A short screen with the keyboard up (a small phone, or turned sideways): the heading scrolls away with the rest, and
+   the foot is as slim as a 44 px tap allows, so what's written in has room. */
+@media (max-height: 700px) {
+  html.phone.composing .cb-head {
+    position: static;
+  }
+
+  html.phone.composing .cb-foot {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  html.phone.composing .cb-send {
+    min-height: 44px;
+  }
+
+  html.phone.composing .cb-cancel {
+    min-height: 40px;
+  }
+}
+
+/* No keyboard, but a field still has the cursor (a hardware one): the home indicator's room is kept under the card. */
+html.phone.composing:not(.keyboard) .card-row {
+  padding-bottom: calc(14px + var(--safe-bottom, 0px));
+}
