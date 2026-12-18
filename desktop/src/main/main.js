@@ -151,6 +151,7 @@ import { calendarDayOf, COMPUTER_TOOLS, eventCards } from './work-cards.js';
 import { createArtwork, createNowPlaying, MEDIA_ACTIONS, NOW_PLAYING_JXA } from './now-playing.js';
 import { createWhereabouts } from './whereabouts.js';
 import { createDeviceLocate } from './device-location.js';
+import { createPhoneHands, sealBoxes } from './phone-hands.js';
 import { createDevices } from './devices.js';
 import { createPush } from './push.js';
 import { createApns } from './apns.js';
@@ -4214,6 +4215,11 @@ function listenToPages() {
       // On a server: a browser saying where it is, asked by device-location.js (web/shim.js answers).
       case 'jester/where-told':
         return { ok: !!sender?.remote && !!deviceLocate?.told(sender.remote, message) };
+      // On a server: his iPhone app saying what it can run itself, and its answer to a step (phone-hands.js, web/shim.js).
+      case 'jester/phone-hands':
+        return { ok: SERVER && !!sender?.remote && !!phoneHands?.told(sender.remote, message) };
+      case 'jester/phone-did':
+        return { ok: SERVER && !!sender?.remote && !!phoneHands?.did(sender.remote, message) };
       case 'jester/research': {
         if (!url.startsWith('jester://app/home/')) return { ok: false };
         // The bar's Stop: what it shows (a search, or a briefing's reading), and nothing else at work.
@@ -5134,6 +5140,8 @@ let deviceLocate = null;
 let locateHere = null;
 /** On a server: the Mac's hands, when it's connected (remote-hands.js). */
 let remoteHands = null;
+/** On a server: his iPhone app's own hands, what it runs itself without the Mac (phone-hands.js). */
+let phoneHands = null;
 /** What was kept for when the Mac was back (later.js): his server's, where a Mac can be away. */
 let later = null;
 /** Other apps' MCP servers the user added (plugins.js): started only when a task needs one. */
@@ -5536,6 +5544,8 @@ async function abilitiesNow() {
   return SERVER ? {
     // The Mac's, while it's connected; with none, there's no computer to work, and the last one's work is away.
     ...(remoteHands.abilities || { computer: false, macAway: gone ? { name: gone.name, since: gone.since, abilities: gone.abilities } : null }),
+    // What a connected phone runs itself (phone-hands.js): with the Mac away, those scripts still run now.
+    phoneScripts: phoneHands?.count ? phoneHands.runnable(remoteHands.scriptBlocks()) : [],
     web: webReady() || !!remoteHands.abilities?.web,
     google: webSearch.google,
     // Pages read here, on the server: its own Scrapling (setup.sh).
@@ -5576,7 +5586,16 @@ function startWebGateway() {
   devices.start().catch((err) => log('devices: couldn’t be read:', err.message));
   webLogin = createWebLogin({ storage: storage.local, log });
   webLogin.start().catch((err) => log('sign-in: the password couldn’t be read:', err.message));
+  // His iPhone app's own hands (phone-hands.js): a script's step may run there, and the files it needs are sealed for
+  // it on the Mac and carried here unread. Kept beside his other state.
+  phoneHands = createPhoneHands({
+    file: path.join(app.getPath('userData'), 'phone-boxes.json'),
+    talking: () => webGateway?.voiceClient || null,
+    seal: (phones) => remoteHands.sealFor(phones),
+    log
+  });
   remoteHands = createRemoteHands({
+    phones: phoneHands,
     // His settings, one set everywhere (settings-sync.js): sent to a Mac as it links; a Mac's own change kept here and
     // sent on to any other Mac; nothing more for one that's gone.
     onJoin: (client) => {
@@ -5631,8 +5650,16 @@ function startWebGateway() {
     // A task begun on a computer itself is the chat in front's.
     adopt: () => sessions?.frontKey || 'local',
     onChange: () => (syncTraining(), post(desktopState()), devicesChanged(), laterSoon()),
-    // The Mac's scripts changed, or the Mac came or went: Controls, on his website, reads them again.
-    onScriptsChanged: (change) => post({ type: 'jester/scripts-changed', ...change }),
+    // The Mac's scripts changed, or the Mac came or went: Controls, on his website, reads them again. A Mac that came,
+    // or whose scripts changed, seals its shared files for his phones again (phone-hands.js): at once as it joins (its
+    // scripts arrive just after its hello, and remote-hands.js asks again then), and at most every little while after,
+    // as what's on changes often.
+    onScriptsChanged: (change) => {
+      post({ type: 'jester/scripts-changed', ...change });
+      if (!remoteHands?.connected) return;
+      if (change?.mac) void phoneHands?.boxesSoon();
+      else phoneHands?.boxesLater();
+    },
     log
   });
   storage.local.get('macLastGone').then(({ macLastGone }) => remoteHands.remember(macLastGone)).catch(() => undefined);
@@ -5672,6 +5699,7 @@ function startWebGateway() {
       client.leave?.();
       remoteHands.leave(client);
       deviceLocate?.gone(client);
+      phoneHands?.gone(client);
       devices.leave(client);
     },
     onSeen: (client, seen) => devices.seen(client, seen),
@@ -6073,6 +6101,10 @@ async function handsAsked(frame) {
     // "How do I…?" from his brain on the server: shown here, on this Mac's screen (show_me).
     case 'show':
       return showHow(text);
+    // His phones' boxes (phone-hands.js): each block's shared files, read from its folder here and sealed for each
+    // phone, so his server carries them without being able to read them.
+    case 'seal-for':
+      return scripts ? sealBoxes({ phones: frame.phones, blocks: scripts.shared(), log }) : [];
     // His checkup, on the server: this Mac's own part (doctor.js macPart), plain data.
     case 'checkup':
       return doctor ? JSON.parse(JSON.stringify(await doctor.macPart())) : [];

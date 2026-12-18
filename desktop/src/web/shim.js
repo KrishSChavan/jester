@@ -62,6 +62,7 @@
       if (claimed) socket.send(JSON.stringify({ t: 'voice-claim' }));
       for (const frame of queue) socket.send(frame);
       queue = [];
+      tellHands();
       document.documentElement.dataset.server = 'on';
     };
     socket.onmessage = ({ data }) => {
@@ -77,6 +78,8 @@
       } else if (frame.t === 'msg') {
         if (frame.message?.type === 'jester/open-url') openUrl(frame.message);
         if (frame.message?.type === 'jester/where-ask') answerWhere(frame.message);
+        if (frame.message?.type === 'jester/phone-do') doHands(frame.message);
+        if (frame.message?.type === 'jester/phone-keep') keepHands(frame.message);
         for (const listener of messageListeners) {
           try {
             listener(frame.message, frame.sender, () => undefined);
@@ -1000,5 +1003,49 @@
       openMic();
     });
   }
+  /**
+   * His iPhone app's own hands (main/phone-hands.js): what it runs itself without the Mac (the Roku over home Wi-Fi),
+   * told to his server as this page connects and whenever the app says they've changed ('jester-hands' on window);
+   * steps it's given run there (`jesterPhone.hands.do`), answered as the Mac's program would answer; and boxes of a
+   * script's files, sealed on the Mac for this phone, opened and kept there (`hands.keep`), never here. Only in the
+   * app: anywhere else there's no `jesterPhone.hands`, nothing's said, and nothing's ever sent here to run.
+   */
+  const phoneHands = () => (inPhoneApp ? globalThis.jesterPhone?.hands || null : null);
+  async function tellHands() {
+    const hands = phoneHands();
+    if (!hands || !open) return;
+    try {
+      const state = (await hands.state()) || {};
+      const plain = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
+      ask({ t: 'msg', message: { type: 'jester/phone-hands', kinds: plain(state.kinds), seal: typeof state.seal === 'string' ? state.seal : '', held: plain(state.held) } }).catch(() => undefined);
+    } catch (err) {
+      console.error(err);
+    }
+  }
+  async function doHands({ id, block, kind, args, timeoutMs }) {
+    const hands = phoneHands();
+    let answer;
+    try {
+      answer = hands ? await hands.do({ block, kind, args: Array.isArray(args) ? args.map(String) : [], timeoutMs }) : { code: 2, out: '', err: 'That needs your Mac.' };
+    } catch (err) {
+      answer = { code: 1, out: '', err: String(err?.message || err) };
+    }
+    ask({ t: 'msg', message: { type: 'jester/phone-did', id, code: Number.isInteger(answer?.code) ? answer.code : 1, out: String(answer?.out ?? ''), err: String(answer?.err ?? '') } }).catch(() => undefined);
+  }
+  async function keepHands({ block, kind, version, box }) {
+    const hands = phoneHands();
+    if (!hands) return;
+    try {
+      // `phone`: the id this page gave his server (deviceId), which the box was sealed for and which opens it.
+      const kept = await hands.keep({ block, kind, version, box, phone: deviceId() });
+      if (!kept?.ok) console.warn('Jester: a box for this phone wasn’t kept:', kept?.why || 'no reason given');
+    } catch (err) {
+      console.error(err);
+    }
+    // What it holds now, told again: the app may say so itself too, and the server takes either.
+    tellHands();
+  }
+  globalThis.addEventListener?.('jester-hands', () => tellHands());
+
   connect();
 })();

@@ -41,6 +41,14 @@
  *   voice          his voice, made on this phone (VoiceMaker.swift): `ready` once it's fetched and made faster
  *                  than his server makes it; `fetched`; make({text, voice, tight, speed}) gives {bytes (a WAV, in
  *                  base64), type, seconds} or null; warm(voice) loads it. The app tells changes as `jester-voice`
+   *   hands          what this phone does itself for his server's steps (PhoneHands.swift): the projector when his
+   *                  Mac isn't on. state() gives {kinds: {kind: [first words]}, seal (the public key his Mac seals a
+   *                  script's settings to, base64), held: {block: version}}; do({block, kind, args, timeoutMs}) runs
+   *                  one step and gives {code, out, err} as the Mac's program would (rejecting only when the app
+   *                  couldn't be asked); keep({block, kind, version, box, phone?}) opens a sealed box of a script's
+   *                  settings and keeps it (phone: the page's device id the box was sealed to, else this page's own),
+   *                  giving {ok: true, kinds, seal, held} or {ok: false, why}. What's held changing is told as
+   *                  `jester-hands` (its detail the new state), and onChange(fn) listens for it
    *
    * Browser.swift puts what only it knows (the island, the insets) in `jesterPhoneNative` just before this runs.
    */
@@ -105,9 +113,47 @@
     warm: (named) => Promise.resolve(ask({ t: 'voice-warm', voice: typeof named === 'string' ? named : '' })).catch(() => undefined)
   };
 
+  /** This page's device id (web/shim.js deviceId): a script's settings are sealed to it as well as to this phone. */
+  const deviceId = () => {
+    try {
+      const id = localStorage.getItem('jesterDevice');
+      return /^[A-Za-z0-9_-]{8,64}$/.test(id || '') ? id : '';
+    } catch {
+      return '';
+    }
+  };
+  const handsState = (given) => {
+    const kinds = {};
+    for (const [kind, words] of Object.entries(given?.kinds && typeof given.kinds === 'object' ? given.kinds : {})) {
+      if (Array.isArray(words)) kinds[kind] = words.filter((word) => typeof word === 'string');
+    }
+    const held = {};
+    for (const [block, version] of Object.entries(given?.held && typeof given.held === 'object' ? given.held : {})) {
+      if (typeof version === 'string') held[block] = version;
+    }
+    return { kinds, seal: typeof given?.seal === 'string' ? given.seal : '', held };
+  };
+  const did = (given) => ({ code: Number.isInteger(given?.code) ? given.code : 1, out: String(given?.out ?? ''), err: String(given?.err ?? '') });
+  const hands = {
+    state: () => Promise.resolve(ask({ t: 'hands-state' })).then(handsState),
+    do: ({ block, kind, args, timeoutMs } = {}) =>
+      Promise.resolve(
+        ask({ t: 'hands-do', block: String(block || ''), kind: String(kind || ''), args: Array.isArray(args) ? args.map(String) : [], timeoutMs: Number(timeoutMs) > 0 ? Number(timeoutMs) : 30_000 })
+      ).then(did),
+    keep: ({ block, kind, version, box, phone } = {}) =>
+      Promise.resolve(
+        ask({ t: 'hands-keep', block: String(block || ''), kind: String(kind || ''), version: String(version || ''), box: String(box || ''), phone: /^[A-Za-z0-9_-]{8,64}$/.test(phone || '') ? phone : deviceId() })
+      ).then(
+        (state) => ({ ok: true, ...handsState(state) }),
+        (why) => ({ ok: false, why: String(why?.message || why || 'The box wasn’t kept.') })
+      ),
+    onChange: (fn) => listen('jester-hands', (detail) => fn(handsState(detail)))
+  };
+
   const phone = {
     version,
     voice,
+    hands,
     island: told.island === true || (told.island === undefined && insets.top >= ISLAND_TOP),
     insets,
     // 'own': the app keeps WebKit out of the keyboard (Browser.swift): the page moves for it from jester-keyboard only.

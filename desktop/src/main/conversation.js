@@ -1934,10 +1934,32 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   /** Connections whose calls were told what else could do their work, lately: a call to one again asks about later. */
   const toldInstead = new Map();
 
-  /** Whether a call is to a connection that's away right now (connections.js). */
+  /**
+   * run_scripts with their Mac away: its steps that something connected can run now (a phone that runs the projector
+   * itself, phone-hands.js), and the rest, by the scripts' nowPart. Steps that match none of their scripts are left
+   * with the first, for the tool to say so as it always does. Null for any other call, or scripts with no nowPart.
+   * @returns {{now:object[], later:object[]}|null}
+   */
+  const scriptsNow = (call) => {
+    if (call.name !== 'run_scripts' || !scripts?.nowPart || !scripts.fromModel) return null;
+    const part = { now: [], later: [] };
+    for (const item of runIn(Array.isArray(call.input?.steps) ? call.input.steps : [])) {
+      const { steps } = scripts.fromModel([item]);
+      (steps.length && scripts.nowPart(steps).later.length ? part.later : part.now).push(item);
+    }
+    return part;
+  };
+
+  /**
+   * Whether a call is to a connection that's away right now (connections.js). Their scripts with the Mac away aren't,
+   * when everything the call asks can run now anyway (the user, 2026-12-18: the phone does it itself, rather than
+   * "your Mac isn't reachable").
+   */
   const awayNow = (call) => {
     const card = connectionOf(call.name);
-    return !!card && stands?.get(card.id)?.status === 'away';
+    if (!card || stands?.get(card.id)?.status !== 'away') return false;
+    const part = scriptsNow(call);
+    return !part || part.later.length > 0;
   };
 
   /**
@@ -2489,10 +2511,46 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           else if (!kit.get(call.name)) results.set(call.id, { ok: false, text: 'There is no such tool.' });
           else if (call.name === 'stay_quiet') results.set(call.id, { ok: false, text: 'These words were said to you: answer them.' });
           else if (awayNow(call)) {
-            // Its connection is away: what else is there, or whether to do it when it's back (connections.js).
-            const outcome = await awayFor(call, said);
-            if (over()) return;
-            results.set(call.id, outcome);
+            // Its connection is away: what else is there, or whether to do it when it's back (connections.js). Of their
+            // scripts, what a phone can run is run now, and only the rest is offered for when the Mac's back.
+            const part = scriptsNow(call);
+            if (part?.now.length) {
+              // What runs now is run as any run_scripts is: its live card, its row of what was done, its note of where
+              // it went; what they asked that no step does (`not_done`) is said with it. The rest is the away offer's.
+              const { not_done: also, ...input } = call.input || {};
+              const nowInput = { ...input, steps: part.now, ...(also !== undefined ? { not_done: also } : {}) };
+              const laterInput = { ...input, steps: part.later };
+              const ended = workBegun(call.name, nowInput);
+              let done;
+              try {
+                done = await quickly({ ...call, input: nowInput }, { said, lines, lastHis, typed, keptCard });
+              } catch (err) {
+                ended({ ok: false });
+                throw err;
+              }
+              ended(done);
+              if (over()) return;
+              noteRouted(call, done);
+              card = done.card || card;
+              kept ||= done.kept === true;
+              const row = toolItem(call.name, nowInput, done, { scriptLabel: scriptsLabel(nowInput) });
+              if (row) didRows.push(row);
+              const rest = await awayFor({ ...call, input: laterInput }, said);
+              if (over()) return;
+              // Said as two parts, so the away offer's "nothing was done" is plainly about the rest only, never about
+              // what ran (a false "nothing was done" is what 2026-12-15's retraction was), and his model words both.
+              const later = scriptsLabel(laterInput);
+              // How it went is what ran's: the rest, left or kept for later, is what they chose, not a failure.
+              results.set(call.id, {
+                ok: done.ok !== false,
+                phrase: true,
+                text: `What could run without their Mac was run just now: ${done.text || (done.ok === false ? 'it didn’t work.' : 'done.')} The rest${later ? ` (${later})` : ''} needs their Mac: ${rest.text}`
+              });
+            } else {
+              const outcome = await awayFor(call, said);
+              if (over()) return;
+              results.set(call.id, outcome);
+            }
           } else if (lessonsNow.length && (stop = lessonAgainst(call, stopped))) {
             // A lesson says this is the wrong place for it (lessons.js): stopped once, with why.
             results.set(call.id, stop);

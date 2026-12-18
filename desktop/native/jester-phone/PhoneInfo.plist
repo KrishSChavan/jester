@@ -4,6 +4,8 @@
 <dict>
 	<key>JesterServer</key>
 	<string>$(JESTER_SERVER)</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Jester works your projector on your home Wi-Fi when your Mac isn't on.</string>
 	<key>NSAlarmKitUsageDescription</key>
 	<string>Jester rings for your timers and alarms, like the Clock app, even with your phone on silent.</string>
 	<key>UIBackgroundModes</key>

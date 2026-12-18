@@ -182,6 +182,10 @@ export function standing(can = {}, { now = Date.now() } = {}) {
     ? { status: 'ready', why: '' }
     : { status: 'limited', why: `your Chrome extension isn’t linked, so a site is worked by hand on ${theMac}’s screen, which is slower` }));
   onMac('scripts', !!mac.abilities.scripts, () => (can.scripts ? { status: 'ready', why: '' } : { status: 'off', why: 'none are added yet (Controls: +)' }));
+  // With the Mac gone, what a phone runs itself (phone-hands.js) still runs now: said beside how the card stands, so a
+  // step of those is called as usual, and only what needs the Mac is offered for when it's back.
+  const phoned = !mac.here && Array.isArray(can.phoneScripts) ? can.phoneScripts.filter((one) => one && typeof one.name === 'string') : [];
+  if (phoned.length) out.set('scripts', { ...out.get('scripts'), phone: { by: String(phoned[0].phone || 'their iPhone'), names: [...new Set(phoned.map((one) => one.name))] } });
   // Hermes: only where it's set up at all. Off, it's that its program isn't answering, or there's no Claude key for it.
   if (can.jobs !== undefined) out.set('jobs', can.jobs ? { status: 'ready', why: '' } : { status: 'off', why: String(can.jobsWhy || 'Hermes isn’t answering right now') });
   return out;
@@ -294,6 +298,11 @@ export function standingLine(standings, plugins = []) {
   const parts = [];
   if (away.length) parts.push(`${listed(away.map(({ card }) => inSentence(card.name)))}: away, as ${away[0].stood.why}`);
   for (const { card, stood } of rest) parts.push(`${inSentence(card.name)}: ${stood.status === 'limited' ? 'there, but' : 'off, as'} ${stood.why}`);
+  for (const { stood } of not) {
+    if (!stood.phone) continue;
+    const by = stood.phone.by.replace(/^your\b/i, 'their');
+    parts.push(`all the same, ${by} runs ${listed(stood.phone.names)} itself, right now, without the Mac: for those, call run_scripts as usual`);
+  }
   return `How your connections stand right now: ${parts.join('; ')}.`;
 }
 

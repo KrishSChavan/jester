@@ -117,6 +117,38 @@ export function outcomeOf(manifest, built, result) {
   return { ok: true, text: `${done.replace(/[.!]+$/, '')}, but ${listed([...new Set(failed)])} didn’t answer.` };
 }
 
+/**
+ * One step, from its control to what's said of it: its arguments from the manifest (stepArgs), run by `runner`, and
+ * what he says after (outcomeOf). The Mac's runner is the script itself (script-runner.js); on his server, a phone's app
+ * imitating it (phone-hands.js), given the very arguments the Mac's would be and answering as it would, so a step's
+ * words are the same wherever it ran. `built`: the step's arguments already worked out; `args`: what's run in their
+ * place (the phone's watch, with the title found). A runner that gave no answer at all (a phone gone) is `unanswered`.
+ * @param {{manifest:object, step?:object, built?:object, runner:{run:(args:string[], options?:object) => Promise<object|null>}, args?:string[], timeoutMs?:number}} job
+ * @returns {Promise<{ok:boolean, text:string, built:object, result:object|null, unanswered?:boolean}>}
+ */
+export async function runStepWith({ manifest, step, built = stepArgs(manifest, step), runner, args = null, timeoutMs }) {
+  if (!built.ok) return { ok: false, text: built.why, built, result: null };
+  const result = await runner.run(args || built.args, ...(timeoutMs ? [{ timeoutMs }] : []));
+  if (!result || typeof result !== 'object') return { ok: false, text: '', built, result: null, unanswered: true };
+  return { ...outcomeOf(manifest, built, result), built, result };
+}
+
+/** Several steps' outcomes as one: what failed, else what each said, once each. */
+export function allOutcome(outcomes) {
+  const failed = outcomes.filter((outcome) => !outcome.ok);
+  const said = (failed.length ? failed : outcomes).map((outcome) => outcome.text).filter(Boolean);
+  return { ok: !failed.length, text: [...new Set(said)].join(' ') || 'Done.' };
+}
+
+/** A scene's steps' outcomes as one: what failed, by the scene's name, else its greeting or "…, done." */
+export function sceneOutcome(scene, outcomes) {
+  const failed = outcomes.filter((outcome) => !outcome.ok);
+  if (failed.length) return { ok: false, text: `${scene.name}: ${failed.map((outcome) => outcome.text).join(' ')}` };
+  // Named as a greeting, it's said back as one: "Good night.", not "goodnight, done."
+  const greeting = greetingOf(scene.name);
+  return { ok: true, text: greeting ? `${greeting}.` : `${scene.name}, done.` };
+}
+
 /** A tray menu's presets for a slider: its named steps, or a quarter of its range apart. */
 export function sliderPresets(control) {
   if (control.names?.length) {
@@ -387,12 +419,20 @@ export function snapshotIn(raw, now = Date.now()) {
  * the Mac sees them, and run there. The Mac checks every step against its own jester.json again before it runs.
  * @param {object} deps
  * @param {() => ReturnType<typeof snapshotIn>} deps.snapshot  the Mac's scripts, or null with no Mac
- * @param {(steps:object[]) => Promise<{ok:boolean, text:string}>} deps.run  steps run on that Mac
+ * @param {(steps:object[]) => Promise<{ok:boolean, text:string}>} deps.run  steps run on that Mac, or a phone (remote-hands.js)
+ * @param {(steps:object[]) => {now:object[], later:object[]}} [deps.nowPart]  which of them can run now (phone-hands.js)
  */
-export function createRemoteScripts({ snapshot, run, now = Date.now }) {
+export function createRemoteScripts({ snapshot, run, now = Date.now, nowPart = null }) {
   const seen = scriptsView({ list: () => snapshot()?.blocks || [], scenes: () => snapshot()?.scenes || [], now });
   return {
     ...seen,
+    /**
+     * Of these steps (fromModel's), those that something connected can run now, and those that can't (phone-hands.js):
+     * with the Mac away, what a phone can do is done, and only the rest is offered for when it's back (conversation.js).
+     * Without phones it's all one or the other, as the Mac is.
+     * @returns {{now:object[], later:object[]}}
+     */
+    nowPart: (steps) => (nowPart ? nowPart(steps) : { now: [], later: [...steps] }),
     get count() {
       return snapshot()?.blocks.length || 0;
     },
@@ -490,11 +530,10 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
     return done;
   }
 
-  /** A command's answer, kept for the block: what's on, if it said, and what happened. */
-  function settle(block, built, result) {
+  /** A command's answer, kept for the block: what's on, if it said, and what happened (runStepWith's outcome). */
+  function settle(block, built, result, outcome) {
     const state = stateIn(result.state ?? (built.control.kind === 'ask' ? result.out : null));
     if (state) block.state = { ...state, at: now() };
-    const outcome = outcomeOf(block.manifest, built, result);
     // The card's line is what the last press did: a question of what's on, answered, isn't one unless it failed.
     if (built.control.kind !== 'ask' || !outcome.ok) block.last = { ok: outcome.ok, text: outcome.text, at: now() };
     log(`scripts: ${block.manifest.name} ${built.control.id}: exit ${result.code}${outcome.ok ? '' : ` (${outcome.text.slice(0, 120)})`}`);
@@ -546,8 +585,9 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
     return enqueue(block, async () => {
       const turn = current(block, step);
       if (!turn.ok) return { ok: false, text: turn.why, script: block.id };
-      const result = await turn.runner.run(turn.built.args);
-      const outcome = settle(block, turn.built, result);
+      const ran = await runStepWith({ manifest: block.manifest, built: turn.built, runner: turn.runner });
+      const result = ran.result || { code: 1, out: '', err: '' };
+      const outcome = settle(block, turn.built, result, ran.result ? { ok: ran.ok, text: ran.text } : outcomeOf(block.manifest, turn.built, result));
       if (result.code === 0 && turn.built.control.kind !== 'ask' && !result.state) lookAgain(block);
       return { ...outcome, script: block.id, lines: resultLines(result.out) };
     });
@@ -624,9 +664,7 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
   async function runAll(steps) {
     const outcomes = [];
     for (const step of steps) outcomes.push(step.scene ? await runScene(step.scene) : await run(step));
-    const failed = outcomes.filter((outcome) => !outcome.ok);
-    const said = (failed.length ? failed : outcomes).map((outcome) => outcome.text).filter(Boolean);
-    return { ok: !failed.length, text: [...new Set(said)].join(' ') || 'Done.' };
+    return allOutcome(outcomes);
   }
 
   async function runScene(id) {
@@ -635,11 +673,7 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
     if (!scene) return { ok: false, text: 'That scene isn’t there any more.' };
     const outcomes = [];
     for (const step of scene.steps) outcomes.push(await run(step));
-    const failed = outcomes.filter((outcome) => !outcome.ok);
-    if (failed.length) return { ok: false, text: `${scene.name}: ${failed.map((outcome) => outcome.text).join(' ')}` };
-    // Named as a greeting, it's said back as one: "Good night.", not "goodnight, done."
-    const greeting = greetingOf(scene.name);
-    return { ok: true, text: greeting ? `${greeting}.` : `${scene.name}, done.` };
+    return sceneOutcome(scene, outcomes);
   }
 
   /** A phrase of the block's, to show under it as what can be said: "turn off the lights". */
@@ -727,6 +761,14 @@ export function createScripts({ storage, onChange = () => undefined, draft = nul
         blocks: [...blocks.values()].map(fresh).filter((block) => block.manifest).map((block) => ({ id: block.id, manifest: block.manifest, ...(block.state ? { state: { ...block.state, at: undefined, ago: Math.max(0, now() - block.state.at) } } : {}) })),
         scenes: scenes.map((scene) => ({ id: scene.id, name: scene.name, steps: scene.steps, askFirst: scene.askFirst === true }))
       };
+    },
+    /**
+     * The blocks whose jester.json lets a phone run them and shares files with it ("phone": {"share": […]}): their
+     * folders, for the boxes sealed here for each phone (main.js 'seal-for', phone-hands.js sealBoxes).
+     * @returns {{id:string, folder:string, manifest:object}[]}
+     */
+    shared() {
+      return [...blocks.values()].map(fresh).filter((block) => block.manifest?.phone?.share?.length).map(({ id, folder, manifest }) => ({ id, folder, manifest }));
     },
     /**
      * A folder dropped on Controls: its jester.json if it has one, else a draft of one from what's in it.

@@ -4076,6 +4076,28 @@ None tried with your Messages.
 231. **Emails with HTML.** If he ever writes an email as HTML (links, a table), the box says "Sends as plain text:
      formatting dropped" and what you see is what goes, with links as "words (address)". Forwards say the original's
      attachments go too (listed read-only, if Gmail's read of them worked).
+232. **The phone gets the projector's settings (2026-12-18).** Install the new iPhone app (cable), open it, and with your
+     Mac's Jester on, wait a few seconds. Nothing shows, but the Mac's dev.log says `phone hands: sealed 1 box`, and the
+     server's log says `phone hands: roku’s box (…) sent to` your phone, then that it `holds roku`. The settings travel sealed for the phone; the server only passes them on.
+233. **Local Network, asked once.** The first time the phone works the projector, iOS asks whether Jester may find
+     devices on your local network. Allow. Saying no makes every projector step from the phone fail with the Mac's
+     usual "can't find the projector" words.
+234. **Projector from the phone, Mac off.** Quit Jester on the Mac (or close the lid away from Wi-Fi). On the phone, at
+     home: "turn on the projector", "projector volume 20", "mute the projector", "open Hulu on the projector",
+     "pause the projector", "press home on the projector", "is the projector on". Each should just happen, with no
+     "your Mac isn't connected" and no offer for later.
+235. **Play a title from the phone.** Mac off: "play Modern Family on Hulu on the projector". The server looks the
+     title up (Wikidata) and the phone opens it in Hulu. Then "pick Krish on the projector" presses down to your
+     profile. Try a title with no app named too: he should choose an app the projector has.
+236. **What still needs the Mac.** Mac off: "what's on the projector screen" and "diagnose the projector" get the old
+     "your Mac isn't connected… when it's back?" offer. If the projector is in deep standby, "turn on the projector"
+     from the phone says only the Mac can wake it (Wake-on-LAN): turn on Fast TV start on the projector to avoid that.
+237. **The device you talk to acts.** Mac ON, talk to the phone: projector steps run from the phone (dev.log on the
+     server: the step went to the phone). Talk to the Mac: they run on the Mac as before.
+238. **Projector moved to a new address.** If the router gives the projector a new IP, the phone scans your Wi-Fi for
+     it by its serial and keeps working (a few seconds slower the first time).
+239. **A browser tab can't pretend to be the phone.** Signed in to his website in Safari or Chrome (not the app): the
+     server never sends projector steps there.
 
 
 ### Hermes, for big jobs (2026-12-10)

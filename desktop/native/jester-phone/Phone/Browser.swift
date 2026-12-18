@@ -27,6 +27,7 @@ struct BrowserView: UIViewControllerRepresentable {
  *   a tap felt   page.js `haptic`, here
  *   notifications  page.js `push`, answered by Notifier
  *   his voice    page.js `voice`, made by VoiceMaker
+ *   its hands    page.js `hands`, answered by PhoneHands: the projector run from here, and the settings for it
  */
 final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
     private let server: Server
@@ -96,6 +97,8 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         Notifier.shared.page = self
         // His voice here, fetched, measured or let go: his page tells his server (web/shim.js makes-voice).
         VoiceMaker.shared.onChange = { [weak self] state in self?.tell("jester-voice", detail: state) }
+        // What the phone holds changed (a box kept): his page tells his server what it can do now (web/shim.js).
+        PhoneHands.shared.onChange = { [weak self] state in self?.tell("jester-hands", detail: state) }
         // The keyboard coming or going, told the moment it starts (with how far and how long), so his box rides up
         // with it rather than jumping once it's there (the user, 2026-12-07: the swipe up was "blocky"). The page's
         // visualViewport is only told after.
@@ -239,6 +242,30 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         case "voice-warm":
             VoiceMaker.shared.warm(voice: asked["voice"] as? String ?? "")
             replyHandler(true, nil)
+        case "hands-state":
+            replyHandler(PhoneHands.shared.state(), nil)
+        case "hands-do":
+            let block = asked["block"] as? String ?? ""
+            let kind = asked["kind"] as? String ?? ""
+            let args = asked["args"] as? [String] ?? []
+            let timeoutMs = (asked["timeoutMs"] as? NSNumber)?.doubleValue ?? 30_000
+            Task {
+                let did = await PhoneHands.shared.run(block: block, kind: kind, args: args, timeoutMs: timeoutMs)
+                replyHandler(did, nil)
+            }
+        case "hands-keep":
+            let block = asked["block"] as? String ?? ""
+            let kind = asked["kind"] as? String ?? ""
+            let version = asked["version"] as? String ?? ""
+            let box = asked["box"] as? String ?? ""
+            let phone = asked["phone"] as? String ?? ""
+            Task {
+                do {
+                    replyHandler(try await PhoneHands.shared.keep(block: block, kind: kind, version: version, box: box, phone: phone), nil)
+                } catch {
+                    replyHandler(nil, String(describing: error))
+                }
+            }
         default:
             replyHandler(nil, "Nothing’s answered to that.")
         }

@@ -52,6 +52,8 @@
  * @property {string} [os]  'macOS' or 'Windows', for saying who hasn't allowed it
  * @property {{name:string, since:number, abilities:object}|null} [macAway]  on a server with no Mac connected, the last
  *   one that was (remote-hands.js away): its work is away, not gone (connections.js)
+ * @property {{id:string, name:string, phone:string}[]} [phoneScripts]  on a server, the user's scripts a connected phone
+ *   runs itself (phone-hands.js): with the Mac away, those still run now
  * @property {boolean} [tooled]  said to a model given his tools (conversation.js toolPrompt)
  */
 
@@ -128,9 +130,10 @@ export const ABILITIES = Object.freeze([
   },
   {
     id: 'scripts',
-    on: (state) => !!state.scripts,
+    on: (state) => !!state.scripts || !!state.phoneScripts?.length,
     // scripts.js: run from their words at once, by "run", or later with a task (tasks.js); scenes; Controls' blocks.
-    can: () => 'Run the user’s own scripts, listed above with what each does, and their scenes, which run several at once: when they ask, or later at a time they give. They added them in the Controls window, where each has its buttons and sliders.',
+    // With the Mac away on his server, what a phone runs itself (phone-hands.js) still runs.
+    can: (state) => `Run the user’s own scripts, listed above with what each does, and their scenes, which run several at once: when they ask, or later at a time they give. They added them in the Controls window, where each has its buttons and sliders.${state.computer === false && state.phoneScripts?.length ? ` Their Mac isn’t connected right now, but ${String(state.phoneScripts[0].phone || 'their iPhone').replace(/^your\b/i, 'their')} runs ${[...new Set(state.phoneScripts.map((one) => one.name))].join(', ')} itself, so those work now; what else needs the Mac waits for it.` : ''}`,
     off: 'Their own scripts, like smart lights or anything else they’ve scripted: none added yet (the Controls window, from your menu-bar menu or by saying “open controls”: +).'
   },
   {

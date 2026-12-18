@@ -12,6 +12,9 @@
  *     "timeout": 30,                         seconds a command may take
  *     "serve": ["serve"],                    optional: stays running and takes commands as JSON lines (script-runner.js)
  *     "status": ["status", "--json"],        optional: prints what's on now, as JSON (stateIn)
+ *     "phone": {"kind": "roku-ecp",          optional: his iPhone app can run it too, without the Mac (phone-hands.js):
+ *               "share": ["roku_config.json"]}  `kind` is which of the app's own programs imitates this one, and `share`
+ *                                            the folder's files it needs, sealed on the Mac for the phone alone
  *     "aim": {                               optional: chips that aim every control at a part of it
  *       "label": "Which lights",
  *       "all": "lights",                     what all of them are called when no chip is picked ("Lights off.")
@@ -64,6 +67,45 @@ export function textValue(control, value) {
   return { ok: true, value: words };
 }
 const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/**
+ * What his iPhone app can imitate (phone-hands.js): its own program for each, given the same arguments the Mac's
+ * would be. One the server doesn't know is never sent to a phone.
+ */
+export const PHONE_KINDS = Object.freeze(['roku-ecp']);
+/** At most this many of a folder's files go to the phone, each at most PHONE_SHARE_BYTES when read on the Mac. */
+export const PHONE_SHARE_MOST = 4;
+export const PHONE_SHARE_BYTES = 64 * 1024;
+
+/**
+ * A file a manifest shares with the phone, if it's a plain name in the folder: no folders, nothing hidden, no way out.
+ * @returns {string} '' when it isn't one
+ */
+export function shareName(name) {
+  const given = typeof name === 'string' ? name.trim() : '';
+  if (!given || given.length > 100 || /[/\\\u0000-\u001f]/.test(given) || given.startsWith('.') || given.includes('..')) return '';
+  return given;
+}
+
+/**
+ * A manifest's "phone", checked: a kind the server knows and the files it may share. Anything wrong drops the key
+ * alone, with why: the manifest is as good as it was without it.
+ * @returns {{phone:{kind:string, share:string[]}|null, problems:string[]}}
+ */
+export function phoneIn(raw) {
+  if (raw === undefined || raw === null) return { phone: null, problems: [] };
+  const kind = typeof raw?.kind === 'string' ? raw.kind.trim() : '';
+  if (!PHONE_KINDS.includes(kind)) return { phone: null, problems: [`Its “phone” says ${kind ? `“${kind.slice(0, 40)}”` : 'no kind'}, which isn’t one Jester’s phone app knows, so no phone will run it.`] };
+  const problems = [];
+  const share = [];
+  for (const name of Array.isArray(raw.share) ? raw.share : []) {
+    const good = shareName(name);
+    if (!good) problems.push(`Its “phone” shares “${String(name).slice(0, 40)}”, which isn’t a file’s name in the folder, so it was left out.`);
+    else if (share.length >= PHONE_SHARE_MOST) problems.push(`Its “phone” shares ${PHONE_SHARE_MOST} files at most, so “${good.slice(0, 40)}” was left out.`);
+    else if (!share.includes(good)) share.push(good);
+  }
+  return { phone: { kind, share }, problems };
+}
 
 const text = (value, most) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, most) : '');
 const strings = (value, most, each) => (Array.isArray(value) ? value.filter((item) => typeof item === 'string').map((item) => item.slice(0, each)).slice(0, most) : null);
@@ -229,8 +271,10 @@ export function checkManifest(raw) {
     controls.push(control);
   }
   if (!controls.length) problems.push('It has no controls Jester can run.');
+  const phone = phoneIn(raw.phone);
+  problems.push(...phone.problems);
   const manifest = name && run && controls.length
-    ? { jester: 1, name, icon: ICONS.includes(raw.icon) ? raw.icon : 'script', about: text(raw.about, LIMITS.about), run, timeout, ...(serve?.length ? { serve } : {}), ...(status?.length ? { status } : {}), ...(aim ? { aim } : {}), controls }
+    ? { jester: 1, name, icon: ICONS.includes(raw.icon) ? raw.icon : 'script', about: text(raw.about, LIMITS.about), run, timeout, ...(serve?.length ? { serve } : {}), ...(status?.length ? { status } : {}), ...(phone.phone ? { phone: phone.phone } : {}), ...(aim ? { aim } : {}), controls }
     : null;
   return { manifest, problems };
 }

@@ -26,6 +26,8 @@
  *                                                             | media-now (what's playing: now-playing.js, or null)
  *                                                             | media-do { action: toggle|next|previous|volume, value?, app? } → { ok, media?, text? }
  *                                                             | checkup { ping } → its part of his checkup: doctor.js findings (doctor.js macPart)
+ *                                                             | seal-for { phones: [{id, seal}] } → [{phone, block, kind, version, box}]: its
+ *                                                             scripts' shared files sealed for each phone (phone-hands.js sealBoxes)
  *   Mac → server   { t: 'hands-reply', id, result } | { t: 'hands-reply', id, error }
  *                                                             a run's result: { outcome, did? }, the outcome's own `did` (not done)
  *                                                             or one beside none (called off): what it got done, in plain words
@@ -53,6 +55,7 @@
  */
 
 import { createRemoteScripts, snapshotIn } from './scripts.js';
+import { nowPart, runRouted } from './phone-hands.js';
 import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
 import { ARM_MS, begunAt, tooSoon } from './answer-timing.js';
 import { COMPOSE_IDLE_MS } from './compose.js';
@@ -90,6 +93,8 @@ const MEDIA_MS = 9000;
 const MEDIA_DO_MS = 6000;
 /** A Mac's part of his checkup (doctor.js): its input helper and permissions are quick; a slow one is left out. */
 const CHECKUP_MS = 20000;
+/** Boxes for his phones: a few small files read and sealed on the Mac, for each phone. */
+const SEAL_MS = 20000;
 /** A Mac's task's steps, taken at most this often: it sends them at most twice a second itself. */
 const STEP_MS = 250;
 
@@ -133,10 +138,12 @@ export function namedIn(text, computers) {
  * @param {(chat:string, step:{task:string, step:string}, computer:object) => void} [deps.onStep]   a step of a computer's task, for the
  *   phone's card of the chat's task (main.js macStep)
  * @param {() => string} [deps.adopt]   the chat that takes a computer's task no chat here started (begun on the computer itself): the one in front
+ * @param {ReturnType<import('./phone-hands.js').createPhoneHands>|null} [deps.phones]  his phones' own hands: a script's
+ *   step may run on one of them instead (phone-hands.js)
  * @param {() => number} [deps.now]
  * @param {number} [deps.armMs]  how long a question asked here is up before a yes to it counts (answer-timing.js)
  */
-export function createRemoteHands({ onMic = () => undefined, onUpdate = () => undefined, onGone = () => undefined, onAsk = () => undefined, onSettled = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onOrbTap = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, onStep = () => undefined, adopt = () => 'local', log = () => undefined, now = Date.now, armMs = ARM_MS } = {}) {
+export function createRemoteHands({ onMic = () => undefined, onUpdate = () => undefined, onGone = () => undefined, onAsk = () => undefined, onSettled = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onOrbTap = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, onStep = () => undefined, adopt = () => 'local', phones = null, log = () => undefined, now = Date.now, armMs = ARM_MS } = {}) {
   /** The computers connected, by the gateway's client: { client, id, name, state, idle, joinedAt, owner }. */
   /**
    * The last computer that went, while none is connected: its name, when it went, what it could do and its scripts.
@@ -200,22 +207,41 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
     return [...macs.values()].sort((a, b) => idleOf(a) - idleOf(b) || b.joinedAt - a.joinedAt).find(hasScripts) || null;
   }
 
-  /** The user's scripts as his brain here has them, for a chat on `device` (scripts.js createRemoteScripts). */
+  /**
+   * The user's scripts as his brain here has them, for a chat on `device` (scripts.js createRemoteScripts). A step may
+   * run on one of his phones instead of the Mac (phone-hands.js runRouted): the one talked through first, then the
+   * Mac, then another phone. With no phone that's said what it can do, it's all the Mac's, exactly as before.
+   */
   function scriptsFor(device = () => '') {
+    // With no computer connected, the last one's list: what a script works is still theirs to ask for, and offered
+    // for when it's back (connections.js), though it can't run now, unless a phone can run it.
+    const snapshot = () => scriptsMac(device())?.scripts || (macs.size ? null : lastGone?.scripts || null);
+    /** The Mac these steps would go to, as runRouted sees it: whether it has a block, and one 'scripts-run'. */
+    const macFor = () => {
+      const mac = scriptsMac(device());
+      return {
+        has: (id) => !!mac && macs.has(mac.client) && !!mac.scripts?.blocks.some((block) => block.id === id),
+        async run(steps) {
+          try {
+            const result = await request(mac, 'scripts-run', { steps: JSON.parse(JSON.stringify(steps)) }, SCRIPTS_RUN_MS);
+            return result && typeof result === 'object' ? { ok: result.ok !== false, text: String(result.text || '').slice(0, 2000) } : { ok: false, text: 'Your Mac didn’t say how it went.' };
+          } catch (err) {
+            // A Mac that went before it answered may have run some of them already: they aren't run again elsewhere
+            // (phone-hands.js runRouted), as a projector's power pressed twice is off again.
+            return { ok: false, text: err.code === 'no_mac' ? NO_MAC_SCRIPTS : `Your Mac didn’t answer: ${err.message}.` };
+          }
+        }
+      };
+    };
     return createRemoteScripts({
-      // With no computer connected, the last one's list: what a script works is still theirs to ask for, and offered
-      // for when it's back (connections.js), though it can't run now.
-      snapshot: () => scriptsMac(device())?.scripts || (macs.size ? null : lastGone?.scripts || null),
+      snapshot,
       now,
       async run(steps) {
-        const mac = scriptsMac(device());
-        try {
-          const result = await request(mac, 'scripts-run', { steps: JSON.parse(JSON.stringify(steps)) }, SCRIPTS_RUN_MS);
-          return result && typeof result === 'object' ? { ok: result.ok !== false, text: String(result.text || '').slice(0, 2000) } : { ok: false, text: 'Your Mac didn’t say how it went.' };
-        } catch (err) {
-          return { ok: false, text: err.code === 'no_mac' ? NO_MAC_SCRIPTS : `Your Mac didn’t answer: ${err.message}.` };
-        }
-      }
+        const mac = macFor();
+        if (!phones?.count) return mac.run(steps);
+        return runRouted({ steps, snapshot: snapshot(), mac, phones, device: device(), none: NO_MAC_SCRIPTS, log });
+      },
+      nowPart: (steps) => nowPart({ steps, snapshot: snapshot(), mac: macFor(), phones, device: device() })
     });
   }
 
@@ -513,6 +539,9 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
       } else if (frame.t === 'scripts') {
         mac.scripts = snapshotIn(frame.scripts, now());
         log('hands: its scripts, for his brain here:', mac.scripts?.blocks.map((block) => block.id).join(', ') || 'none');
+        // Its scripts come just after its hello, so as it joined it had none to seal for his phones (sealFor asks only a
+        // Mac with scripts): now it has, the boxes are asked of it (phone-hands.js), when any of them shares files.
+        if (mac.scripts?.blocks.some((block) => block.manifest?.phone?.share?.length)) void phones?.boxesSoon?.();
       } else if (frame.t === 'scripts-changed') {
         const change = frame.change && typeof frame.change === 'object' && !Array.isArray(frame.change) ? frame.change : {};
         // What they are now, checked as any jester.json is, for his brain here. A Mac that sent none keeps what it had.
@@ -531,6 +560,8 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
     get abilities() {
       return nearest()?.state.abilities || null;
     },
+    /** The scripts his brain here knows now: the computer being used's, or with none connected the last one's. */
+    scriptBlocks: () => scriptsMac()?.scripts?.blocks || (macs.size ? [] : lastGone?.scripts?.blocks || []),
     /** With none connected, the last computer that was ({name, since, abilities, scripts}), or null. */
     get away() {
       return macs.size ? null : lastGone;
@@ -663,6 +694,27 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
       } catch (err) {
         return { ok: false, code: err.code === 'timeout' ? 3 : 2, message: err.code === 'no_mac' ? '' : err.message };
       }
+    },
+
+    /**
+     * Boxes for his phones (phone-hands.js): each computer with scripts asked to seal its blocks' shared files for
+     * these phones. A Mac from before 2026-12-18 doesn't know the op: it has no boxes, and that's all.
+     * @param {{id:string, seal:string}[]} asked
+     * @returns {Promise<{phone:string, block:string, kind:string, version:string, box:string}[]>}
+     */
+    async sealFor(asked) {
+      const phones = (Array.isArray(asked) ? asked : []).map(({ id, seal }) => ({ id: String(id), seal: String(seal) }));
+      if (!phones.length) return [];
+      const lists = await Promise.all([...macs.values()].filter(hasScripts).map(async (mac) => {
+        try {
+          const got = await request(mac, 'seal-for', { phones }, SEAL_MS);
+          return Array.isArray(got) ? got : [];
+        } catch (err) {
+          if (!/Not something the Mac does/.test(String(err.message))) log('hands: seal-for not answered:', err.message);
+          return [];
+        }
+      }));
+      return lists.flat();
     },
 
     /**
