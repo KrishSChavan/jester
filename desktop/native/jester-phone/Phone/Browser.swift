@@ -27,7 +27,8 @@ struct BrowserView: UIViewControllerRepresentable {
  *   a tap felt   page.js `haptic`, here
  *   notifications  page.js `push`, answered by Notifier
  *   his voice    page.js `voice`, made by VoiceMaker
- *   its hands    page.js `hands`, answered by PhoneHands: the projector run from here, and the settings for it
+ *   its hands    page.js `hands`, answered by PhoneHands: the projector and the lights run from here, and the
+ *                settings for them; pairing with his Mac (Pairing.swift) asked and shown by the app itself, over the page
  */
 final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
     private let server: Server
@@ -99,6 +100,8 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         VoiceMaker.shared.onChange = { [weak self] state in self?.tell("jester-voice", detail: state) }
         // What the phone holds changed (a box kept): his page tells his server what it can do now (web/shim.js).
         PhoneHands.shared.onChange = { [weak self] state in self?.tell("jester-hands", detail: state) }
+        // Pairing's questions and its code are shown over this page, by the app: never by the page itself.
+        Pairing.shared.over = self
         // The keyboard coming or going, told the moment it starts (with how far and how long), so his box rides up
         // with it rather than jumping once it's there (the user, 2026-12-07: the swipe up was "blocky"). The page's
         // visualViewport is only told after.
@@ -259,13 +262,20 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
             let version = asked["version"] as? String ?? ""
             let box = asked["box"] as? String ?? ""
             let phone = asked["phone"] as? String ?? ""
+            let mac = asked["mac"] as? String ?? ""
+            let sig = asked["sig"] as? String ?? ""
             Task {
                 do {
-                    replyHandler(try await PhoneHands.shared.keep(block: block, kind: kind, version: version, box: box, phone: phone), nil)
+                    replyHandler(try await PhoneHands.shared.keep(block: block, kind: kind, version: version, box: box, phone: phone, mac: mac, sig: sig), nil)
                 } catch {
                     replyHandler(nil, String(describing: error))
                 }
             }
+        case "hands-pair":
+            // A jester/phone-pair frame from his server. Answered once the user's tapped (ask), or at once with the
+            // code left on screen (mac); never blocking here: the alert's buttons call back on main.
+            guard let frame = asked["frame"] as? [String: Any] else { return replyHandler(nil, nil) }
+            Pairing.shared.handle(frame) { replyHandler($0, nil) }
         default:
             replyHandler(nil, "Nothing’s answered to that.")
         }
@@ -333,6 +343,8 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         shown = false
         pushListened = false
         jester?.trouble = answeredWith
+        // A pairing question the page before was waiting on has no one to answer now.
+        Pairing.shared.pageGone()
     }
 
     /** WebKit's page process ended (iOS takes it back from an app in the background): his page again. */
@@ -341,6 +353,7 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         // meanwhile is shown as a banner (Notifier), and a load that never ends leaves it so.
         shown = false
         pushListened = false
+        Pairing.shared.pageGone()
         retry()
     }
 

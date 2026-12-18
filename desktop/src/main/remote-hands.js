@@ -26,8 +26,14 @@
  *                                                             | media-now (what's playing: now-playing.js, or null)
  *                                                             | media-do { action: toggle|next|previous|volume, value?, app? } → { ok, media?, text? }
  *                                                             | checkup { ping } → its part of his checkup: doctor.js findings (doctor.js macPart)
- *                                                             | seal-for { phones: [{id, seal}] } → [{phone, block, kind, version, box}]: its
- *                                                             scripts' shared files sealed for each phone (phone-hands.js sealBoxes)
+ *                                                             | seal-for { phones: [{id, seal}] } → { boxes: [{phone, block, kind, version, box, sig}],
+ *                                                             unpaired: [phoneId], changed: [phoneId], versions }: its scripts' shared files
+ *                                                             sealed for each phone paired with it (phone-hands.js sealBoxes); a Mac from
+ *                                                             before pairing answers the boxes alone, as an array
+ *                                                             | pair { step: 'start', phone: {id, name}, seal, commit } → { sign, nonce, name }
+ *                                                             | pair { step: 'reveal', phone: {id}, nonce } → { shown: true }: its dialog's
+ *                                                             answer comes later, as 'phone-paired' (phone-pair.js); either may be
+ *                                                             { refused: true, why }
  *   Mac → server   { t: 'hands-reply', id, result } | { t: 'hands-reply', id, error }
  *                                                             a run's result: { outcome, did? }, the outcome's own `did` (not done)
  *                                                             or one beside none (called off): what it got done, in plain words
@@ -49,6 +55,10 @@
  *   Mac → server   { t: 'scripts-changed', change, scripts? }  its scripts or what's on changed: Controls reads them again;
  *                                                             `scripts` is them as they are now (scripts.js snapshot)
  *   Mac → server   { t: 'scripts', scripts }                  them as they are, as it connects: for his brain only
+ *   Mac → server   { t: 'phone-paired', phone, paired }       its pairing dialog answered (phone-pair.js): paired, its
+ *                                                             boxes are asked for again
+ *   Mac → server   { t: 'phone-boxes' }                       a shared file changed since it last sealed (phone-hands.js
+ *                                                             createShareWatch): its boxes are asked for again
  *
  * Which Jester each computer is comes in its hello (web-gateway.js keeps it as `client.build`, build-stamp.js): listed
  * with it, for a checkup and the log, and the server's own goes back in the gateway's welcome.
@@ -95,6 +105,8 @@ const MEDIA_DO_MS = 6000;
 const CHECKUP_MS = 20000;
 /** Boxes for his phones: a few small files read and sealed on the Mac, for each phone. */
 const SEAL_MS = 20000;
+/** A pairing step on the Mac: a start or a reveal is answered at once (the dialog's answer comes on its own). */
+const PAIR_MS = 15000;
 /** A Mac's task's steps, taken at most this often: it sends them at most twice a second itself. */
 const STEP_MS = 250;
 
@@ -201,6 +213,8 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
 
   /** Whose scripts a chat sees: the computer it's on, if it has any; else the one being used that has some. */
   const hasScripts = (mac) => !!(mac?.scripts?.blocks.length || mac?.scripts?.scenes.length);
+  /** Whether a computer has a script that shares files with his phones: only it is asked to seal, or to pair. */
+  const sharesWithPhones = (mac) => !!mac?.scripts?.blocks.some((block) => block.manifest?.phone?.share?.length);
   function scriptsMac(device = '') {
     const own = byId(device);
     if (hasScripts(own)) return own;
@@ -239,7 +253,7 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
       async run(steps) {
         const mac = macFor();
         if (!phones?.count) return mac.run(steps);
-        return runRouted({ steps, snapshot: snapshot(), mac, phones, device: device(), none: NO_MAC_SCRIPTS, log });
+        return runRouted({ steps, snapshot: snapshot(), mac, phones, device: device(), none: NO_MAC_SCRIPTS, log, now });
       },
       nowPart: (steps) => nowPart({ steps, snapshot: snapshot(), mac: macFor(), phones, device: device() })
     });
@@ -541,7 +555,13 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
         log('hands: its scripts, for his brain here:', mac.scripts?.blocks.map((block) => block.id).join(', ') || 'none');
         // Its scripts come just after its hello, so as it joined it had none to seal for his phones (sealFor asks only a
         // Mac with scripts): now it has, the boxes are asked of it (phone-hands.js), when any of them shares files.
-        if (mac.scripts?.blocks.some((block) => block.manifest?.phone?.share?.length)) void phones?.boxesSoon?.();
+        if (sharesWithPhones(mac)) void phones?.boxesSoon?.();
+      } else if (frame.t === 'phone-paired' && typeof frame.phone === 'string') {
+        // Its pairing dialog answered: the phone told, and its boxes asked for now (phone-hands.js paired).
+        phones?.paired?.(frame.phone.slice(0, 64), frame.paired === true, { id: mac.id, name: mac.name });
+      } else if (frame.t === 'phone-boxes') {
+        // A file it shares with the phones changed on its own (createShareWatch): sealed again now.
+        if (sharesWithPhones(mac)) void phones?.boxesSoon?.();
       } else if (frame.t === 'scripts-changed') {
         const change = frame.change && typeof frame.change === 'object' && !Array.isArray(frame.change) ? frame.change : {};
         // What they are now, checked as any jester.json is, for his brain here. A Mac that sent none keeps what it had.
@@ -697,24 +717,47 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
     },
 
     /**
-     * Boxes for his phones (phone-hands.js): each computer with scripts asked to seal its blocks' shared files for
-     * these phones. A Mac from before 2026-12-18 doesn't know the op: it has no boxes, and that's all.
+     * Boxes for his phones (phone-hands.js): each computer whose scripts share files with a phone asked to seal them
+     * for these phones; each box marked with the Mac that sealed and signed it, for the phone to check against the key
+     * it pinned for that Mac. `unpaired`: the phones each Mac said aren't paired with it, with that Mac, for the phone
+     * to be asked. `macs`: each Mac that answered, by id and name (a phone that hasn't pinned one that seals for it is
+     * asked to pair with it, phone-hands.js toPair). A Mac from before 2026-12-18 doesn't know the op: it has no boxes,
+     * and that's all; one from before pairing answers with its boxes alone, unsigned, which no phone keeps.
      * @param {{id:string, seal:string}[]} asked
-     * @returns {Promise<{phone:string, block:string, kind:string, version:string, box:string}[]>}
+     * @returns {Promise<{boxes:{phone:string, block:string, kind:string, version:string, box:string, mac:string, sig?:string}[], unpaired:{phone:string, mac:{id:string, name:string}}[], macs:{id:string, name:string}[]}>}
      */
     async sealFor(asked) {
       const phones = (Array.isArray(asked) ? asked : []).map(({ id, seal }) => ({ id: String(id), seal: String(seal) }));
-      if (!phones.length) return [];
-      const lists = await Promise.all([...macs.values()].filter(hasScripts).map(async (mac) => {
+      const out = { boxes: [], unpaired: [], macs: [] };
+      if (!phones.length) return out;
+      const answers = await Promise.all([...macs.values()].filter(sharesWithPhones).map(async (mac) => {
         try {
-          const got = await request(mac, 'seal-for', { phones }, SEAL_MS);
-          return Array.isArray(got) ? got : [];
+          return { mac, got: await request(mac, 'seal-for', { phones }, SEAL_MS) };
         } catch (err) {
           if (!/Not something the Mac does/.test(String(err.message))) log('hands: seal-for not answered:', err.message);
-          return [];
+          return { mac, got: null };
         }
       }));
-      return lists.flat();
+      for (const { mac, got } of answers) {
+        if (got) out.macs.push({ id: mac.id, name: mac.name });
+        const answer = Array.isArray(got) ? { boxes: got } : got && typeof got === 'object' ? got : {};
+        for (const box of Array.isArray(answer.boxes) ? answer.boxes : []) if (box && typeof box === 'object') out.boxes.push({ ...box, mac: mac.id });
+        for (const phone of Array.isArray(answer.unpaired) ? answer.unpaired : []) if (typeof phone === 'string') out.unpaired.push({ phone: phone.slice(0, 64), mac: { id: mac.id, name: mac.name } });
+        // A phone whose key isn't the one it paired with (the app put back, its Keychain cleared) is asked to pair
+        // again too: nothing's sealed for it till then, and the codes on the two screens are what settle it.
+        const changed = (Array.isArray(answer.changed) ? answer.changed : []).filter((phone) => typeof phone === 'string');
+        for (const phone of changed) out.unpaired.push({ phone: phone.slice(0, 64), mac: { id: mac.id, name: mac.name }, changed: true });
+        if (changed.length) log(`phone hands: ${mac.name} was given a key for ${changed.length} phone${changed.length === 1 ? '' : 's'} that it didn’t pair with`);
+      }
+      return out;
+    },
+
+    /**
+     * A pairing step relayed to the Mac named (phone-hands.js pairFrom): its answer, as it gave it. Rejects with code
+     * 'no_mac' when that Mac isn't connected.
+     */
+    pair(macId, args) {
+      return request(byId(String(macId ?? '')), 'pair', JSON.parse(JSON.stringify(args ?? {})), PAIR_MS);
     },
 
     /**

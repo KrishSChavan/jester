@@ -4098,6 +4098,47 @@ None tried with your Messages.
      it by its serial and keeps working (a few seconds slower the first time).
 239. **A browser tab can't pretend to be the phone.** Signed in to his website in Safari or Chrome (not the app): the
      server never sends projector steps there.
+240. **Pairing, on both screens (2026-12-18).** Install the new iPhone app and update the server and the Mac. Open the
+     app with the Mac's Jester on: within a few seconds the phone's own sheet asks "Pair this iPhone with <your Mac>?".
+     Tap Pair. The phone shows "Your Mac should show 123 456" and the Mac shows its own dialog "Pair <your iPhone>?
+     Check that your iPhone shows: 123 456". The six digits must be the same; choose Matches on the Mac and on the
+     phone. The Mac's dev.log says `phone pair: … is paired with this Mac`, then `phone hands: sealed … for 1 paired
+     phone`, and the phone gets its settings again (check 232 now happens only after this). Not now on the phone:
+     nothing's asked again for a day.
+241. **A wrong code is refused.** Pair again (with a second phone, or after quitting Jester on the Mac and moving
+     `phone-pairs.json` out of its userData folder, then opening it again: there's no Forget button yet), and this time choose
+     Doesn't Match on the Mac. Nothing is paired: the phone gets no settings, the Mac's dev.log says `wasn’t paired`,
+     and asking again within ten minutes is refused. Pairing is never shown on the website itself, only in the app's
+     sheet and the Mac's own dialog.
+242. **Lights from the phone, Mac off.** Once the lights' jester.json has its `phone` part (cync-ble, sharing
+     ~/.config/cync-lights/config.json) and the phone is paired: quit Jester on the Mac, then on the phone at home say
+     "turn off the lights", "dim the bedside lights to 30", "make the lights red", "are the lights on". Each should
+     happen with the same words the Mac uses, and no "your Mac isn't connected".
+243. **Bluetooth, asked once.** The first lights step from the phone makes iOS ask whether Jester may use Bluetooth
+     ("Jester turns your Cync lights on and off over Bluetooth."). Allow. Saying no, or Bluetooth off in Control
+     Center, makes the phone hand the step to the Mac if it's on; with the Mac off he says Bluetooth is off or not
+     allowed on the iPhone.
+244. **Lights out of the phone's range go to the Mac.** Mac ON, away from the bulbs with the phone (another floor, or
+     outside), talk to the phone: "turn off the lights". The phone can't hear them, so the Mac runs it and the lights
+     go off (the server's log: `couldn’t reach it; trying the next`). With the Mac off too, he says none of the lights
+     answered.
+245. **Editing a shared file sends it again.** With the phone paired, change something in
+     ~/.config/cync-lights/config.json (or the projector's roku_config.json) by hand and save. Within about a minute the
+     Mac's dev.log says `shared files changed; the server is told`, then `sealed 1 box`, and the phone holds the new
+     version, with nothing else changed in Controls.
+246. **The phone's status updates Controls.** Mac off: ask the phone "are the lights on?" (or "is the projector on?").
+     Then ask "what's on?" or look at what he knows: the answer the phone read is what he says is on, "just now", not
+     an old reading from before the Mac went.
+247. **The projector's apps from the phone.** Mac off: "play Bluey on the projector" with no app named. He should pick
+     an app the projector has (the phone tells the server its installed apps), not one it would have to install.
+248. **Pairing that only one side finished.** Pair again, but tap Cancel on the phone's code and Matches on the Mac.
+     Within ten minutes the phone asks "Pair this iPhone with <your Mac>?" again; pair properly and the settings arrive
+     without reopening the app. Also: with the phone's code up, choose Doesn't Match on the Mac: the phone's code goes
+     away by itself and it says "Not paired with <your Mac>".
+249. **Lights with Jester in the background.** Say "turn off the lights" to the phone and lock it at once, Mac off: he
+     says he can't reach the lights while Jester is in the background (not that the bulbs have no power). With the Mac
+     on, the Mac turns them off instead. First lights step ever, leave iOS's Bluetooth question unanswered for 20
+     seconds with the Mac on: the Mac runs it.
 
 
 ### Hermes, for big jobs (2026-12-10)

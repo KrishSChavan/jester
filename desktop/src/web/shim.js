@@ -80,6 +80,7 @@
         if (frame.message?.type === 'jester/where-ask') answerWhere(frame.message);
         if (frame.message?.type === 'jester/phone-do') doHands(frame.message);
         if (frame.message?.type === 'jester/phone-keep') keepHands(frame.message);
+        if (frame.message?.type === 'jester/phone-pair') pairHands(frame.message);
         for (const listener of messageListeners) {
           try {
             listener(frame.message, frame.sender, () => undefined);
@@ -1009,6 +1010,11 @@
    * steps it's given run there (`jesterPhone.hands.do`), answered as the Mac's program would answer; and boxes of a
    * script's files, sealed on the Mac for this phone, opened and kept there (`hands.keep`), never here. Only in the
    * app: anywhere else there's no `jesterPhone.hands`, nothing's said, and nothing's ever sent here to run.
+   *
+   * Pairing with a Mac (main/phone-pair.js) is the app's alone too: each jester/phone-pair from the server goes to
+   * `hands.pair`, whose own native sheet asks and shows the code (never this page, which the server writes); what it
+   * hands back (a start, a "not now", a reveal) is sent on as it is. A box comes with its Mac's signature (`mac`,
+   * `sig`), which the app checks against the key it pinned for that Mac before it keeps anything.
    */
   const phoneHands = () => (inPhoneApp ? globalThis.jesterPhone?.hands || null : null);
   async function tellHands() {
@@ -1017,7 +1023,10 @@
     try {
       const state = (await hands.state()) || {};
       const plain = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
-      ask({ t: 'msg', message: { type: 'jester/phone-hands', kinds: plain(state.kinds), seal: typeof state.seal === 'string' ? state.seal : '', held: plain(state.held) } }).catch(() => undefined);
+      // `apps`: the projector's, as the app last read them, for the title lookup on the server (phone-hands.js argsFor).
+      // `macs`: the Macs the app has paired with, whose boxes alone it keeps (an app from before says none: left out).
+      const macs = Array.isArray(state.macs) ? state.macs.filter((mac) => typeof mac === 'string') : null;
+      ask({ t: 'msg', message: { type: 'jester/phone-hands', kinds: plain(state.kinds), seal: typeof state.seal === 'string' ? state.seal : '', held: plain(state.held), apps: plain(state.apps), ...(macs ? { macs } : {}) } }).catch(() => undefined);
     } catch (err) {
       console.error(err);
     }
@@ -1030,20 +1039,33 @@
     } catch (err) {
       answer = { code: 1, out: '', err: String(err?.message || err) };
     }
-    ask({ t: 'msg', message: { type: 'jester/phone-did', id, code: Number.isInteger(answer?.code) ? answer.code : 1, out: String(answer?.out ?? ''), err: String(answer?.err ?? '') } }).catch(() => undefined);
+    // `retry`: it couldn't reach the thing (the lights out of range, Bluetooth off), so the server tries the next.
+    ask({ t: 'msg', message: { type: 'jester/phone-did', id, code: Number.isInteger(answer?.code) ? answer.code : 1, out: String(answer?.out ?? ''), err: String(answer?.err ?? ''), ...(answer?.retry === true ? { retry: true } : {}) } }).catch(() => undefined);
   }
-  async function keepHands({ block, kind, version, box }) {
+  async function keepHands({ block, kind, version, box, mac, sig }) {
     const hands = phoneHands();
     if (!hands) return;
     try {
-      // `phone`: the id this page gave his server (deviceId), which the box was sealed for and which opens it.
-      const kept = await hands.keep({ block, kind, version, box, phone: deviceId() });
+      // `phone`: the id this page gave his server (deviceId), which the box was sealed for and which opens it; `mac`
+      // and `sig`: who sealed it, and its signature, checked by the app against the key it pinned for that Mac.
+      const kept = await hands.keep({ block, kind, version, box, phone: deviceId(), mac: typeof mac === 'string' ? mac : '', sig: typeof sig === 'string' ? sig : '' });
       if (!kept?.ok) console.warn('Jester: a box for this phone wasn’t kept:', kept?.why || 'no reason given');
     } catch (err) {
       console.error(err);
     }
     // What it holds now, told again: the app may say so itself too, and the server takes either.
     tellHands();
+  }
+  async function pairHands(message) {
+    const hands = phoneHands();
+    if (typeof hands?.pair !== 'function') return;
+    try {
+      const answer = await hands.pair(message);
+      // Only a step of pairing goes back, as the app gave it: this page adds nothing to it.
+      if (answer && typeof answer === 'object' && answer.type === 'jester/phone-pair' && ['start', 'later', 'reveal'].includes(answer.step)) ask({ t: 'msg', message: answer }).catch(() => undefined);
+    } catch (err) {
+      console.error(err);
+    }
   }
   globalThis.addEventListener?.('jester-hands', () => tellHands());
 

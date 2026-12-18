@@ -16,6 +16,17 @@ import Security
  *   inside            JSON {v: 1, block, kind, files: {name: utf8 text}, at}; version = the first 16 hex of SHA-256 over it
  *
  * phoneId is the page's device id (web/shim.js deviceId, sent in its hello): what his server knows this phone by.
+ *
+ * Signed (Pairing.swift): every box also carries the id of the Mac that sealed it and that Mac's signature over the
+ * box and its frame. A box is kept only when the signature is good for the Mac key pinned when the user paired this
+ * phone with that Mac, so his server can't hand this phone settings it made up (or the box of another Mac it claims
+ * to be). Boxes kept before pairing existed carry no Mac and count as not held: they come again, signed, once paired.
+ *
+ * Never older: the signature has no counter, so a box this Mac really signed stays good, and his server could hand
+ * one back later to put old settings in place of new (an old Roku address, a mesh key from before a reset). Inside,
+ * `at` is when the block's files last changed (the Mac's, so it only goes forward), and a box whose `at` is before the
+ * one held is refused. (A block whose files go back in time, an older copy put back with its date kept, comes again
+ * once one of them is saved.)
  */
 
 /** The box format alone (CryptoKit, no Keychain): opened by a given key, so tools/roku-logic-check.swift can run it. */
@@ -25,6 +36,8 @@ enum SealedBox {
         let kind: String
         let version: String
         let files: [String: String]
+        /** When its files last changed on the Mac (ms since 1970, the plaintext's `at`); 0 if it didn't say. */
+        var at: Double = 0
     }
 
     struct Refused: Error, Equatable, CustomStringConvertible {
@@ -75,7 +88,69 @@ enum SealedBox {
             guard goodName(name), let text = text as? String, text.utf8.count <= mostFileBytes else { throw Refused("The box carries a file it may not: \(name).") }
             files[name] = text
         }
-        return Opened(block: block, kind: kind, version: version, files: files)
+        let at = (inside["at"] as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.doubleValue } ?? 0
+        return Opened(block: block, kind: kind, version: version, files: files, at: at.isFinite ? at : 0)
+    }
+
+    /** Whether a box made at `at` is older than the settings held, made at `held`: then it's refused (see the top). */
+    static func older(_ at: Double, than held: Double) -> Bool {
+        at < held
+    }
+}
+
+/**
+ * Pairing's bytes alone (Pairing.swift says why and how): CryptoKit and the system's random source only, no Keychain or
+ * UI, so the macOS checks (tools/roku-logic-check.swift's build line) compile with this file as it is.
+ */
+enum PairCrypto {
+    static let commitLabel = Data("jester pair commit v1".utf8)
+    static let codeLabel = Data("jester pair code v1".utf8)
+    static let keyBytes = 65
+    static let nonceBytes = 32
+
+    /** SHA256("jester pair commit v1" ‖ PKp ‖ Np): what the phone is bound to before it sees the Mac's half. */
+    static func commit(phoneKey: Data, nonce: Data) -> Data {
+        Data(SHA256.hash(data: commitLabel + phoneKey + nonce))
+    }
+
+    /** The six digits both screens show, as a number under 1 000 000. */
+    static func code(phoneKey: Data, macKey: Data, phoneNonce: Data, macNonce: Data) -> Int {
+        let digest = Array(SHA256.hash(data: codeLabel + phoneKey + macKey + phoneNonce + macNonce))
+        let first = UInt32(digest[0]) << 24 | UInt32(digest[1]) << 16 | UInt32(digest[2]) << 8 | UInt32(digest[3])
+        return Int(first % 1_000_000)
+    }
+
+    /** The code as read aloud off a screen: "123 456" (zero-padded, as the Mac shows it). */
+    static func shown(_ code: Int) -> String {
+        let digits = String(format: "%06d", code)
+        return "\(digits.prefix(3)) \(digits.suffix(3))"
+    }
+
+    /** What the Mac signs for each box: the box and everything its frame says it is. */
+    static func keepMessage(phone: String, block: String, kind: String, version: String, box: String) -> Data {
+        Data("jester phone keep v1|\(phone)|\(block)|\(kind)|\(version)|\(box)".utf8)
+    }
+
+    /** A Mac's signing key from its base64, if it is one: 65 bytes, a point on P-256. */
+    static func macKey(_ base64: String) -> Data? {
+        guard let bytes = Data(base64Encoded: base64), bytes.count == keyBytes, bytes.first == 0x04,
+              (try? P256.Signing.PublicKey(x963Representation: bytes)) != nil else { return nil }
+        return bytes
+    }
+
+    /** Whether `sig` (base64 raw r‖s, 64 bytes) is the Mac key's signature over `message`. */
+    static func signed(_ sig: String, by macKey: Data, over message: Data) -> Bool {
+        guard let raw = Data(base64Encoded: sig), raw.count == 64,
+              let key = try? P256.Signing.PublicKey(x963Representation: macKey),
+              let signature = try? P256.Signing.ECDSASignature(rawRepresentation: raw) else { return false }
+        return key.isValidSignature(signature, for: message)
+    }
+
+    /** `count` bytes from the system's random source; nil only if it won't give them. */
+    static func random(_ count: Int) -> Data? {
+        var bytes = [UInt8](repeating: 0, count: count)
+        guard SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess else { return nil }
+        return Data(bytes)
     }
 }
 
@@ -89,6 +164,8 @@ final class Sealed: @unchecked Sendable {
     private static let keyService = "com.krishchavan.jester.hands"
     private static let keyAccount = "seal-key"
     private static let blockService = "com.krishchavan.jester.hands.blocks"
+    /** The Macs this phone is paired with: Mac id → their signing key (Pairing.swift), next to the seal key. */
+    private static let macService = "com.krishchavan.jester.hands.macs"
     private let lock = NSLock()
     private var made: P256.KeyAgreement.PrivateKey?
 
@@ -97,6 +174,22 @@ final class Sealed: @unchecked Sendable {
         let kind: String
         let version: String
         let files: [String: String]
+        /** The paired Mac that signed it. */
+        let mac: String
+        /** When its files last changed on that Mac (the box's `at`): an older box isn't taken in its place. */
+        var sealedAt: Double = 0
+    }
+
+    /** A Mac this phone is paired with: its signing key (65 bytes, X9.63) and the name it showed. */
+    struct PinnedMac {
+        let key: Data
+        let name: String
+        let at: Double
+    }
+
+    /** A Mac id as his server sends it (its device id): plain, so it's also fit as a Keychain account. */
+    static func goodMacId(_ id: String) -> Bool {
+        id.range(of: #"^[A-Za-z0-9_-]{8,64}$"#, options: .regularExpression) != nil
     }
 
     private func item(_ service: String, _ account: String?) -> [String: Any] {
@@ -155,9 +248,11 @@ final class Sealed: @unchecked Sendable {
         for row in rows {
             guard let block = row[kSecAttrAccount as String] as? String, let data = row[kSecValueData as String] as? Data,
                   let kept = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  let kind = kept["kind"] as? String, let version = kept["version"] as? String, let files = kept["files"] as? [String: String]
+                  let kind = kept["kind"] as? String, let version = kept["version"] as? String, let files = kept["files"] as? [String: String],
+                  // Kept before boxes were signed: not held, so his server sends it again once this phone is paired.
+                  let mac = kept["mac"] as? String, !mac.isEmpty
             else { continue }
-            out[block] = Kept(kind: kind, version: version, files: files)
+            out[block] = Kept(kind: kind, version: version, files: files, mac: mac, sealedAt: (kept["sealedAt"] as? NSNumber)?.doubleValue ?? 0)
         }
         return out
     }
@@ -171,15 +266,61 @@ final class Sealed: @unchecked Sendable {
         all()[block]
     }
 
-    /** A box opened and its files kept for the block. Throws SealedBox.Refused (nothing kept) when it can't be. */
-    func keep(box: String, phone: String, block: String, kind: String, version: String) throws -> Bool {
+    /**
+     * A box opened and its files kept for the block, if a Mac this phone is paired with signed it. Throws
+     * SealedBox.Refused (nothing kept) when it can't be.
+     */
+    func keep(box: String, phone: String, block: String, kind: String, version: String, mac: String, sig: String) throws -> Bool {
+        guard !mac.isEmpty, !sig.isEmpty else { throw SealedBox.Refused("The box isn't signed by a Mac (pair this iPhone with your Mac first).") }
+        guard Self.goodMacId(mac), let pinned = pinned(mac) else { throw SealedBox.Refused("This iPhone isn't paired with that Mac yet.") }
+        guard PairCrypto.signed(sig, by: pinned.key, over: PairCrypto.keepMessage(phone: phone, block: block, kind: kind, version: version, box: box)) else {
+            throw SealedBox.Refused("The box isn't signed by the Mac this iPhone is paired with.")
+        }
         guard let key = key() else { throw SealedBox.Refused("This phone has no key to open it with.") }
         let opened = try SealedBox.open(box, key: key, phone: phone, block: block, kind: kind, version: version)
-        if let old = kept(block), old.version == opened.version, old.kind == opened.kind { return false }
-        let row: [String: Any] = ["kind": opened.kind, "version": opened.version, "files": opened.files, "at": Date().timeIntervalSince1970 * 1000]
+        let old = kept(block)
+        if let old, old.version == opened.version, old.kind == opened.kind, old.mac == mac { return false }
+        if let old, SealedBox.older(opened.at, than: old.sealedAt) {
+            throw SealedBox.Refused("The box is older than the settings this iPhone has (sent again, or out of order).")
+        }
+        let row: [String: Any] = ["kind": opened.kind, "version": opened.version, "files": opened.files, "mac": mac,
+                                  "sealedAt": opened.at, "at": Date().timeIntervalSince1970 * 1000]
         guard let data = try? JSONSerialization.data(withJSONObject: row), write(data, Self.blockService, block) else {
             throw SealedBox.Refused("The Keychain wouldn't keep it.")
         }
         return true
+    }
+
+    // MARK: Paired Macs
+
+    /** The ids of the Macs this phone is paired with (PhoneHands' state: his server sends only their boxes). */
+    func pinnedMacs() -> [String] {
+        var query = item(Self.macService, nil)
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitAll
+        var found: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let rows = found as? [[String: Any]] else { return [] }
+        return rows.compactMap { $0[kSecAttrAccount as String] as? String }.filter { Self.goodMacId($0) && pinned($0) != nil }
+    }
+
+    /** The Mac paired under this id, if it is. */
+    func pinned(_ mac: String) -> PinnedMac? {
+        guard Self.goodMacId(mac), let data = read(Self.macService, mac),
+              let row = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let key = (row["key"] as? String).flatMap(PairCrypto.macKey) else { return nil }
+        return PinnedMac(key: key, name: row["name"] as? String ?? "", at: (row["at"] as? NSNumber)?.doubleValue ?? 0)
+    }
+
+    /** The user tapped Matches: this Mac's key trusted for its id, replacing any before. */
+    func pin(mac: String, key: Data, name: String) -> Bool {
+        guard Self.goodMacId(mac), PairCrypto.macKey(key.base64EncodedString()) != nil else { return false }
+        let row: [String: Any] = ["key": key.base64EncodedString(), "name": name, "at": Date().timeIntervalSince1970 * 1000]
+        guard let data = try? JSONSerialization.data(withJSONObject: row) else { return false }
+        return write(data, Self.macService, mac)
+    }
+
+    /** A Mac forgotten: its boxes are no longer taken until it's paired again. Kept settings stay until replaced. */
+    func forget(mac: String) {
+        SecItemDelete(item(Self.macService, mac) as CFDictionary)
     }
 }

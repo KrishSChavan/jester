@@ -41,14 +41,19 @@
  *   voice          his voice, made on this phone (VoiceMaker.swift): `ready` once it's fetched and made faster
  *                  than his server makes it; `fetched`; make({text, voice, tight, speed}) gives {bytes (a WAV, in
  *                  base64), type, seconds} or null; warm(voice) loads it. The app tells changes as `jester-voice`
-   *   hands          what this phone does itself for his server's steps (PhoneHands.swift): the projector when his
-   *                  Mac isn't on. state() gives {kinds: {kind: [first words]}, seal (the public key his Mac seals a
-   *                  script's settings to, base64), held: {block: version}}; do({block, kind, args, timeoutMs}) runs
-   *                  one step and gives {code, out, err} as the Mac's program would (rejecting only when the app
-   *                  couldn't be asked); keep({block, kind, version, box, phone?}) opens a sealed box of a script's
-   *                  settings and keeps it (phone: the page's device id the box was sealed to, else this page's own),
-   *                  giving {ok: true, kinds, seal, held} or {ok: false, why}. What's held changing is told as
-   *                  `jester-hands` (its detail the new state), and onChange(fn) listens for it
+   *   hands          what this phone does itself for his server's steps (PhoneHands.swift): the projector and the
+   *                  lights when his Mac isn't on. state() gives {kinds: {kind: [first words]}, seal (the public key
+   *                  his Mac seals a script's settings to, base64), held: {block: version}, apps: {block: [{id,
+   *                  name}]} (a projector's installed apps as last listed here)}; do({block, kind, args, timeoutMs})
+   *                  runs one step and gives {code, out, err, retry?} as the Mac's program would (retry: this phone
+   *                  can't reach it now, try another device; rejecting only when the app couldn't be asked);
+   *                  keep({block, kind, version, box, phone?, mac, sig}) opens a sealed box of a script's settings
+   *                  and keeps it if `sig` is the paired Mac `mac`'s signature (phone: the page's device id the box
+   *                  was sealed to, else this page's own), giving {ok: true, kinds, seal, held, apps} or {ok: false,
+   *                  why}; `macs`: the Macs paired with. pair(frame) takes each jester/phone-pair frame from his server; the app asks and shows
+   *                  the code itself (Pairing.swift), and it gives the frame to send back ('start', 'later' or
+   *                  'reveal') or null. What's held changing is told as `jester-hands` (its detail the new state),
+   *                  and onChange(fn) listens for it
    *
    * Browser.swift puts what only it knows (the island, the insets) in `jesterPhoneNative` just before this runs.
    */
@@ -131,22 +136,62 @@
     for (const [block, version] of Object.entries(given?.held && typeof given.held === 'object' ? given.held : {})) {
       if (typeof version === 'string') held[block] = version;
     }
-    return { kinds, seal: typeof given?.seal === 'string' ? given.seal : '', held };
+    const apps = {};
+    for (const [block, listed] of Object.entries(given?.apps && typeof given.apps === 'object' ? given.apps : {})) {
+      if (!Array.isArray(listed)) continue;
+      apps[block] = listed.filter((app) => typeof app?.id === 'string' && app.id).map((app) => ({ id: app.id, name: String(app.name ?? '') }));
+    }
+    // The Macs paired with here: his server sends only their boxes, and asks to pair with one that pinned this phone.
+    const macs = Array.isArray(given?.macs) ? given.macs.filter((mac) => typeof mac === 'string') : [];
+    return { kinds, seal: typeof given?.seal === 'string' ? given.seal : '', held, apps, macs };
   };
-  const did = (given) => ({ code: Number.isInteger(given?.code) ? given.code : 1, out: String(given?.out ?? ''), err: String(given?.err ?? '') });
+  const did = (given) => ({
+    code: Number.isInteger(given?.code) ? given.code : 1,
+    out: String(given?.out ?? ''),
+    err: String(given?.err ?? ''),
+    ...(given?.retry === true ? { retry: true } : {})
+  });
+  /** jester/phone-pair as the app takes it: only the fields it reads, as text. */
+  const PAIR_STEPS = ['ask', 'mac', 'failed', 'done'];
+  const ANSWER_STEPS = ['start', 'later', 'reveal'];
+  const text = (value) => (typeof value === 'string' ? value : '');
+  const pairFrame = (frame) => ({
+    type: 'jester/phone-pair',
+    step: text(frame?.step),
+    mac: { id: text(frame?.mac?.id), name: text(frame?.mac?.name) },
+    ...(typeof frame?.sign === 'string' ? { sign: frame.sign } : {}),
+    ...(typeof frame?.nonce === 'string' ? { nonce: frame.nonce } : {}),
+    ...(typeof frame?.paired === 'boolean' ? { paired: frame.paired } : {})
+  });
+  /** The app's answer, if it's a frame to send back. */
+  const pairAnswer = (given) =>
+    given && typeof given === 'object' && given.type === 'jester/phone-pair' && ANSWER_STEPS.includes(given.step) && typeof given.mac?.id === 'string' ? given : null;
   const hands = {
     state: () => Promise.resolve(ask({ t: 'hands-state' })).then(handsState),
     do: ({ block, kind, args, timeoutMs } = {}) =>
       Promise.resolve(
         ask({ t: 'hands-do', block: String(block || ''), kind: String(kind || ''), args: Array.isArray(args) ? args.map(String) : [], timeoutMs: Number(timeoutMs) > 0 ? Number(timeoutMs) : 30_000 })
       ).then(did),
-    keep: ({ block, kind, version, box, phone } = {}) =>
+    keep: ({ block, kind, version, box, phone, mac, sig } = {}) =>
       Promise.resolve(
-        ask({ t: 'hands-keep', block: String(block || ''), kind: String(kind || ''), version: String(version || ''), box: String(box || ''), phone: /^[A-Za-z0-9_-]{8,64}$/.test(phone || '') ? phone : deviceId() })
+        ask({
+          t: 'hands-keep',
+          block: String(block || ''),
+          kind: String(kind || ''),
+          version: String(version || ''),
+          box: String(box || ''),
+          phone: /^[A-Za-z0-9_-]{8,64}$/.test(phone || '') ? phone : deviceId(),
+          mac: String(mac || ''),
+          sig: String(sig || '')
+        })
       ).then(
         (state) => ({ ok: true, ...handsState(state) }),
         (why) => ({ ok: false, why: String(why?.message || why || 'The box wasn’t kept.') })
       ),
+    pair: (frame) =>
+      frame?.type !== 'jester/phone-pair' || !PAIR_STEPS.includes(frame?.step)
+        ? Promise.resolve(null)
+        : Promise.resolve(ask({ t: 'hands-pair', frame: pairFrame(frame) })).then(pairAnswer, () => null),
     onChange: (fn) => listen('jester-hands', (detail) => fn(handsState(detail)))
   };
 

@@ -7,12 +7,27 @@
 //   swift seal-interop.swift open <privateKey> <phoneId> <block> <kind> <version> <box>
 //     → the plaintext on stdout, exit 0; the reason on stderr, exit 1, for a box that doesn't open or check out.
 //
+// And pairing (the app's side is PairCrypto in Phone/Hands/Sealed.swift, the Mac's desktop/src/main/phone-pair.js):
+//   swift seal-interop.swift pair <phoneSeal> <macSign> <phoneNonce> <macNonce>     (all base64)
+//     → {"commit":"<base64>","code":<0…999999>,"shown":"123 456"}
+//   swift seal-interop.swift make-sign
+//     → {"sign":"<base64 X9.63 public signing key, 65 bytes>","privateKey":"<base64 raw private key, 32 bytes>"}
+//   swift seal-interop.swift sign <privateKey> <phoneId> <block> <kind> <version> <box>
+//     → the box's signature, base64 raw r‖s (64 bytes)
+//   swift seal-interop.swift verify <macSign> <sig> <phoneId> <block> <kind> <version> <box>
+//     → "signed", exit 0; "not signed" on stderr, exit 1
+//
 // The format (both sides byte for byte):
 //   shared = ECDH(e.private, phonePub), the 32-byte X coordinate
 //   key    = HKDF-SHA256(ikm = shared, salt = ePub (65), info = "jester phone keep v1|" + phoneId, 32 bytes)
 //   AES-256-GCM, 12-byte nonce, 16-byte tag, AAD = "\(phoneId)|\(block)|\(kind)|\(version)"
 //   box    = base64( ePub(65) || nonce(12) || ciphertext || tag(16) )
 // then the plaintext must be JSON with v == 1, the frame's block and kind, and SHA-256 hex[0..<16] == version.
+//
+// Pairing:
+//   commit = SHA256(utf8("jester pair commit v1") ‖ PKp ‖ Np)
+//   code   = uint32 big-endian(first 4 bytes of SHA256(utf8("jester pair code v1") ‖ PKp ‖ PKm ‖ Np ‖ Nm)) mod 1 000 000
+//   sig    = ECDSA-P256-SHA256(PKm private, utf8("jester phone keep v1|<phoneId>|<block>|<kind>|<version>|<box>")), raw r‖s
 
 import CryptoKit
 import Foundation
@@ -52,6 +67,39 @@ func openBox(privateKey: Data, phoneId: String, block: String, kind: String, ver
   return text
 }
 
+func pairCommit(phoneKey: Data, nonce: Data) -> Data {
+  Data(SHA256.hash(data: Data("jester pair commit v1".utf8) + phoneKey + nonce))
+}
+
+func pairCode(phoneKey: Data, macKey: Data, phoneNonce: Data, macNonce: Data) -> Int {
+  let digest = Array(SHA256.hash(data: Data("jester pair code v1".utf8) + phoneKey + macKey + phoneNonce + macNonce))
+  let first = UInt32(digest[0]) << 24 | UInt32(digest[1]) << 16 | UInt32(digest[2]) << 8 | UInt32(digest[3])
+  return Int(first % 1_000_000)
+}
+
+func pairShown(_ code: Int) -> String {
+  let digits = String(format: "%06d", code)
+  return "\(digits.prefix(3)) \(digits.suffix(3))"
+}
+
+func keepMessage(_ fields: ArraySlice<String>) -> Data {
+  Data((["jester phone keep v1"] + fields).joined(separator: "|").utf8)
+}
+
+/** The base64 argument as bytes of the given length; else the script says which and stops. */
+func bytes(_ text: String, _ count: Int, _ what: String) -> Data {
+  guard let data = Data(base64Encoded: text), data.count == count else {
+    FileHandle.standardError.write(Data("\(what) isn't \(count) bytes of base64\n".utf8))
+    exit(1)
+  }
+  return data
+}
+
+func printJSON(_ value: [String: Any]) {
+  let json = try! JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+  print(String(data: json, encoding: .utf8)!)
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
 switch args.first {
 case "make":
@@ -78,8 +126,46 @@ case "open" where args.count == 7:
     FileHandle.standardError.write(Data("The box didn't open: \(error)\n".utf8))
     exit(1)
   }
+case "pair" where args.count == 5:
+  let phoneKey = bytes(args[1], 65, "The phone's key")
+  let macKey = bytes(args[2], 65, "The Mac's key")
+  let phoneNonce = bytes(args[3], 32, "The phone's nonce")
+  let macNonce = bytes(args[4], 32, "The Mac's nonce")
+  // Both keys must be P-256 points, as the app takes them (PairCrypto.macKey, the Keychain's seal key).
+  guard (try? P256.KeyAgreement.PublicKey(x963Representation: phoneKey)) != nil,
+        (try? P256.Signing.PublicKey(x963Representation: macKey)) != nil else {
+    FileHandle.standardError.write(Data("A key isn't a P-256 point\n".utf8))
+    exit(1)
+  }
+  let code = pairCode(phoneKey: phoneKey, macKey: macKey, phoneNonce: phoneNonce, macNonce: macNonce)
+  printJSON(["commit": pairCommit(phoneKey: phoneKey, nonce: phoneNonce).base64EncodedString(), "code": code, "shown": pairShown(code)])
+case "make-sign":
+  let key = P256.Signing.PrivateKey()
+  printJSON(["sign": key.publicKey.x963Representation.base64EncodedString(), "privateKey": key.rawRepresentation.base64EncodedString()])
+case "sign" where args.count == 7:
+  do {
+    let key = try P256.Signing.PrivateKey(rawRepresentation: bytes(args[1], 32, "The private key"))
+    let sig = try key.signature(for: keepMessage(args[2...6]))
+    print(sig.rawRepresentation.base64EncodedString())
+  } catch {
+    FileHandle.standardError.write(Data("Couldn't sign: \(error)\n".utf8))
+    exit(1)
+  }
+case "verify" where args.count == 8:
+  // As the app checks a box before it opens it (Sealed.keep, PairCrypto.signed).
+  guard let macKey = Data(base64Encoded: args[1]), let raw = Data(base64Encoded: args[2]), raw.count == 64,
+        let key = try? P256.Signing.PublicKey(x963Representation: macKey),
+        let sig = try? P256.Signing.ECDSASignature(rawRepresentation: raw),
+        key.isValidSignature(sig, for: keepMessage(args[3...7])) else {
+    FileHandle.standardError.write(Data("not signed\n".utf8))
+    exit(1)
+  }
+  print("signed")
 default:
   FileHandle.standardError.write(Data(
-    "usage: swift seal-interop.swift make\n       swift seal-interop.swift open <privateKey> <phoneId> <block> <kind> <version> <box>\n".utf8))
+    ("usage: swift seal-interop.swift make\n       swift seal-interop.swift open <privateKey> <phoneId> <block> <kind> <version> <box>\n"
+      + "       swift seal-interop.swift pair <phoneSeal> <macSign> <phoneNonce> <macNonce>\n       swift seal-interop.swift make-sign\n"
+      + "       swift seal-interop.swift sign <privateKey> <phoneId> <block> <kind> <version> <box>\n"
+      + "       swift seal-interop.swift verify <macSign> <sig> <phoneId> <block> <kind> <version> <box>\n").utf8))
   exit(2)
 }

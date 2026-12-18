@@ -61,6 +61,10 @@ export function commandLines(manifest) {
   if (aims.length) lines.push(`{aim} is one of: ${aims.join(', ')}`);
   const worded = manifest.controls.filter((control) => control.kind === 'text').map((control) => control.label);
   if (worded.length) lines.push(`{value} in ${worded.join(', ')}: any words typed or said, as one argument`);
+  // What it shares with his paired iPhone (phone-hands.js sealBoxes): a file from elsewhere on the Mac is named, so
+  // one pointed at something private is seen before it's allowed.
+  const shared = (manifest.phone?.share || []).map((item) => (typeof item === 'string' ? item : `${item.as} (from ${item.from})`));
+  if (shared.length) lines.push(`Shared with your paired iPhone: ${shared.join(', ')}`);
   return lines;
 }
 

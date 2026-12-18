@@ -151,7 +151,8 @@ import { calendarDayOf, COMPUTER_TOOLS, eventCards } from './work-cards.js';
 import { createArtwork, createNowPlaying, MEDIA_ACTIONS, NOW_PLAYING_JXA } from './now-playing.js';
 import { createWhereabouts } from './whereabouts.js';
 import { createDeviceLocate } from './device-location.js';
-import { createPhoneHands, sealBoxes } from './phone-hands.js';
+import { createPhoneHands, createShareWatch, sealBoxes } from './phone-hands.js';
+import { createPairing } from './phone-pair.js';
 import { createDevices } from './devices.js';
 import { createPush } from './push.js';
 import { createApns } from './apns.js';
@@ -4220,6 +4221,9 @@ function listenToPages() {
         return { ok: SERVER && !!sender?.remote && !!phoneHands?.told(sender.remote, message) };
       case 'jester/phone-did':
         return { ok: SERVER && !!sender?.remote && !!phoneHands?.did(sender.remote, message) };
+      // Its part of pairing with a Mac (phone-pair.js): relayed to that Mac, never judged here.
+      case 'jester/phone-pair':
+        return { ok: SERVER && !!sender?.remote && !!phoneHands?.pairFrom(sender.remote, message) };
       case 'jester/research': {
         if (!url.startsWith('jester://app/home/')) return { ok: false };
         // The bar's Stop: what it shows (a search, or a briefing's reading), and nothing else at work.
@@ -5592,6 +5596,8 @@ function startWebGateway() {
     file: path.join(app.getPath('userData'), 'phone-boxes.json'),
     talking: () => webGateway?.voiceClient || null,
     seal: (phones) => remoteHands.sealFor(phones),
+    // Pairing a phone with a Mac (phone-pair.js): only relayed through here, to the Mac it names.
+    pair: (macId, args) => remoteHands.pair(macId, args),
     log
   });
   remoteHands = createRemoteHands({
@@ -5994,6 +6000,47 @@ async function showHow(text) {
   return { ok: came.ok === true, text: String(came.text || '').slice(0, 600), ...(shown.length ? { shown } : {}) };
 }
 
+/**
+ * Pairing his iPhone with this Mac (phone-pair.js): its signing key and the phones pinned, kept beside his settings
+ * here; the code compared in this Mac's own dialog, which a page can't answer for them.
+ */
+let phonePair = null;
+function phonePairing() {
+  phonePair ||= createPairing({
+    keyFile: path.join(app.getPath('userData'), 'phone-pair-key.pem'),
+    pinsFile: path.join(app.getPath('userData'), 'phone-pairs.json'),
+    name: () => thisDevice?.name || 'your Mac',
+    confirm: async ({ phone: phoneName, code }) => {
+      app.focus({ steal: true });
+      const { response } = await dialog.showMessageBox({
+        type: 'question',
+        buttons: ['Matches', 'Doesn’t Match'],
+        defaultId: 1,
+        cancelId: 1,
+        message: `Pair ${phoneName}?`,
+        detail: `Check that your iPhone shows: ${code}\n\nOnce they’re paired, this Mac sends it the settings your scripts share (lights, projector), sealed so only that iPhone can open them. If the numbers differ, choose Doesn’t Match.`
+      });
+      return response === 0;
+    },
+    notify: (frame) => void cloudLink?.send(frame),
+    log
+  });
+  return phonePair;
+}
+
+/**
+ * The files this Mac's scripts share with his phones, looked at every minute and soon after its scripts change: one
+ * edited alone (the lights' config.json) is sealed for the phones again (phone-hands.js createShareWatch).
+ */
+let shareWatch = null;
+function sharedWatch() {
+  if (!shareWatch) {
+    shareWatch = createShareWatch({ blocks: () => scripts?.shared() || [], notify: () => void cloudLink?.send({ t: 'phone-boxes' }), log });
+    shareWatch.start();
+  }
+  return shareWatch;
+}
+
 async function handsAsked(frame) {
   const text = String(frame.text || '').slice(0, 4000);
   switch (frame.op) {
@@ -6101,10 +6148,19 @@ async function handsAsked(frame) {
     // "How do I…?" from his brain on the server: shown here, on this Mac's screen (show_me).
     case 'show':
       return showHow(text);
-    // His phones' boxes (phone-hands.js): each block's shared files, read from its folder here and sealed for each
-    // phone, so his server carries them without being able to read them.
-    case 'seal-for':
-      return scripts ? sealBoxes({ phones: frame.phones, blocks: scripts.shared(), log }) : [];
+    // His phones' boxes (phone-hands.js): each block's shared files, read here and sealed for each phone paired with
+    // this Mac (phone-pair.js), and signed, so his server carries them without being able to read or forge them.
+    case 'seal-for': {
+      if (!scripts) return { boxes: [], unpaired: [], changed: [] };
+      const pairs = phonePairing();
+      const sealed = sealBoxes({ phones: frame.phones, blocks: scripts.shared(), pins: pairs.pins(), sign: pairs.signBox, log });
+      sharedWatch().sealed(sealed.versions);
+      return sealed;
+    }
+    // Pairing one of his phones with this Mac (phone-pair.js): the phone's key and commit, then its nonce and this
+    // Mac's own dialog with the code; its answer goes to the server on its own ('phone-paired').
+    case 'pair':
+      return phonePairing().handle(frame);
     // His checkup, on the server: this Mac's own part (doctor.js macPart), plain data.
     case 'checkup':
       return doctor ? JSON.parse(JSON.stringify(await doctor.macPart())) : [];
@@ -6366,6 +6422,8 @@ async function start() {
       post({ type: 'jester/scripts-changed', ...change });
       // Linked to the cloud, Controls on his website is this Mac's too.
       cloudLink?.scriptsChanged(change);
+      // And a file shared with his phones may have changed with them (a jester.json's `from` pointed elsewhere).
+      shareWatch?.soon();
       updateTray();
     }
   });

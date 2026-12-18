@@ -67,7 +67,7 @@ function phonePage(phones, { id = `phone-${++clients}-abcdef`, name = '', answer
 
 /** A Mac on his server: answers scripts-run as its own runChecked would, recording what it was sent. */
 function macClient(hands, { answer = (steps) => ({ ok: true, text: `Mac ran ${steps.length}.` }), ops = {} } = {}) {
-  const mac = { id: ++clients, role: 'mac', device: { id: `mac-${clients}`, name: 'Krish’s MacBook Pro' }, runs: [], sent: [] };
+  const mac = { id: ++clients, role: 'mac', device: { id: `mac-${clients}-abcdef`, name: 'Krish’s MacBook Pro' }, runs: [], sent: [] };
   mac.send = (frame) => {
     if (frame.t !== 'hands') return;
     mac.sent.push(frame);
@@ -97,10 +97,14 @@ function rig({ talking = null, mac = true, macOptions = {}, resolveWatch = async
   return { phones, hands, mac: theMac, talk: (page) => (talked = page), scripts: hands.for('local').scripts };
 }
 
+/** A Mac's signature's shape (64 bytes, base64): the server keeps and relays it, never checks it (the phone does). */
+const SIG = Buffer.alloc(64, 7).toString('base64');
+const MAC_ID = 'mac-0001-abcdef';
+
 const able = (phones, page, held = { roku: '0123456789abcdef' }) => assert.ok(phones.told(page, { type: 'jester/phone-hands', kinds: { 'roku-ecp': VERBS }, held }));
 
 test('a jester.json may say a phone can run it: a kind the server knows, and plain file names to share', () => {
-  assert.deepEqual(PHONE_KINDS, ['roku-ecp']);
+  assert.deepEqual(PHONE_KINDS, ['roku-ecp', 'cync-ble']);
   const { manifest, problems } = checkManifest({ ...ROKU, phone: { kind: 'roku-ecp', share: ['roku_config.json', '../secret', '.env', 'a/b.json', 'b.json', 'c.json', 'd.json', 'e.json'] } });
   assert.deepEqual(manifest.phone, { kind: 'roku-ecp', share: ['roku_config.json', 'b.json', 'c.json', 'd.json'] });
   assert.equal(problems.filter((line) => /isn’t a file’s name/.test(line)).length, 3);
@@ -413,7 +417,14 @@ test('the Mac seals each block’s shared files for each phone; the box opens on
   const logs = [];
   const phones = [{ id: 'phoneA-123', seal: a.seal }, { id: 'phoneB-123', seal: b.seal }, { id: 'bad', seal: a.seal }, { id: 'phoneC-123', seal: 'AAAA' }];
   const blocks = [{ id: 'roku', folder, manifest }, { id: 'lights', folder, manifest: checkManifest(LIGHTS).manifest }];
-  const boxes = sealBoxes({ phones, blocks, log: (line) => logs.push(line) });
+  // Both paired with this Mac (phone-pair.js): the boxes are sealed for them, and signed.
+  const pins = { 'phoneA-123': { seal: a.seal }, 'phoneB-123': { seal: b.seal } };
+  const sign = () => SIG;
+  const sealed = sealBoxes({ phones, blocks, pins, sign, log: (line) => logs.push(line) });
+  const boxes = sealed.boxes;
+  assert.deepEqual(sealed.unpaired, []);
+  assert.deepEqual(sealed.versions, { roku: boxes[0].version });
+  assert.ok(boxes.every((box) => box.sig === SIG));
   assert.deepEqual(boxes.map((box) => [box.phone, box.block, box.kind]), [['phoneA-123', 'roku', 'roku-ecp'], ['phoneB-123', 'roku', 'roku-ecp']]);
   assert.equal(boxes[0].version, boxes[1].version, 'one plaintext, sealed for each');
   const opened = openBox({ phoneId: 'phoneA-123', privateKey: a.privateKey, block: 'roku', kind: 'roku-ecp', version: boxes[0].version, box: boxes[0].box });
@@ -425,10 +436,10 @@ test('the Mac seals each block’s shared files for each phone; the box opens on
   assert.ok(logs.some((line) => /link\.json isn’t in its folder/.test(line)));
   assert.ok(logs.some((line) => /big\.json is over 64 KB/.test(line)));
   // The same files make the same version (their time, not now), so a phone isn't sent what it has each time.
-  assert.equal(sealBoxes({ phones, blocks }).at(0).version, boxes[0].version);
+  assert.equal(sealBoxes({ phones, blocks, pins, sign }).boxes.at(0).version, boxes[0].version);
   fs.writeFileSync(path.join(folder, 'roku_config.json'), '{"ip":"192.0.2.9"}');
-  assert.notEqual(sealBoxes({ phones, blocks }).at(0).version, boxes[0].version);
-  assert.deepEqual(sealBoxes({ phones: [], blocks }), []);
+  assert.notEqual(sealBoxes({ phones, blocks, pins, sign }).boxes.at(0).version, boxes[0].version);
+  assert.deepEqual(sealBoxes({ phones: [], blocks, pins, sign }).boxes, []);
 });
 
 test('the server keeps each phone’s key and newest box, asks the Mac on a new key, and sends a box only where it’s new', async (t) => {
@@ -438,14 +449,14 @@ test('the server keeps each phone’s key and newest box, asks the Mac on a new 
   const key = phoneKey();
   const asked = [];
   let version = 'aaaaaaaaaaaaaaaa';
-  const seal = async (list) => (asked.push(list), list.map((one) => ({ phone: one.id, block: 'roku', kind: 'roku-ecp', version, box: Buffer.from(`sealed ${version}`).toString('base64') })));
+  const seal = async (list) => (asked.push(list), list.map((one) => ({ phone: one.id, block: 'roku', kind: 'roku-ecp', version, box: Buffer.from(`sealed ${version}`).toString('base64'), mac: MAC_ID, sig: SIG })));
   const phones = createPhoneHands({ file, seal });
   const page = phonePage(phones, { id: 'phone-abcdef12' });
   phones.told(page, { kinds: { 'roku-ecp': VERBS }, seal: key.seal, held: {} });
   await tick();
   await tick();
   assert.deepEqual(asked, [[{ id: 'phone-abcdef12', seal: key.seal }]], 'a new key: the Mac is asked to seal');
-  assert.deepEqual(page.kept.map(({ type, block, kind, version: v }) => ({ type, block, kind, version: v })), [{ type: 'jester/phone-keep', block: 'roku', kind: 'roku-ecp', version: 'aaaaaaaaaaaaaaaa' }]);
+  assert.deepEqual(page.kept.map(({ type, block, kind, version: v, mac, sig }) => ({ type, block, kind, version: v, mac, sig })), [{ type: 'jester/phone-keep', block: 'roku', kind: 'roku-ecp', version: 'aaaaaaaaaaaaaaaa', mac: MAC_ID, sig: SIG }], 'the Mac’s signature goes with it');
   const onDisk = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(onDisk.phones['phone-abcdef12'].boxes.roku.version, 'aaaaaaaaaaaaaaaa');
   assert.equal(JSON.stringify(onDisk).includes('192.0.2'), false, 'only ciphertext is kept');
@@ -483,14 +494,16 @@ test('an old Mac that doesn’t know seal-for has no boxes; a Mac asks every Mac
   const old = macClient(hands, { ops: { 'seal-for': () => ({ error: 'Not something the Mac does: seal-for' }) } });
   hands.join(old);
   hands.frame(old, { t: 'scripts', scripts: structuredClone(RAW) });
-  assert.deepEqual(await hands.sealFor([{ id: 'phone-abcdef12', seal: phoneKey().seal }]), []);
+  assert.deepEqual(await hands.sealFor([{ id: 'phone-abcdef12', seal: phoneKey().seal }]), { boxes: [], unpaired: [], macs: [] }, 'an old Mac that didn’t answer isn’t one there to pair with');
   const box = { phone: 'phone-abcdef12', block: 'roku', kind: 'roku-ecp', version: 'aaaaaaaaaaaaaaaa', box: 'AAAA' };
+  // A Mac from before pairing answers with its boxes alone: taken, marked with the Mac (and unsigned, so no phone keeps them).
   const now = macClient(hands, { ops: { 'seal-for': (frame) => ({ result: frame.phones.length ? [box] : [] }) } });
   hands.join(now);
   hands.frame(now, { t: 'scripts', scripts: structuredClone(RAW) });
-  assert.deepEqual(await hands.sealFor([{ id: 'phone-abcdef12', seal: 'x' }]), [box]);
+  const got = await hands.sealFor([{ id: 'phone-abcdef12', seal: 'x' }]);
+  assert.deepEqual(got.boxes, [{ ...box, mac: now.device.id }]);
   assert.deepEqual(now.sent.at(-1).phones, [{ id: 'phone-abcdef12', seal: 'x' }]);
-  assert.deepEqual(await hands.sealFor([]), []);
+  assert.deepEqual(await hands.sealFor([]), { boxes: [], unpaired: [], macs: [] });
 });
 
 test('a Mac that went before it answered isn’t followed by a phone running the same steps again', async () => {
@@ -556,7 +569,7 @@ test('a Mac that joins seals for his phones once its scripts arrive, and a phone
   const page = phonePage(phones, { id: 'phone-abcdef12' });
   phones.told(page, { kinds: { 'roku-ecp': VERBS }, seal: key.seal, held: {} });
   await tick();
-  const box = (frame) => ({ result: frame.phones.map((one) => ({ phone: one.id, block: 'roku', kind: 'roku-ecp', version: 'aaaaaaaaaaaaaaaa', box: 'AAAA' })) });
+  const box = (frame) => ({ result: { boxes: frame.phones.map((one) => ({ phone: one.id, block: 'roku', kind: 'roku-ecp', version: 'aaaaaaaaaaaaaaaa', box: 'AAAA', sig: SIG })), unpaired: [], changed: [] } });
   const mac = macClient(hands, { ops: { 'seal-for': box } });
   // cloud-link.js's order: hello, then its scripts.
   hands.join(mac);

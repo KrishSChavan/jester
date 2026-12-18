@@ -14,7 +14,9 @@
  *     "status": ["status", "--json"],        optional: prints what's on now, as JSON (stateIn)
  *     "phone": {"kind": "roku-ecp",          optional: his iPhone app can run it too, without the Mac (phone-hands.js):
  *               "share": ["roku_config.json"]}  `kind` is which of the app's own programs imitates this one, and `share`
- *                                            the folder's files it needs, sealed on the Mac for the phone alone
+ *                                            the folder's files it needs, sealed on the Mac for the phone alone; or a
+ *                                            file from elsewhere on the Mac, named for the phone:
+ *                                            {"as": "config.json", "from": "~/.config/cync-lights/config.json"}
  *     "aim": {                               optional: chips that aim every control at a part of it
  *       "label": "Which lights",
  *       "all": "lights",                     what all of them are called when no chip is picked ("Lights off.")
@@ -72,7 +74,7 @@ const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
  * What his iPhone app can imitate (phone-hands.js): its own program for each, given the same arguments the Mac's
  * would be. One the server doesn't know is never sent to a phone.
  */
-export const PHONE_KINDS = Object.freeze(['roku-ecp']);
+export const PHONE_KINDS = Object.freeze(['roku-ecp', 'cync-ble']);
 /** At most this many of a folder's files go to the phone, each at most PHONE_SHARE_BYTES when read on the Mac. */
 export const PHONE_SHARE_MOST = 4;
 export const PHONE_SHARE_BYTES = 64 * 1024;
@@ -87,10 +89,40 @@ export function shareName(name) {
   return given;
 }
 
+/** Where a shared file from outside the folder is read on the Mac: an absolute path, or one in the home folder. */
+const SHARE_FROM_MOST = 1024;
+export function shareFrom(from) {
+  const given = typeof from === 'string' ? from.trim() : '';
+  if (!given || given.length > SHARE_FROM_MOST || /[\u0000-\u001f]/.test(given)) return '';
+  if (!given.startsWith('/') && !given.startsWith('~/')) return '';
+  // No ".." anywhere: what's named is what's read (its links are followed on the Mac, through realpath).
+  if (given.split('/').some((part) => part === '..')) return '';
+  return given;
+}
+
+/**
+ * One of a manifest's shared files as it's read on the Mac (phone-hands.js sealBoxes): its name for the phone (`as`),
+ * and where it's read from (`from`: '' for a file directly in the folder, named the same). Null for one that isn't.
+ * @returns {{as:string, from:string}|null}
+ */
+export function shareOf(item) {
+  if (typeof item === 'string') {
+    const as = shareName(item);
+    return as ? { as, from: '' } : null;
+  }
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const as = shareName(item.as);
+  if (!as) return null;
+  if (item.from === undefined || item.from === null || item.from === '') return { as, from: '' };
+  const from = shareFrom(item.from);
+  return from ? { as, from } : null;
+}
+
 /**
  * A manifest's "phone", checked: a kind the server knows and the files it may share. Anything wrong drops the key
- * alone, with why: the manifest is as good as it was without it.
- * @returns {{phone:{kind:string, share:string[]}|null, problems:string[]}}
+ * alone, with why: the manifest is as good as it was without it. A file in the folder stays its name (as it always
+ * was); one from elsewhere is {as, from}.
+ * @returns {{phone:{kind:string, share:(string|{as:string, from:string})[]}|null, problems:string[]}}
  */
 export function phoneIn(raw) {
   if (raw === undefined || raw === null) return { phone: null, problems: [] };
@@ -98,11 +130,12 @@ export function phoneIn(raw) {
   if (!PHONE_KINDS.includes(kind)) return { phone: null, problems: [`Its “phone” says ${kind ? `“${kind.slice(0, 40)}”` : 'no kind'}, which isn’t one Jester’s phone app knows, so no phone will run it.`] };
   const problems = [];
   const share = [];
-  for (const name of Array.isArray(raw.share) ? raw.share : []) {
-    const good = shareName(name);
-    if (!good) problems.push(`Its “phone” shares “${String(name).slice(0, 40)}”, which isn’t a file’s name in the folder, so it was left out.`);
-    else if (share.length >= PHONE_SHARE_MOST) problems.push(`Its “phone” shares ${PHONE_SHARE_MOST} files at most, so “${good.slice(0, 40)}” was left out.`);
-    else if (!share.includes(good)) share.push(good);
+  for (const item of Array.isArray(raw.share) ? raw.share : []) {
+    const good = shareOf(item);
+    const shown = (typeof item === 'string' ? item : JSON.stringify(item) ?? '').slice(0, 40);
+    if (!good) problems.push(typeof item === 'string' || !item?.from ? `Its “phone” shares “${shown}”, which isn’t a file’s name in the folder, so it was left out.` : `Its “phone” shares “${shown}”, which isn’t a file’s full path (or one starting ~/), so it was left out.`);
+    else if (share.length >= PHONE_SHARE_MOST) problems.push(`Its “phone” shares ${PHONE_SHARE_MOST} files at most, so “${good.as.slice(0, 40)}” was left out.`);
+    else if (!share.some((had) => (typeof had === 'string' ? had : had.as) === good.as)) share.push(good.from ? good : good.as);
   }
   return { phone: { kind, share }, problems };
 }

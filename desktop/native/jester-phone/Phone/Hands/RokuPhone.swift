@@ -329,6 +329,25 @@ final class RokuRun: @unchecked Sendable {
     let sleeper: (Double) async throws -> Void
     let printed = RokuPrinted()
     private var lastRequest = -Double.infinity
+    private let seenLock = NSLock()
+    private var seen: [(id: String, name: String)]?
+
+    /**
+     * The projector's installed apps, if this run listed them (/query/apps): PhoneHands keeps the last list, and his
+     * server gets it in jester/phone-hands for resolveWatch's `installed`, as the Mac's roku.py gives it there.
+     */
+    var seenApps: [(id: String, name: String)]? {
+        seenLock.lock()
+        defer { seenLock.unlock() }
+        return seen
+    }
+
+    fileprivate func saw(_ apps: [(id: String, name: String)]) -> [(id: String, name: String)] {
+        seenLock.lock()
+        defer { seenLock.unlock() }
+        seen = apps
+        return apps
+    }
 
     init(config: [String: Any], transport: EcpTransport, addresses: RokuAddressBook, scan: ((String) async -> String?)? = nil,
          now: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime },
@@ -987,7 +1006,7 @@ struct KitEcp {
     }
 
     func apps() async throws -> [(id: String, name: String)] {
-        try await xml("/query/apps", "Listing installed apps").all("app").map { ($0.attributes["id"] ?? "", $0.stripped) }
+        run.saw(try await xml("/query/apps", "Listing installed apps").all("app").map { ($0.attributes["id"] ?? "", $0.stripped) })
     }
 
     func mediaPlayer() async throws -> RokuState.Playback {
@@ -1069,7 +1088,7 @@ struct LegacyRoku {
     }
 
     func apps() async throws -> [(id: String, name: String)] {
-        try await query("/query/apps", "Listing installed apps").all("app").map { ($0.attributes["id"] ?? "", $0.stripped) }
+        run.saw(try await query("/query/apps", "Listing installed apps").all("app").map { ($0.attributes["id"] ?? "", $0.stripped) })
     }
 
     /** Current volume via query/audio-device (Roku OS 15.3+), else nil. */
