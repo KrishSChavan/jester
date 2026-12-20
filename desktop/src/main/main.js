@@ -48,6 +48,9 @@ import { randomUUID } from 'node:crypto';
 import { ACTIONS, ENGINE, MSG, saveSettings, wakeGlyphs } from '../../../jester-extension/src/common/constants.js';
 import { createDesktopHost } from './agent/host.js';
 import { runDesktopAgent } from './agent/loop.js';
+import { taskCaption } from './agent/actions.js';
+import { phoneOutcome, runPhoneTask } from './agent/phone-loop.js';
+import { createPhoneTasks } from './phone-tasks.js';
 import { screenText } from './agent/screen.js';
 import { createApprovalPrompt } from './approval.js';
 import { actingDriver, actingLock, WAITING_LINE } from './acting-lock.js';
@@ -74,7 +77,7 @@ import { createCalendars } from './calendars.js';
 import { cardOf, cardsOf, createChatArchive, keptMsOf } from './chat-archive.js';
 import { createMacChatSync, createServerChatSync } from './chat-sync.js';
 import { createChatKeeper } from './chat-keeper.js';
-import { askModel, createConversation, LOCAL_KEEP_ALIVE, NEW_AFTER_MS, ollamaModels, pickModel, warmOllama } from './conversation.js';
+import { askModel, createConversation, LOCAL_KEEP_ALIVE, NEW_AFTER_MS, ollamaModels, pickModel, takesBack, warmOllama } from './conversation.js';
 import { createConversationLog } from './conversation-log.js';
 import { createDispatcher } from './dispatch.js';
 import { checkupAsked, createDoctor, START_AFTER_MS } from './doctor.js';
@@ -147,11 +150,11 @@ import { cardsFor, connectionById, inSentence, standing } from './connections.js
 import { createTray } from './tray.js';
 import { bridgePath, createWatch } from './watch.js';
 import { createWeather, placeName, unitsFor, weatherCard, weatherLines } from './weather.js';
-import { calendarDayOf, COMPUTER_TOOLS, eventCards, TEXT_QUESTION_MOST } from './work-cards.js';
+import { calendarDayOf, COMPUTER_TOOLS, eventCards, PHONE_TOOLS, TEXT_QUESTION_MOST } from './work-cards.js';
 import { createArtwork, createNowPlaying, MEDIA_ACTIONS, NOW_PLAYING_JXA } from './now-playing.js';
 import { createWhereabouts } from './whereabouts.js';
 import { createDeviceLocate } from './device-location.js';
-import { createPhoneHands, createShareWatch, NO_PHONE, sealBoxes } from './phone-hands.js';
+import { createPhoneHands, createShareWatch, NO_PHONE, NO_PHONE_TASK, sealBoxes } from './phone-hands.js';
 import { createPairing } from './phone-pair.js';
 import { createDevices } from './devices.js';
 import { createPush } from './push.js';
@@ -169,6 +172,7 @@ import { createVaultIndex } from './vault-index.js';
 import { createVaultMemory, secretIn } from './vault-memory.js';
 import { createVoicePage } from './voice-page.js';
 import { createDucker, DUCK_LEVELS, duckerPath } from './ducker.js';
+import { createPhoneHelperMac } from './phone-helper-mac.js';
 import { kokoroThreads, VOICES, voiceNamed } from './voice/voices.js';
 import { averageVoice, TEACHING_LINES, TEACHING_SECONDS, withLearned } from './voiceprint.js';
 import { createFaceWitness } from './face-witness.js';
@@ -322,6 +326,8 @@ let machine = null;
 let nowPlaying = null;
 /** Other apps turned down while he talks and while he's hearing you (ducker.js): this Mac's own, never a server's. */
 let ducker = null;
+/** The iPhone helper's Developer Disk Image, mounted from this Mac whenever it can reach the phone (phone-helper-mac.js). */
+let phoneHelperMac = null;
 /** Music's album pictures, looked up once each where the phone's card is made (now-playing.js). */
 const artwork = createArtwork({ log });
 /** The user's own scripts, in Controls (scripts.js). */
@@ -1427,7 +1433,7 @@ function showWork(work, key = 'local') {
   if (stopping && state === 'failed') text = 'Stopped';
   if (stopping && state !== 'doing') stopsAsked.delete(id);
   const message = { type: 'jester/work', work: { id, chat: chatIdOf(key), tool, label: String(work.label || '').slice(0, 120), state, ...(text ? { text } : {}), at: Number(work.at) || Date.now(),
-    ...(mac ? { mac } : {}), ...(((computer && mac) || tool === 'big_job') && state === 'doing' && !stopping ? { stoppable: true } : {}) } };
+    ...(mac ? { mac } : {}), ...(((computer && mac) || tool === 'big_job' || PHONE_TOOLS.has(tool)) && state === 'doing' && !stopping ? { stoppable: true } : {}) } };
   if (message.work.state === 'doing') workNow.set(key, message.work);
   else if (workNow.get(key)?.id === message.work.id) workNow.delete(key);
   toChat(message, key);
@@ -1752,6 +1758,18 @@ async function stopWork(id) {
     const stopped = bigJobs ? await bigJobs.stop(id.replace(/^job-/, '')) : { ok: false, why: 'Hermes isn’t there.' };
     return stopped.ok ? { ok: true } : { ok: false, error: String(stopped.why || 'It couldn’t be stopped.').slice(0, 200) };
   }
+  // A task on the iPhone (phone-loop.js): stopped here, where it's worked; the phone's told at its next poll.
+  if (PHONE_TOOLS.has(work.tool)) {
+    const going = phoneWorks.get(key);
+    if (!going) return { ok: false, error: 'It’s already over.' };
+    if (!stopsAsked.has(id)) {
+      stopsAsked.add(id);
+      showWork({ ...work, state: 'doing', text: 'Stopping…', at: Date.now() }, key);
+    }
+    log(`phone task ${going.session ? going.session.id.slice(0, 6) : '(beginning)'}: stopped from its card`);
+    going.stop();
+    return { ok: true };
+  }
   if (!COMPUTER_TOOLS.has(work.tool)) return { ok: false, error: 'That can’t be stopped from here.' };
   if (stopsAsked.has(id)) return { ok: true };
   stopsAsked.add(id);
@@ -1775,6 +1793,138 @@ async function stopWork(id) {
   stopsAsked.delete(id);
   if (workNow.get(key)?.id === id) showWork({ ...work, at: Date.now() }, key);
   return { ok: false, error: String(done?.why || 'It couldn’t be stopped.').slice(0, 200) };
+}
+
+// ——— Any app on his iPhone, worked by touch (step 4, the user's choices 2026-12-20) ———
+//
+// His brain here decides each tap (agent/phone-loop.js); Jester's iPhone app relays each command to the helper on the
+// phone (phone-tasks.js, POST /phone-task) and its result back. A task is begun on the phone talked to, or typed from,
+// first (phone-hands.js startTask), whichever device the user asked from: a Mac's own chat included, with a page of
+// the app open on the phone.
+
+/** On a server: tasks on the iPhone (phone-tasks.js), the line to Jester's app there that polls for each one's commands. */
+let phoneTasks = null;
+/** Their actions model: the one a Mac's tasks use (Settings › Models), made when the first task begins. */
+let phoneActs = null;
+/**
+ * The task on the iPhone going now, by chat: {session, stop}, `session` null while the phone's still being asked to
+ * begin it. One at a time: there's one phone to work.
+ */
+const phoneWorks = new Map();
+
+function phoneActModel() {
+  phoneActs ||= createModelJob({ job: 'act', local: localModel, keepAlive: LOCAL_KEEP_ALIVE, log, ...modelHooks, onSelected: ({ provider, model }) => log('phone task model:', provider, model) });
+  return phoneActs;
+}
+
+/** A step of a task on the iPhone: on the card of the chat's task, and on its pill, as a Mac's are (macStep). */
+function phoneStep(key, caption, step) {
+  const words = String(step || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+  if (!words) return;
+  const work = workNow.get(key);
+  if (work && PHONE_TOOLS.has(work.tool) && !stopsAsked.has(work.id) && words !== work.text) showWork({ ...work, text: words, at: Date.now() }, key);
+  showConversation({ phase: 'thinking', task: caption, step: words }, key);
+}
+
+/**
+ * work_phone (mcp/tools.js): a task on the iPhone, worked to its end, as voice-runner.js run's would come back
+ * ({outcome, did?}). Its questions are asked in this chat, as a Mac's task's are; with the user talking through the
+ * phone (its app behind the app being worked), the phone says them itself, and what it hears answers them: a yes or a
+ * no, or their own words, to that question alone (the contract's A, 2026-12-20).
+ * Nothing of the screen, of what's typed or of what's said is logged: ids, kinds and counts.
+ */
+async function phoneWork(key, hands, task, more = {}) {
+  if (!phoneHands || !phoneTasks) return { outcome: { ok: false, text: NO_PHONE_TASK } };
+  // One task on the phone at a time, whichever chat began it: the one before is stopped.
+  for (const going of phoneWorks.values()) going.stop();
+  const device = Date.now() - typedFrom.at < PHONE_TYPED_MS ? typedFrom.device : activeDevice();
+  const caption = taskCaption(task, 80);
+  // Stoppable from the moment it's asked for (the review, 2026-12-20): "stop" said or typed to him (remote-hands.js
+  // cancel), and its card's Stop (stopWork), while the phone's still being asked to begin it (up to 8 s) as well. Until
+  // then a Stop there was told "It's already over." and the task ran anyway.
+  const calledOff = new AbortController();
+  const mine = {
+    session: null,
+    stop: () => {
+      calledOff.abort();
+      mine.session?.stop();
+    }
+  };
+  phoneWorks.set(key, mine);
+  const release = hands?.assistant?.phoneTask?.(() => mine.stop()) || (() => undefined);
+  const stopIt = () => mine.stop();
+  if (more.signal?.aborted) mine.stop();
+  else more.signal?.addEventListener?.('abort', stopIt, { once: true });
+  let session = null;
+  let result;
+  try {
+    const started = await phoneHands.startTask({ caption, device, signal: calledOff.signal });
+    if (!started.ok) {
+      log(`phone task: not begun${started.cancelled ? ' (called off)' : ''}`);
+      return started.cancelled ? { outcome: null } : { outcome: { ok: false, text: started.text } };
+    }
+    session = started.session;
+    mine.session = session;
+    // Called off just as it began: over before its first step.
+    if (calledOff.signal.aborted) {
+      session.stop();
+      log(`phone task ${session.id.slice(0, 6)}: called off as it began`);
+      return { outcome: null };
+    }
+    // The question said on the phone (its words, as this chat has it), or '' when it's asked only here: what the
+    // phone hears answers that one, while it's still this chat's question, and never one it didn't say.
+    let saidThere = '';
+    session.onHeard((word, text) => {
+      const asked = hands?.assistant?.asking ? hands.assistant.asked : null;
+      if (!asked || !saidThere || asked.label !== saidThere) return;
+      if (word === 'answer') {
+        // Their own words, to a question only they can settle; "never mind" or "stop" leaves it unanswered.
+        if (asked.open) hands.assistant.answer(takesBack(text) ? null : text);
+        return;
+      }
+      if (!asked.open) hands.assistant.answer(word === 'yes');
+    });
+    const onPhone = () => !!phoneHands?.talkedFrom?.();
+    const model = phoneActModel();
+    const see = await Promise.resolve()
+      .then(() => model.canSee())
+      .catch(() => false);
+    log(`phone task ${session.id.slice(0, 6)}: begun on ${started.by} (${see ? 'with pictures' : 'words only'})`);
+    let shownCaption = caption;
+    result = await runPhoneTask({
+      goal: task,
+      app: more.app || '',
+      session,
+      model,
+      see,
+      ways: Array.isArray(more.ways) ? more.ways : [],
+      // Gone with the task (session.signal): a question left when it's stopped isn't answered by what's said next.
+      confirm: ({ label }) => {
+        const quiet = onPhone();
+        saidThere = quiet ? String(label) : '';
+        if (quiet) void session.say(label, { ask: true });
+        return hands.assistant.confirm(label, { here: true, quiet, signal: session.signal });
+      },
+      inquire: ({ question, options }) => {
+        const quiet = onPhone();
+        saidThere = quiet ? String(question ?? '') : '';
+        if (quiet) void session.say(question, { ask: true, open: true, options });
+        return hands.assistant.inquire({ question, options, here: true, quiet, signal: session.signal });
+      },
+      onChose: ({ about, choice }) => void ways?.set(about, choice).catch(() => undefined),
+      onStep: (step) => {
+        if (step.phase === 'task' && step.caption) shownCaption = step.caption;
+        else if (step.phase === 'acting' || step.phase === 'asking') phoneStep(key, shownCaption, step.phase === 'asking' ? 'Waiting for your answer' : step.label);
+        else if (step.phase === 'invalid') log(`phone task ${session.id.slice(0, 6)}: a reply that couldn’t be used${step.code ? ` (${step.code})` : ''}`);
+      }
+    });
+  } finally {
+    release();
+    more.signal?.removeEventListener?.('abort', stopIt);
+    if (phoneWorks.get(key) === mine) phoneWorks.delete(key);
+  }
+  log(`phone task ${session.id.slice(0, 6)}: ${result.ok ? 'done' : result.cancelled ? 'stopped' : result.declined ? 'declined' : result.helper ? `helper ${result.helper}` : result.locked ? 'locked' : 'not done'} (${result.actions} actions, ${result.calls} model calls)`);
+  return phoneOutcome(result);
 }
 
 /**
@@ -4237,6 +4387,9 @@ function listenToPages() {
       // Its answer to one of the phone's own features asked of it (use_phone): only the page asked answers.
       case 'jester/phone-used':
         return { ok: SERVER && !!sender?.remote && !!phoneHands?.used(sender.remote, message) };
+      // Its answer to a task on the phone begun (work_phone, phone-tasks.js): only the page told it answers.
+      case 'jester/phone-tasked':
+        return { ok: SERVER && !!sender?.remote && !!phoneHands?.tasked(sender.remote, message) };
       // Its part of pairing with a Mac (phone-pair.js): relayed to that Mac, never judged here.
       case 'jester/phone-pair':
         return { ok: SERVER && !!sender?.remote && !!phoneHands?.pairFrom(sender.remote, message) };
@@ -5575,6 +5728,9 @@ async function abilitiesNow() {
     phoneDo: phoneHands?.uses?.() || [],
     // Talked to through the iPhone app now: "the screen", "the flashlight" are the phone's (abilities.js).
     phoneTalking: !!phoneHands?.talkedFrom?.(),
+    // Jester's helper on the phone, which works its other apps by touch (work_phone): with a page of the app open,
+    // whether it's installed; none said while no page is.
+    ...phoneAppsAbility(),
     web: webReady() || !!remoteHands.abilities?.web,
     google: webSearch.google,
     // Pages read here, on the server: its own Scrapling (setup.sh).
@@ -5605,6 +5761,12 @@ async function abilitiesNow() {
   });
 }
 
+/** Whether a phone page says Jester's helper is installed (phone-hands.js helper): {phoneApps}, or nothing with no page. */
+function phoneAppsAbility() {
+  const helper = phoneHands?.helper?.();
+  return helper ? { phoneApps: helper.installed === true } : {};
+}
+
 /**
  * JESTER_SERVER: his window as a website (web-gateway.js). Its pages are his own window's, their messages answered
  * as that window's are, and the browser last clicked in is his ears and mouth.
@@ -5617,8 +5779,11 @@ function startWebGateway() {
   webLogin.start().catch((err) => log('sign-in: the password couldn’t be read:', err.message));
   // His iPhone app's own hands (phone-hands.js): a script's step may run there, and the files it needs are sealed for
   // it on the Mac and carried here unread. Kept beside his other state.
+  // Tasks on the iPhone (work_phone): the app's own side polls POST /phone-task for each one's commands.
+  phoneTasks = createPhoneTasks({ log });
   phoneHands = createPhoneHands({
     file: path.join(app.getPath('userData'), 'phone-boxes.json'),
+    tasks: phoneTasks,
     talking: () => webGateway?.voiceClient || null,
     seal: (phones) => remoteHands.sealFor(phones),
     // Pairing a phone with a Mac (phone-pair.js): only relayed through here, to the Mac it names.
@@ -5707,6 +5872,8 @@ function startWebGateway() {
     build: buildFrame(myStamp(), 'web'),
     // His iPhone app's own side, for the lock screen: woken by iOS, with no page open (live-activities.js).
     onLive: (asked) => liveFromPhone(asked),
+    // A task on the iPhone (phone-tasks.js): the app's poll for its next command, or a word the phone heard.
+    onPhoneTask: (asked, options) => phoneTasks.handle(asked, options),
     onZone: (zone) => deviceZone.use(zone),
     // Google's sign-in, come back to his own address (google.js landed): no sign-in of his needed, only its state.
     onGoogleBack: (params) => (google ? google.landed(params) : { status: 404, html: 'Not here.' }),
@@ -6499,6 +6666,10 @@ async function start() {
       log
     });
     ducker.setEnabled(settings?.duckMedia !== false);
+    // After the iPhone restarts, its helper can't run until the Developer Disk Image is mounted again: done from here
+    // whenever this Mac can reach the phone (the user's choice, 2026-12-20; the phone's own way is the iCTRL app).
+    phoneHelperMac = createPhoneHelperMac({ exec: runTool, log });
+    phoneHelperMac.start();
   }
   // Something waiting its turn at the pointer and keys with no pill line of its own (another app's use_computer, a
   // spoken command's click): said on a toast. A task of his says it on the pill (assistant.js acting).
@@ -6834,7 +7005,9 @@ async function start() {
           // Big jobs, handed to Hermes where it's set up beside him (hermes-jobs.js).
           ...(HERMES ? { jobs: jobsFor(key) } : {}),
           // The phone's own features (use_phone): on the phone being talked to, or typed from, first (phone-hands.js).
-          phone: (request) => (phoneHands ? phoneHands.use({ ...request, device: Date.now() - typedFrom.at < PHONE_TYPED_MS ? typedFrom.device : activeDevice() }) : { ok: false, text: NO_PHONE })
+          phone: (request) => (phoneHands ? phoneHands.use({ ...request, device: Date.now() - typedFrom.at < PHONE_TYPED_MS ? typedFrom.device : activeDevice() }) : { ok: false, text: NO_PHONE }),
+          // Any app on the iPhone, worked by touch through Jester's helper there (work_phone).
+          phoneWork: (task, more) => phoneWork(key, hands, task, more)
         }
       : {
           ...ownWeb(),
@@ -7320,6 +7493,7 @@ if (!app.requestSingleInstanceLock()) {
     kokoro?.stop();
     // Other apps' sound given back, and its helper ended (it gives it back by itself too, once Jester's gone).
     void ducker?.stop();
+    phoneHelperMac?.stop();
     calendars?.stop();
     presence?.stop();
     clock?.stop();

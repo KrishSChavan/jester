@@ -58,6 +58,8 @@
  *   use_phone): empty while no page of it is open; left out on a Mac of its own
  * @property {boolean} [phoneTalking]  on a server, the user is talking through Jester's iPhone app right now (the page
  *   that has the voice is the app's): "the screen" and "the flashlight" are the phone's
+ * @property {boolean} [phoneApps]  on a server, with a page of Jester's iPhone app open: whether its helper, which works
+ *   the phone's other apps by touch (work_phone), is installed; left out with no page open
  * @property {boolean} [tooled]  said to a model given his tools (conversation.js toolPrompt)
  */
 
@@ -170,6 +172,13 @@ export const ABILITIES = Object.freeze([
     on: (state) => !!state.phoneDo?.length,
     can: (state) => `On their iPhone itself, through Jester’s app open on it (use_phone): ${usesSaid(state.phoneDo)}. A text or a call is only ever written there: their own tap on Send or Call is what sends it. Apple Reminders and Calendar there are theirs, apart from the list and reminders you keep yourself.${state.phoneTalking ? ' They are talking to you through that app on their iPhone right now, so "the screen", "the brightness" and "the flashlight" mean the phone’s, unless they name the computer.' : ''}`,
     off: (state) => (Array.isArray(state.phoneDo) ? 'Doing things on their iPhone itself (its flashlight, apps, Shortcuts, contacts, music, Reminders and Calendar): Jester’s iPhone app isn’t open on it right now.' : '')
+  },
+  {
+    id: 'phoneApps',
+    // On his server, with a page of Jester's iPhone app open whose helper is installed (phone-hands.js helper): work_phone.
+    on: (state) => !!state.phoneApps && !!state.tooled,
+    can: () => 'Work any app on their iPhone by touch (work_phone), through Jester’s helper on it: open its apps, tap, type, scroll, and read what’s on its screen, as they would with a finger. It asks them first before anything that sends, posts, pays, deletes, changes a setting, signs in or out or calls, the phone counts down before a send, a payment or a delete so they can cancel, and it never types a password, a code or a card number. It can’t work a locked phone. It’s slower than use_phone: what use_phone does goes there.',
+    off: (state) => (state.tooled && state.phoneApps === false ? 'Working any app on their iPhone by touch: Jester’s helper isn’t set up on the phone yet (it’s added from Jester’s app there).' : '')
   },
   {
     id: 'where',

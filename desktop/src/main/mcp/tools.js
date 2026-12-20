@@ -30,7 +30,7 @@
  * between things; it is never leave.
  */
 
-/** @typedef {{computer?:boolean, mac?:boolean, chrome?:boolean, web?:boolean, read?:boolean, notes?:boolean, tasks?:boolean, scripts?:boolean, files?:boolean, unnamed?:boolean, messages?:boolean, jobs?:boolean, phone?:boolean}} ToolState */
+/** @typedef {{computer?:boolean, mac?:boolean, chrome?:boolean, web?:boolean, read?:boolean, notes?:boolean, tasks?:boolean, scripts?:boolean, files?:boolean, unnamed?:boolean, messages?:boolean, jobs?:boolean, phone?:boolean, phoneApps?:boolean}} ToolState */
 
 import { YOURS_FIRST } from '../acting-lock.js';
 import { SETTING_NAMES } from '../system-settings.js';
@@ -144,7 +144,7 @@ const DEFINITIONS = Object.freeze([
     name: 'use_phone',
     title: 'Do something on their iPhone',
     description:
-      'Do something on the user’s iPhone itself, through Jester’s iPhone app, which is open on it now: the flashlight (op "flashlight", level 0 to 100, 0 is off, 100 or left out is on), the iPhone’s screen brightness ("brightness", level 0 to 100), open an app on the iPhone ("open_app", name), run one of their Shortcuts ("shortcut", name, with text as its input when they gave some), look someone up in the iPhone’s Contacts ("contact", name: their numbers and emails), write a text for them to send ("text_draft", to and text: Apple’s message screen opens on the iPhone filled in, and nothing is sent until they tap Send themselves, so never say it was sent), start a call ("call_draft", to: the iPhone asks them to confirm the call), music on the iPhone ("music": action play, pause, next, previous or now for what’s playing; or name, a song, artist, album or playlist from their library), and their Apple Reminders and Calendar on the iPhone ("reminder" or "event": action "add" with text, and at as "YYYY-MM-DD HH:MM" or a day, until for an event’s end, list for which Reminders list; or action "list", with at as the day for an event list). Use it when they ask for something on their phone or iPhone ("turn on my flashlight", "open Spotify on my phone", "add milk to Reminders on my phone", "what’s on my calendar on my phone"), or for a phone-only thing while they’re talking to you from it: then, or with the phone named, the brightness is the iPhone’s screen, this and not computer_settings (the Mac’s). Not for a text sent for them from their Mac’s Messages, which is send_message; not for your own reminders, timers and to-do list, which are set_task ("remind me…" and "add a reminder" are set_task, unless they name Apple’s Reminders or Calendar app, or their phone: said aloud, "my reminders" has no capital R to tell); and not for their scripts (lights, projector), which are run_scripts. A who in to is looked up in the iPhone’s contacts. The flashlight, brightness, apps, Shortcuts and music are only for now: they can’t be kept for later. Write one short spoken sentence before you call it.',
+      'Do something on the user’s iPhone itself, through Jester’s iPhone app, which is open on it now: the flashlight (op "flashlight", level 0 to 100, 0 is off, 100 or left out is on), the iPhone’s screen brightness ("brightness", level 0 to 100), open an app on the iPhone ("open_app", name), run one of their Shortcuts ("shortcut", name, with text as its input when they gave some), look someone up in the iPhone’s Contacts ("contact", name: their numbers and emails), write a text for them to send ("text_draft", to and text: Apple’s message screen opens on the iPhone filled in, and nothing is sent until they tap Send themselves, so never say it was sent), start a call ("call_draft", to: the iPhone asks them to confirm the call), music on the iPhone ("music": action play, pause, next, previous or now for what’s playing; or name, a song, artist, album or playlist from their library), and their Apple Reminders and Calendar on the iPhone ("reminder" or "event": action "add" with text, and at as "YYYY-MM-DD HH:MM" or a day, until for an event’s end, list for which Reminders list; or action "list", with at as the day for an event list). Use it when they ask for something on their phone or iPhone ("turn on my flashlight", "open Spotify on my phone", "add milk to Reminders on my phone", "what’s on my calendar on my phone"), or for a phone-only thing while they’re talking to you from it: then, or with the phone named, the brightness is the iPhone’s screen, this and not computer_settings (the Mac’s). Not for a text sent for them from their Mac’s Messages, which is send_message; not for your own reminders, timers and to-do list, which are set_task ("remind me…" and "add a reminder" are set_task, unless they name Apple’s Reminders or Calendar app, or their phone: said aloud, "my reminders" has no capital R to tell); and not for their scripts (lights, projector), which are run_scripts. A who in to is looked up in the iPhone’s contacts. The flashlight, brightness, apps, Shortcuts and music are only for now: they can’t be kept for later. What’s done inside another app on the iPhone, by tapping and typing in it (a reply on WhatsApp, a balance in their bank’s app, a switch in its Settings), is work_phone’s, when you have it. Write one short spoken sentence before you call it.',
     input_schema: object({
       op: { type: 'string', enum: [...PHONE_USES] },
       action: { type: 'string', enum: [...new Set([...MUSIC_ACTIONS, ...LIST_ACTIONS])], description: 'music: play, pause, next, previous or now. reminder and event: add or list.' },
@@ -163,10 +163,21 @@ const DEFINITIONS = Object.freeze([
     name: 'use_computer',
     title: 'Work the computer’s own apps',
     description:
-      'Do something on the user’s computer in its own apps, the way a person would by hand: open, quit and arrange apps and windows; Mail, Notes, Calendar, Reminders, Finder and files, Music or Spotify, System Settings, any installed app; type, click, use menus, play and pause; read what is on the screen and tell you. Use it for anything that names an app or belongs to one. Give the whole task as one plain sentence with every detail the user gave, in their words: names, times and what to write exactly as they said them, whose it is kept ("my playlist" is theirs), and no guesses of your own added ("or the closest match"). Keep their own verb for windows: "minimize" stays "minimize" and "hide" stays "hide", never reworded or explained ("clear the screen by minimizing or hiding…"), with what comes after it kept as its own step ("minimize all my windows, then select…"). It asks the user itself before anything that sends, posts, buys, deletes or changes settings, and it never types a password. It takes a while: write one short spoken sentence before you call it.',
+      'Do something on the user’s computer in its own apps, the way a person would by hand: open, quit and arrange apps and windows; Mail, Notes, Calendar, Reminders, Finder and files, Music or Spotify, System Settings, any installed app; type, click, use menus, play and pause; read what is on the screen and tell you. Use it for anything that names an app or belongs to one. Give the whole task as one plain sentence with every detail the user gave, in their words: names, times and what to write exactly as they said them, whose it is kept ("my playlist" is theirs), and no guesses of your own added ("or the closest match"). Keep their own verb for windows: "minimize" stays "minimize" and "hide" stays "hide", never reworded or explained ("clear the screen by minimizing or hiding…"), with what comes after it kept as its own step ("minimize all my windows, then select…"). It asks the user itself before anything that sends, posts, buys, deletes or changes settings, and it never types a password. Not for an app on their iPhone when they say their phone: that is work_phone, when you have it. It takes a while: write one short spoken sentence before you call it.',
     input_schema: object({ task: text('The whole task, as one plain sentence.'), app: text('The app to do it in, when the user named one or it plainly belongs to one. Leave out otherwise.') }, ['task']),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     on: (state) => state.computer !== false
+  },
+  {
+    name: 'work_phone',
+    title: 'Work any app on their iPhone',
+    description:
+      'Do something in any app on the user’s iPhone by touch, the way they would with a finger, through Jester’s helper on the phone: open an app, tap, type, scroll and swipe, and read what is on its screen and tell you. Use it for what is done inside an app on their iPhone that use_phone can’t do itself: "reply to Sam on WhatsApp on my phone", "what’s my Venmo balance", "turn on Low Power Mode on my iPhone", "like the last post on my Instagram". Not for what use_phone does directly (the flashlight, the brightness, opening an app, a Shortcut, Contacts, a text or a call for them to send, music, Apple Reminders and Calendar): use_phone is quicker and surer. Not for the Mac’s own apps (use_computer) or a website in their Chrome (use_browser), unless they say their phone. Give the whole task as one plain sentence with every detail the user gave, in their words: names, and what to write exactly as they said it. It asks the user itself before anything that sends, posts, buys or pays, deletes, changes a setting, signs in or out or calls, and the phone counts down before a send, a payment or a delete so they can cancel. It never types a password, a code or a card number, and it can’t work a locked phone. It takes a while: write one short spoken sentence before you call it.',
+    input_schema: object({ task: text('The whole task, as one plain sentence.'), app: text('The app on the iPhone to do it in, when the user named one or it plainly belongs to one. Leave out otherwise.') }, ['task']),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    // Only where a phone task can be begun (createTools's `phoneWork`: his server, with a phone's page open).
+    needs: 'phoneWork',
+    on: (state) => !!state.phoneApps
   },
   {
     name: 'show_me',
@@ -491,12 +502,15 @@ export function outcomeText(outcome, stoppedDid = []) {
  *   Mac's, over its link. `off`: nothing there can point (a Mac from before it could)
  * @param {(request:{op:string, args:object}) => Promise<{ok:boolean, text:string, data?:object}>} [deps.phone]  the phone's own
  *   features, on the iPhone being talked to (phone-hands.js use, on his server); none where no phone is linked
+ * @param {(task:string, more:{said?:string, app?:string, ways?:string[], overheard?:boolean, typed?:boolean, signal?:AbortSignal}) => Promise<{outcome:object|null, did?:string[]}>} [deps.phoneWork]
+ *   any app on the iPhone, worked by touch through Jester's helper (agent/phone-loop.js, by way of main.js), shaped as
+ *   `run`'s; none but on his server
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createTools({ run = null, show = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, search = null, videos = null, read = null, ways = null, jobs = null, acting = null, phone = null, log = () => undefined } = {}) {
+export function createTools({ run = null, show = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, search = null, videos = null, read = null, ways = null, jobs = null, acting = null, phone = null, phoneWork = null, log = () => undefined } = {}) {
   const byName = new Map(DEFINITIONS.map((definition) => [definition.name, definition]));
   /** What a tool that `needs` something is offered only with. */
-  const given = { show };
+  const given = { show, phoneWork };
   const lines = () => ways?.lines() || [];
   /**
    * Pages that may be read: ones a search found or a page read linked to, lately. A page's words could ask for any
@@ -535,6 +549,14 @@ export function createTools({ run = null, show = null, inquire = null, recall = 
       if (!acting || tries >= YIELD_TRIES || ctx.signal?.aborted || ran?.outcome?.ok !== false || ran.outcome.text !== YOURS_FIRST) break;
       log('tools: a task of the user’s came first; waiting behind it to try again');
     }
+    return worded(ran);
+  }
+
+  /**
+   * What a task came to (use_computer's, use_browser's, work_phone's), for his model: a choice the user made on the
+   * way is kept, and the card's report and what it got done go beside the words.
+   */
+  async function worded(ran) {
     const outcome = ran?.outcome ?? null;
     for (const { about, choice } of outcome?.chose || []) await ways?.set(about, choice).catch(() => undefined);
     // `report`: the task's own words of how it went ("Sent to Trisha."), for the phone's card of what he did
@@ -656,6 +678,22 @@ export function createTools({ run = null, show = null, inquire = null, recall = 
       return { ok: true, text: `The iPhone said: “${said}”${found ? ` What it found: ${found}` : ''} ${usedLine(op, state)}`, ...marked };
     },
     use_computer: ({ task: sentence, app = '' }, ctx) => task(inApp(clip(sentence, TOOL_LIMITS.task), clip(app, 60)), 'computer', ctx),
+    /**
+     * Any app on the iPhone, worked by touch (step 4): the task goes to his brain's phone loop on the server, which asks
+     * the user before each sensitive step as use_computer's does, and comes back worded as use_computer's.
+     */
+    async work_phone({ task: sentence, app = '' }, ctx) {
+      if (!phoneWork) return { ok: false, text: 'Their iPhone’s apps can’t be worked from here: Jester’s helper on the phone isn’t linked to you.' };
+      const asked = inApp(clip(sentence, TOOL_LIMITS.task), clip(app, 60));
+      let ran;
+      try {
+        ran = await phoneWork(asked, { said: ctx.said || '', app: clip(app, 60), ways: lines(), overheard: ctx.overheard === true, typed: ctx.typed === true, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+      } catch (error) {
+        if (error?.name === 'AbortError') return { ok: false, stopped: true, text: 'It was stopped before it began: nothing was done.' };
+        throw error;
+      }
+      return worded(ran);
+    },
     /**
      * Shown, then offered (the user, 2026-12-17): each control pointed at in turn with a sentence beside it, nothing
      * clicked or typed; then "Want me to do it?", asked as any question of his is; and a yes is the task itself, as

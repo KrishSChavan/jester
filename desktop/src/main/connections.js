@@ -127,11 +127,12 @@ export const CONNECTIONS = Object.freeze([
     id: 'phone',
     name: 'Their iPhone',
     place: 'phone',
-    tools: ['use_phone'],
+    tools: ['use_phone', 'work_phone'],
     useFor: [
       'the iPhone itself: its flashlight, its screen’s brightness, opening an app or running a Shortcut on it',
       'its Contacts, and a text or a call written for them to send or place with their own tap',
-      'music on the iPhone, and their Apple Reminders and Calendar on it'
+      'music on the iPhone, and their Apple Reminders and Calendar on it',
+      'with its helper installed: anything inside an app on it, by touch (tap, type, swipe, read its screen)'
     ],
     notFor: [
       'a text sent for them from their Mac: that’s Messages',
@@ -371,6 +372,8 @@ export function gistOf(tool, input = {}) {
       return first(input.task) || 'start that job';
     case 'use_phone':
       return 'do that on your iPhone';
+    case 'work_phone':
+      return first(input.task) ? `${first(input.task)} on your iPhone`.replace(/ on (?:my|your) (?:iphone|phone) on your iPhone$/i, ' on your iPhone') : 'do that on your iPhone';
     case 'use_computer':
     case 'use_browser':
       return first(input.task) || 'do that';

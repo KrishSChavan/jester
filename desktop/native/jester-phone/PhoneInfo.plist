@@ -19,7 +19,7 @@
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Jester plays the songs, albums and playlists you name from your music library.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Jester hears you on this iPhone itself when his server can’t be reached.</string>
+	<string>Jester hears you on this iPhone itself when his server can’t be reached, and hears “stop” while he works your apps.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Jester turns your flashlight on and off when you ask. He never uses the camera.</string>
 	<key>NSFaceIDUsageDescription</key>
@@ -73,11 +73,24 @@
 		<string>shazam</string>
 		<string>soundcloud</string>
 		<string>tel</string>
+		<string>ictrl</string>
+	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.krishchavan.jester.iphone.helper</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>jester-phone</string>
+			</array>
+		</dict>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
 		<string>bluetooth-central</string>
+		<string>audio</string>
 	</array>
 	<key>NSSupportsLiveActivities</key>
 	<true/>

@@ -31,6 +31,8 @@ struct BrowserView: UIViewControllerRepresentable {
  *                settings for them; pairing with his Mac (Pairing.swift) asked and shown by the app itself, over the page
  *   the iPhone   page.js `hands.use`, answered by PhoneUse: the flashlight, apps, Shortcuts, contacts, a text or call
  *                drafted, music, Reminders and Calendar, for his brain's use_phone; `hands.scripts` keeps his scenes
+ *   any app      page.js `hands.task`, answered by PhoneTasks (Helper/): his server works any app on this iPhone through
+ *                the helper app, step by step, with the task's own mic on (his page's is muted meanwhile: taskHoldsMic)
  *   Siri         `pageEvent`: Siri, the Shortcuts app and Control Center (Phone/Intents) tell his page to listen
  *                (`jester-phone-listen`) or to pass on words said to Siri (`jester-phone-say`; shim.js sends them as
  *                spoken, so he answers aloud), once `pageLive` says his page is there and connected to his server;
@@ -108,6 +110,9 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         PhoneHands.shared.onChange = { [weak self] state in self?.tell("jester-hands", detail: state) }
         // Pairing's questions and its code are shown over this page, by the app: never by the page itself.
         Pairing.shared.over = self
+        // And the helper's (Helper.swift): whether it's installed, asked of iOS now.
+        Helper.shared.over = self
+        Helper.shared.refresh()
         // A text's sheet, too (PhoneUse); and what this iPhone can do, worked out before his page asks.
         PhoneUse.shared.over = self
         PhoneUse.shared.refresh()
@@ -140,13 +145,31 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         unmuteMic()
         // A permission switched in Settings meanwhile: his server's told what this iPhone can do now.
         PhoneUse.shared.refresh()
+        // The helper installed or removed meanwhile: told too.
+        Helper.shared.refresh()
         // Back in front: his server's told what's on the lock screen here, and says what's over.
         Task { await LiveActivities.shared.hello() }
     }
 
     private func unmuteMic() {
+        // A phone task's own ear has the mic (Helper/TaskEar.swift): his page's is kept muted until it's over, so the
+        // two never capture at once and his page doesn't hear the "stop" meant for the task.
+        if Self.taskMic {
+            if web.microphoneCaptureState == .active { web.setMicrophoneCaptureState(.muted, completionHandler: nil) }
+            return
+        }
         guard UIApplication.shared.applicationState == .active, web.microphoneCaptureState == .muted else { return }
         web.setMicrophoneCaptureState(.active, completionHandler: nil)
+    }
+
+    /** Whether a phone task holds the mic now. */
+    private static var taskMic = false
+
+    /** A phone task taking the mic (true) or done with it (false): his page's muted, or given it back. */
+    static func taskHoldsMic(_ hold: Bool) {
+        guard taskMic != hold else { return }
+        taskMic = hold
+        current?.unmuteMic()
     }
 
     /** How much of his page the keyboard will cover, and over how long: `jester-keyboard` on the page's window. */
@@ -338,6 +361,8 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
             VoiceMaker.shared.warm(voice: asked["voice"] as? String ?? "")
             replyHandler(true, nil)
         case "hands-state":
+            // Whether the helper's installed, asked of iOS here on main: state() reads what was asked last.
+            Helper.shared.refresh()
             replyHandler(PhoneHands.shared.state(), nil)
         case "hands-do":
             let block = asked["block"] as? String ?? ""
@@ -375,6 +400,10 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         case "hands-scripts":
             // His scenes (jester/phone-scripts), kept for when his server's down: true once kept.
             replyHandler(PhoneHands.shared.keepScenes(asked["scenes"]), nil)
+        case "hands-task":
+            // A task his server works on this iPhone through the helper (jester/phone-task): {ok} or {ok: false, why},
+            // at once; the helper, the mic, the Live Activity and the long poll come after (Helper/PhoneTask.swift).
+            replyHandler(PhoneTasks.shared.begin(task: asked["task"] as? String ?? "", caption: asked["caption"] as? String ?? ""), nil)
         case "hands-pair":
             // A jester/phone-pair frame from his server. Answered once the user's tapped (ask), or at once with the
             // code left on screen (mac); never blocking here: the alert's buttons call back on main.

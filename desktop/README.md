@@ -4210,6 +4210,51 @@ None tried with your Messages.
 263. **Scripts after a server restart with the Mac away.** Quit Jester on the Mac, restart the server, then from the
      phone ask "turn off the lights" and "goodnight". He answers (the phone runs them, or offers them for when the Mac
      is back), with no "vocabulary.has is not a function" in the server's dev.log.
+264. **The helper, installed (2026-12-20).** Phone unlocked and reachable from the Mac (cable, or the same Wi-Fi):
+     `cd desktop && npm run helper`. It builds "iCTRLUITests-Runner" (the helper) and "iCTRL" (its companion), installs
+     both and mounts the Developer Disk Image. Developer Mode must be on (Settings › Privacy & Security). Open the
+     helper once from the Home Screen: allow its Notifications and Local Network. The "Automation Running" banner shows
+     and the screen dims while it runs.
+265. **The first phone task, and pairing.** Install the new Jester app (`npm run phone`) after updating the server. In
+     Jester on the phone, ask "open Settings on my phone and tell me what iOS version it's on". Allow Speech
+     Recognition if asked. The helper opens for a moment and comes back; Jester asks "Let Jester use the helper?":
+     tap Pair, then long-press the helper's "Authorization Request" notification and tap Allow. He then opens
+     Settings, finds General › About and says the version. The phone's log (Console, `phone task:`) and the server's
+     dev.log name ids and kinds only, never what was on the screen.
+266. **He works the app while you watch, and stops when told.** "On my phone, open Notes and make a note that says
+     test from Jester". Jester's Live Activity shows the step. Mid-way say "stop" (or tap Stop on the Live Activity):
+     he stops at once and says so. The orange mic dot shows during the task and goes when it ends.
+267. **Asking first, then the countdown.** "Text Sam on WhatsApp that I'm on my way, from my phone" (anyone you
+     don't mind texting, or a group with only you). Before Send he asks you (spoken on the phone; answer "yes" aloud
+     or on the lock screen). After your yes, the phone says "Tapping Send in 3 seconds. Say stop to cancel." Say
+     "stop" once: nothing is sent and he says "Okay, I didn't tap Send." Again, letting it count down: it's sent.
+268. **Never a password.** Ask him to sign in to an app that wants a password: he stops and says it's yours to type,
+     and never types into the password field.
+269. **A locked phone.** Start a task from the Mac's window while the phone is locked: he says it's locked and does
+     nothing.
+270. **The helper stops after a task.** Two minutes after a task ends with Jester in front (sooner with Jester in the
+     background), the "Automation Running" banner goes and the screen's back to full brightness. The next task starts
+     it again by itself.
+271. **After the phone restarts, at home.** Restart the iPhone, unlock it, Mac on and on the same Wi-Fi: within 10
+     minutes the Mac's dev.log says the helper's disk image was mounted (an id, no name), and a phone task works
+     without touching the Mac.
+272. **After a restart, away from the Mac.** Once, set up the on-phone way: install LocalDevVPN (App Store), make a
+     RemotePairing file on the Mac with idevice_pair (phone plugged in, "Remote pairing") and AirDrop it to the phone,
+     then iCTRL › Settings › Runtime requirements › "Mount without a Mac…" and follow its four steps. Then restart the
+     phone away from the Mac: connect LocalDevVPN, tap iCTRL › Re-mount, and a phone task works.
+273. **A task started from the Mac.** With Jester open on the phone and the helper already running (a task in the
+     last two minutes), ask the Mac "like the last post on my Instagram on my phone": the phone does it. With the
+     phone's Jester closed, he says in one sentence that it needs Jester open on the phone, and does nothing.
+274. **His voice twice?** When a phone task ends while you're in another app, the phone says how it went. Back in
+     Jester, note whether his reply is spoken again; if it's a bother, tell me (the server's `endSay` switch).
+275. **"No" and the 3 seconds.** In check 267's countdown, once the warning has finished, say "no" (not "stop"):
+     nothing's sent. While the warning itself is still being said only the Live Activity's Cancel works; after it, a
+     full 3 seconds hear "stop", "cancel" or "no". His own voice is never taken for "stop".
+276. **Answering his question by voice.** "On my phone, text Sam on WhatsApp…" with two Sams in WhatsApp: he asks
+     "Which Sam?" aloud on the phone. Answer "Sam Lee" aloud within 30 seconds: he carries on with that one. A "yes"
+     said by a TV or someone else while a question is up on the Mac (not said on the phone) is never taken.
+277. **Swiping across a list row asks first.** "On my phone, swipe left on the first email in Mail": he asks before
+     the swipe (it can delete or archive), and the phone counts down before it too.
 
 
 ### Hermes, for big jobs (2026-12-10)

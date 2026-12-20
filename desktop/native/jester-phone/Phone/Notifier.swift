@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         LiveActivities.shared.begin()
         // His timers and alarms, rung here as the Clock rings (AlarmSync.swift): iOS asked once, in front.
         AlarmSync.shared.begin()
+        // A phone task's card left on the lock screen by an earlier run of the app, taken down (Helper/PhoneTask.swift).
+        PhoneTasks.shared.endLeftovers()
         return true
     }
 

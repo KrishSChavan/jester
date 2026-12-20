@@ -8,7 +8,8 @@ import Foundation
  *             apps: {block: [{id, name}]}: each projector's installed apps as last listed here, for his server's
  *             resolveWatch (as the Mac's roku.py gives it them), macs: [the ids of the Macs paired with here]: his
  *             server sends only their boxes, and asks again to pair with a Mac that pinned this phone when this
- *             phone didn't pin it, uses: [the iPhone's own features it can do now] (PhoneUse.swift, his brain's use_phone)}
+ *             phone didn't pin it, uses: [the iPhone's own features it can do now] (PhoneUse.swift, his brain's use_phone),
+ *             helper: {installed, paired}: the helper app that works any app on this iPhone (Helper/Helper.swift)}
  *   do(...)   one step: {block, kind, args, timeoutMs} in, {code, out, err, retry?} out, as the Mac's program would
  *             answer; retry: this phone can't reach it now (no bulbs heard, Bluetooth off), so his server tries the
  *             next device in the order before taking this answer
@@ -44,7 +45,7 @@ final class PhoneHands: @unchecked Sendable {
         let rokus = Set(all.filter { $0.value.kind == "roku-ecp" }.keys)
         let apps = Self.appsSeen().filter { rokus.contains($0.key) }
         return ["kinds": Self.kinds, "seal": Sealed.shared.publicKey, "held": all.mapValues(\.version), "apps": apps,
-                "macs": Sealed.shared.pinnedMacs().sorted(), "uses": PhoneUse.uses]
+                "macs": Sealed.shared.pinnedMacs().sorted(), "uses": PhoneUse.uses, "helper": Helper.state()]
     }
 
     // MARK: What's held, for matching here

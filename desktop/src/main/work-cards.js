@@ -50,6 +50,8 @@ const taskWords = (input = {}) => cut(capital(plain(input?.task, LABEL_CHARS * 2
  * the phone says which computer, follows its steps, and has a Stop (the user, 2026-12-07).
  */
 export const COMPUTER_TOOLS = new Set(['use_computer', 'use_browser']);
+/** A task on the user's iPhone, worked by touch (work_phone): its card follows its steps and has a Stop too. */
+export const PHONE_TOOLS = new Set(['work_phone']);
 
 /**
  * Whether a tool is work to show on the phone while it runs: every one but a question, staying quiet, and a choice
@@ -73,6 +75,7 @@ export function workLabel(name, input = {}, { scriptLabel = '', computer = 'Mac'
     // Stop): "Play Gunna on Spotify", under "On Krish’s MacBook Pro" on the phone's card.
     case 'use_computer': return taskWords(input) || `Working on your ${computer || 'computer'}`;
     case 'use_browser': return taskWords(input) || 'Working in your browser';
+    case 'work_phone': return taskWords(input) || 'Working on your iPhone';
     case 'send_message': return plain(input.to, 40) ? `Texting ${plain(input.to, 40)}` : 'Sending a text';
     case 'reply_message': return 'Replying to a text';
     case 'read_messages': return 'Reading your texts';
@@ -105,6 +108,7 @@ export function toolItem(name, input = {}, done = {}, { scriptLabel = '', comput
     case 'run_scripts': label = scriptLabel || 'Your scripts'; break;
     case 'use_computer':
     case 'use_browser': label = capital(plain(input.task, LABEL_CHARS)) || (name === 'use_browser' ? 'In your browser' : `On your ${computer}`); break;
+    case 'work_phone': label = capital(plain(input.task, LABEL_CHARS)) || 'On your iPhone'; break;
     case 'send_message': label = plain(input.to, 40) ? `Text to ${plain(input.to, 40)}` : 'A text'; break;
     case 'reply_message': label = 'Reply to a text'; break;
     case 'read_messages': label = 'Your texts'; break;

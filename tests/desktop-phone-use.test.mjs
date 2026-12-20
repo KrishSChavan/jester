@@ -346,7 +346,7 @@ test('in a conversation on his server: offered with the phone’s page open, don
   assert.deepEqual(page.used.map((one) => [one.op, one.args]), [['flashlight', { level: 0 }]]);
   assert.ok(j.requests[0].tools.some((tool) => tool.name === 'use_phone'), 'offered');
   assert.match(JSON.stringify(j.requests[1].messages), /Flashlight off\./, 'what the phone said went back to his model');
-  assert.match(j.requests[0].system, /- Their iPhone \(use_phone\): for the iPhone itself/);
+  assert.match(j.requests[0].system, /- Their iPhone \(use_phone, work_phone\): for the iPhone itself/);
   assert.match(j.requests[0].system, /On their iPhone itself, through Jester’s app open on it \(use_phone\): turn the flashlight on or off/);
   // With no page of the app open, it isn't offered, and the brackets say why.
   const none = rig([says('Your iPhone app isn’t open, so I can’t reach your flashlight.')], { ...can, phoneDo: [] });

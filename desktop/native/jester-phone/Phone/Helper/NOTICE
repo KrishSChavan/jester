@@ -1,0 +1,38 @@
+Jester's iPhone app: the helper's client (this folder)
+
+The client the app uses to drive the helper app (iCTRL's runner) comes from Stardive, under the
+Apache License, Version 2.0 (the LICENSE file beside this one):
+
+  RunnerClient.swift, RunnerClient+PhoneControl.swift, Envelope.swift, JSONValue.swift,
+  PageSource.swift, ElementList.swift, RunnerCredentials.swift, RunnerError.swift
+      from Stardive Core/RunnerClient
+  Contract.swift
+      from Stardive Core/StardiveProtocol
+  RiskGate.swift, ScreenReading.swift
+      from Stardive Core/AgentLoop
+
+taken at Stardive commit 9b61673. Each file Jester changed says so, and how, in its first line.
+The other Swift files in this folder are Jester's own.
+
+Stardive's NOTICE:
+
+    Stardive
+    Copyright 2026 Daniel Ou
+
+    Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+    This product includes iCTRL (https://github.com/OpenMinis/iCTRL), copyright its authors,
+    licensed under the Apache License, Version 2.0. A modified copy is in vendor/iCTRL. The
+    commit it was taken from and every change made to it are described in vendor/VENDORED.md,
+    and each changed file says so in its first line. iCTRL's licence is in vendor/iCTRL/LICENSE
+    and its own third-party acknowledgements are in vendor/iCTRL/NOTICE.md.
+
+iCTRL:
+
+    iCTRL (https://github.com/OpenMinis/iCTRL), copyright the OpenMinis authors, licensed under
+    the Apache License, Version 2.0. The helper app itself is iCTRL's runner, built from the
+    copy in desktop/native/jester-helper, which carries iCTRL's LICENSE and NOTICE.md. The
+    envelope in Envelope.swift is written to be byte-compatible with iCTRL's protocol v1
+    (its ictrl_rpc.py and SecureEnvelope); the runner's methods called here (page_source,
+    screenshot, tap_points, tap, type, page, swipe, home, launch_app, resolve_app, is_locked,
+    device_info, config) and its pairing are iCTRL's.

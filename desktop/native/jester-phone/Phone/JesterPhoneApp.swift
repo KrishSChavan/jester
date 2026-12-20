@@ -22,6 +22,8 @@ struct JesterPhoneApp: App {
             JesterView(jester: jester)
                 // His voice: loaded if it's here, fetched (on Wi-Fi) if it isn't (VoiceMaker.swift).
                 .task { VoiceMaker.shared.start() }
+                // jester-phone://helper?…: the helper app calling back once it's started (Helper/Helper.swift).
+                .onOpenURL { Helper.shared.opened($0) }
         }
     }
 }

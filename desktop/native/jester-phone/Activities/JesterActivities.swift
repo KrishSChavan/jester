@@ -14,6 +14,8 @@ import WidgetKit
 struct JesterActivities: WidgetBundle {
     var body: some Widget {
         JesterLiveActivity()
+        // A task he's working on this iPhone through the helper, started by the app itself (PhoneTaskLiveActivity.swift).
+        PhoneTaskLiveActivity()
         if #available(iOS 18.0, *) {
             AskJesterControl()
             LightsControl()

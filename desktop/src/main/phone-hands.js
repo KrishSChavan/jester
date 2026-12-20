@@ -30,6 +30,13 @@
  *                  one used last that does
  *   page → server  jester/phone-used { id, ok, text, data? }   only the page asked may answer its id
  *
+ * Any app on the phone, worked by touch (step 4, the user's choices 2026-12-20: his brain here decides each tap;
+ * agent/phone-loop.js), through the helper the app runs during a task (iCTRL's runner):
+ *   page → server  jester/phone-hands { …, helper: {installed, paired} }   whether the helper's on the phone, and paired
+ *   server → page  jester/phone-task { task, caption }   a task begun (phone-tasks.js open): the app starts its helper
+ *                  and polls POST /phone-task for the task's commands from then on, page or no page
+ *   page → server  jester/phone-tasked { task, ok, why? }   at once: whether it took it; only the page told may answer
+ *
  * Where a step runs (runRouted), the first that fits: the phone being talked to, if it can; the Mac that has it, as
  * ever (consecutive steps for it go in one 'scripts-run', as before); another phone that can, the one used last first;
  * else nothing, and today's words for no Mac. A phone that doesn't answer is passed over for the next, and one that
@@ -103,6 +110,11 @@ const MOST_USE_DATA = 16 * 1024;
 const MOST_PHONE_SCENES = 64;
 /** Said when no page of his iPhone app is open to do it (the app's page is its only way in while it's in front). */
 export const NO_PHONE = 'Your iPhone’s Jester app isn’t open.';
+/** A task begun on a phone: how long its page has to say it took it (it answers at once), and the most of its caption. */
+const TASKED_MS = 8_000;
+const CAPTION_MOST = 80;
+/** Said when no page of his app is open to begin a task on the phone with. */
+export const NO_PHONE_TASK = 'Jester’s app on your iPhone isn’t open, so I can’t work the phone from here: open it there and ask me again.';
 /** A title looked up for a phone: found, kept six hours; not found, ten minutes (it may be added, or said better). */
 const WATCH_KEEP_MS = 6 * 3600_000;
 const WATCH_MISS_MS = 10 * 60_000;
@@ -400,8 +412,9 @@ export function createShareWatch({ blocks, notify, fs = nodeFs, home = os.homedi
  *   (roku-content.js's, by default), given the projector's apps when the phone said them
  * @param {() => object[]|null} [deps.scenes]  the scenes as his brain here knows them now (remote-hands.js scriptScenes),
  *   for the phone to keep (jester/phone-scripts); null while none are known, when nothing's sent
+ * @param {ReturnType<import('./phone-tasks.js').createPhoneTasks>|null} [deps.tasks]  tasks on the phone (startTask)
  */
-export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null, seal = null, pair = null, resolveWatch = null, scenes = () => null, log = () => undefined, now = Date.now, graceMs = GRACE_MS } = {}) {
+export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null, seal = null, pair = null, resolveWatch = null, scenes = () => null, tasks = null, log = () => undefined, now = Date.now, graceMs = GRACE_MS, taskedMs = TASKED_MS } = {}) {
   /** Phone pages that said what they can do, by their gateway client. */
   const pages = new Map();
   /** Steps sent to a phone and not answered yet: id → { resolve, timer, client }. */
@@ -727,8 +740,10 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
     const key = checkSeal(message?.seal) ? message.seal : '';
     // The phone's own features it can do now (phone-uses.js): apart from the kinds, as they need no box or block.
     const uses = Array.isArray(message?.uses) ? PHONE_USES.filter((op) => message.uses.includes(op)) : [];
+    // Whether the helper that works its other apps is on the phone, and paired with it (step 4).
+    const helper = { installed: message?.helper?.installed === true, paired: message?.helper?.paired === true };
     const before = pages.get(client);
-    const entry = { client, id, name: nameOf(client), kinds, held, apps, macs, uses, since: before?.since || now(), sent: before?.sent || {}, scenesSent: before?.scenesSent ?? null };
+    const entry = { client, id, name: nameOf(client), kinds, held, apps, macs, uses, helper, since: before?.since || now(), sent: before?.sent || {}, scenesSent: before?.scenesSent ?? null };
     // Paired with another Mac since (its Matches tapped after the box came, and was refused): what was sent goes again.
     if (before && JSON.stringify(before.macs) !== JSON.stringify(macs)) entry.sent = {};
     pages.set(client, entry);
@@ -748,7 +763,7 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
       ask ||= !Object.keys(kept[id].boxes).length || Object.entries(held).some(([block, version]) => kept[id].boxes[block]?.version !== version);
     }
     const can = Object.entries(kinds).map(([kind, verbs]) => `${kind} (${verbs.length})`).join(', ') || 'nothing';
-    log(`phone hands: ${entry.name} can run ${can}; holds ${Object.keys(held).join(', ') || 'nothing'}${uses.length ? `; can use ${uses.join(', ')}` : ''}`);
+    log(`phone hands: ${entry.name} can run ${can}; holds ${Object.keys(held).join(', ') || 'nothing'}${uses.length ? `; can use ${uses.join(', ')}` : ''}${helper.installed ? `; helper ${helper.paired ? 'paired' : 'not paired'}` : ''}`);
     if (id && key) {
       deliver(entry);
       askOne(entry);
@@ -762,7 +777,7 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
   function did(client, message) {
     const id = String(message?.id ?? '');
     const entry = waiting.get(id);
-    if (!entry || entry.client !== client || entry.use) return false;
+    if (!entry || entry.client !== client || entry.use || entry.task) return false;
     waiting.delete(id);
     clearTimeout(entry.timer);
     const code = Number.isInteger(message.code) ? message.code : 1;
@@ -780,7 +795,7 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
   function used(client, message) {
     const id = String(message?.id ?? '');
     const entry = waiting.get(id);
-    if (!entry || entry.client !== client || !entry.use) return false;
+    if (!entry || entry.client !== client || !entry.use || entry.task) return false;
     waiting.delete(id);
     clearTimeout(entry.timer);
     let data = null;
@@ -797,6 +812,20 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
     return true;
   }
 
+  /**
+   * A page's answer to a task begun (jester/phone-tasked): only the page told it, for that task. A task already going
+   * isn't the page's to end: the app's own side polls for it, page or no page.
+   */
+  function tasked(client, message) {
+    const task = String(message?.task ?? '');
+    const entry = waiting.get(`task-${task}`);
+    if (!entry || entry.client !== client || !entry.task) return false;
+    waiting.delete(`task-${task}`);
+    clearTimeout(entry.timer);
+    entry.resolve({ ok: message.ok === true, why: typeof message.why === 'string' ? message.why.replace(/\s+/g, ' ').trim().slice(0, 200) : '' });
+    return true;
+  }
+
   /** A page went: its hands go with it, and what it was asked is answered for it, with nothing. */
   function gone(client) {
     const had = pages.delete(client);
@@ -807,6 +836,64 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
       entry.resolve(null);
     }
     if (had) log('phone hands: a phone went;', pages.size, 'left');
+  }
+
+  /**
+   * The phone a task would be worked on (step 4): one whose helper is on it, the one talked to (or the chat's device)
+   * first, then the one used last; failing that, the one talked to or used last, to say why it can't.
+   */
+  function taskPhone(device = '') {
+    const talked = talking();
+    const mine = (entry) => entry.client === talked || (!!device && entry.id === device);
+    return [...pages.values()].sort((a, b) => Number(b.helper?.installed === true) - Number(a.helper?.installed === true) || Number(mine(b)) - Number(mine(a)) || activity(b) - activity(a))[0] || null;
+  }
+
+  /**
+   * A task on the phone begun (step 4): opened here (phone-tasks.js), and the phone's page told to start the helper and
+   * poll for it. Its session is the loop's (agent/phone-loop.js); null, why not, in words to say. `signal`: the task
+   * called off ("stop", or Stop on its card) while the page is still being asked (up to taskedMs): it's over then, and
+   * never begun (`cancelled`), whatever the page says after (the review, 2026-12-20).
+   * @param {{caption?:string, device?:string, signal?:AbortSignal}} request
+   * @returns {Promise<{ok:true, session:object, by:string}|{ok:false, text:string, cancelled?:true}>}
+   */
+  async function startTask({ caption = '', device = '', signal = null } = {}) {
+    if (signal?.aborted) return { ok: false, text: '', cancelled: true };
+    const entry = taskPhone(device);
+    if (!entry || !tasks) return { ok: false, text: NO_PHONE_TASK };
+    const session = tasks.open({ caption: clip(caption, CAPTION_MOST), phone: entry.id });
+    const id = `task-${session.id}`;
+    let calledOff = null;
+    const answer = await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        waiting.delete(id);
+        signal?.removeEventListener?.('abort', calledOff);
+        resolve(null);
+      }, taskedMs);
+      timer.unref?.();
+      calledOff = () => {
+        if (!waiting.has(id)) return;
+        waiting.delete(id);
+        clearTimeout(timer);
+        resolve({ cancelled: true });
+      };
+      waiting.set(id, { resolve: (got) => (signal?.removeEventListener?.('abort', calledOff), resolve(got)), timer, client: entry.client, task: true });
+      signal?.addEventListener?.('abort', calledOff, { once: true });
+      entry.client.message({ type: 'jester/phone-task', task: session.id, caption: session.caption }, SENDER);
+    });
+    // Called off while it was being begun, or as the page's answer came: over, and the app told so at its first poll.
+    if (answer?.cancelled || signal?.aborted) {
+      session.stop();
+      log(`phone hands: task ${session.id.slice(0, 6)} called off before it began`);
+      return { ok: false, text: '', cancelled: true };
+    }
+    if (!answer?.ok) {
+      session.end();
+      log(`phone hands: ${entry.name} didn’t take task ${session.id.slice(0, 6)}${answer ? '' : ' (no answer)'}`);
+      const named = `${entry.name.charAt(0).toUpperCase()}${entry.name.slice(1)}`;
+      return { ok: false, text: answer?.why || (answer ? 'Jester on your phone couldn’t start that.' : `${named} didn’t answer: the Jester app may have been closed or put away.`) };
+    }
+    log(`phone hands: task ${session.id.slice(0, 6)} → ${entry.name}`);
+    return { ok: true, session, by: entry.name };
   }
 
   /**
@@ -927,6 +1014,8 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
     did,
     used,
     use,
+    tasked,
+    startTask,
     gone,
     pairFrom,
     paired,
@@ -942,7 +1031,7 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
       return pages.size;
     },
     /** The phones connected and what they can do, for a checkup or the log. */
-    list: () => [...pages.values()].map((entry) => ({ id: entry.id, name: entry.name, kinds: structuredClone(entry.kinds), held: { ...entry.held }, apps: structuredClone(entry.apps), uses: [...entry.uses] })),
+    list: () => [...pages.values()].map((entry) => ({ id: entry.id, name: entry.name, kinds: structuredClone(entry.kinds), held: { ...entry.held }, apps: structuredClone(entry.apps), uses: [...entry.uses], helper: { ...entry.helper } })),
     /**
      * The phone's own features that can be done now (use_phone's ops, for his abilities and connections): the phone
      * talked to's, when it lists any; else every connected phone's.
@@ -961,6 +1050,15 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
     talkedFrom() {
       const talked = talking();
       return !!talked && [...pages.values()].some((entry) => entry.client === talked);
+    },
+    /**
+     * The helper that works the phone's other apps (step 4), on the phone a task would be worked on: whether it's
+     * installed and paired, and which phone; null with no phone page open. For his brain's tools (work_phone).
+     * @returns {{installed:boolean, paired:boolean, name:string, id:string}|null}
+     */
+    helper(device = '') {
+      const entry = taskPhone(device);
+      return entry ? { installed: entry.helper?.installed === true, paired: entry.helper?.paired === true, name: entry.name, id: entry.id } : null;
     },
     /** The scripts changed: each phone that doesn't have the scenes as they are now is sent them. */
     scriptsChanged() {

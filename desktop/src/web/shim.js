@@ -85,6 +85,7 @@
         if (frame.message?.type === 'jester/phone-pair') pairHands(frame.message);
         if (frame.message?.type === 'jester/phone-use') useHands(frame.message);
         if (frame.message?.type === 'jester/phone-scripts') scenesHands(frame.message);
+        if (frame.message?.type === 'jester/phone-task') taskHands(frame.message);
         for (const listener of messageListeners) {
           try {
             listener(frame.message, frame.sender, () => undefined);
@@ -1027,6 +1028,11 @@
    * …", a Shortcut) come here as window events, each with when it was asked (`at`): 'jester-phone-listen', to listen as
    * a tap on the orb does, and 'jester-phone-say' with {text}, sent as said aloud (`spoken`). With the server away
    * they're held, and done once it's back only if they're fresh (siriFresh).
+   *
+   * Any app on the phone, worked by touch (step 4, main/phone-tasks.js): whether the helper that does it is on the
+   * phone, and paired, is told with the hands (`helper`); a task his brain begins (jester/phone-task, by its id) goes to
+   * `hands.task`, which starts the helper and polls his server for the task's commands natively, and whether it took
+   * it goes back at once (jester/phone-tasked). The commands and the screens never pass through this page.
    */
   const phoneHands = () => (inPhoneApp ? globalThis.jesterPhone?.hands || null : null);
   async function tellHands() {
@@ -1040,7 +1046,9 @@
       const macs = Array.isArray(state.macs) ? state.macs.filter((mac) => typeof mac === 'string') : null;
       // `uses`: the phone's own features it can do now (an app from before them says none).
       const uses = Array.isArray(state.uses) ? state.uses.filter((op) => typeof op === 'string') : [];
-      ask({ t: 'msg', message: { type: 'jester/phone-hands', kinds: plain(state.kinds), seal: typeof state.seal === 'string' ? state.seal : '', held: plain(state.held), apps: plain(state.apps), uses, ...(macs ? { macs } : {}) } }).catch(() => undefined);
+      // `helper`: whether the helper that works the phone's other apps is installed, and paired (an older app: neither).
+      const helper = { installed: state.helper?.installed === true, paired: state.helper?.paired === true };
+      ask({ t: 'msg', message: { type: 'jester/phone-hands', kinds: plain(state.kinds), seal: typeof state.seal === 'string' ? state.seal : '', held: plain(state.held), apps: plain(state.apps), uses, helper, ...(macs ? { macs } : {}) } }).catch(() => undefined);
     } catch (err) {
       console.error(err);
     }
@@ -1097,6 +1105,19 @@
     }
     const data = answer?.data && typeof answer.data === 'object' ? answer.data : null;
     ask({ t: 'msg', message: { type: 'jester/phone-used', id, ok: answer?.ok === true, text: String(answer?.text ?? ''), ...(data ? { data } : {}) } }).catch(() => undefined);
+  }
+  /** A task on the phone begun by his brain: the app's at-once answer (it took it, or why not) goes back as it is. */
+  async function taskHands({ task, caption }) {
+    const hands = phoneHands();
+    if (typeof task !== 'string') return;
+    let answer;
+    try {
+      answer = typeof hands?.task === 'function' ? await hands.task({ task, caption: typeof caption === 'string' ? caption.slice(0, 80) : '' }) : { ok: false, why: 'This iPhone app can’t work other apps yet: it may need updating.' };
+    } catch (err) {
+      answer = { ok: false, why: String(err?.message || err) };
+    }
+    const why = answer?.ok !== true && typeof answer?.why === 'string' ? answer.why : '';
+    ask({ t: 'msg', message: { type: 'jester/phone-tasked', task, ok: answer?.ok === true, ...(why ? { why } : {}) } }).catch(() => undefined);
   }
   /** The scenes, for the app to keep (unsigned: a scene only names controls, which run by their signed manifest). */
   async function scenesHands({ scenes }) {

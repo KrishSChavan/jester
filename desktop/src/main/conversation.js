@@ -276,6 +276,7 @@ export function leadIn(call) {
   if (call?.name === 'use_browser' || call?.name === 'use_computer') return 'Give me a moment with that.';
   if (call?.name === 'show_me') return 'Let me show you on your screen.';
   if (call?.name === 'use_phone') return input.op === 'text_draft' ? 'Writing that on your iPhone.' : input.op === 'contact' ? 'Let me check your iPhone’s contacts.' : 'Doing that on your iPhone.';
+  if (call?.name === 'work_phone') return 'Working on your iPhone now.';
   return '';
 }
 
@@ -690,6 +691,7 @@ function didRow(row) {
   const how = row?.ok === false ? (did ? `which stopped part way, after it had: ${did}` : 'which didn’t finish') : 'which worked';
   if (row?.tool === 'use_browser') return `in their browser (“${words}”), ${how}`;
   if (row?.tool === 'use_computer') return `on their computer (“${words}”), ${how}`;
+  if (row?.tool === 'work_phone') return `on their iPhone (“${words}”), ${how}`;
   return `${words || 'a tool of yours'}, ${how}`;
 }
 
@@ -825,6 +827,11 @@ const PAUSED = /^\s*[,;:.!?—–-]/;
 /** Told not to: "no, don't remember that", "you don't need to remember it". "Don't forget" is asking. */
 const NOT_ASKED = /\b(?:don['’]?t|do not|no need to|not)\s+(?:(?:need|have) to\s+)?(?:remember|memori[sz]e|keep (?:this|that|it) in mind)\b/i;
 const TAKEN_BACK = /^\W*(?:(?:oh|ok|okay|actually|no|nah|um|uh|wait|sorry)\W+)*(?:never ?mind|forget (?:it|that|about it)|nothing|don'?t bother)(?:\W+(?:then|thanks|thank you))?\W*$/i;
+/**
+ * Whether words said in answer to a question in their own words take it back instead ("stop", "never mind"): as a
+ * spoken answer is taken here, so is one the iPhone heard for a task's question (main.js phoneWork).
+ */
+export const takesBack = (said) => STOP.test(String(said ?? '')) || TAKEN_BACK.test(String(said ?? ''));
 
 /**
  * Whether he was asked to remember something: by the user's words, as vault-memory.js reads them ("remember
@@ -1940,6 +1947,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         jobs: commands.jobs || null,
         // The iPhone's own features (use_phone), on the phone talked to: on a server, through its app (phone-hands.js).
         phone: commands.phone ? (request) => commands.phone(request) : null,
+        // Any app on the iPhone, worked by touch through Jester's helper (work_phone): only on his server.
+        phoneWork: commands.phoneWork ? (task, more) => commands.phoneWork(task, more) : null,
         ways,
         log
       })
@@ -2319,7 +2328,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     stands = connections ? standing({ ...can, notes, tasks: keepsTasks }, { now: now() }) : null;
     const gone = !!connections && can.computer === false && !!can.macAway;
     const had = gone ? can.macAway.abilities || {} : can;
-    const offered = kit.defs({ computer: can.computer !== false || gone, mac: (had.computer ?? 'Mac') === 'Mac', chrome: !!can.chrome, web: !!can.web, read: !!can.read && !!commands.read, notes, tasks: keepsTasks, scripts: !!scripted?.catalog, files: !!commands.find, messages: !!(can.messages || (gone && had.messages)) && !!commands.messages, jobs: can.jobs !== undefined && !!commands.jobs, phone: !!can.phoneDo?.length && !!commands.phone, unnamed: true }, { internal: true })
+    const offered = kit.defs({ computer: can.computer !== false || gone, mac: (had.computer ?? 'Mac') === 'Mac', chrome: !!can.chrome, web: !!can.web, read: !!can.read && !!commands.read, notes, tasks: keepsTasks, scripts: !!scripted?.catalog, files: !!commands.find, messages: !!(can.messages || (gone && had.messages)) && !!commands.messages, jobs: can.jobs !== undefined && !!commands.jobs, phone: !!can.phoneDo?.length && !!commands.phone, phoneApps: !!can.phoneApps && !!commands.phoneWork, unnamed: true }, { internal: true })
       .map(({ name, description, input_schema: input }) => ({ name, description, input_schema: input }));
     // Other apps' connections (plugins.js): their cards in his list, use_connection to open one, and the tools of one
     // opened lately, or that their words plainly mean, on offer from the start (no step spent opening it).
@@ -3910,7 +3919,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     },
     /**
      * The assistant's question: out loud, or written to someone typing to him. `options`, `open`: one they answer
-     * in their own words; `again`: asked again, what came back being no answer to it.
+     * in their own words; `again`: asked again, what came back being no answer to it. `quiet`: written and carded, not
+     * said here: it's said where the user is by other means (a task on the iPhone speaks it there itself, with Jester's
+     * app behind the app it's working: main.js phoneWork).
      */
     ask(label, more = {}) {
       const line = questionLine(label, more);
@@ -3935,7 +3946,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         log('couldn’t show his question:', err.message);
       }
       const cards = id && more?.again !== true ? [{ kind: 'ok', id, question, options, status: 'open' }] : [];
-      if (typing) return say(line, { written: true, cards, ...(kept ? { keepLine: kept } : {}) });
+      if (typing || more?.quiet === true) return say(line, { written: true, cards, ...(kept ? { keepLine: kept } : {}) });
       // Words begun before he starts asking aren't its answer, and he starts when its own line does: behind a line
       // he's still saying ("Texting your mom now."), that's after it. Until 2026-12-10 it counted as asked from
       // here, so a "yeah" to that line gave leave, he hushed for the answer, the question was never said, and the

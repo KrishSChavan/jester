@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { resolveFile, ROOTS } from './files.js';
 import { cleanBuild, phoneAppBuild } from './build-stamp.js';
+import { PHONE_TASK_BYTES } from './phone-tasks.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(here, '../web');
@@ -262,8 +263,10 @@ export function landingAddress(pasted, page) {
  * @param {(client:object) => void} [options.onVoiceClient]   the client being talked to changed
  * @param {object|null} [options.build]   which Jester the server is (build-stamp.js buildFrame): each client's hello is
  *   answered with it ({t:'welcome', build}), and each client's own, as it said it, is kept as `client.build`
+ * @param {((asked:object, options:{signal:AbortSignal}) => Promise<object>|object)|null} [options.onPhoneTask]   his
+ *   iPhone app's side of a task on the phone (phone-tasks.js handle): a poll, held, or a word heard
  */
-export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessage, onStorage, onConnect = () => undefined, onClose = () => undefined, onAudio = () => undefined, onVoiceStatus = () => undefined, onOther = () => undefined, onVoiceClient = () => undefined, onSeen = () => undefined, onZone = () => undefined, onLive = null, onGoogleBack = null, login = null, log = () => undefined, beatMs = BEAT_MS, build = null }) {
+export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessage, onStorage, onConnect = () => undefined, onClose = () => undefined, onAudio = () => undefined, onVoiceStatus = () => undefined, onOther = () => undefined, onVoiceClient = () => undefined, onSeen = () => undefined, onZone = () => undefined, onLive = null, onPhoneTask = null, onGoogleBack = null, login = null, log = () => undefined, beatMs = BEAT_MS, build = null }) {
   if (!key || key.length < 16) throw new Error('The web gateway needs a key of at least 16 characters');
   const clients = new Set();
   /** The client being talked to: the mic is theirs, and so is his voice. */
@@ -390,10 +393,49 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
     return json(response, answer?.ok === false && answer.status ? answer.status : 200, answer && typeof answer === 'object' ? answer : { ok: true });
   }
 
+  /**
+   * His iPhone app working an app on the phone for his brain (phone-tasks.js): the app's native side polls here for
+   * the next command, sends each one's result back with its next poll, and tells what the phone heard. Signed in as
+   * /live is; up to PHONE_TASK_BYTES, for a screen's picture. A poll is held until there's a command for it (20 s at
+   * most), and let go if the app goes first.
+   */
+  async function phoneTask(request, response) {
+    if (!onPhoneTask) return json(response, 404, { ok: false, error: 'Not here.' });
+    if (!sameKey(keyOf(request), key)) return json(response, 401, { ok: false, error: 'Signed out: open Jester’s app to sign in again.' });
+    if (Number(request.headers['content-length']) > PHONE_TASK_BYTES) {
+      request.resume();
+      return json(response, 413, { ok: false, error: 'Too long.' }, { Connection: 'close' });
+    }
+    const chunks = [];
+    let bytes = 0;
+    for await (const chunk of request) {
+      bytes += chunk.length;
+      if (bytes > PHONE_TASK_BYTES) return json(response, 413, { ok: false, error: 'Too long.' }, { Connection: 'close' });
+      chunks.push(chunk);
+    }
+    let asked;
+    try {
+      asked = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    } catch {
+      return json(response, 400, { ok: false, error: 'That wasn’t JSON.' });
+    }
+    if (!asked || typeof asked !== 'object' || Array.isArray(asked)) return json(response, 400, { ok: false, error: 'That wasn’t one.' });
+    // The app gone before it's answered (its line dropped, or it was closed): whatever's held for it is let go.
+    const going = new AbortController();
+    response.once('close', () => {
+      if (!response.writableFinished) going.abort();
+    });
+    const answer = await onPhoneTask(asked, { signal: going.signal });
+    if (going.signal.aborted || response.writableEnded) return;
+    const { status, ...rest } = answer && typeof answer === 'object' ? answer : { ok: true };
+    return json(response, rest.ok === false && status ? status : 200, rest);
+  }
+
   async function serve(request, response) {
     const url = new URL(request.url, 'http://jester');
     if (request.method === 'POST' && url.pathname === '/sign-in') return passwordSignIn(request, response);
     if (request.method === 'POST' && url.pathname === '/live') return live(request, response);
+    if (request.method === 'POST' && url.pathname === '/phone-task') return phoneTask(request, response);
     if (request.method !== 'GET' && request.method !== 'HEAD') return refuse(response, 405, 'Not allowed');
     // Reachable from anywhere, he's nobody's to list: search engines are asked to stay out.
     if (url.pathname === '/robots.txt') return refuse(response, 200, 'User-agent: *\nDisallow: /\n');

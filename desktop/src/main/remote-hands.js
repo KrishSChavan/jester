@@ -271,6 +271,8 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
     let mine = null;
     /** A question asked here, with no computer: what settles it. */
     let localAsk = null;
+    /** A task on the iPhone this chat has going (main.js phoneWork): how it's stopped. */
+    let phoneWork = null;
     const target = (text) => pick({ text, device: device() });
     const own = (mac) => {
       mine = mac;
@@ -287,17 +289,22 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
      * `more`: a question answered in the user's own words, with its options: resolves to their answer, or null.
      * `compose`: an email being edited (compose.js), whose draft this question is about, and `idleMs` how long it waits
      * with nobody editing it (touch): asked here, on this server, never on a Mac, whose own minute and 300 characters
-     * a box that's being typed into can't be held to.
+     * a box that's being typed into can't be held to. `quiet`: shown, not said here (a task on the iPhone says it there).
+     * `signal`: the task it's for (a task on the iPhone's, main.js phoneWork); ended, the question goes with it, left
+     * unanswered, so what's typed or said next isn't taken for its answer (the review, 2026-12-20).
      */
-    function askHere(label, more = null, { compose = '', idleMs = 0 } = {}) {
-      localAsk?.settle(localAsk.open ? null : false);
+    function askHere(label, more = null, { compose = '', idleMs = 0, quiet = false, signal = null } = {}) {
       const open = !!more;
+      if (signal?.aborted) return Promise.resolve(open ? null : false);
+      localAsk?.settle(localAsk.open ? null : false);
       const options = Array.isArray(more?.options) ? more.options.slice(0, 4).map(String) : [];
       const idle = idleMs > 0 ? idleMs : ASK_MS;
       return new Promise((resolve) => {
         let timer = setTimeout(() => settle(open ? null : false), idle);
+        const over = () => settle(open ? null : false);
         const settle = (answer) => {
           clearTimeout(timer);
+          signal?.removeEventListener?.('abort', over);
           if (localAsk?.settle === settle) {
             localAsk = null;
             onSettled(chat);
@@ -309,7 +316,8 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
             clearTimeout(timer);
             timer = setTimeout(() => settle(open ? null : false), idle);
           } };
-        onAsk(label, chat, { ...(open ? { open: true, options } : {}), ...(compose ? { compose } : {}) });
+        onAsk(label, chat, { ...(open ? { open: true, options } : {}), ...(compose ? { compose } : {}), ...(quiet ? { quiet: true } : {}) });
+        signal?.addEventListener?.('abort', over, { once: true });
       });
     }
 
@@ -395,7 +403,7 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
       /** conversation.js's `assistant`: the computer's this chat is using, or a question asked here when there's none. */
       assistant: {
         get running() {
-          return !!current()?.state.running;
+          return !!current()?.state.running || !!phoneWork;
         },
         get asking() {
           return !!localAsk || !!current()?.state.asking;
@@ -406,15 +414,21 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
           const mac = current();
           return mac?.state.asking ? { label: mac.asked?.label || '', options: [...(mac.asked?.options || [])], open: !!mac.asked?.open } : null;
         },
-        /** `more.compose`: an email waiting on this question (compose.js): asked here, with its own long wait. */
+        /**
+         * `more.compose`: an email waiting on this question (compose.js): asked here, with its own long wait. `more.here`:
+         * a task's that's worked from here (a task on the iPhone: main.js phoneWork), asked in this chat and never on a
+         * Mac, `quiet` when the phone says it itself, and gone with its task (`signal`).
+         */
         confirm(label, more = {}) {
           if (typeof more?.compose === 'string' && more.compose) return askHere(String(label), null, { compose: more.compose.slice(0, 120), idleMs: Number(more.idleMs) > 0 ? Number(more.idleMs) : COMPOSE_IDLE_MS });
+          if (more?.here === true) return askHere(String(label), null, { quiet: more.quiet === true, signal: more.signal || null });
           const mac = own(target(''));
           if (!mac) return askHere(String(label));
           return request(mac, 'confirm', { label: String(label) }, ASK_MS + QUICK_MS).then((yes) => !!yes, () => false);
         },
-        /** A question only the user can settle (assistant.js inquire): asked on the computer in use, or here with none. */
-        inquire({ question, options = [] } = {}) {
+        /** A question only the user can settle (assistant.js inquire): asked on the computer in use, or here with none (or `here`). */
+        inquire({ question, options = [], here = false, quiet = false, signal = null } = {}) {
+          if (here === true) return askHere(String(question ?? ''), { options }, { quiet: quiet === true, signal });
           const mac = own(target(''));
           if (!mac) return askHere(String(question ?? ''), { options });
           return request(mac, 'inquire', { question: String(question ?? ''), options }, ASK_MS + QUICK_MS).then((answer) => (typeof answer === 'string' && answer.trim() ? answer.trim() : null), () => null);
@@ -457,8 +471,30 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
           request(mac, 'reask').catch(() => undefined);
           return !!mac.state.asking;
         },
+        /**
+         * A task on the iPhone begun for this chat (main.js phoneWork): it's running until the returned release is
+         * called, and a stop (cancel) stops it. One at a time: a new one takes the place of the one before.
+         * @param {() => void} stop
+         * @returns {() => void}
+         */
+        phoneTask(stop) {
+          const mine = { stop };
+          phoneWork = mine;
+          return () => {
+            if (phoneWork === mine) phoneWork = null;
+          };
+        },
         cancel() {
           localAsk?.settle(localAsk.open ? null : false);
+          if (phoneWork) {
+            const going = phoneWork;
+            phoneWork = null;
+            try {
+              going.stop();
+            } catch (err) {
+              log('hands: a phone task couldn’t be stopped:', err.message);
+            }
+          }
           if (current()) return request(current(), 'cancel').catch(() => undefined);
           return Promise.resolve();
         }

@@ -56,7 +56,10 @@
    *                  and onChange(fn) listens for it. state()'s `uses`: the iPhone's own features it can do now (op
    *                  names, PhoneUse.swift); use({op, args, timeoutMs?}) does one for his brain's use_phone and gives
    *                  {ok, text, data?} (text in plain words; never rejecting); scripts({scenes}) keeps his scenes on
-   *                  the phone for when his server's down, giving true once kept
+   *                  the phone for when his server's down, giving true once kept. state()'s `helper`: {installed,
+   *                  paired} (booleans), the helper app that works any app on this iPhone (Helper/Helper.swift);
+   *                  task({task, caption}) hands it a jester/phone-task: {ok: true} at once, or {ok: false, why} (no
+   *                  helper, not signed in); the app then works it with his server itself (Helper/PhoneTask.swift)
    *
    * Browser.swift puts what only it knows (the island, the insets) in `jesterPhoneNative` just before this runs.
    */
@@ -148,8 +151,13 @@
     const macs = Array.isArray(given?.macs) ? given.macs.filter((mac) => typeof mac === 'string') : [];
     // The iPhone's own features it can do now (PhoneUse.swift): his server offers his brain use_phone for these.
     const uses = Array.isArray(given?.uses) ? given.uses.filter((op) => typeof op === 'string' && /^[a-z_]{1,40}$/.test(op)) : [];
-    return { kinds, seal: typeof given?.seal === 'string' ? given.seal : '', held, apps, macs, uses };
+    // The helper app (Helper.swift): whether it's on this iPhone, and paired with Jester.
+    const helper = { installed: given?.helper?.installed === true, paired: given?.helper?.paired === true };
+    return { kinds, seal: typeof given?.seal === 'string' ? given.seal : '', held, apps, macs, uses, helper };
   };
+  /** The app's answer to a task, in the shape his server reads, whatever came. */
+  const tasked = (given) =>
+    given?.ok === true ? { ok: true } : { ok: false, why: String(given?.why || 'Jester’s iPhone app couldn’t take that task.') };
   /** A use's arguments as the app takes them: plain values only (text, a finite number, true or false). */
   const useArgs = (args) => {
     const out = {};
@@ -218,6 +226,11 @@
       Promise.resolve(
         ask({ t: 'hands-use', op: String(op || ''), args: useArgs(args), ...(Number(timeoutMs) > 0 ? { timeoutMs: Number(timeoutMs) } : {}) })
       ).then(used, (why) => ({ ok: false, text: `Jester’s iPhone app couldn’t do that: ${String(why?.message || why || 'it didn’t answer')}.` })),
+    task: ({ task, caption } = {}) =>
+      Promise.resolve(ask({ t: 'hands-task', task: String(task || ''), caption: String(caption ?? '').slice(0, 200) })).then(tasked, (why) => ({
+        ok: false,
+        why: `Jester’s iPhone app couldn’t take that task: ${String(why?.message || why || 'it didn’t answer').replace(/[.\s]+$/, '')}.`
+      })),
     scripts: ({ scenes } = {}) =>
       Array.isArray(scenes)
         ? Promise.resolve()
