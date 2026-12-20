@@ -29,6 +29,12 @@ struct BrowserView: UIViewControllerRepresentable {
  *   his voice    page.js `voice`, made by VoiceMaker
  *   its hands    page.js `hands`, answered by PhoneHands: the projector and the lights run from here, and the
  *                settings for them; pairing with his Mac (Pairing.swift) asked and shown by the app itself, over the page
+ *   the iPhone   page.js `hands.use`, answered by PhoneUse: the flashlight, apps, Shortcuts, contacts, a text or call
+ *                drafted, music, Reminders and Calendar, for his brain's use_phone; `hands.scripts` keeps his scenes
+ *   Siri         `pageEvent`: Siri, the Shortcuts app and Control Center (Phone/Intents) tell his page to listen
+ *                (`jester-phone-listen`) or to pass on words said to Siri (`jester-phone-say`; shim.js sends them as
+ *                spoken, so he answers aloud), once `pageLive` says his page is there and connected to his server;
+ *                each stamped with when it was asked (`at`)
  */
 final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
     private let server: Server
@@ -102,6 +108,13 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         PhoneHands.shared.onChange = { [weak self] state in self?.tell("jester-hands", detail: state) }
         // Pairing's questions and its code are shown over this page, by the app: never by the page itself.
         Pairing.shared.over = self
+        // A text's sheet, too (PhoneUse); and what this iPhone can do, worked out before his page asks.
+        PhoneUse.shared.over = self
+        PhoneUse.shared.refresh()
+        Self.current = self
+        // Siri's phrases that name a control ("Run Lights: On with Jester") told the controls held now, as the app
+        // starts; PhoneHands tells it again when what's held changes.
+        JesterShortcuts.updateAppShortcutParameters()
         // The keyboard coming or going, told the moment it starts (with how far and how long), so his box rides up
         // with it rather than jumping once it's there (the user, 2026-12-07: the swipe up was "blocky"). The page's
         // visualViewport is only told after.
@@ -125,6 +138,8 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
      */
     @objc private func cameBack() {
         unmuteMic()
+        // A permission switched in Settings meanwhile: his server's told what this iPhone can do now.
+        PhoneUse.shared.refresh()
         // Back in front: his server's told what's on the lock screen here, and says what's over.
         Task { await LiveActivities.shared.hello() }
     }
@@ -148,6 +163,8 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
     /** Whether his page is shown (loaded, not being replaced): what's told to it now reaches it. */
     private(set) var shown = false
+    /** Whether the page shown is Tailscale's answer for his server (a 502), not his own. */
+    private var showsError = false
     /** Whether the page shown shows a notification come while he's in front (page.js onPush said so): his screen does. */
     private(set) var pushListened = false
 
@@ -159,6 +176,81 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
     private func tell(_ event: String, detail: [String: Any]) {
         guard shown else { return }
         web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent(name, { detail }))", arguments: ["name": event, "detail": detail], in: nil, in: .page, completionHandler: nil)
+    }
+
+    // MARK: Siri and Control Center, to his page
+
+    /** The page's controller now (the newest made): what an intent's event goes to. */
+    private static weak var current: BrowserController?
+    /** Events told before a page was up to hear them, with when: given to it once it's loaded, if still fresh. */
+    private static var waiting: [(name: String, detail: [String: Any]?, at: Date)] = []
+    /** An "Ask Jester" from a minute ago is no longer what he wants, so an event waits no longer than this. */
+    private static let waitsFor: TimeInterval = 60
+    private static let mostWaiting = 8
+
+    /**
+     * An event on his page's window, from the app itself (Phone/Intents): `jester-phone-listen` (listen, as the orb's
+     * tap does) or `jester-phone-say` with {text} (sent on as spoken words, answered aloud). web/shim.js listens for both. Its detail carries
+     * `at`, when it was asked (ms since 1970), so his page drops one that waited too long. Told only to his own page,
+     * never to Tailscale's error page or one under the "can't reach" card; with none (reloading meanwhile) it waits
+     * until his page is up, for a minute. Ask `pageLive` first: an event told to a page that isn't connected to his
+     * server goes nowhere.
+     */
+    static func pageEvent(_ name: String, detail: [String: Any]? = nil) {
+        var told = detail ?? [:]
+        told["at"] = (Date().timeIntervalSince1970 * 1000).rounded()
+        if let page = current, page.mayTell {
+            page.dispatch(name, told)
+            return
+        }
+        waiting.append((name, told, Date()))
+        if waiting.count > mostWaiting { waiting.removeFirst(waiting.count - mostWaiting) }
+    }
+
+    private func dispatch(_ name: String, _ detail: [String: Any]?) {
+        web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent(name, { detail }))", arguments: ["name": name, "detail": detail ?? NSNull()], in: nil, in: .page, completionHandler: nil)
+    }
+
+    /** His page is up: what waited for it, if it's still fresh. Not into an error page: those wait for his own. */
+    private func giveWaiting() {
+        guard Self.current === self, mayTell else { return }
+        let fresh = Self.waiting.filter { Date().timeIntervalSince($0.at) < Self.waitsFor }
+        Self.waiting = []
+        for event in fresh { dispatch(event.name, event.detail) }
+    }
+
+    /** His own page is shown with nothing over it: not Tailscale's error page, and not under the "can't reach" card. */
+    private var mayTell: Bool {
+        shown && !showsError && jester?.trouble == nil
+    }
+
+    /**
+     * Whether his page is really there to take an event: shown, his server's own page (mayTell), and connected to his
+     * server (web/shim.js sets `data-server` on its root to "on" as its socket opens, "off" as it closes). Waits up to
+     * `seconds` for it, as the app may have just been opened by Siri with his page still loading or reconnecting; not
+     * while the "can't reach" card is up, which only Try again takes down.
+     */
+    static func pageLive(waiting seconds: TimeInterval = 6) async -> Bool {
+        let until = Date().addingTimeInterval(seconds)
+        while true {
+            if let page = current {
+                if page.jester?.trouble != nil { return false }
+                if await page.connected() { return true }
+            }
+            if Date() >= until { return false }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+    }
+
+    /** This page, asked now. */
+    private func connected() async -> Bool {
+        guard mayTell, let url = web.url, server.owns(url) else { return false }
+        return await withCheckedContinuation { (answered: CheckedContinuation<Bool, Never>) in
+            // Read in the app's own world: nothing his page's scripts did to theirs changes the answer.
+            web.evaluateJavaScript("document.documentElement.dataset.server === 'on'", in: nil, in: .defaultClient) { result in
+                answered.resume(returning: (try? result.get()) as? Bool == true)
+            }
+        }
     }
 
     override func viewSafeAreaInsetsDidChange() {
@@ -271,6 +363,18 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
                     replyHandler(nil, String(describing: error))
                 }
             }
+        case "hands-use":
+            // One of the iPhone's own features, for his brain's use_phone (PhoneUse.swift): {ok, text, data?}.
+            let op = asked["op"] as? String ?? ""
+            let args = asked["args"] as? [String: Any] ?? [:]
+            let timeoutMs = (asked["timeoutMs"] as? NSNumber)?.doubleValue
+            Task {
+                let did = await PhoneUse.shared.run(op: op, args: args, timeoutMs: timeoutMs)
+                replyHandler(did, nil)
+            }
+        case "hands-scripts":
+            // His scenes (jester/phone-scripts), kept for when his server's down: true once kept.
+            replyHandler(PhoneHands.shared.keepScenes(asked["scenes"]), nil)
         case "hands-pair":
             // A jester/phone-pair frame from his server. Answered once the user's tapped (ask), or at once with the
             // code left on screen (mac); never blocking here: the alert's buttons call back on main.
@@ -283,20 +387,43 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
     // MARK: His pages here, anyone else's in Safari
 
+    /*
+     * Where a link from his page goes (a tap, location.href, window.open, a frame), besides his own pages, which open here:
+     *
+     *   kept in his page   about:, blob:, data:, javascript:, and another site's http(s) frame inside his page (a map)
+     *   handed to iOS      http and https (Safari: a Google sign-in won't open in an app's WebKit), mailto: and sms:
+     *                      (their app opens filled in, for his own Send), tel: and facetime: (iOS asks before it calls),
+     *                      and other apps' links (obsidian:, spotify: …), which open that app and no more
+     *   never              shortcuts: and workflow: (Shortcuts' older name): a Shortcut runs as its link opens, and can
+     *                      send, post or pay. His page is his server's, and a server can be taken over; his brain's
+     *                      `shortcut` (PhoneUse) runs one only once he's said yes to the app's own question.
+     */
+    private static let neverOpened: Set<String> = ["shortcuts", "workflow"]
+
+    /** Another app's link from his page, handed to iOS, unless it's one that's never opened from here. */
+    private func handOff(_ url: URL) {
+        let scheme = url.scheme?.lowercased() ?? ""
+        guard !Self.neverOpened.contains(scheme) else {
+            NSLog("phone use: his page tried to open a %@: link, which only the app's own question may run", scheme)
+            return
+        }
+        UIApplication.shared.open(url)
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else { return decisionHandler(.cancel) }
         let scheme = url.scheme?.lowercased() ?? ""
         if ["about", "blob", "data", "javascript"].contains(scheme) || server.owns(url) { return decisionHandler(.allow) }
         // A frame inside his page (a map, a video) stays in it.
         if let frame = navigationAction.targetFrame, !frame.isMainFrame, scheme == "http" || scheme == "https" { return decisionHandler(.allow) }
-        UIApplication.shared.open(url)
+        handOff(url)
         decisionHandler(.cancel)
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         // A new tab: there are none here. His own page opens in place; anyone else's in Safari.
         if let url = navigationAction.request.url {
-            if server.owns(url) { webView.load(navigationAction.request) } else if url.scheme != nil { UIApplication.shared.open(url) }
+            if server.owns(url) { webView.load(navigationAction.request) } else if url.scheme != nil { handOff(url) }
         }
         return nil
     }
@@ -326,6 +453,8 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         Notifier.shared.pageShown()
         // Signed in: his key kept for the lock screen's Live Activities, and his server told what's here.
         LiveActivities.shared.pageLoaded(server: server)
+        // Siri's "Ask Jester" that opened the app, now there's a page to listen (his own: not an error page).
+        giveWaiting()
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
@@ -342,6 +471,7 @@ final class BrowserController: UIViewController, WKNavigationDelegate, WKUIDeleg
         // whether it shows notifications (page.js onPush).
         shown = false
         pushListened = false
+        showsError = answeredWith != nil
         jester?.trouble = answeredWith
         // A pairing question the page before was waiting on has no one to answer now.
         Pairing.shared.pageGone()

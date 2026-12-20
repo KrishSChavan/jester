@@ -4139,6 +4139,77 @@ None tried with your Messages.
      says he can't reach the lights while Jester is in the background (not that the bulbs have no power). With the Mac
      on, the Mac turns them off instead. First lights step ever, leave iOS's Bluetooth question unanswered for 20
      seconds with the Mac on: the Mac runs it.
+250. **The phone's own features: flashlight and brightness (2026-12-18).** Update the server and install the new iPhone
+     app. With Jester open on the phone: "turn on my flashlight", "flashlight to 30 percent", "turn it off", "set my
+     phone's brightness to 40". Each happens on the phone, and his card says "Flashlight on" and so on. For the
+     brightness he says it's at 40% while Jester's app is open, and that iOS puts your own back when you leave it.
+     "Turn on my flashlight at 9" does nothing and he says it can't be kept for later (server dev.log: no `phone use:`
+     line).
+251. **Apps and Shortcuts on the phone.** "Open Spotify on my phone", "open Maps on my phone", then an app you don't
+     have (he should say it isn't on this iPhone, not open something else). "Run my <a Shortcut you have> shortcut":
+     the phone asks "Run your “<name>” shortcut?" with Run, Always run “<name>” and Cancel. Run: the Shortcuts app
+     runs it. Always: next time that exact name runs without the question. Cancel: nothing runs, and he says you chose
+     not to run it, without trying it another way. A shortcuts:// or workflow:// link on the page itself does nothing.
+     Server dev.log: `phone use: open_app → <your iPhone>`.
+252. **Contacts on the phone.** "What's Mom's number on my phone?" The first time iOS asks to allow Contacts (in
+     Jester's words); after that he answers from the phone's contacts, and the phone shows a small note for about 3
+     seconds ("Jester read your contacts for “Mom”"). His card shows only "Your iPhone's contacts · Done", never the
+     number. A lookup needs two letters or more, and only the best matches come back ("Mom" no longer brings back
+     "Momo"). Past 12 reads in 10 minutes he refuses plainly and says how long to wait.
+253. **Music on the phone.** With something in the Music app's library: "pause the music on my phone", "next song",
+     "what's playing on my phone", "play <an album or playlist you have> on my phone". The first use asks for access to
+     your music library. A skip or a play names the song now playing; with nothing queued, next, previous and play say
+     so plainly, and a next at the end of the queue is told as not done. With the Mac on too, "play <an artist> on my
+     phone" plays on the phone, not in the Mac's Spotify (server dev.log: `phone use: their phone named`). "Play 3 AM
+     by Matchbox Twenty on my phone" plays it: a time in a song's name isn't a time asked for. (Spotify playing is not
+     this: that's Spotify's own app.)
+254. **Apple Reminders and Calendar.** Name the app or the phone: "add buy milk to Reminders on my phone", "remind me
+     in the Reminders app to call the dentist tomorrow at 9", "what's on my calendar today on my phone", "add lunch with
+     Sam to my calendar on my phone Friday at noon". Each asks for its permission once, then lands in Apple's own app,
+     not in Jester's list, and each read shows a note on the phone ("Jester read your reminders", "…your calendar for
+     Tuesday"), with the same 12 reads in 10 minutes. "Remind me at 5 to stretch" and "add a reminder to stretch", with
+     neither named, still go to Jester's own list, as before (said aloud, "my reminders" has no capital R to tell).
+255. **A text drafted on the phone needs your Send tap.** Talking to the phone: "text Mom from my phone that I'm on my
+     way". Apple's message screen opens filled in (also right after allowing Contacts the first time); nothing is sent
+     until you tap Send. Tap Send: he says you sent it, never that he did. Leave it on the screen: he says it's waiting
+     for your tap. Tap Cancel, or swipe the sheet down: nothing goes, and he says it was closed without being sent.
+     "Call Dad from my phone": he says "Calling Dad (<number>) — confirm on your iPhone.", and only your tap places it;
+     he never says he called. A number with an extension is dialed without it ("I left off the extension, 2; dial it
+     once the call connects."); spelled numbers (1-800-FLOWERS) and leading codes like *67 are refused plainly.
+256. **The device you talk to acts first.** Phone and Mac window both open, Jester open on the phone: type "turn on my
+     flashlight" on the phone, then on the Mac window. Both times it's the phone's flashlight (the Mac has none), and
+     with Jester closed on the phone he says "Your iPhone's Jester app isn't open."
+257. **Siri: "Ask Jester".** Lock the phone, say "Hey Siri, ask Jester". The app comes forward and he's listening (no
+     orb tap), and what you say next is answered on the phone. Said while he's already listening, he keeps listening
+     (it never stops him). With the server down, Siri says "Jester’s server can’t be reached right now. In his app,
+     “Talk to Jester here” works without it." (Control Center's Ask Jester shows the same words as a note), and
+     nothing happens later: once the server's back, only what was asked in the last minute is done.
+258. **Siri with the server down: "Tell Jester turn off the lights".** Stop the server (or put the phone on a network
+     that can't reach it), lights paired as in 242. "Hey Siri, tell Jester turn off the lights": the lights go off and
+     Siri says his line ("Lights off."). "Tell Jester turn off the lights in ten minutes": "I can only do that right now
+     while your server's down." "Tell Jester what's the weather": "Jester’s server can’t be reached right now, and that
+     isn’t one of the things this iPhone can do by itself." With the server back, "tell Jester what's the weather":
+     Siri says "Okay, I’ve told Jester.", and he answers aloud on the phone, as if you'd said it to him (not written,
+     as typed words are). With a question of his waiting, "tell Jester yes" counts as a yes said aloud.
+259. **Control Center's Lights button.** iOS 18 or later: add Jester's "Lights" and "Ask Jester" controls in Control
+     Center. Lights turns them on, then off, opening Jester to do it, and its answer shows as a note on the phone; Ask
+     Jester opens him listening. A lights control with `"askFirst": true` isn't refused: the phone checks whether any
+     light is on, then asks Run or Not now before it flips them (from the lock screen, iOS asks for Face ID first).
+260. **The offline screen.** With the server unreachable, open the app: the "can't reach" card also offers "Talk to
+     Jester here". On it, the mic button (on-device only: iOS asks for Speech Recognition once), the text field and a
+     button for each held control: "goodnight" runs the scene's steps the phone can run and says which need the Mac.
+     Spoken back in his voice if it's downloaded, else iOS's. Try again returns to the page once the server's back.
+261. **Face ID for an "Ask first" control from the lock screen.** Give a lights control `"askFirst": true`, lock the
+     phone, and run it from Siri or Control Center: Face ID (or your passcode) is asked before anything happens, then
+     a confirm. Unlocked, in the app, it's the confirm alone.
+262. **A text's question on the lock screen has no Yes.** Mac on, Messages set up: from the phone, "text Mom I'm on my
+     way", and lock the phone before answering. The lock screen says "Send a text to Mom?" with no Yes or No: tapping
+     it opens Jester, where the whole text and its Yes and No are. The same with quotes in the text ("text Mom tell
+     him "yes" from me") and with a long one (a few sentences): no Yes or No, and none of its words, only "Send a text
+     to Mom?" or "Send a text?".
+263. **Scripts after a server restart with the Mac away.** Quit Jester on the Mac, restart the server, then from the
+     phone ask "turn off the lights" and "goodnight". He answers (the phone runs them, or offers them for when the Mac
+     is back), with no "vocabulary.has is not a function" in the server's dev.log.
 
 
 ### Hermes, for big jobs (2026-12-10)

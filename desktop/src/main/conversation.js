@@ -190,6 +190,8 @@ const WARM_MS = 60000;
 export const LOCAL_KEEP_ALIVE = '2m';
 /** 12 GB of model: on a 24 GB Mac, the 20 GB one has nothing left to work with. */
 const ROOMY_BYTES = 12e9;
+/** Words that name their phone as where it's to be done: "on my phone", "from my iPhone", "using the phone". */
+const PHONE_NAMED = /\b(?:on|from|with|using) (?:my|the) (?:i ?)?phone\b/i;
 const STOP = /^\W*(?:(?:please|ok(?:ay)?|hey|jester|no|oh|wait|just|now|so)\W+)*(?:stop(?: (?:it|that|now|everything|talking))?|cancel|abort|halt|never ?mind|shut up|be quiet|quiet|that['’]?s enough)(?:\W+(?:stop(?: (?:it|that|now|talking))?|cancel|abort|halt))*(?:\W+(?:please|now|jester|then|already|right now))*\W*$/i;
 /**
  * Told to go and not to listen on (the user, 2026-12-17: "go away, stop listening, shut up, thank you, bye, goodnight"):
@@ -273,6 +275,7 @@ export function leadIn(call) {
   if (call?.name === 'read_page') return 'Let me read that page.';
   if (call?.name === 'use_browser' || call?.name === 'use_computer') return 'Give me a moment with that.';
   if (call?.name === 'show_me') return 'Let me show you on your screen.';
+  if (call?.name === 'use_phone') return input.op === 'text_draft' ? 'Writing that on your iPhone.' : input.op === 'contact' ? 'Let me check your iPhone’s contacts.' : 'Doing that on your iPhone.';
   return '';
 }
 
@@ -1052,9 +1055,9 @@ export async function warmOllama({ model, fetchImpl = globalThis.fetch }) {
  *   they go on talking. For a model where that costs nothing that matters; never by default
  * @param {(work:{id:string, tool:string, label:string, state:'doing'|'done'|'failed', text?:string, at:number}) => void} [deps.onWork]
  *   a tool of his begun or ended, for the phone's live card (main.js showWork: jester/work)
- * @param {(asking:{question:string, options:string[], compose?:string}) => string} [deps.onAsking]  a question of the assistant's is
+ * @param {(asking:{question:string, options:string[], compose?:string, kind?:'text'}) => string} [deps.onAsking]  a question of the assistant's is
  *   being asked here: main.js shows it as a card to answer with a tap (jester/asking) and gives back its id. `compose`:
- *   the id of an email draft the question is about (compose.js), whose box the card shows
+ *   the id of an email draft the question is about (compose.js), whose box the card shows; `kind` 'text': a text's
  * @param {ReturnType<import('./compose.js').createDrafts>|null} [deps.drafts]  where the emails his model writes are held
  *   while he asks about them, for the user to read and change before they go (compose.js). With none, an email is asked
  *   about in one sentence and sent as written, as before
@@ -1721,6 +1724,17 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     return lastConnected;
   }
 
+  /**
+   * Words that name their phone as where it's to be done ("play Gunna on my phone"), with a phone that can do things
+   * now and a model that takes his tools: his model's to place, with use_phone, and never the matcher's, which knows
+   * only the Mac's hands and so played it in the Mac's Spotify (the step 3 review, 2026-12-19).
+   */
+  async function forThePhone(text) {
+    if (!kit || !commands.phone || !PHONE_NAMED.test(String(text || ''))) return false;
+    if (!(await connected()).phoneDo?.length) return false;
+    return !!(await Promise.resolve(brain.ready()).catch(() => false));
+  }
+
   /** Keeps words the user asked him to remember. @returns {Promise<string>} what to say when they couldn't be, or '' */
   async function keepWords(words, transcript) {
     try {
@@ -1924,6 +1938,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         read: commands.read ? (url, options) => commands.read(url, options) : null,
         // Big jobs, handed to Hermes where it's set up beside him (hermes-jobs.js): this chat's.
         jobs: commands.jobs || null,
+        // The iPhone's own features (use_phone), on the phone talked to: on a server, through its app (phone-hands.js).
+        phone: commands.phone ? (request) => commands.phone(request) : null,
         ways,
         log
       })
@@ -2303,7 +2319,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     stands = connections ? standing({ ...can, notes, tasks: keepsTasks }, { now: now() }) : null;
     const gone = !!connections && can.computer === false && !!can.macAway;
     const had = gone ? can.macAway.abilities || {} : can;
-    const offered = kit.defs({ computer: can.computer !== false || gone, mac: (had.computer ?? 'Mac') === 'Mac', chrome: !!can.chrome, web: !!can.web, read: !!can.read && !!commands.read, notes, tasks: keepsTasks, scripts: !!scripted?.catalog, files: !!commands.find, messages: !!(can.messages || (gone && had.messages)) && !!commands.messages, jobs: can.jobs !== undefined && !!commands.jobs, unnamed: true }, { internal: true })
+    const offered = kit.defs({ computer: can.computer !== false || gone, mac: (had.computer ?? 'Mac') === 'Mac', chrome: !!can.chrome, web: !!can.web, read: !!can.read && !!commands.read, notes, tasks: keepsTasks, scripts: !!scripted?.catalog, files: !!commands.find, messages: !!(can.messages || (gone && had.messages)) && !!commands.messages, jobs: can.jobs !== undefined && !!commands.jobs, phone: !!can.phoneDo?.length && !!commands.phone, unnamed: true }, { internal: true })
       .map(({ name, description, input_schema: input }) => ({ name, description, input_schema: input }));
     // Other apps' connections (plugins.js): their cards in his list, use_connection to open one, and the tools of one
     // opened lately, or that their words plainly mean, on offer from the start (no step spent opening it).
@@ -2743,7 +2759,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     const mine = ponders;
     const during = turns;
     try {
-      if (!(await thinkAhead()) || (await commands.knows(meant))) return;
+      if (!(await thinkAhead()) || ((await commands.knows(meant)) && !(await forThePhone(meant)))) return;
     } catch {
       return;
     }
@@ -2794,7 +2810,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       // Done with no model, and asking nothing first: what the rest of a sentence could change is small and undone
       // as easily (the volume, the music, a scroll).
       try {
-        if (!(await commands.knows(meant)) || (await commands.risky(meant))) return false;
+        if (!(await commands.knows(meant)) || (await commands.risky(meant)) || (await forThePhone(meant))) return false;
       } catch {
         return false;
       }
@@ -3000,7 +3016,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       // so Hermes never did. One of their own scripts that happens to begin that way is still the matcher's.
       const placed = !!commands.jobs && !!kit && searchRequestIntent(text) && !scripts?.mentions?.(text) && (await Promise.resolve(brain.ready()).catch(() => false));
       if (placed) log('a search or research, with Hermes there: his model’s to place');
-      if (!placed && (await commands.knows(text))) {
+      const phoned = !placed && (await forThePhone(text));
+      if (phoned) log('phone use: their phone named, and it can do things now: his model’s to place, not the Mac’s matcher');
+      if (!placed && !phoned && (await commands.knows(text))) {
         begun?.controller.abort();
         // After a line that held someone else's words (a calendar's titles, in a brief), a command that could do harm
         // asks first, as if it had been overheard.
@@ -3675,9 +3693,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       show({ active: true, start: true, hold: WOKEN_MS, called: true });
     },
     /**
-     * A command given on purpose: spoken with the shortcut or a gesture, or `typed` in his window. No name needed, and
-     * nothing to doubt. Typed, it may answer the assistant's question ("yes") or stop its task ("stop"), as said
-     * aloud it would, and it's answered in writing.
+     * A command given on purpose: spoken with the shortcut or a gesture, said to Siri on his iPhone ("Tell Jester …"),
+     * or `typed` in his window. No name needed, and nothing to doubt. Typed, it may answer the assistant's question
+     * ("yes") or stop its task ("stop"), as said aloud it would, and it's answered in writing; said, it answers as a
+     * spoken answer would, and he answers aloud.
      */
     told(text, { typed = false } = {}) {
       const said = String(text).trim();
@@ -3701,6 +3720,41 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           hush();
           assistant.cancel();
         }
+        return Promise.resolve();
+      }
+      // Said on purpose and not typed, with his question waiting: Siri's "Tell Jester …" on his iPhone (main.js), as on a
+      // Mac the assistant hears its own answers before this. Taken as a spoken answer is (overheard), not a typed one,
+      // as its words aren't checked by a voice he heard: a yes doesn't send an email that's changed or waited, their
+      // own words answer a question only they can settle, and anything else leaves the question and is answered.
+      if (!typed && said && assistant.asking) {
+        typing = false;
+        expect(0);
+        if (assistant.asked?.open) {
+          memory.add('you', said);
+          answerAsked(STOP.test(said) || TAKEN_BACK.test(said) ? null : said, { startedAt: now() });
+          return Promise.resolve();
+        }
+        if (agrees(said, assistant.asked?.label)) {
+          if (mustReviewFirst(said)) {
+            log('a yes to an email that was changed or has waited: not taken, he asks them to look at it first');
+            if (now() - reviewToldAt > REVIEW_TELL_MS) {
+              reviewToldAt = now();
+              Promise.resolve(say(REVIEW_FIRST)).catch(() => undefined);
+            }
+            return Promise.resolve();
+          }
+          answerAsked(true, { startedAt: now(), ...(emailAsked && !SEND_IT.test(said) ? { voice: true } : {}) });
+          return Promise.resolve();
+        }
+        if (NO.test(said) || STOP.test(said)) {
+          answerAsked(false, { startedAt: now() });
+          return Promise.resolve();
+        }
+        log('said something else while he waited on a yes or a no: the question is left, and that’s answered');
+        assistant.answer(false);
+      } else if (!typed && said && assistant.running && STOP.test(said)) {
+        hush();
+        assistant.cancel();
         return Promise.resolve();
       }
       return turn(said, { overheard: false, typed });
@@ -3869,13 +3923,14 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       const composing = typeof more?.compose === 'string' && more.compose ? more.compose : '';
       const found = composing ? drafts?.get(composing) : null;
       const kept = composing ? (found ? lockLine(found.view()) : GENERIC_LINE) : '';
-      const question = kept || askingQuestion(label);
+      const question = kept || askingQuestion(label, more);
       // An email's question has no Yes or No to tap in any case, found or not: the box has the Send and the Cancel, and a card
       // kept without it (another chat's history, an older page) must not offer a one-tap yes to an email nobody read.
       const options = composing ? [] : askingOptions(more);
       let id = '';
       try {
-        id = question ? String(onAsking({ question, options, ...(composing ? { compose: composing } : {}) }) || '') : '';
+        // `kind` 'text': a text's (messages/index.js, on the Mac): the lock screen hides its words, and gives it no Yes.
+        id = question ? String(onAsking({ question, options, ...(composing ? { compose: composing } : {}), ...(more?.kind === 'text' ? { kind: 'text' } : {}) }) || '') : '';
       } catch (err) {
         log('couldn’t show his question:', err.message);
       }

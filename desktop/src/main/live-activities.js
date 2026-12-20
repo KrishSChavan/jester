@@ -43,18 +43,55 @@ const plain = (value, most) => String(value ?? '').replace(/[\u0000-\u001f\u007f
 const seconds = (ms) => (Number.isFinite(ms) && ms > 0 ? Math.round(ms / 1000) : 0);
 
 /**
+ * A text's question: `kind` 'text', as messages/index.js asks it (carried with the question from the Mac to here), or
+ * by how it begins, for a Mac from before that says no kind and for the computer's own "Send “…” in Messages"
+ * (agent/actions.js askLabel). Only its start is looked at: the words may hold quotes of their own (“no way”, a 12"
+ * pizza), and a long one comes here cut short (remote-hands.js keeps 300 characters of a Mac's question), so until
+ * 2026-12-19 a pattern of the whole question let both keep their Yes and No, and their words, on the lock screen.
+ */
+const TEXT_START = /^(?:Send|Reply) [“"]/i;
+export const textQuestion = (question, kind = '') => kind === 'text' || TEXT_START.test(plain(question, 300));
+
+/**
+ * A text's question as the lock screen says it: who it's for, never a word of it. Who is what follows the text's last
+ * closing quote ("… to Mom"), which no name has a quote in. A question long enough to have been cut short names no
+ * one: what's at its end may be the text's own words.
+ */
+function textTitle(question) {
+  const asked = plain(question, 300).replace(/\?+$/, '').trimEnd();
+  const reply = /^Reply\b/i.test(asked);
+  // 280, not 300: a cut one's runs of spaces were made one on the way (main.js showAsking), so it may be a little shorter.
+  const whole = asked.length < 280 ? asked : '';
+  const to = whole.match(/[”"] to ([^“”"]{1,80})$/)?.[1].trim();
+  if (to) return reply ? `Reply to ${to}?` : `Send a text to ${to}?`;
+  const app = whole.match(/[”"] in ([^“”"]{1,60})$/)?.[1].trim();
+  if (app) return `${reply ? 'Reply' : 'Send a message'} in ${app}?`;
+  return reply ? 'Reply to a text?' : 'Send a text?';
+}
+
+/**
  * What the lock screen says of a question (the user's choice, 2026-12-08: "What, not the words"): "Send “running late”
  * to Mom?" is "Send a text to Mom?". A quoted name short enough to be a button's or an app's stays ("Press “Send” in
- * Mail?"); longer quoted words go.
+ * Mail?"); longer quoted words go. A text's says none of its words, whatever they hold (textQuestion).
+ * @param {{kind?:string}} [more]  `kind` 'text': a text's, as it was asked
  */
-export function privateQuestion(question) {
+export function privateQuestion(question, { kind = '' } = {}) {
+  if (textQuestion(question, kind)) return textTitle(question);
   let text = plain(question, 300);
-  text = text.replace(/^Send [“"][^”"]*[”"] to (.+)$/i, 'Send a text to $1');
-  text = text.replace(/^Reply [“"][^”"]*[”"] to (.+)$/i, 'Reply to $1');
-  text = text.replace(/^Send [“"][^”"]*[”"]( in .+)?$/i, 'Send a message$1');
   text = text.replace(/[“"]([^”"]*)[”"]/g, (whole, inside) => (inside.length <= 24 ? whole : '“…”'));
   text = text.replace(/\?*$/, '?');
   return text.length > 140 ? `${text.slice(0, 138).trimEnd()}…?` : text;
+}
+
+/**
+ * The buttons a question gets on the lock screen. None for a text's (step 3, 2026-12-18), as an email's have none
+ * (main.js showAsking): the lock screen hides its words, so a Yes tapped there would send words nobody read. It says
+ * "Open Jester to answer", and the app shows the whole text with its Yes and No.
+ * @param {{kind?:string}} [more]  `kind` 'text': a text's, as it was asked
+ */
+export function lockOptions(question, options = [], { kind = '' } = {}) {
+  if (textQuestion(question, kind)) return [];
+  return Array.isArray(options) ? options : [];
 }
 
 /**

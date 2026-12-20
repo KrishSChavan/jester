@@ -54,8 +54,14 @@
  *   one that was (remote-hands.js away): its work is away, not gone (connections.js)
  * @property {{id:string, name:string, phone:string}[]} [phoneScripts]  on a server, the user's scripts a connected phone
  *   runs itself (phone-hands.js): with the Mac away, those still run now
+ * @property {string[]} [phoneDo]  on a server, the iPhone's own features its Jester app can do now (phone-uses.js,
+ *   use_phone): empty while no page of it is open; left out on a Mac of its own
+ * @property {boolean} [phoneTalking]  on a server, the user is talking through Jester's iPhone app right now (the page
+ *   that has the voice is the app's): "the screen" and "the flashlight" are the phone's
  * @property {boolean} [tooled]  said to a model given his tools (conversation.js toolPrompt)
  */
+
+import { usesSaid } from './phone-uses.js';
 
 const os = (state) => state.os || 'The computer';
 /** Where macOS lists apps by name in a setting, he's there as “Jester”: said so he knows that one is him. */
@@ -154,8 +160,16 @@ export const ABILITIES = Object.freeze([
   {
     id: 'phone',
     on: (state) => !!state.phone,
-    can: () => 'Reach them on their phone when they’re away from the computer: a reminder, a timer or a word before class goes there as a notification. Those are your own notifications, not texts: nothing comes back from the phone through them, and you can’t call anyone.',
+    // With Jester's iPhone app open (iphone, below), a call or a text can be written there for them to place or send.
+    can: (state) => `Reach them on their phone when they’re away from the computer: a reminder, a timer or a word before class goes there as a notification. Those are your own notifications, not texts: nothing comes back from the phone through them${state.phoneDo?.length ? '.' : ', and you can’t call anyone.'}`,
     off: 'Their phone (Settings › Assistant and voice › Your phone): until it’s set up, what’s due while they’re away waits until they’re back.'
+  },
+  {
+    id: 'iphone',
+    // On his server, while a page of Jester's iPhone app is open on it (phone-hands.js use): use_phone.
+    on: (state) => !!state.phoneDo?.length,
+    can: (state) => `On their iPhone itself, through Jester’s app open on it (use_phone): ${usesSaid(state.phoneDo)}. A text or a call is only ever written there: their own tap on Send or Call is what sends it. Apple Reminders and Calendar there are theirs, apart from the list and reminders you keep yourself.${state.phoneTalking ? ' They are talking to you through that app on their iPhone right now, so "the screen", "the brightness" and "the flashlight" mean the phone’s, unless they name the computer.' : ''}`,
+    off: (state) => (Array.isArray(state.phoneDo) ? 'Doing things on their iPhone itself (its flashlight, apps, Shortcuts, contacts, music, Reminders and Calendar): Jester’s iPhone app isn’t open on it right now.' : '')
   },
   {
     id: 'where',
@@ -207,7 +221,8 @@ export function abilitiesPart(state = {}, abilities = ABILITIES) {
   const can = abilities.filter((ability) => !ability.on || ability.on(state)).map((ability) => ability.can(state)).filter(Boolean).map((line) => `- ${line}`);
   // In the way of one: a permission of the OS's, said with where it's switched on, and never also as "not connected".
   const barred = new Map(abilities.map((ability) => [ability.id, ability.blocked?.(state) || '']).filter(([, line]) => line));
-  const off = abilities.filter((ability) => ability.on && !ability.on(state) && ability.off && !barred.has(ability.id)).map((ability) => `- ${typeof ability.off === 'function' ? ability.off(state) : ability.off}`);
+  // An `off` with nothing to say where it is (the iPhone's, on a Mac of its own) isn't listed.
+  const off = abilities.filter((ability) => ability.on && !ability.on(state) && ability.off && !barred.has(ability.id)).map((ability) => (typeof ability.off === 'function' ? ability.off(state) : ability.off)).filter(Boolean).map((line) => `- ${line}`);
   return [
     'What you can do, all of it. Never claim an ability that isn’t here, and never deny one that is: anything a person can do on a computer, short of typing their secrets, the laptop can, so asked "can you…?" about one, the answer is yes. Asked what you can do, answer from this confidently, the most useful things first, and offer to say more; asked about something not connected, say it isn’t yet and where in Settings it’s turned on.',
     ...can,

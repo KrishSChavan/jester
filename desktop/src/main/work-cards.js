@@ -10,6 +10,7 @@
  */
 
 import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
+import { useLabel, useWork } from './phone-uses.js';
 
 /** Tools that aren't work to show: a question (it has its own card), staying quiet, and a choice kept or forgotten. */
 export const QUIET_TOOLS = new Set(['ask_user', 'stay_quiet', 'remember_choice', 'forget_choice', 'use_connection']);
@@ -17,8 +18,11 @@ export const QUIET_TOOLS = new Set(['ask_user', 'stay_quiet', 'remember_choice',
 /** Tools whose rows don't go on a tool card: the list has its own card, a search its sources, a code nothing at all. */
 const NOT_ON_CARD = new Set([...QUIET_TOOLS, 'set_task', 'search_web', 'find_videos', 'read_page', 'search_notes', 'say_code']);
 
-/** Tools whose reports hold other people's words, or the computer's file names: their rows say only how it went. */
-const PRIVATE_REPORTS = new Set(['read_messages', 'find_contact', 'find_files', 'say_code', 'search_notes', 'read_page', 'search_web', 'find_videos']);
+/**
+ * Tools whose reports hold other people's words, or the computer's file names: their rows say only how it went. The
+ * iPhone's (use_phone) among them: a contact's numbers, what's on their calendar.
+ */
+const PRIVATE_REPORTS = new Set(['read_messages', 'find_contact', 'find_files', 'say_code', 'search_notes', 'read_page', 'search_web', 'find_videos', 'use_phone']);
 
 /** The longest a row's words, and a label, may be. */
 const TEXT_CHARS = 140;
@@ -81,6 +85,7 @@ export function workLabel(name, input = {}, { scriptLabel = '', computer = 'Mac'
     case 'write_note': return 'Writing a note';
     case 'remember': return 'Remembering that';
     case 'big_job': return taskWords(input) || 'Working on a big job';
+    case 'use_phone': return useWork(input);
     default: return 'Working on it';
   }
 }
@@ -109,6 +114,7 @@ export function toolItem(name, input = {}, done = {}, { scriptLabel = '', comput
     case 'write_note': label = plain(input.title, 60) ? `Note: ${plain(input.title, 60)}` : 'A note'; break;
     case 'remember': label = 'Remembered'; break;
     case 'forget': label = 'Forgotten'; break;
+    case 'use_phone': label = useLabel(input); break;
     // Another app's tool (plugins.js): its app, then the tool, "Home assistant: turn off".
     default: label = capital(name.replace(/__/g, ': ').replace(/_/g, ' '));
   }
@@ -159,9 +165,15 @@ export function askingOptions(more = {}) {
   return more?.open === true ? [] : ['Yes', 'No'];
 }
 
-/** A question as the card shows it: one sentence, ending in a question mark. */
-export const askingQuestion = (label) => {
-  const text = plain(label, 299).replace(/[.?!]+$/, '');
+/**
+ * The longest a text's question runs on a card: the whole text that goes (messages/index.js CONFIRM_WHOLE, 600), with
+ * "Send “…” to" and who it's for. Cut at 300 as other questions are, a yes tapped on the phone sent words nobody saw.
+ */
+export const TEXT_QUESTION_MOST = 800;
+
+/** A question as the card shows it: one sentence, ending in a question mark. A text's (`kind` 'text') whole. */
+export const askingQuestion = (label, more = {}) => {
+  const text = plain(label, more?.kind === 'text' ? TEXT_QUESTION_MOST - 1 : 299).replace(/[.?!]+$/, '');
   return text ? `${text}?` : '';
 };
 

@@ -130,7 +130,7 @@ import { MODELS_DIR, SPEECH_CHOICES } from './speech/models.js';
 import { cloudHearingConfig } from './speech/cloud-stt.js';
 import { createStopButton } from './stop-button.js';
 import { createEscStop } from './esc-stop.js';
-import { createLiveActivities, DONE_KEPT_S, privateQuestion } from './live-activities.js';
+import { createLiveActivities, DONE_KEPT_S, lockOptions, privateQuestion } from './live-activities.js';
 import { ARM_MS } from './answer-timing.js';
 import { createAskSource, createComposeRouter, createDrafts, lockLine } from './compose.js';
 import { createPhoneAlarms } from './phone-alarms.js';
@@ -147,11 +147,11 @@ import { cardsFor, connectionById, inSentence, standing } from './connections.js
 import { createTray } from './tray.js';
 import { bridgePath, createWatch } from './watch.js';
 import { createWeather, placeName, unitsFor, weatherCard, weatherLines } from './weather.js';
-import { calendarDayOf, COMPUTER_TOOLS, eventCards } from './work-cards.js';
+import { calendarDayOf, COMPUTER_TOOLS, eventCards, TEXT_QUESTION_MOST } from './work-cards.js';
 import { createArtwork, createNowPlaying, MEDIA_ACTIONS, NOW_PLAYING_JXA } from './now-playing.js';
 import { createWhereabouts } from './whereabouts.js';
 import { createDeviceLocate } from './device-location.js';
-import { createPhoneHands, createShareWatch, sealBoxes } from './phone-hands.js';
+import { createPhoneHands, createShareWatch, NO_PHONE, sealBoxes } from './phone-hands.js';
 import { createPairing } from './phone-pair.js';
 import { createDevices } from './devices.js';
 import { createPush } from './push.js';
@@ -653,8 +653,9 @@ function askingPrompt(window_) {
       window_.show(question, more, asked);
       macAnswered = null;
       const options = Array.isArray(more?.options) && more.options.length ? more.options : more?.open === true ? [] : ['Yes', 'No'];
-      // An email waiting on this question (compose.js): its draft's id goes with it, for the card to show its box.
-      showAsking('local', { question: `${String(question ?? '').replace(/[.?!]+$/, '')}?`, options, ...(typeof more?.compose === 'string' && more.compose ? { compose: more.compose } : {}) });
+      // An email waiting on this question (compose.js): its draft's id goes with it, for the card to show its box. A
+      // text's says so (`kind`), for a lock screen that hides its words.
+      showAsking('local', { question: `${String(question ?? '').replace(/[.?!]+$/, '')}?`, options, ...(typeof more?.compose === 'string' && more.compose ? { compose: more.compose } : {}), ...(more?.kind === 'text' ? { kind: 'text' } : {}) });
     },
     /** `answer`: what the user answered (Allow, Don't, 👍, an option, their words), undefined when no one did. */
     hide(answer) {
@@ -1508,7 +1509,10 @@ function liveAsking(key, shown) {
     if (was.shown) void live.end(was.look.id);
   }
   if (!shown || liveQuestions.has(key)) return;
-  const entry = { id: shown.id, key, shown: false, timer: null, look: { id: `question:${shown.id}`.slice(0, 80), kind: 'question', title: privateQuestion(shown.question), state: 'waiting', start: Date.now(), options: shown.options || [] } };
+  // A text's question gets no Yes or No there (lockOptions), and its title none of its words (privateQuestion): they're
+  // hidden, so it's answered in the app. A text's by its `kind` (the Mac says so), or by how it begins (one from before).
+  const text = shown.kind === 'text' ? { kind: 'text' } : {};
+  const entry = { id: shown.id, key, shown: false, timer: null, look: { id: `question:${shown.id}`.slice(0, 80), kind: 'question', title: privateQuestion(shown.question, text), state: 'waiting', start: Date.now(), options: lockOptions(shown.question, shown.options || [], text) } };
   entry.timer = setTimeout(() => {
     if (liveQuestions.get(key) !== entry) return;
     entry.shown = true;
@@ -1934,11 +1938,12 @@ function showAsking(key = 'local', asking = null) {
   // from): they show its recipients in the box, and what a page keeps of a question (its card in Chats, a toast's title,
   // a push) never has them. His spoken line and the Mac's Allow window, which have no box, name every recipient
   // (compose.js askLine).
-  const question = wanted ? lockLine(compose ? composeDrafts.view(compose) : null) : String(asking.question || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  const question = wanted ? lockLine(compose ? composeDrafts.view(compose) : null) : String(asking.question || '').replace(/\s+/g, ' ').trim().slice(0, asking.kind === 'text' ? TEXT_QUESTION_MOST : 300);
   if (!question) return '';
   const again = compose ? askingCompose.get(key) === compose : !askingCompose.has(key) && was?.question === question;
   const id = was && again ? was.id : `ask-${Date.now().toString(36)}-${(askings += 1).toString(36)}`;
-  const shown = { id, question, options, chat: chatIdOf(key), ...(compose ? { compose: composeDrafts.view(compose) } : {}) };
+  // `kind` 'text': a text's (messages/index.js), whose words the lock screen hides: there it gets no Yes or No (liveAsking).
+  const shown = { id, question, options, chat: chatIdOf(key), ...(compose ? { compose: composeDrafts.view(compose) } : {}), ...(asking.kind === 'text' ? { kind: 'text' } : {}) };
   if (compose) {
     askingCompose.set(key, compose);
     composeKeys.set(compose, key);
@@ -2051,6 +2056,8 @@ let lastUserDevice = '';
 const chatDevices = new Map();
 /** The words just typed came from this device (the page that sent them): when voice is elsewhere, it's this one. */
 let typedFrom = { device: '', at: 0 };
+/** Typed this lately, the device it was typed on is the one use_phone acts on first (his model may take a while). */
+const PHONE_TYPED_MS = 2 * 60_000;
 /** A line of the user's was added to a chat: the device it came from is noted, for the chat and for notifications. */
 function userSpoke(chatId) {
   if (!SERVER || !chatId) return;
@@ -2961,8 +2968,14 @@ function syncMessages() {
   messages.sync().then(() => checkPermissions()).catch((err) => log('messages: couldn’t start:', err.message));
 }
 
-/** The user's yes, or their answer: asked within a task at work (never ending it), or on its own. */
-const askYes = (label) => (assistant?.running ? assistant.question(label) : assistant.confirm(label));
+/**
+ * The user's yes, or their answer: asked within a task at work (never ending it), or on its own. `more.kind` 'text': a
+ * text's (messages/index.js), carried with the question to wherever it's shown (a linked server's lock screen).
+ */
+const askYes = (label, more = {}) => {
+  const kind = more?.kind === 'text' ? { kind: 'text' } : {};
+  return assistant?.running ? assistant.question(label, kind) : assistant.confirm(label, kind);
+};
 const askWhich = ({ question, options }) => (assistant?.running ? assistant.question(question, { options, open: true }) : assistant.inquire({ question, options }));
 
 /** On a Mac in the cloud: whether his voice is at work here (the server's, playing, or its pill showing him busy). */
@@ -4221,6 +4234,9 @@ function listenToPages() {
         return { ok: SERVER && !!sender?.remote && !!phoneHands?.told(sender.remote, message) };
       case 'jester/phone-did':
         return { ok: SERVER && !!sender?.remote && !!phoneHands?.did(sender.remote, message) };
+      // Its answer to one of the phone's own features asked of it (use_phone): only the page asked answers.
+      case 'jester/phone-used':
+        return { ok: SERVER && !!sender?.remote && !!phoneHands?.used(sender.remote, message) };
       // Its part of pairing with a Mac (phone-pair.js): relayed to that Mac, never judged here.
       case 'jester/phone-pair':
         return { ok: SERVER && !!sender?.remote && !!phoneHands?.pairFrom(sender.remote, message) };
@@ -4635,9 +4651,12 @@ function listenToPages() {
       // An email's box, read and changed on a page (compose.js): an edit, Send (a yes), or Cancel (a no).
       case 'jester/compose':
         return composeRoute(message, sender);
-      // His window. A sentence typed is a command given on purpose, and he writes back.
-      case 'jester/talk-type':
-        presence?.seen('typed');
+      // His window. A sentence typed is a command given on purpose, and he writes back. Or `spoken`: words said to Siri
+      // on his iPhone ("Tell Jester …", web/shim.js), on purpose too, but speech: he answers aloud, on that phone (its
+      // page claimed his voice first), and a yes in them answers his question only as a spoken yes would (told).
+      case 'jester/talk-type': {
+        const spoken = SERVER && !!sender?.remote && message.spoken === true;
+        presence?.seen(spoken ? 'said through Siri' : 'typed');
         // In the cloud, typed here is said to him there; his answer's in his window, which is the server's, and takes
         // this one's place rather than opening over it (home.js keeps this window to this Mac's settings then).
         if (cloudTarget) {
@@ -4646,14 +4665,16 @@ function listenToPages() {
           if (url.startsWith('jester://app/home/')) backToCloud('main');
           return cloudLink?.told(String(message.text).slice(0, TYPED_MAX)) ? { ok: true } : { ok: false, error: 'Jester’s server isn’t reachable right now.' };
         }
+        // The device it came from, typed or said through Siri there: the one use_phone acts on first, and the chat's.
         if (SERVER && sender?.remote) typedFrom = { device: devices?.idOf(sender.remote) || '', at: Date.now() };
         // A question card's Yes or No names the question it was on (cards.js okAnswer): one that's over answers
         // nothing, not the question asked since (assistant.js give).
         if (typeof message.asking === 'string' && message.asking && askingNow.get(sessionOf(sender).key)?.id !== message.asking) {
           return { ok: false, error: 'That question is over.' };
         }
-        sessionOf(sender).conversation.told(String(message.text).slice(0, TYPED_MAX), { typed: true });
+        sessionOf(sender).conversation.told(String(message.text).slice(0, TYPED_MAX), spoken ? {} : { typed: true });
         return { ok: true };
+      }
       // On a server: the address Google's sign-in landed on, pasted in a browser (web/shim.js), taken to his own port.
       case 'jester/sign-in-return':
         return SERVER ? signInReturned(String(message.url || '')) : undefined;
@@ -5550,6 +5571,10 @@ async function abilitiesNow() {
     ...(remoteHands.abilities || { computer: false, macAway: gone ? { name: gone.name, since: gone.since, abilities: gone.abilities } : null }),
     // What a connected phone runs itself (phone-hands.js): with the Mac away, those scripts still run now.
     phoneScripts: phoneHands?.count ? phoneHands.runnable(remoteHands.scriptBlocks()) : [],
+    // The phone's own features its Jester app can do now (use_phone, phone-uses.js): none while no page of it is open.
+    phoneDo: phoneHands?.uses?.() || [],
+    // Talked to through the iPhone app now: "the screen", "the flashlight" are the phone's (abilities.js).
+    phoneTalking: !!phoneHands?.talkedFrom?.(),
     web: webReady() || !!remoteHands.abilities?.web,
     google: webSearch.google,
     // Pages read here, on the server: its own Scrapling (setup.sh).
@@ -5598,6 +5623,8 @@ function startWebGateway() {
     seal: (phones) => remoteHands.sealFor(phones),
     // Pairing a phone with a Mac (phone-pair.js): only relayed through here, to the Mac it names.
     pair: (macId, args) => remoteHands.pair(macId, args),
+    // The scenes as his brain here knows them, for the phone to keep: it runs one itself with the server down.
+    scenes: () => remoteHands?.scriptScenes?.() ?? null,
     log
   });
   remoteHands = createRemoteHands({
@@ -6805,7 +6832,9 @@ async function start() {
           knows: async (text) => checkupAsked(text) || hands.commands.knows(text),
           run: async (text, said, context, more = {}) => (checkupAsked(text) ? { outcome: await checkupOutcome() } : (await searchedHere(text)) || hands.commands.run(text, said, context, more)),
           // Big jobs, handed to Hermes where it's set up beside him (hermes-jobs.js).
-          ...(HERMES ? { jobs: jobsFor(key) } : {})
+          ...(HERMES ? { jobs: jobsFor(key) } : {}),
+          // The phone's own features (use_phone): on the phone being talked to, or typed from, first (phone-hands.js).
+          phone: (request) => (phoneHands ? phoneHands.use({ ...request, device: Date.now() - typedFrom.at < PHONE_TYPED_MS ? typedFrom.device : activeDevice() }) : { ok: false, text: NO_PHONE })
         }
       : {
           ...ownWeb(),

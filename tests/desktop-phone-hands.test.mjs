@@ -429,7 +429,9 @@ test('the Mac seals each block’s shared files for each phone; the box opens on
   assert.equal(boxes[0].version, boxes[1].version, 'one plaintext, sealed for each');
   const opened = openBox({ phoneId: 'phoneA-123', privateKey: a.privateKey, block: 'roku', kind: 'roku-ecp', version: boxes[0].version, box: boxes[0].box });
   const plain = JSON.parse(opened);
-  assert.deepEqual(Object.keys(plain), ['v', 'block', 'kind', 'files', 'at']);
+  // The block's checked manifest rides in the box too (step 3): signed with the files, for the phone to match words itself.
+  assert.deepEqual(Object.keys(plain), ['v', 'block', 'kind', 'files', 'manifest', 'at']);
+  assert.deepEqual(plain.manifest, manifest);
   assert.deepEqual(plain.files, { 'roku_config.json': '{"ip":"192.0.2.4"}' }, 'a link out of the folder, a big file and a missing one are left out');
   assert.equal(versionOf(opened), boxes[0].version);
   assert.throws(() => openBox({ phoneId: 'phoneB-123', privateKey: b.privateKey, block: 'roku', kind: 'roku-ecp', version: boxes[0].version, box: boxes[0].box }), 'phone A’s box doesn’t open for B');

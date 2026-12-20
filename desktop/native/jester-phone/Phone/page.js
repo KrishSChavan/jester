@@ -53,7 +53,10 @@
    *                  why}; `macs`: the Macs paired with. pair(frame) takes each jester/phone-pair frame from his server; the app asks and shows
    *                  the code itself (Pairing.swift), and it gives the frame to send back ('start', 'later' or
    *                  'reveal') or null. What's held changing is told as `jester-hands` (its detail the new state),
-   *                  and onChange(fn) listens for it
+   *                  and onChange(fn) listens for it. state()'s `uses`: the iPhone's own features it can do now (op
+   *                  names, PhoneUse.swift); use({op, args, timeoutMs?}) does one for his brain's use_phone and gives
+   *                  {ok, text, data?} (text in plain words; never rejecting); scripts({scenes}) keeps his scenes on
+   *                  the phone for when his server's down, giving true once kept
    *
    * Browser.swift puts what only it knows (the island, the insets) in `jesterPhoneNative` just before this runs.
    */
@@ -143,8 +146,26 @@
     }
     // The Macs paired with here: his server sends only their boxes, and asks to pair with one that pinned this phone.
     const macs = Array.isArray(given?.macs) ? given.macs.filter((mac) => typeof mac === 'string') : [];
-    return { kinds, seal: typeof given?.seal === 'string' ? given.seal : '', held, apps, macs };
+    // The iPhone's own features it can do now (PhoneUse.swift): his server offers his brain use_phone for these.
+    const uses = Array.isArray(given?.uses) ? given.uses.filter((op) => typeof op === 'string' && /^[a-z_]{1,40}$/.test(op)) : [];
+    return { kinds, seal: typeof given?.seal === 'string' ? given.seal : '', held, apps, macs, uses };
   };
+  /** A use's arguments as the app takes them: plain values only (text, a finite number, true or false). */
+  const useArgs = (args) => {
+    const out = {};
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return out;
+    for (const [key, value] of Object.entries(args)) {
+      if (!/^[A-Za-z_]{1,40}$/.test(key)) continue;
+      if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) out[key] = value;
+    }
+    return out;
+  };
+  /** The app's answer to a use, in the shape his server reads, whatever came. */
+  const used = (given) => ({
+    ok: given?.ok === true,
+    text: String(given?.text ?? '') || (given?.ok === true ? 'Done.' : 'The iPhone didn’t say.'),
+    ...(given?.data && typeof given.data === 'object' ? { data: given.data } : {})
+  });
   const did = (given) => ({
     code: Number.isInteger(given?.code) ? given.code : 1,
     out: String(given?.out ?? ''),
@@ -192,7 +213,20 @@
       frame?.type !== 'jester/phone-pair' || !PAIR_STEPS.includes(frame?.step)
         ? Promise.resolve(null)
         : Promise.resolve(ask({ t: 'hands-pair', frame: pairFrame(frame) })).then(pairAnswer, () => null),
-    onChange: (fn) => listen('jester-hands', (detail) => fn(handsState(detail)))
+    onChange: (fn) => listen('jester-hands', (detail) => fn(handsState(detail))),
+    use: ({ op, args, timeoutMs } = {}) =>
+      Promise.resolve(
+        ask({ t: 'hands-use', op: String(op || ''), args: useArgs(args), ...(Number(timeoutMs) > 0 ? { timeoutMs: Number(timeoutMs) } : {}) })
+      ).then(used, (why) => ({ ok: false, text: `Jester’s iPhone app couldn’t do that: ${String(why?.message || why || 'it didn’t answer')}.` })),
+    scripts: ({ scenes } = {}) =>
+      Array.isArray(scenes)
+        ? Promise.resolve()
+            .then(() => ask({ t: 'hands-scripts', scenes: JSON.parse(JSON.stringify(scenes)) }))
+            .then(
+              (kept) => kept === true,
+              () => false
+            )
+        : Promise.resolve(false)
   };
 
   const phone = {

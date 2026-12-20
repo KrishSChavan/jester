@@ -99,7 +99,8 @@ export function unsavedName(handle) {
  * @param {() => 'here'|'near'|'away'} [deps.where]
  * @param {() => boolean} [deps.watching]  a film or a call he shouldn't speak across
  * @param {(message:{text:string}) => Promise<string>} [deps.judge]  a model's word on a text this Mac couldn't settle
- * @param {(label:string) => Promise<boolean>} [deps.confirm]  the user's yes or no
+ * @param {(label:string, more?:{kind?:'text'}) => Promise<boolean>} [deps.confirm]  the user's yes or no; `kind` 'text':
+ *   a text's, whose words a lock screen hides, and which gets no Yes or No there (live-activities.js lockOptions)
  * @param {(asked:{question:string, options:string[]}) => Promise<string|null>} [deps.inquire]  the user's answer
  * @param {() => ({from:number, to?:number}|null)} [deps.lastAway]  when they were last away from the computer
  */
@@ -549,7 +550,9 @@ export function createMessages({
       if (words.length > CONFIRM_WHOLE) {
         return { ok: false, text: `That text is ${words.length} characters, too long to put to the user whole for their yes, so nothing was sent. Make it shorter (under ${CONFIRM_WHOLE}), or let them send it themselves.`, said: 'That’s too long for me to read out for your OK, so I didn’t send it.' };
       }
-      const yes = await confirm(`${reply ? 'Reply' : 'Send'} “${words}” to ${to}`);
+      // Said to be a text's (`kind`), not left to how its words read: on his iPhone's lock screen its words are hidden,
+      // so it has no Yes or No there, whatever the words hold (live-activities.js).
+      const yes = await confirm(`${reply ? 'Reply' : 'Send'} “${words}” to ${to}`, { kind: 'text' });
       if (!yes) return { ok: false, text: 'The user said not to send it, so nothing was sent.', said: 'Okay, I didn’t send it.' };
     }
     const sent = await sender.send({ chat: target.chat || '', handle: target.handle || '', service: target.service || 'iMessage', text: words });

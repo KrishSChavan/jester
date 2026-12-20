@@ -516,7 +516,7 @@ test('the log is watched for every write, the folder for the log being made, and
 async function service(w, { settings: given = {}, where = 'here', busy = false, focusOn: focused = null, answer = () => true, choose = (_q, options) => options[0], tellNull = 0 } = {}) {
   const c = clock(Date.now());
   const store = {};
-  const said = { told: [], codes: [], confirms: [], questions: [], sent: [], logs: [] };
+  const said = { told: [], codes: [], confirms: [], confirmedAs: [], questions: [], sent: [], logs: [] };
   let refusals = tellNull;
   const contacts = createContacts({ native: fakeNative() });
   const codes = createCodes({ now: c.now, setTimer: c.setTimer, clearTimer: c.clearTimer });
@@ -542,7 +542,7 @@ async function service(w, { settings: given = {}, where = 'here', busy = false, 
     tellCode: (line, shown) => (said.codes.push({ line, shown }), Promise.resolve(true)),
     busy: () => busy,
     where: () => where,
-    confirm: async (label) => (said.confirms.push(label), answer(label)),
+    confirm: async (label, more) => (said.confirms.push(label), said.confirmedAs.push(more), answer(label)),
     inquire: async ({ question, options }) => (said.questions.push({ question, options }), choose(question, options)),
     dir: w.dir,
     watchImpl: () => ({ close() {}, on() {} }),
@@ -762,6 +762,8 @@ test('sending: two Trishas are a question; the user confirms who and what; no me
     assert.match(said.questions[0].question, /Which Trisha/);
     assert.deepEqual(said.questions[0].options.sort(), ['Trisha Lee', 'Trisha Patel']);
     assert.match(said.confirms[0], /^Send “I’m on my way” to Trisha Lee$/);
+    // Said to be a text's, wherever it's shown: a phone's lock screen, which hides its words, gives it no Yes (live-activities.js).
+    assert.deepEqual(said.confirmedAs[0], { kind: 'text' });
     assert.deepEqual(said.sent[0], ['handle', '+15552223333', 'I’m on my way', 'iMessage']);
     assert.match(sent.text, /Messages took the text to Trisha Lee/);
     assert.match(sent.text, /isn’t known/, 'never claims it was delivered or read');
@@ -795,6 +797,7 @@ test('reply goes to the conversation of the last text (a group’s included), an
     const replied = await messages.handle({ op: 'reply', text: 'I’ll be there in ten minutes' });
     assert.equal(replied.ok, true);
     assert.match(said.confirms[0], /^Reply “I’ll be there in ten minutes” to the group Roommates$/, 'asked, even with confirmation off: “the last message” is a guess');
+    assert.deepEqual(said.confirmedAs[0], { kind: 'text' }, 'a reply is a text’s question too');
     assert.deepEqual(said.sent[0], ['chat', group.guid, 'I’ll be there in ten minutes', '']);
     messages.stop();
   } finally {

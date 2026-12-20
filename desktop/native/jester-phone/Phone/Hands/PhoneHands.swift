@@ -8,12 +8,17 @@ import Foundation
  *             apps: {block: [{id, name}]}: each projector's installed apps as last listed here, for his server's
  *             resolveWatch (as the Mac's roku.py gives it them), macs: [the ids of the Macs paired with here]: his
  *             server sends only their boxes, and asks again to pair with a Mac that pinned this phone when this
- *             phone didn't pin it}
+ *             phone didn't pin it, uses: [the iPhone's own features it can do now] (PhoneUse.swift, his brain's use_phone)}
  *   do(...)   one step: {block, kind, args, timeoutMs} in, {code, out, err, retry?} out, as the Mac's program would
  *             answer; retry: this phone can't reach it now (no bulbs heard, Bluetooth off), so his server tries the
  *             next device in the order before taking this answer
  *   keep(...) a sealed box of a script's settings from his Mac, opened and kept if the paired Mac signed it (Sealed.swift)
  *   pair      Pairing.swift, on main: the user's yes and the code, shown by the app itself
+ *   scripts   the scenes his server sends (jester/phone-scripts {scenes}): kept on this phone, for when it's down
+ *
+ * For the phone's own matching with his server down (Phone/Offline), Siri and Control Center (Phone/Intents): each held
+ * block's manifest (it came signed in the box, Sealed.swift), its kind, and the scenes. A scene isn't signed (his server
+ * sends it), but it only names the blocks' controls, and each still runs by its manifest's own args.
  *
  * The kinds: roku-ecp (RokuPhone.swift, over Wi-Fi) and cync-ble (CyncPhone.swift, the lights over Bluetooth).
  *
@@ -39,7 +44,48 @@ final class PhoneHands: @unchecked Sendable {
         let rokus = Set(all.filter { $0.value.kind == "roku-ecp" }.keys)
         let apps = Self.appsSeen().filter { rokus.contains($0.key) }
         return ["kinds": Self.kinds, "seal": Sealed.shared.publicKey, "held": all.mapValues(\.version), "apps": apps,
-                "macs": Sealed.shared.pinnedMacs().sorted()]
+                "macs": Sealed.shared.pinnedMacs().sorted(), "uses": PhoneUse.uses]
+    }
+
+    // MARK: What's held, for matching here
+
+    /** Each held block's manifest, by block id: only blocks whose box carried one (a Mac from before this didn't). */
+    func manifests() -> [String: [String: Any]] {
+        Sealed.shared.all().compactMapValues(\.manifest)
+    }
+
+    /** The kind a held block runs as ("roku-ecp", "cync-ble"), if this phone holds it. */
+    func kind(of block: String) -> String? {
+        Sealed.shared.kept(block)?.kind
+    }
+
+    private static let scenesKey = "handsScenes"
+    private static let mostScenes = 200
+    private static let mostSceneBytes = 256 * 1024
+
+    /** The scenes his server sent last ([{id, name, steps: [{script, control, value?, aim?}], askFirst}, …]). */
+    func scenes() -> [[String: Any]] {
+        guard let data = UserDefaults.standard.data(forKey: Self.scenesKey),
+              let scenes = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return [] }
+        return scenes
+    }
+
+    /**
+     * His page's `hands.scripts({scenes})`: the scenes kept in place of those before (an empty list clears them). Each
+     * kept as sent, if it has a name and a list of steps; false when what came isn't a list.
+     */
+    func keepScenes(_ given: Any?) -> Bool {
+        guard let list = given as? [Any] else { return false }
+        let scenes = list.prefix(Self.mostScenes).compactMap { $0 as? [String: Any] }.filter { scene in
+            guard let name = scene["name"] as? String, !name.trimmingCharacters(in: .whitespaces).isEmpty, scene["steps"] is [Any] else { return false }
+            return JSONSerialization.isValidJSONObject(scene)
+        }
+        // Keys in order, so the same scenes are the same bytes, and only a change tells Siri.
+        guard let data = try? JSONSerialization.data(withJSONObject: scenes, options: [.sortedKeys]), data.count <= Self.mostSceneBytes else { return false }
+        let before = UserDefaults.standard.data(forKey: Self.scenesKey)
+        UserDefaults.standard.set(data, forKey: Self.scenesKey)
+        if before != data { DispatchQueue.main.async { Self.tellSiri() } }
+        return true
     }
 
     /** Something his server is told of changed outside a step (a Mac paired): his page tells it again. */
@@ -185,9 +231,20 @@ final class PhoneHands: @unchecked Sendable {
         let changed = try Sealed.shared.keep(box: box, phone: phone, block: block, kind: kind, version: version, mac: mac, sig: sig)
         let now = state()
         if changed {
-            DispatchQueue.main.async { [weak self] in self?.onChange?(now) }
+            DispatchQueue.main.async { [weak self] in
+                self?.onChange?(now)
+                Self.tellSiri()
+            }
         }
         return now
+    }
+
+    /**
+     * Siri's phrases that name a control ("Run Lights: On with Jester", Phone/Intents) told the controls held now: a box
+     * kept with other controls in its manifest, or other scenes, changes what Siri and Shortcuts offer.
+     */
+    private static func tellSiri() {
+        JesterShortcuts.updateAppShortcutParameters()
     }
 }
 

@@ -259,11 +259,12 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
    *   email draft (compose.js) this question is about, which its page edits meanwhile: the question isn't timed out while
    *   they do, but after `idleMs` with none (touch); and its words are kept out of the log, as `quiet` (an email's words
    *   asked about as a sentence) keeps them. `voiceOk`: whether a yes said aloud or made with 👍 may approve it now
-   *   (compose.js voiceMayApprove); a click, a typed yes and the box's Send always may
+   *   (compose.js voiceMayApprove); a click, a typed yes and the box's Send always may. `kind` 'text': a text's
+   *   (messages/index.js), said with it wherever it's shown, so a lock screen that hides its words gives it no Yes
    * @returns {Promise<boolean|string|null>} yes or no; or, to an open question, the option chosen or their own words,
    *   null when it went unanswered or was called off
    */
-  function ask(label, signal, { options = [], open = false, compose = '', idleMs = 0, quiet = false, voiceOk = null } = {}) {
+  function ask(label, signal, { options = [], open = false, compose = '', idleMs = 0, quiet = false, voiceOk = null, kind = '' } = {}) {
     const choices = (Array.isArray(options) ? options : []).map((option) => String(option ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean).slice(0, MOST_OPTIONS);
     const which = open === true || choices.length > 0;
     const none = which ? null : false;
@@ -279,7 +280,8 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
     // An email being edited waits for as long as it's being worked on: a minute with nobody touching it is a no for
     // everything else, five for this.
     const idle = idleMs > 0 ? idleMs : APPROVAL_MS;
-    const draft = typeof compose === 'string' && compose ? { compose } : {};
+    // What goes with the question each time it's shown: the email it's about, or that it's a text's.
+    const draft = { ...(typeof compose === 'string' && compose ? { compose } : {}), ...(kind === 'text' ? { kind: 'text' } : {}) };
     return new Promise((resolve) => {
       // `given`: answered by the user (a click, a gesture, a word), not timed out or called off.
       const settle = (answer, given = true) => {
@@ -465,9 +467,10 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
     /**
      * The same question, for a command the matcher knows, heard on the always-on mic:
      * 👍, Allow or a spoken yes; no answer is a no; "stop" and the × end it.
-     * @param {{compose?:string, idleMs?:number, quiet?:boolean}} [more]  an email waiting on this question (compose.js):
+     * @param {{compose?:string, idleMs?:number, quiet?:boolean, kind?:'text'}} [more]  an email waiting on this question (compose.js):
      *   `compose` is its draft's id, and the question waits COMPOSE_IDLE_MS (or `idleMs`) with nobody editing it, not a
-     *   minute. `quiet`: its words are private (an email asked about whole): they stay out of the log
+     *   minute. `quiet`: its words are private (an email asked about whole): they stay out of the log. `kind` 'text': a
+     *   text's (ask)
      */
     async confirm(label, more = {}) {
       // A question, not work: his window's card of what he's doing doesn't show it as a task (main.js assistantWork).
@@ -475,8 +478,9 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
       if (!task) return false;
       const compose = typeof more?.compose === 'string' ? more.compose.slice(0, 120) : '';
       const idleMs = Number(more?.idleMs) > 0 ? Number(more.idleMs) : compose ? COMPOSE_IDLE_MS : 0;
+      const kind = more?.kind === 'text' ? { kind: 'text' } : {};
       try {
-        return await ask(label, task.controller.signal, compose || idleMs || more?.quiet === true ? { compose, idleMs, quiet: more?.quiet === true, voiceOk: typeof more?.voiceOk === 'function' ? more.voiceOk : null } : {});
+        return await ask(label, task.controller.signal, compose || idleMs || more?.quiet === true ? { compose, idleMs, quiet: more?.quiet === true, voiceOk: typeof more?.voiceOk === 'function' ? more.voiceOk : null, ...kind } : kind);
       } finally {
         end(task);
       }
@@ -679,11 +683,13 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
 
     /**
      * That task's question for the user: 👍, Allow or a spoken yes, as for the assistant's own. With `options`, or
-     * `open`, it's one they answer in their own words, and what comes back is their answer or null.
+     * `open`, it's one they answer in their own words, and what comes back is their answer or null. `kind` 'text': a
+     * text's (ask).
      */
     question(label, more = {}) {
       const which = more?.open === true || (Array.isArray(more?.options) && more.options.length > 0);
-      return current ? ask(String(label).replace(/[.?!]+$/, ''), current.controller.signal, which ? { options: more.options, open: true } : {}) : Promise.resolve(which ? null : false);
+      const kind = more?.kind === 'text' ? { kind: 'text' } : {};
+      return current ? ask(String(label).replace(/[.?!]+$/, ''), current.controller.signal, which ? { options: more.options, open: true, ...kind } : kind) : Promise.resolve(which ? null : false);
     },
 
     get running() {
@@ -721,7 +727,7 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
     /** Its question, asked again: what came back wasn't a yes or a no. @returns {boolean} whether one's waiting */
     reask() {
       if (!approval) return false;
-      const draft = approval.compose ? { compose: approval.compose } : {};
+      const draft = { ...(approval.compose ? { compose: approval.compose } : {}), ...(approval.kind === 'text' ? { kind: 'text' } : {}) };
       prompt.show(`${approval.label}?`, { options: approval.choices, open: approval.open, again: true, ...draft }, { id: approval.id });
       listen(approval.label, { options: approval.choices, open: approval.open, again: true, ...draft }, { id: approval.id });
       return true;
@@ -742,7 +748,7 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
         const answer = approvalAnswer(text);
         if (answer) give(answer === 'yes', { ...said, voice: true });
         else {
-          const draft = approval.compose ? { compose: approval.compose } : {};
+          const draft = { ...(approval.compose ? { compose: approval.compose } : {}), ...(approval.kind === 'text' ? { kind: 'text' } : {}) };
           prompt.show(`${approval.label}?`, { again: true, ...draft }, { id: approval.id });
           listen(approval.label, { again: true, ...draft }, { id: approval.id });
         }

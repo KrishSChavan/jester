@@ -13,7 +13,12 @@ import Security
  *   key               HKDF-SHA256(shared, salt = e's public key (65 bytes, X9.63), info = "jester phone keep v1|<phoneId>"), 32 bytes
  *   sealed            AES-256-GCM, 12-byte nonce, 16-byte tag, AAD = "<phoneId>|<block>|<kind>|<version>"
  *   box               base64(ePub (65) || nonce (12) || ciphertext || tag (16))
- *   inside            JSON {v: 1, block, kind, files: {name: utf8 text}, at}; version = the first 16 hex of SHA-256 over it
+ *   inside            JSON {v: 1, block, kind, files: {name: utf8 text}, at, manifest?}; version = the first 16 hex of SHA-256 over it
+ *
+ * `manifest` (the block's checked jester.json, as the Mac's scripts.js holds it) came later: signed with the rest, so his
+ * server can't change what a phrase does, and the version changes when it does. With it the phone can match the
+ * script's phrases itself when his server is down (Phone/Offline), and Siri and Control Center can name its controls.
+ * A box without one (an older Mac) still opens; its block just has no manifest here.
  *
  * phoneId is the page's device id (web/shim.js deviceId, sent in its hello): what his server knows this phone by.
  *
@@ -38,6 +43,8 @@ enum SealedBox {
         let files: [String: String]
         /** When its files last changed on the Mac (ms since 1970, the plaintext's `at`); 0 if it didn't say. */
         var at: Double = 0
+        /** The block's manifest, as JSON (an object), if the box carried one. */
+        var manifest: Data?
     }
 
     struct Refused: Error, Equatable, CustomStringConvertible {
@@ -48,6 +55,8 @@ enum SealedBox {
     static let mostFiles = 4
     static let mostFileBytes = 64 * 1024
     static let mostBoxChars = 600 * 1024
+    /** A manifest bigger than this is left out (the user's two real ones are 15 KB together). */
+    static let mostManifestBytes = 128 * 1024
 
     /** The version of what's inside: the first 16 hex characters of SHA-256 over the plaintext as sent. */
     static func version(of plaintext: Data) -> String {
@@ -89,7 +98,17 @@ enum SealedBox {
             files[name] = text
         }
         let at = (inside["at"] as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.doubleValue } ?? 0
-        return Opened(block: block, kind: kind, version: version, files: files, at: at.isFinite ? at : 0)
+        return Opened(block: block, kind: kind, version: version, files: files, at: at.isFinite ? at : 0, manifest: manifest(inside["manifest"]))
+    }
+
+    /**
+     * The box's manifest as JSON, if it carried an object of a fit size. Anything else is left out rather than refused:
+     * the settings still run his steps, and a manifest is only for matching phrases here.
+     */
+    static func manifest(_ given: Any?) -> Data? {
+        guard let object = given as? [String: Any], JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object), data.count <= mostManifestBytes else { return nil }
+        return data
     }
 
     /** Whether a box made at `at` is older than the settings held, made at `held`: then it's refused (see the top). */
@@ -178,6 +197,8 @@ final class Sealed: @unchecked Sendable {
         let mac: String
         /** When its files last changed on that Mac (the box's `at`): an older box isn't taken in its place. */
         var sealedAt: Double = 0
+        /** The block's checked manifest (its controls, phrases, askFirst), when the box carried one. */
+        var manifest: [String: Any]?
     }
 
     /** A Mac this phone is paired with: its signing key (65 bytes, X9.63) and the name it showed. */
@@ -252,7 +273,8 @@ final class Sealed: @unchecked Sendable {
                   // Kept before boxes were signed: not held, so his server sends it again once this phone is paired.
                   let mac = kept["mac"] as? String, !mac.isEmpty
             else { continue }
-            out[block] = Kept(kind: kind, version: version, files: files, mac: mac, sealedAt: (kept["sealedAt"] as? NSNumber)?.doubleValue ?? 0)
+            out[block] = Kept(kind: kind, version: version, files: files, mac: mac, sealedAt: (kept["sealedAt"] as? NSNumber)?.doubleValue ?? 0,
+                              manifest: kept["manifest"] as? [String: Any])
         }
         return out
     }
@@ -283,8 +305,9 @@ final class Sealed: @unchecked Sendable {
         if let old, SealedBox.older(opened.at, than: old.sealedAt) {
             throw SealedBox.Refused("The box is older than the settings this iPhone has (sent again, or out of order).")
         }
-        let row: [String: Any] = ["kind": opened.kind, "version": opened.version, "files": opened.files, "mac": mac,
+        var row: [String: Any] = ["kind": opened.kind, "version": opened.version, "files": opened.files, "mac": mac,
                                   "sealedAt": opened.at, "at": Date().timeIntervalSince1970 * 1000]
+        if let manifest = opened.manifest.flatMap({ (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }) { row["manifest"] = manifest }
         guard let data = try? JSONSerialization.data(withJSONObject: row), write(data, Self.blockService, block) else {
             throw SealedBox.Refused("The Keychain wouldn't keep it.")
         }

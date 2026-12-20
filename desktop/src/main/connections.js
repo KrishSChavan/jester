@@ -26,10 +26,12 @@
  */
 
 import { ago } from './devices.js';
+import { PHONE_USES, usesSaid } from './phone-uses.js';
 
 /**
- * Where a card's work is done. `mac` work needs the user's Mac: on his server, the one connected to it.
- * @typedef {'brain'|'mac'|'chrome'} Place
+ * Where a card's work is done. `mac` work needs the user's Mac: on his server, the one connected to it. `phone` work
+ * needs Jester's iPhone app open on their iPhone (phone-hands.js use).
+ * @typedef {'brain'|'mac'|'chrome'|'phone'} Place
  */
 
 /**
@@ -119,6 +121,23 @@ export const CONNECTIONS = Object.freeze([
     tools: ['run_scripts'],
     useFor: ['their lights, TV or projector, and their own automations: whatever the list of scripts says each one does', 'a scene, whenever its name is said, even in passing ("good night")'],
     notFor: ['apps on their Mac, or websites: those are their Mac’s apps and Chrome, which can’t reach what a script works']
+  },
+  {
+    // Jester's iPhone app (phone-uses.js): only on his server, where a phone's page can be open (cardsFor).
+    id: 'phone',
+    name: 'Their iPhone',
+    place: 'phone',
+    tools: ['use_phone'],
+    useFor: [
+      'the iPhone itself: its flashlight, its screen’s brightness, opening an app or running a Shortcut on it',
+      'its Contacts, and a text or a call written for them to send or place with their own tap',
+      'music on the iPhone, and their Apple Reminders and Calendar on it'
+    ],
+    notFor: [
+      'a text sent for them from their Mac: that’s Messages',
+      'your own reminders, timers and to-do list: those are your own list',
+      'their lights, TV or projector: that’s their scripts'
+    ]
   }
 ]);
 
@@ -134,10 +153,11 @@ export const connectionById = (id) => byId.get(String(id)) || null;
 
 /**
  * His cards, for where he's running: Hermes's only where Hermes is set up beside him (`can.jobs` true or false, not
- * left out). A Jester without it is told nothing of it.
+ * left out). A Jester without it is told nothing of it. The iPhone's only on his server (`can.phoneDo`, a list): on a
+ * Mac of its own there's no phone app to reach.
  * @param {object} can  abilities.js's state
  */
-export const cardsFor = (can = {}) => (can.jobs === undefined ? CONNECTIONS.filter((card) => card.id !== 'jobs') : CONNECTIONS);
+export const cardsFor = (can = {}) => CONNECTIONS.filter((card) => (card.id !== 'jobs' || can.jobs !== undefined) && (card.id !== 'phone' || can.phoneDo !== undefined));
 
 /**
  * What's known of the user's Mac, from where his brain is. On the Mac itself, it's there. On his server: the one
@@ -186,6 +206,16 @@ export function standing(can = {}, { now = Date.now() } = {}) {
   // step of those is called as usual, and only what needs the Mac is offered for when it's back.
   const phoned = !mac.here && Array.isArray(can.phoneScripts) ? can.phoneScripts.filter((one) => one && typeof one.name === 'string') : [];
   if (phoned.length) out.set('scripts', { ...out.get('scripts'), phone: { by: String(phoned[0].phone || 'their iPhone'), names: [...new Set(phoned.map((one) => one.name))] } });
+  // Their iPhone (use_phone): only on his server. Never away (nothing waits for it to come back): there while a page of
+  // Jester's app is open on it, which is how it's reached, else off; there but limited when it can't do all of it (an
+  // app from before some of it).
+  if (Array.isArray(can.phoneDo)) {
+    const does = PHONE_USES.filter((op) => can.phoneDo.includes(op));
+    const missing = PHONE_USES.filter((op) => !does.includes(op));
+    out.set('phone', !does.length
+      ? { status: 'off', why: 'Jester’s iPhone app isn’t open on it (it’s reached only while the app is open)' }
+      : missing.length ? { status: 'limited', why: `its Jester app can’t ${usesSaid(missing)} yet` } : { status: 'ready', why: '' });
+  }
   // Hermes: only where it's set up at all. Off, it's that its program isn't answering, or there's no Claude key for it.
   if (can.jobs !== undefined) out.set('jobs', can.jobs ? { status: 'ready', why: '' } : { status: 'off', why: String(can.jobsWhy || 'Hermes isn’t answering right now') });
   return out;
@@ -339,6 +369,8 @@ export function gistOf(tool, input = {}) {
       return 'run your scripts';
     case 'big_job':
       return first(input.task) || 'start that job';
+    case 'use_phone':
+      return 'do that on your iPhone';
     case 'use_computer':
     case 'use_browser':
       return first(input.task) || 'do that';

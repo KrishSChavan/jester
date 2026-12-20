@@ -7,11 +7,17 @@ import WidgetKit
  * minimal when another app's shares it, expanded when pressed). A widget extension of his iPhone app's, with nothing
  * of its own but this: what each one says and does is his server's (src/main/live-activities.js), how it looks the
  * Shared folder's (ActivityViews.swift), and its buttons run in the app (ActivityIntents.swift).
+ *
+ * And, on iOS 18 and later, his Control Center buttons (JesterControls.swift), which open the app to do their work.
  */
 @main
 struct JesterActivities: WidgetBundle {
     var body: some Widget {
         JesterLiveActivity()
+        if #available(iOS 18.0, *) {
+            AskJesterControl()
+            LightsControl()
+        }
     }
 }
 

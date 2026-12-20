@@ -706,7 +706,9 @@ test('Hermes is on his map only where it’s set up, and stands as it answers', 
   assert.ok(!directory({ cards: cardsFor(mac) }).includes('big_job'));
   assert.equal(standingLine(standing(mac)), '');
   const up = { ...mac, jobs: true };
-  assert.equal(cardsFor(up).length, CONNECTIONS.length);
+  // Every card but the iPhone's, which is only on his server (cardsFor: `phoneDo`).
+  assert.equal(cardsFor(up).length, CONNECTIONS.length - 1);
+  assert.equal(cardsFor({ ...up, phoneDo: [] }).length, CONNECTIONS.length);
   assert.deepEqual(standing(up).get('jobs'), { status: 'ready', why: '' });
   assert.match(directory({ cards: cardsFor(up) }), /- Hermes, for big jobs \(big_job\): for research across several sources.*Not for one thing a single tool of yours does in one go/);
   const down = standing({ ...mac, jobs: false, jobsWhy: 'Hermes isn’t answering right now' });

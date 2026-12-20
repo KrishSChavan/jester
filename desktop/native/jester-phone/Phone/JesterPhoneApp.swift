@@ -101,11 +101,15 @@ struct JesterView: View {
     }
 }
 
-/** His server couldn't be reached: why, Try again, and another address. */
+/**
+ * His server couldn't be reached: why, Try again, and another address. Meanwhile his scripts still run from this
+ * iPhone, held here and sealed by his Mac: "Talk to Jester here" (Offline/OfflineView.swift).
+ */
 struct TroubleCard: View {
     let trouble: String
     let retry: () -> Void
     let change: () -> Void
+    @State private var offline = false
 
     var body: some View {
         ZStack {
@@ -119,11 +123,19 @@ struct TroubleCard: View {
                     Button("Try again", action: retry).buttonStyle(.borderedProminent).tint(Look.lilac).foregroundStyle(.black)
                 }
                 .padding(.top, 4)
+                Button { offline = true } label: {
+                    Label("Talk to Jester here", systemImage: "mic").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(Look.lilac)
             }
             .padding(20)
             .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(white: 0.11)))
             .frame(maxWidth: 520)
             .padding(20)
+        }
+        .fullScreenCover(isPresented: $offline) {
+            OfflineView(close: { offline = false }, retry: retry)
         }
     }
 }

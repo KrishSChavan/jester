@@ -38,8 +38,9 @@
  *                                                             a run's result: { outcome, did? }, the outcome's own `did` (not done)
  *                                                             or one beside none (called off): what it got done, in plain words
  *   Mac → server   { t: 'hands-state', running, asking, answered?, abilities, engine, switches, doing }   whenever any of it changes
- *   Mac → server   { t: 'hands-ask', label, open?, options?, again? }   its task has a question: asked in the conversation.
- *                                                             open: answered in the user's own words (one of options, if any)
+ *   Mac → server   { t: 'hands-ask', label, open?, options?, again?, kind? }   its task has a question: asked in the conversation.
+ *                                                             open: answered in the user's own words (one of options, if any);
+ *                                                             kind 'text': a text's (no Yes or No on the phone's lock screen)
  *   Mac → server   { t: 'hands-step', task, step }            a step of its task ("Click “Play”"), at most twice a second:
  *                                                             on the phone's card of the task (main.js macStep)
  *   Mac → server   { t: 'presence', idleSeconds }             how long since the user touched it
@@ -69,6 +70,7 @@ import { nowPart, runRouted } from './phone-hands.js';
 import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
 import { ARM_MS, begunAt, tooSoon } from './answer-timing.js';
 import { COMPOSE_IDLE_MS } from './compose.js';
+import { TEXT_QUESTION_MOST } from './work-cards.js';
 
 /** Quick questions about words: a Mac that doesn't answer in this long is taken as not knowing them. */
 const QUICK_MS = 5000;
@@ -135,7 +137,7 @@ export function namedIn(text, computers) {
 
 /**
  * @param {object} deps
- * @param {(label:string, chat:string, more?:{open?:boolean, options?:string[], again?:boolean, compose?:string}) => void} [deps.onAsk]   a computer's task
+ * @param {(label:string, chat:string, more?:{open?:boolean, options?:string[], again?:boolean, compose?:string, kind?:'text'}) => void} [deps.onAsk]   a computer's task
  *   has a question for the user: ask it in the chat that started it. `compose`: the question is about an email being edited
  *   here (compose.js), asked on this server and never on a computer
  * @param {(gone:{name:string, since:number, abilities:object, scripts:object|null}) => void} [deps.onGone]   a computer went:
@@ -516,13 +518,17 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
         onChange();
       } else if (frame.t === 'hands-ask') {
         if (!mac.owner) mac.owner = adopt();
-        const label = String(frame.label || '').slice(0, 300);
+        // A text's question is its whole text (up to 600) and who it's for: cut at 300, a yes on the phone sent words
+        // nobody saw there (work-cards.js TEXT_QUESTION_MOST).
+        const label = String(frame.label || '').slice(0, frame.kind === 'text' ? TEXT_QUESTION_MOST : 300);
         const options = Array.isArray(frame.options) ? frame.options.slice(0, 4).map((option) => String(option).slice(0, 80)) : [];
         const open = frame.open === true || options.length > 0;
         // What kind of answer it wants, for the conversation that hears one before the Mac's state says; and its id,
-        // for the answer to name (a Mac from before 2026-12-17 sends none).
-        mac.asked = { label, open, options, qid: typeof frame.qid === 'string' ? frame.qid.slice(0, 40) : '' };
-        onAsk(label, mac.owner, { ...(open ? { open: true, options } : {}), ...(frame.again === true ? { again: true } : {}) });
+        // for the answer to name (a Mac from before 2026-12-17 sends none). `kind` 'text': a text's, whose words the
+        // phone's lock screen hides (live-activities.js; a Mac from before 2026-12-19 says none).
+        const kind = frame.kind === 'text' ? { kind: 'text' } : {};
+        mac.asked = { label, open, options, qid: typeof frame.qid === 'string' ? frame.qid.slice(0, 40) : '', ...kind };
+        onAsk(label, mac.owner, { ...(open ? { open: true, options } : {}), ...(frame.again === true ? { again: true } : {}), ...kind });
       } else if (frame.t === 'told' && typeof frame.text === 'string' && frame.text.trim()) {
         mac.idle = { seconds: 0, at: now() };
         onTold(frame.text.trim().slice(0, 12000), listed(mac));
@@ -556,6 +562,8 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
         // Its scripts come just after its hello, so as it joined it had none to seal for his phones (sealFor asks only a
         // Mac with scripts): now it has, the boxes are asked of it (phone-hands.js), when any of them shares files.
         if (sharesWithPhones(mac)) void phones?.boxesSoon?.();
+        // Its scenes, for the phones to keep, so one can run a scene itself with the server down (phone-hands.js).
+        phones?.scriptsChanged?.();
       } else if (frame.t === 'phone-paired' && typeof frame.phone === 'string') {
         // Its pairing dialog answered: the phone told, and its boxes asked for now (phone-hands.js paired).
         phones?.paired?.(frame.phone.slice(0, 64), frame.paired === true, { id: mac.id, name: mac.name });
@@ -567,6 +575,7 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
         // What they are now, checked as any jester.json is, for his brain here. A Mac that sent none keeps what it had.
         if (Object.hasOwn(frame, 'scripts')) mac.scripts = snapshotIn(frame.scripts, now());
         onScriptsChanged({ script: typeof change.script === 'string' ? change.script.slice(0, 64) : undefined });
+        phones?.scriptsChanged?.();
       }
     },
     get connected() {
@@ -582,14 +591,49 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
     },
     /** The scripts his brain here knows now: the computer being used's, or with none connected the last one's. */
     scriptBlocks: () => scriptsMac()?.scripts?.blocks || (macs.size ? [] : lastGone?.scripts?.blocks || []),
+    /**
+     * The scenes his brain here knows now, as scriptBlocks' blocks (for the phone to keep, phone-hands.js): null while
+     * none are known (a Mac connected that hasn't sent its scripts yet), so a phone isn't told there are none. Once one
+     * has, and has none (the last scene and script removed on it), that's [], so the phones drop theirs: null there
+     * left a phone running a scene the user had deleted, with the server down.
+     */
+    scriptScenes: () => {
+      const mac = scriptsMac();
+      if (mac) return mac.scripts.scenes;
+      if (macs.size) return [...macs.values()].some((one) => one.scripts) ? [] : null;
+      return lastGone?.scripts?.scenes || null;
+    },
     /** With none connected, the last computer that was ({name, since, abilities, scripts}), or null. */
     get away() {
       return macs.size ? null : lastGone;
     },
-    /** The last computer that went, as kept before a restart. */
+    /**
+     * The last computer that went, as kept before a restart. Its scripts are read back as a Mac's own are (snapshotIn):
+     * kept as JSON (main.js macLastGone, storage.js), each block's `vocabulary` Set came back as {}, and with the Mac
+     * away after a restart scripts.mentions() threw "vocabulary.has is not a function" (found 2026-12-18). What was on
+     * is kept with how long before it went it was read, as a Mac sends it.
+     */
     remember(gone) {
       if (!gone || typeof gone !== 'object' || lastGone) return;
-      lastGone = { name: String(gone.name || 'your Mac').slice(0, 80), since: Number(gone.since) || 0, abilities: gone.abilities && typeof gone.abilities === 'object' ? gone.abilities : {}, scripts: gone.scripts && typeof gone.scripts === 'object' ? gone.scripts : null };
+      const since = Number(gone.since) || 0;
+      const kept = gone.scripts && typeof gone.scripts === 'object' ? gone.scripts : null;
+      const blocks = Array.isArray(kept?.blocks) ? kept.blocks : [];
+      const raw = kept ? {
+        blocks: blocks.map((block) => {
+          const state = block?.state && typeof block.state === 'object' ? { ...block.state } : null;
+          const at = Number(state?.at);
+          if (state) delete state.at;
+          return { id: block?.id, manifest: block?.manifest, ...(state && Number.isFinite(at) ? { state: { ...state, ago: Math.max(0, since - at) } } : {}) };
+        }),
+        scenes: kept.scenes
+      } : null;
+      let scripts = null;
+      try {
+        scripts = raw ? snapshotIn(raw, since || now()) : null;
+      } catch (err) {
+        log('hands: the scripts of the Mac that went couldn’t be read back:', err.message);
+      }
+      lastGone = { name: String(gone.name || 'your Mac').slice(0, 80), since, abilities: gone.abilities && typeof gone.abilities === 'object' ? gone.abilities : {}, scripts };
     },
     /** Seconds since the user touched any of them, as of now; Infinity with none or nothing said yet. */
     idleSeconds() {

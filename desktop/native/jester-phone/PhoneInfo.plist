@@ -10,6 +10,70 @@
 	<string>Jester turns your Cync lights on and off over Bluetooth.</string>
 	<key>NSAlarmKitUsageDescription</key>
 	<string>Jester rings for your timers and alarms, like the Clock app, even with your phone on silent.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Jester looks up the people you name, to call or text them, only when you ask.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Jester adds to your Reminders and reads what’s due when you ask.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Jester adds to your calendar and tells you what’s on it when you ask.</string>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Jester plays the songs, albums and playlists you name from your music library.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Jester hears you on this iPhone itself when his server can’t be reached.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Jester turns your flashlight on and off when you ask. He never uses the camera.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Jester checks it’s you before he runs a script that asks first, when Siri, a Shortcut or Control Center started it.</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>spotify</string>
+		<string>youtube</string>
+		<string>youtubemusic</string>
+		<string>maps</string>
+		<string>comgooglemaps</string>
+		<string>waze</string>
+		<string>music</string>
+		<string>podcasts</string>
+		<string>sms</string>
+		<string>message</string>
+		<string>photos-redirect</string>
+		<string>calshow</string>
+		<string>x-apple-reminderkit</string>
+		<string>mobilenotes</string>
+		<string>shortcuts</string>
+		<string>itms-apps</string>
+		<string>ibooks</string>
+		<string>googlechrome</string>
+		<string>googlegmail</string>
+		<string>googledrive</string>
+		<string>instagram</string>
+		<string>fb</string>
+		<string>fb-messenger</string>
+		<string>whatsapp</string>
+		<string>snssdk1233</string>
+		<string>snapchat</string>
+		<string>twitter</string>
+		<string>reddit</string>
+		<string>pinterest</string>
+		<string>linkedin</string>
+		<string>tg</string>
+		<string>nflx</string>
+		<string>hulu</string>
+		<string>disneyplus</string>
+		<string>twitch</string>
+		<string>uber</string>
+		<string>lyft</string>
+		<string>venmo</string>
+		<string>slack</string>
+		<string>discord</string>
+		<string>zoomus</string>
+		<string>msteams</string>
+		<string>ms-outlook</string>
+		<string>canvas-courses</string>
+		<string>shazam</string>
+		<string>soundcloud</string>
+		<string>tel</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>

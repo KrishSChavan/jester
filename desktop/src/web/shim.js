@@ -62,7 +62,9 @@
       if (claimed) socket.send(JSON.stringify({ t: 'voice-claim' }));
       for (const frame of queue) socket.send(frame);
       queue = [];
-      tellHands();
+      // What the phone app can do, told again; then what was asked through Siri meanwhile, if it's still fresh.
+      if (siriHeld.length) afterHands(siriFresh);
+      else tellHands();
       document.documentElement.dataset.server = 'on';
     };
     socket.onmessage = ({ data }) => {
@@ -81,6 +83,8 @@
         if (frame.message?.type === 'jester/phone-do') doHands(frame.message);
         if (frame.message?.type === 'jester/phone-keep') keepHands(frame.message);
         if (frame.message?.type === 'jester/phone-pair') pairHands(frame.message);
+        if (frame.message?.type === 'jester/phone-use') useHands(frame.message);
+        if (frame.message?.type === 'jester/phone-scripts') scenesHands(frame.message);
         for (const listener of messageListeners) {
           try {
             listener(frame.message, frame.sender, () => undefined);
@@ -1015,6 +1019,14 @@
    * `hands.pair`, whose own native sheet asks and shows the code (never this page, which the server writes); what it
    * hands back (a start, a "not now", a reveal) is sent on as it is. A box comes with its Mac's signature (`mac`,
    * `sig`), which the app checks against the key it pinned for that Mac before it keeps anything.
+   *
+   * The phone's own features (step 3, main/phone-uses.js): the ops the app can do now are told with its hands (`uses`);
+   * one asked of it (jester/phone-use, with how long the server waits: `timeoutMs`) goes to `hands.use`, and its
+   * plain-words answer back (jester/phone-used). The scenes (jester/phone-scripts) go to `hands.scripts` for the app to
+   * keep, so it can run one itself with the server down. And the app's own ways in (Siri's "Ask Jester", "Tell Jester
+   * …", a Shortcut) come here as window events, each with when it was asked (`at`): 'jester-phone-listen', to listen as
+   * a tap on the orb does, and 'jester-phone-say' with {text}, sent as said aloud (`spoken`). With the server away
+   * they're held, and done once it's back only if they're fresh (siriFresh).
    */
   const phoneHands = () => (inPhoneApp ? globalThis.jesterPhone?.hands || null : null);
   async function tellHands() {
@@ -1026,7 +1038,9 @@
       // `apps`: the projector's, as the app last read them, for the title lookup on the server (phone-hands.js argsFor).
       // `macs`: the Macs the app has paired with, whose boxes alone it keeps (an app from before says none: left out).
       const macs = Array.isArray(state.macs) ? state.macs.filter((mac) => typeof mac === 'string') : null;
-      ask({ t: 'msg', message: { type: 'jester/phone-hands', kinds: plain(state.kinds), seal: typeof state.seal === 'string' ? state.seal : '', held: plain(state.held), apps: plain(state.apps), ...(macs ? { macs } : {}) } }).catch(() => undefined);
+      // `uses`: the phone's own features it can do now (an app from before them says none).
+      const uses = Array.isArray(state.uses) ? state.uses.filter((op) => typeof op === 'string') : [];
+      ask({ t: 'msg', message: { type: 'jester/phone-hands', kinds: plain(state.kinds), seal: typeof state.seal === 'string' ? state.seal : '', held: plain(state.held), apps: plain(state.apps), uses, ...(macs ? { macs } : {}) } }).catch(() => undefined);
     } catch (err) {
       console.error(err);
     }
@@ -1067,7 +1081,106 @@
       console.error(err);
     }
   }
+  /**
+   * One of the phone's own features, asked of it: the app's plain-words answer goes back as it is, and nothing more.
+   * `timeoutMs`: how long his server waits for it, so the app answers a moment before (a text still on the screen is
+   * said to be waiting for the user's Send, not left unanswered: PhoneUse.swift).
+   */
+  async function useHands({ id, op, args, timeoutMs }) {
+    const hands = phoneHands();
+    let answer;
+    try {
+      const waits = Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {};
+      answer = typeof hands?.use === 'function' ? await hands.use({ op: String(op ?? ''), args: args && typeof args === 'object' && !Array.isArray(args) ? args : {}, ...waits }) : { ok: false, text: 'This iPhone app can’t do that yet: it may need updating.' };
+    } catch (err) {
+      answer = { ok: false, text: String(err?.message || err) };
+    }
+    const data = answer?.data && typeof answer.data === 'object' ? answer.data : null;
+    ask({ t: 'msg', message: { type: 'jester/phone-used', id, ok: answer?.ok === true, text: String(answer?.text ?? ''), ...(data ? { data } : {}) } }).catch(() => undefined);
+  }
+  /** The scenes, for the app to keep (unsigned: a scene only names controls, which run by their signed manifest). */
+  async function scenesHands({ scenes }) {
+    const hands = phoneHands();
+    if (typeof hands?.scripts !== 'function') return;
+    try {
+      await hands.scripts({ scenes: Array.isArray(scenes) ? scenes : [] });
+    } catch (err) {
+      console.error(err);
+    }
+  }
   globalThis.addEventListener?.('jester-hands', () => tellHands());
+
+  /*
+   * Siri's ways in come as window events, each with `at`, when it was asked (ms since 1970; one without is taken as
+   * asked now). Only those asked in the last SIRI_FRESH_MS are done: the rest are dropped. Sent at once while his
+   * server's connected; otherwise held here, apart from the queue of what's sent on connecting again, until it is. Until
+   * 2026-12-19 they waited in that queue however long the server was away, so a "Tell Jester open the garage" said with
+   * it down was done hours later, and an "Ask Jester" from then opened the mic. Held ones go once the app's told its
+   * hands again, so his brain knows what the phone can do before he hears what's asked of it.
+   */
+  const SIRI_FRESH_MS = 60_000;
+  const SIRI_MOST = 4;
+  /** How long what's held waits, on connecting again, for the app to say what it can do (afterHands). */
+  const HANDS_WAIT_MS = 1500;
+  let siriHeld = [];
+  function siriAt(detail) {
+    let at = Number(detail?.at);
+    // Seconds (Swift's timeIntervalSince1970), not ms: no time in ms since 1973 is that small.
+    if (at > 0 && at < 1e11) at *= 1000;
+    const now = Date.now();
+    return Number.isFinite(at) && at > 0 && at <= now + 5000 ? at : now;
+  }
+  const siriStale = () => console.warn('Jester: something asked through Siri waited too long to be done now.');
+  function siriAsked(detail, go) {
+    const at = siriAt(detail);
+    // Connected: done now, unless it waited in the app itself that long (it holds them a minute, for his page).
+    if (open) return Date.now() - at < SIRI_FRESH_MS ? go() : siriStale();
+    siriHeld = [...siriHeld, { at, go }].slice(-SIRI_MOST);
+    return undefined;
+  }
+  function siriFresh() {
+    // Gone again meanwhile: still held, for the next connection (never into the queue).
+    if (!open) return;
+    const held = siriHeld;
+    siriHeld = [];
+    for (const one of held) {
+      if (Date.now() - one.at < SIRI_FRESH_MS) one.go();
+      else siriStale();
+    }
+  }
+  /** Once the app's said what it can do again (tellHands), or after a moment if it doesn't: what's held goes. */
+  function afterHands(go) {
+    let went = false;
+    const finish = () => {
+      if (went) return;
+      went = true;
+      clearTimeout(timer);
+      go();
+    };
+    const timer = setTimeout(finish, HANDS_WAIT_MS);
+    tellHands().then(finish, finish);
+  }
+  // Siri's "Ask Jester" (and the Control Center button): he listens, as when the orb's tapped, unless he already is
+  // (a tap while he listens stops him, which Siri never means).
+  globalThis.addEventListener?.('jester-phone-listen', (event) => {
+    if (!inPhoneApp) return;
+    siriAsked(event?.detail, () => {
+      claim();
+      if (document.body?.dataset?.state === 'listening') return;
+      ask({ t: 'msg', message: { type: 'jester/talk-now' } }).catch(() => undefined);
+    });
+  });
+  // "Tell Jester …" the phone couldn't do itself: words said to Siri, so they go as said (`spoken`), not as typed. He
+  // answers aloud, on this phone (it claims his voice first), and a yes in them is held to what a spoken yes is. A
+  // server from before `spoken` takes them as typed, and writes its answer.
+  globalThis.addEventListener?.('jester-phone-say', (event) => {
+    const text = typeof event?.detail?.text === 'string' ? event.detail.text.trim() : '';
+    if (!inPhoneApp || !text) return;
+    siriAsked(event?.detail, () => {
+      claim();
+      ask({ t: 'msg', message: { type: 'jester/talk-type', text: text.slice(0, 4000), spoken: true } }).catch(() => undefined);
+    });
+  });
 
   connect();
 })();

@@ -15,8 +15,20 @@
  *                  it couldn't reach the thing (out of range, Bluetooth off), so the next that can runs it; with any
  *                  exit code (lights.py's `status --json` says "Out of range" and exits 0)
  *   server → page  jester/phone-keep { block, kind, version, box, mac, sig }   the block's shared files, sealed for it
- *                  and signed by the Mac it's paired with (phone-pair.js), which the app checks before it keeps it
+ *                  and signed by the Mac it's paired with (phone-pair.js), which the app checks before it keeps it. The
+ *                  plaintext carries the block's checked manifest beside its files (step 3), so the phone can match his
+ *                  words to a control itself with the server down, from what the Mac signed (an older app ignores it)
+ *   server → page  jester/phone-scripts { scenes }   the scenes, as he knows them now: as a phone says what it can do,
+ *                  and whenever the scripts change. Unsigned: a scene only names block controls, which still run by
+ *                  the signed manifest's own arguments
  * A page that goes answers what it was asked with nothing, and the step goes to the next that can run it.
+ *
+ * The phone's own features (step 3, the user's choice 2026-12-18: flashlight, brightness, apps, Shortcuts, contacts,
+ * text and call drafts, music, Reminders and Calendar; phone-uses.js), asked for by his brain (mcp/tools.js use_phone):
+ *   page → server  jester/phone-hands { …, uses: ['flashlight', …] }   the ops the app can do now
+ *   server → page  jester/phone-use { id, op, args, timeoutMs }   to the phone talked to, if it lists the op; else the
+ *                  one used last that does
+ *   page → server  jester/phone-used { id, ok, text, data? }   only the page asked may answer its id
  *
  * Where a step runs (runRouted), the first that fits: the phone being talked to, if it can; the Mac that has it, as
  * ever (consecutive steps for it go in one 'scripts-run', as before); another phone that can, the one used last first;
@@ -40,9 +52,10 @@ import nodeFs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { checkSeal, sealFor as sealOne, versionOf } from './phone-seal.js';
-import { PHONE_KINDS, PHONE_SHARE_BYTES, shareOf, stepArgs } from './script-manifest.js';
+import { MANIFEST_FILE, PHONE_KINDS, PHONE_SHARE_BYTES, shareOf, stepArgs } from './script-manifest.js';
 import { allOutcome, runStepWith, sceneOutcome, stateIn } from './scripts.js';
 import { deviceName } from './device-location.js';
+import { PHONE_USES, USE_MS } from './phone-uses.js';
 
 /** A message from his worker, as a page's listener expects one (as device-location.js sends where-ask). */
 const SENDER = Object.freeze({ id: 'jester-desktop', url: 'jester://ext/_desktop/worker' });
@@ -83,6 +96,13 @@ const MOST_OUTPUT = 64 * 1024;
 const MOST_PHONES = 8;
 const MOST_BOX = 400_000;
 const MOST_HELD = 24;
+/** A phone's answer to a use (jester/phone-used): its words at most this long, and what it found at most this big. */
+const MOST_USE_TEXT = 2000;
+const MOST_USE_DATA = 16 * 1024;
+/** Scenes sent to a phone: at most this many (scripts.js MOST_SCENES is less). */
+const MOST_PHONE_SCENES = 64;
+/** Said when no page of his iPhone app is open to do it (the app's page is its only way in while it's in front). */
+export const NO_PHONE = 'Your iPhone’s Jester app isn’t open.';
 /** A title looked up for a phone: found, kept six hours; not found, ten minutes (it may be added, or said better). */
 const WATCH_KEEP_MS = 6 * 3600_000;
 const WATCH_MISS_MS = 10 * 60_000;
@@ -185,13 +205,32 @@ export function sharedFiles(block, { fs = nodeFs, home = os.homedir(), log = () 
   return Object.keys(files).length ? { files, at } : null;
 }
 
-/** What's sealed of a block: the plaintext the spec names, and its version. Null when it shares nothing readable. */
+/** When a block's jester.json last changed, or 0 when that can't be read (then its shared files' time alone counts). */
+function manifestAt(block, { fs = nodeFs } = {}) {
+  try {
+    const stat = fs.statSync(path.join(block.folder, MANIFEST_FILE));
+    return stat.isFile() ? Math.round(stat.mtimeMs) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * What's sealed of a block: the plaintext the spec names, and its version. Null when it shares nothing readable.
+ * `manifest`: the block's checked jester.json (step 3), for the phone to match his words to its controls with the
+ * server down. Inside the box, so the Mac's signature covers it and the server can't change it, and the version
+ * changes with it, so an edited manifest reaches the phone as edited files do. A phone from before ignores it.
+ * `at` is the latest of its shared files' times and its jester.json's: with the manifest inside, a box from before
+ * a manifest-only edit must be older than the one after, or his server could hand the phone the old phrases again
+ * and it would take them (Sealed.swift refuses only a box older than the one it holds).
+ */
 function plaintextOf(block, options) {
   const phone = block?.manifest?.phone;
   if (!phone?.share?.length || !PHONE_KINDS.includes(phone.kind) || !BLOCK_ID.test(String(block.id))) return null;
   const shared = sharedFiles(block, options);
   if (!shared) return null;
-  const plaintext = JSON.stringify({ v: 1, block: block.id, kind: phone.kind, files: shared.files, at: shared.at });
+  const at = Math.max(shared.at, manifestAt(block, options));
+  const plaintext = JSON.stringify({ v: 1, block: block.id, kind: phone.kind, files: shared.files, manifest: block.manifest, at });
   return { plaintext, version: versionOf(plaintext), kind: phone.kind };
 }
 
@@ -213,8 +252,8 @@ export function sharedVersions(blocks, options = {}) {
  * The boxes asked of a Mac ('seal-for', main.js): each of its blocks that shares files with a phone, read (sharedFiles)
  * and sealed (phone-seal.js) for each phone asked that's paired with this Mac (phone-pair.js): pinned here, with the
  * very key the server gave. Each box is signed with this Mac's key, so the phone opens only what this Mac sealed.
- * The plaintext's `at` is when its files last changed, not now, so the same files make the same version, and a phone
- * isn't sent a box it already has each time it's asked.
+ * The plaintext's `at` is when its files or its jester.json last changed, not now, so the same files make the same
+ * version, and a phone isn't sent a box it already has each time it's asked.
  *
  * `unpaired`: phones asked that aren't pinned here (the server asks them to pair); `changed`: pinned, but the server
  * gave another key (nothing's sealed for it, and it's logged). `versions`: each sharing block whose files could be
@@ -359,8 +398,10 @@ export function createShareWatch({ blocks, notify, fs = nodeFs, home = os.homedi
  * @param {(macId:string, args:object) => Promise<object>} [deps.pair]  hands op 'pair' asked of that Mac (remote-hands.js pair)
  * @param {(words:string, options?:{installed?:string[]}) => Promise<object>} [deps.resolveWatch]  the title lookup
  *   (roku-content.js's, by default), given the projector's apps when the phone said them
+ * @param {() => object[]|null} [deps.scenes]  the scenes as his brain here knows them now (remote-hands.js scriptScenes),
+ *   for the phone to keep (jester/phone-scripts); null while none are known, when nothing's sent
  */
-export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null, seal = null, pair = null, resolveWatch = null, log = () => undefined, now = Date.now, graceMs = GRACE_MS } = {}) {
+export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null, seal = null, pair = null, resolveWatch = null, scenes = () => null, log = () => undefined, now = Date.now, graceMs = GRACE_MS } = {}) {
   /** Phone pages that said what they can do, by their gateway client. */
   const pages = new Map();
   /** Steps sent to a phone and not answered yet: id → { resolve, timer, client }. */
@@ -636,6 +677,32 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
     return true;
   }
 
+  /**
+   * The scenes as they're known now, sent to a phone that doesn't have them yet (jester/phone-scripts). Only the parts
+   * a scene is (its id, name, askFirst and steps), so nothing the Mac read of a block's state goes with it.
+   */
+  function scenesTo(entry) {
+    let known = null;
+    try {
+      known = scenes();
+    } catch (err) {
+      log('phone hands: the scenes couldn’t be read:', err.message);
+    }
+    if (!Array.isArray(known)) return false;
+    const list = known.slice(0, MOST_PHONE_SCENES).filter((scene) => scene && typeof scene.id === 'string' && Array.isArray(scene.steps)).map((scene) => ({
+      id: scene.id,
+      name: String(scene.name ?? ''),
+      askFirst: scene.askFirst === true,
+      steps: scene.steps.filter((step) => step && typeof step.script === 'string' && typeof step.control === 'string').map((step) => ({ script: step.script, control: step.control, ...(['string', 'number'].includes(typeof step.value) ? { value: step.value } : {}), ...(typeof step.aim === 'string' && step.aim ? { aim: step.aim } : {}) }))
+    }));
+    const key = JSON.stringify(list);
+    if (entry.scenesSent === key) return false;
+    entry.scenesSent = key;
+    entry.client.message({ type: 'jester/phone-scripts', scenes: list }, SENDER);
+    log(`phone hands: ${list.length} scene${list.length === 1 ? '' : 's'} sent to ${entry.name}`);
+    return true;
+  }
+
   /** What a page said it can do (jester/phone-hands): kept for routing, and its boxes brought up to date. */
   function told(client, message) {
     if (!client || client.role !== 'page' || client.macWindow || !PHONE_APP.test(String(client.agent || ''))) return false;
@@ -658,8 +725,10 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
     const macs = Array.isArray(message?.macs) ? [...new Set(message.macs.filter((mac) => typeof mac === 'string' && PHONE_ID.test(mac)))].slice(0, MOST_MACS).sort() : null;
     const id = PHONE_ID.test(String(client.device?.id ?? '')) ? client.device.id : '';
     const key = checkSeal(message?.seal) ? message.seal : '';
+    // The phone's own features it can do now (phone-uses.js): apart from the kinds, as they need no box or block.
+    const uses = Array.isArray(message?.uses) ? PHONE_USES.filter((op) => message.uses.includes(op)) : [];
     const before = pages.get(client);
-    const entry = { client, id, name: nameOf(client), kinds, held, apps, macs, since: before?.since || now(), sent: before?.sent || {} };
+    const entry = { client, id, name: nameOf(client), kinds, held, apps, macs, uses, since: before?.since || now(), sent: before?.sent || {}, scenesSent: before?.scenesSent ?? null };
     // Paired with another Mac since (its Matches tapped after the box came, and was refused): what was sent goes again.
     if (before && JSON.stringify(before.macs) !== JSON.stringify(macs)) entry.sent = {};
     pages.set(client, entry);
@@ -679,11 +748,12 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
       ask ||= !Object.keys(kept[id].boxes).length || Object.entries(held).some(([block, version]) => kept[id].boxes[block]?.version !== version);
     }
     const can = Object.entries(kinds).map(([kind, verbs]) => `${kind} (${verbs.length})`).join(', ') || 'nothing';
-    log(`phone hands: ${entry.name} can run ${can}; holds ${Object.keys(held).join(', ') || 'nothing'}`);
+    log(`phone hands: ${entry.name} can run ${can}; holds ${Object.keys(held).join(', ') || 'nothing'}${uses.length ? `; can use ${uses.join(', ')}` : ''}`);
     if (id && key) {
       deliver(entry);
       askOne(entry);
     }
+    scenesTo(entry);
     if (ask) void boxesSoon();
     return true;
   }
@@ -692,7 +762,7 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
   function did(client, message) {
     const id = String(message?.id ?? '');
     const entry = waiting.get(id);
-    if (!entry || entry.client !== client) return false;
+    if (!entry || entry.client !== client || entry.use) return false;
     waiting.delete(id);
     clearTimeout(entry.timer);
     const code = Number.isInteger(message.code) ? message.code : 1;
@@ -700,6 +770,30 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
     // `retry`: it couldn't reach the thing (the lights out of Bluetooth range, Bluetooth off): the next that can runs it.
     // With any exit: lights.py's `status --json` heard nothing and says "Out of range", exiting 0.
     entry.resolve({ code, out: text(message.out), err: text(message.err), ...(message.retry === true ? { retry: true } : {}) });
+    return true;
+  }
+
+  /**
+   * A phone's answer to a use (jester/phone-used): only the page that was asked answers its own id, and only a use's.
+   * Its words and what it found are the phone's: plain, and kept short.
+   */
+  function used(client, message) {
+    const id = String(message?.id ?? '');
+    const entry = waiting.get(id);
+    if (!entry || entry.client !== client || !entry.use) return false;
+    waiting.delete(id);
+    clearTimeout(entry.timer);
+    let data = null;
+    if (message.data && typeof message.data === 'object') {
+      try {
+        const json = JSON.stringify(message.data);
+        if (json.length <= MOST_USE_DATA) data = JSON.parse(json);
+      } catch {
+        data = null;
+      }
+    }
+    const text = typeof message.text === 'string' ? message.text.replace(/\s+/g, ' ').trim().slice(0, MOST_USE_TEXT) : '';
+    entry.resolve({ ok: message.ok === true, text, ...(data ? { data } : {}) });
     return true;
   }
 
@@ -744,6 +838,54 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
   }
 
   /**
+   * The phone pages that can do this op, the one being talked to first (by the gateway's voice client, or the device
+   * the user's on: `device`), then the one used last.
+   */
+  function usable(op, device = '') {
+    const talked = talking();
+    return [...pages.values()]
+      .filter((entry) => entry.uses.includes(op))
+      .sort((a, b) => Number(b.client === talked || (!!device && b.id === device)) - Number(a.client === talked || (!!device && a.id === device)) || activity(b) - activity(a));
+  }
+
+  /**
+   * One of the phone's own features (phone-uses.js), done on the phone talked to if it can, else the one used last
+   * that can (the user's choice, 2026-12-18: the device talked to acts first). One phone, once: a text drafted on two
+   * phones, or a flashlight turned on twice, is worse than an honest "didn't answer".
+   * @param {{op:string, args?:object, device?:string, timeoutMs?:number}} request
+   * @returns {Promise<{ok:boolean, text:string, data?:object, by?:string}>}
+   */
+  function use({ op, args = {}, device = '', timeoutMs = 0 } = {}) {
+    if (!PHONE_USES.includes(op)) return Promise.resolve({ ok: false, text: 'That isn’t something the iPhone app does.' });
+    const entry = usable(op, device)[0];
+    if (!entry) {
+      // A page of his app is open, but it can't do this one: an app from before it could, or it's turned off there.
+      const any = [...pages.values()].some((one) => one.uses.length);
+      return Promise.resolve({ ok: false, text: any ? 'Your iPhone’s Jester app can’t do that yet: it may need updating.' : NO_PHONE });
+    }
+    const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : USE_MS[op] || DO_MS;
+    const id = `use-${++nextId}`;
+    log(`phone use: ${op} → ${entry.name}`);
+    return new Promise((resolve) => {
+      const done = (answer) => {
+        if (!answer) {
+          log(`phone use: ${entry.name} didn’t answer ${op}`);
+          return resolve({ ok: false, text: `${entry.name.charAt(0).toUpperCase()}${entry.name.slice(1)} didn’t answer: the Jester app may have been closed or put away.`, by: entry.name });
+        }
+        log(`phone use: ${op} on ${entry.name}: ${answer.ok ? 'done' : 'not done'}`);
+        resolve({ ...answer, by: entry.name });
+      };
+      const timer = setTimeout(() => {
+        waiting.delete(id);
+        done(null);
+      }, ms + graceMs);
+      timer.unref?.();
+      waiting.set(id, { resolve: done, timer, client: entry.client, use: true });
+      entry.client.message({ type: 'jester/phone-use', id, op, args, timeoutMs: ms }, SENDER);
+    });
+  }
+
+  /**
    * A title looked up for a phone's watch, kept a while (WATCH_KEEP_MS). `installed`: the projector's apps, as the phone
    * last read them, so an app it has wins as it would on the Mac (roku-content.js).
    */
@@ -783,6 +925,8 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
   return {
     told,
     did,
+    used,
+    use,
     gone,
     pairFrom,
     paired,
@@ -798,7 +942,30 @@ export function createPhoneHands({ file = '', fs = nodeFs, talking = () => null,
       return pages.size;
     },
     /** The phones connected and what they can do, for a checkup or the log. */
-    list: () => [...pages.values()].map((entry) => ({ id: entry.id, name: entry.name, kinds: structuredClone(entry.kinds), held: { ...entry.held }, apps: structuredClone(entry.apps) })),
+    list: () => [...pages.values()].map((entry) => ({ id: entry.id, name: entry.name, kinds: structuredClone(entry.kinds), held: { ...entry.held }, apps: structuredClone(entry.apps), uses: [...entry.uses] })),
+    /**
+     * The phone's own features that can be done now (use_phone's ops, for his abilities and connections): the phone
+     * talked to's, when it lists any; else every connected phone's.
+     * @returns {string[]}
+     */
+    uses() {
+      const talked = [...pages.values()].find((entry) => entry.client === talking() && entry.uses.length);
+      if (talked) return [...talked.uses];
+      return PHONE_USES.filter((op) => [...pages.values()].some((entry) => entry.uses.includes(op)));
+    },
+    /**
+     * Whether the page talked through now is Jester's iPhone app (one that told what it can do): then "the screen" and
+     * "the flashlight" are the phone's (abilities.js phoneTalking). Until 2026-12-19 his model wasn't told, so "the
+     * screen's too bright" said to the phone could dim the Mac.
+     */
+    talkedFrom() {
+      const talked = talking();
+      return !!talked && [...pages.values()].some((entry) => entry.client === talked);
+    },
+    /** The scripts changed: each phone that doesn't have the scenes as they are now is sent them. */
+    scriptsChanged() {
+      for (const entry of pages.values()) scenesTo(entry);
+    },
     /**
      * Which of these blocks (a snapshot's) a connected phone can run something of now: for his abilities with the Mac
      * away (main.js abilitiesNow, connections.js).

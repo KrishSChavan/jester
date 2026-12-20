@@ -396,12 +396,13 @@ export function createCloudLink({ link: given, device = null, build = null, onWe
     },
     /**
      * The Mac's assistant has a question: the server asks it in the conversation. `more`: one answered in the user's
-     * own words (`open`), with the ways to answer it; `again`: asked again.
+     * own words (`open`), with the ways to answer it; `again`: asked again; `kind` 'text': a text's (messages/index.js),
+     * which the phone's lock screen shows with no Yes or No (live-activities.js).
      */
     ask(label, more = {}, asked = {}) {
       const options = Array.isArray(more?.options) ? more.options.slice(0, 4).map((option) => String(option).slice(0, 80)) : [];
       // `qid`: the question's own id (assistant.js), for the server's answer to name.
-      send({ t: 'hands-ask', label: String(label || ''), ...(more?.open || options.length ? { open: true, options } : {}), ...(more?.again ? { again: true } : {}), ...(asked?.id ? { qid: String(asked.id).slice(0, 40) } : {}) });
+      send({ t: 'hands-ask', label: String(label || ''), ...(more?.open || options.length ? { open: true, options } : {}), ...(more?.again ? { again: true } : {}), ...(more?.kind === 'text' ? { kind: 'text' } : {}), ...(asked?.id ? { qid: String(asked.id).slice(0, 40) } : {}) });
     },
     /**
      * A line he said here himself (a text announced, messages/index.js), for his conversation on the server to keep:
