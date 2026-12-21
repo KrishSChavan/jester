@@ -7,7 +7,8 @@ import UIKit
  * screen and touches it, so Jester can work any app. This app stays an ordinary one: it only talks to the helper, on
  * the phone's own loopback (127.0.0.1:8200), with the client in this folder (Stardive's RunnerClient).
  *
- *   installed  iOS says something opens `ictrl://` (LSApplicationQueriesSchemes lists it)
+ *   installed  iOS says something opens `ictrl://` (LSApplicationQueriesSchemes lists it), or the helper's been seen
+ *              here (answered, called back, paired) and no start has found it gone since: iOS 27 said no for it
  *   running    GET /whoami answers on 127.0.0.1:8200 (it needs no key)
  *   start      with this app in front: `ictrl://start?callback=jester-phone://helper?state=started`, then up to 15 s
  *              for /whoami. The runner opens, starts its server, steps aside and opens the callback, which brings
@@ -53,12 +54,31 @@ final class Helper {
 
     // MARK: Installed and paired
 
-    /** Whether it's installed, asked of iOS again (on main): his page's told if it changed. */
+    /**
+     * Whether it's installed (on main): his page's told if it changed. iOS's canOpenURL said no for the installed runner
+     * on the user's iPhone (iOS 27.0.1, 2026-12-21), so it isn't the only word: the helper seen running, calling back or
+     * pairing is kept (`HelperSeen.kept`) until a start finds it gone. Not yet seen and iOS saying no: its loopback is
+     * asked, so opening it once from the Home Screen is enough.
+     */
     @discardableResult
     func refresh() -> Bool {
-        let now = URL(string: "ictrl://").map { UIApplication.shared.canOpenURL($0) } ?? false
+        let asked = URL(string: "ictrl://").map { UIApplication.shared.canOpenURL($0) } ?? false
+        let now = asked || HelperSeen.kept
         if HelperSeen.shared.set(installed: now) { PhoneHands.shared.changed() }
+        if !now {
+            Task {
+                if await Self.answers() { Helper.shared.seen() }
+            }
+        }
         return now
+    }
+
+    /** The helper shown to be on this iPhone (it answered, called back, or paired): kept, and told if it's news. */
+    func seen() {
+        guard !HelperSeen.kept else { return }
+        HelperSeen.kept = true
+        NSLog("phone task: the helper was seen on this iPhone")
+        refresh()
     }
 
     /** {installed, paired} for his page (PhoneHands.state): booleans only. Safe off main. */
@@ -93,14 +113,19 @@ final class Helper {
 
     /** The runner started, from this app in front, and up to 15 s for it to answer. */
     func start() async -> Started {
-        if await Self.answers() { return .running }
+        if await Self.answers() {
+            seen()
+            return .running
+        }
         guard UIApplication.shared.applicationState == .active else { return .notInFront }
         guard let url = Self.startURL() else { return .failed("The helper couldn't be asked to start.") }
         startSaid = nil
         NSLog("phone task: starting the helper")
         guard await UIApplication.shared.open(url) else {
+            NSLog("phone task: the helper didn't open: not kept as installed")
+            HelperSeen.kept = false
             refresh()
-            return .failed("The helper app didn't open. Check it's still installed on this iPhone.")
+            return .failed("The helper app didn't open. Check iCTRLUITests-Runner is still on this iPhone (or put it back with npm run helper on the Mac).")
         }
         let until = Date().addingTimeInterval(Self.startWait)
         while Date() < until {
@@ -108,6 +133,7 @@ final class Helper {
             if Task.isCancelled { return .failed("The task ended before the helper started.") }
             if await Self.answers(within: 1) {
                 NSLog("phone task: the helper is running")
+                seen()
                 return .running
             }
             if startSaid == "failed" { break }
@@ -132,6 +158,7 @@ final class Helper {
         let status = items.first { $0.name == "status" }?.value
         startSaid = ["ready", "failed", "confirm"].contains(status ?? "") ? status : "other"
         NSLog("phone task: the helper called back (%@)", startSaid ?? "other")
+        seen()
     }
 
     // MARK: Paired
@@ -186,6 +213,7 @@ final class Helper {
             guard Self.keep(granted) else { return .refused("The helper's key couldn't be kept on this iPhone.") }
             client = (granted.key, asking)
             NSLog("phone task: paired with the helper")
+            seen()
             PhoneHands.shared.changed()
             return .paired
         } catch RunnerError.pairingDenied {
@@ -361,6 +389,13 @@ final class HelperSeen: @unchecked Sendable {
     static let shared = HelperSeen()
     private let lock = NSLock()
     private var seen = false
+
+    private static let keptKey = "helperSeenInstalled"
+    /** The helper seen on this iPhone (answered, called back, paired), kept across launches until a start finds it gone. */
+    static var kept: Bool {
+        get { UserDefaults.standard.bool(forKey: keptKey) }
+        set { UserDefaults.standard.set(newValue, forKey: keptKey) }
+    }
 
     var installed: Bool { lock.withLock { seen } }
 
