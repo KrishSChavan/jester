@@ -17,12 +17,12 @@ import UIKit
  *   paired     the runner's key for "Jester" is in this phone's Keychain (this device only, never backed up)
  *   pair       with this app in front, after the app's own alert saying what to do: RunnerClient.pair, which waits for
  *              the user to long-press the runner's notification and tap Allow (it gives up after 60 s)
- *   stop       2 minutes after the last task ends: `config {stop_server: true}`, over the sealed channel. The runner
+ *   stop       as soon as the last task ends (the user, 2026-12-21: the banner should go away once done): `config {stop_server: true}`, over the sealed channel. The runner
  *              replies, stops listening ~1 s later and lets its test end, so the runner process exits and iOS's
  *              "Automation Running" session with it. (`ictrl://stop` wouldn't do: any app can open it, so the runner
  *              only posts a notification asking the user to confirm, and calls back with status=confirm.)
  *              In the background the app is only given a little time once its task's mic has stopped, so there it's
- *              stopped as that time runs out, sooner than 2 minutes, rather than left running until Jester is opened.
+ *              stopped at once, rather than left running until Jester is opened.
  *              One left running by a task this app never finished (iOS ended the app, or it was swiped away, mid-task)
  *              is found as the app starts or comes back in front, and stopped the same way (`idleCheck`).
  */
@@ -35,7 +35,7 @@ final class Helper {
 
     private nonisolated static let port = 8200
     private static let startWait: TimeInterval = 15
-    private static let idleFor: TimeInterval = 120
+    private static let idleFor: TimeInterval = 0
     /** What the runner opens once it's up: it adds `status=ready|failed`. */
     static let callback = "jester-phone://helper?state=started"
 
@@ -274,7 +274,7 @@ final class Helper {
         letGo()
     }
 
-    /** The last task ended: the runner's stopped 2 minutes from now, unless another begins. */
+    /** The last task ended: the runner's stopped now (the user, 2026-12-21), unless another begins meanwhile. */
     func taskEnded() {
         stopAt = Date().addingTimeInterval(Self.idleFor)
         stopper?.cancel()
@@ -291,7 +291,7 @@ final class Helper {
     /**
      * As the app starts or comes back in front, with no task here and no stop due: a helper that answers was left
      * running by a task this app never finished (iOS ended the app, or it was swiped away, mid-task). It's stopped as
-     * after any task: 2 minutes from now, sooner if the app's put away. Only a paired helper can be told to stop.
+     * after any task: at once. Only a paired helper can be told to stop.
      */
     func idleCheck() {
         guard !checking, stopAt == nil, PhoneTasks.shared.current == nil, Self.credentials() != nil else { return }

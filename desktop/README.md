@@ -4232,9 +4232,8 @@ None tried with your Messages.
      and never types into the password field.
 269. **A locked phone.** Start a task from the Mac's window while the phone is locked: he says it's locked and does
      nothing.
-270. **The helper stops after a task.** Two minutes after a task ends with Jester in front (sooner with Jester in the
-     background), the "Automation Running" banner goes and the screen's back to full brightness. The next task starts
-     it again by itself.
+270. **The helper stops after a task.** Within a few seconds of a task ending, the "Automation Running" banner goes
+     and the screen's back to full brightness. The next task starts it again by itself.
 271. **After the phone restarts, at home.** Restart the iPhone, unlock it, Mac on and on the same Wi-Fi: within 10
      minutes the Mac's dev.log says the helper's disk image was mounted (an id, no name), and a phone task works
      without touching the Mac.

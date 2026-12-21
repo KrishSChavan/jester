@@ -60,7 +60,7 @@ final class PhoneTasks {
         return ["ok": true]
     }
 
-    /** A task's over: the helper's stopped 2 minutes from now if no other begins. */
+    /** A task's over: the helper's stopped now, unless another begins meanwhile. */
     func finished(_ task: PhoneTask) {
         guard current === task else { return }
         current = nil
