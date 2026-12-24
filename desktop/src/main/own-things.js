@@ -68,7 +68,10 @@ const APPS_OF_THEIRS = /^(?:notes|calendar|calender|mail|e ?mail|inbox|messages|
  * @param {string} goal
  */
 export function ownedIn(goal) {
-  const found = String(goal ?? '').match(/\bmy\s+([^.,;!?]+?)(?=\s+(?:that|saying|so|because|and|for|by)\b|[.,;!?]|$)/i);
+  // "My relax and chill playlist" is all one name: read whole when it ends in what it is, with nothing else said between.
+  // Cut at its "and" it was "my relax", no thing of theirs, and was searched for (path-check, 2026-12-24).
+  const whole = String(goal ?? '').match(/\bmy\s+((?:[^\s.,;!?]+\s+){0,6}?(?:playlists?|albums?|podcasts?|audiobooks?))\b/i);
+  const found = whole && !/\b(?:my|the|a|an|then|play|open|start|put|find|text|call|send)\b/i.test(whole[1]) ? whole : String(goal ?? '').match(/\bmy\s+([^.,;!?]+?)(?=\s+(?:that|saying|so|because|and|for|by)\b|[.,;!?]|$)/i);
   if (!found) return '';
   const own = ownedPhrase(`my ${found[1]}`);
   return own && own.kind && !APPS_OF_THEIRS.test(words(own.named).join(' ')) ? tidy(own.named) : '';

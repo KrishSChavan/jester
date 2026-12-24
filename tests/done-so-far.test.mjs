@@ -216,7 +216,10 @@ test('the Mac’s assistant hands back what it did, and one called off after doi
   globalThis.jesterDoneModel = incidentModel();
   const outcome = await assistant.run(GOAL);
   assert.equal(opened, 'https://chatgpt.com/');
-  assert.deepEqual(outcome, { ok: false, text: STOPPED, did: ['Opened chatgpt.com'] });
+  // `resume`: where it stopped, for "keep going"; voice-runner.js keeps it to itself.
+  const { resume, ...said } = outcome;
+  assert.deepEqual(said, { ok: false, text: STOPPED, did: ['Opened chatgpt.com'] });
+  assert.deepEqual([resume.why, resume.did], [STOPPED, ['Opened chatgpt.com']]);
 
   // Called off once chatgpt.com is open: it's called off, and says what it did.
   screen = WORDLE;

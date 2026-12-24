@@ -56,7 +56,8 @@ function describeElement(element) {
   // driver's desktop reads give one.
   if (PLACES_ON_SCREEN.test(String(element.place ?? ''))) parts.push(`— at ${element.place}`);
   const flags = [];
-  if (element.checked !== undefined) flags.push(element.checked ? 'checked' : 'unchecked');
+  // A switch is on or off, as people say it: "(unchecked)" beside "Do Not Disturb" was read as on (path-check, 2026-12-24).
+  if (element.checked !== undefined) flags.push(element.role === 'switch' ? (element.checked ? 'on' : 'off') : element.checked ? 'checked' : 'unchecked');
   if (element.selected) flags.push('selected');
   if (element.focused) flags.push('focused');
   if (element.disabled) flags.push('disabled');
@@ -130,7 +131,13 @@ const CLOSEST = 8;
 export function lookFor(snapshot, query, max = SCREEN_LIMITS.found) {
   const words = goalWords(query);
   const elements = snapshot?.elements || [];
-  if (!words.length) return { lines: [], total: 0, closest: false };
+  // Nothing in it is a word ("$", "5%", "+1"): looked for as it's written. Until 2026-12-24 `find "$"` looked for nothing
+  // at all and said nothing matched, on a page of prices.
+  if (!words.length) {
+    const sign = plain(query);
+    const having = sign ? elements.filter((element) => searchable(element).includes(sign)) : [];
+    return { lines: having.slice(0, max).map(elementLine), total: having.length, closest: false };
+  }
   const counted = elements.map((element) => ({ element, has: words.filter((word) => hasWord(searchable(element), word)).length }));
   const whole = counted.filter(({ has }) => has === words.length);
   if (whole.length) return { lines: whole.slice(0, max).map(({ element }) => elementLine(element)), total: whole.length, closest: false };
@@ -173,6 +180,26 @@ export function screenShape(snapshot) {
   return JSON.stringify([snapshot?.app?.pid ?? null, plain(snapshot?.window?.title).replace(/\d+/g, '#'), focused ? identity(focused) : '', controls]);
 }
 
+/** How far a control goes within its window before it has moved: less is a hover, a focus ring, a rounding. */
+const MOVED_PX = 12;
+/** The controls that are the same on both reads but in another place in the window. */
+function movedAbout(before, after) {
+  const at = (snapshot, element) => {
+    const { frame } = element;
+    const from = snapshot?.window?.frame;
+    return frame && from && Number.isFinite(frame.x) && Number.isFinite(from.x) ? { x: frame.x - from.x, y: frame.y - from.y } : null;
+  };
+  const left = new Map();
+  // Each by its whole name, figures and all: "Email 2" and "Email 3" having swapped is a move.
+  const name = (element) => [element.role, plain(element.label), plain(element.in)].join('|');
+  for (const element of before?.elements || []) left.set(name(element), [...(left.get(name(element)) || []), element]);
+  return (after?.elements || []).filter((element) => {
+    const was = left.get(name(element))?.shift();
+    const [one, other] = [was && at(before, was), at(after, element)];
+    return !!one && !!other && (Math.abs(one.x - other.x) > MOVED_PX || Math.abs(one.y - other.y) > MOVED_PX);
+  });
+}
+
 /**
  * What an action changed on screen, in a line or two for the model: another
  * window, controls that appeared or changed (by name, not number: numbers
@@ -205,7 +232,12 @@ export function screenChanges(before, after, { max = 6, chars = 600 } = {}) {
     if (gone) parts.push(`${gone} gone.`);
     if (refocused) parts.push(`Focus is on ${describeElement(focusAfter)}.`);
   }
-  const changed = elsewhere || added.length > 0 || altered.length > 0 || gone > 0 || refocused;
+  // The same things in other places: a list sorted, a page scrolled, a row dragged. Until 2026-12-24 none of those was
+  // a change, and a sort that worked was "nothing changed". Places are within the window, so a window moved isn't one.
+  const still = !elsewhere && !added.length && !altered.length && !gone && !refocused;
+  const shifted = still ? movedAbout(before, after) : [];
+  if (shifted.length) parts.push(`Moved: ${list(shifted)}.`);
+  const changed = !still || shifted.length > 0;
   return { changed, summary: changed ? parts.join(' ').slice(0, chars) : 'Nothing on screen changed.' };
 }
 

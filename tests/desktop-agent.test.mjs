@@ -433,7 +433,7 @@ test('a send that was approved and done is never repeated in the same task', asy
   assert.deepEqual(result, { ok: false, say: 'I’d already done “Type “hello” in “Message”, then Enter” once, so I stopped rather than do it again.', actions: 1, did: ['Typed into “Message” in Messages, then pressed Return, with the user’s OK'] });
 });
 
-test('a screen that won\'t read is tried once more, then the user gets a plain message', async () => {
+test('a screen that won\'t read is tried again, twice, then the user gets a plain message', async () => {
   let reads = 0;
   const flaky = (failures) =>
     createDesktopHost({
@@ -448,8 +448,8 @@ test('a screen that won\'t read is tried once more, then the user gets a plain m
 
   reads = 0;
   const steps = [];
-  const result = await runDesktopAgent({ goal: 'text Trisha hello', host: flaky(2), model: scripted().model, confirm: async () => true, onStep: (step) => steps.push(step) });
-  assert.equal(reads, 2, 'read twice, then gave up');
+  const result = await runDesktopAgent({ goal: 'text Trisha hello', host: flaky(6), model: scripted().model, confirm: async () => true, onStep: (step) => steps.push(step) });
+  assert.equal(reads, 6, 'three goes of two reads, a moment apart, then gave up');
   assert.equal(result.say, 'I couldn’t read what’s on screen (the app in front has no window I can read), so I stopped.');
   assert.deepEqual(steps.at(-1), { phase: 'unseen', detail: 'the app has no window on screen to read' });
 

@@ -1006,7 +1006,7 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
     const reply = await act(snapshot, element, end ? 'scrollEnd' : 'scrollPage', action.direction).catch((err) => ((stale = changed(err)), null));
     // Read again in between: the wheel would go where the window was.
     if (stale) return { ok: false, detail: 'The screen changed before it could be scrolled; nothing was done.' };
-    if (reply?.moved === true) return { ok: true, detail: Number.isFinite(reply.position) ? `now ${Math.round(reply.position * 100)}% of the way` : '' };
+    if (reply?.moved === true) return { ok: true, moved: true, detail: Number.isFinite(reply.position) ? `now ${Math.round(reply.position * 100)}% of the way` : '' };
     // Scrolled, though its scroll bar can't say how far.
     if (reply && reply.moved === null) return { ok: true, detail: end && reply.unconfirmed ? 'scrolled, but couldn’t confirm it reached the end' : '' };
     if (reply?.atEnd) return { ok: false, detail: `Already at ${SCROLL_ENDS[action.direction]}: there’s no more to scroll.` };
@@ -1588,7 +1588,7 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
         const detail = !found.length
           ? 'nothing on screen matches'
           : closest
-            ? `nothing has all of those words; the ${found.length === 1 ? 'nearest' : `${found.length} nearest`}, by the words they share`
+            ? `nothing has all of those words; the ${found.length === 1 ? 'nearest' : `${found.length} nearest`}, by the words they share. Names said aloud are often misheard: one that fits the rest of what was asked is very likely what was meant`
             : total > found.length
               ? `${found.length} of ${total} found, the first down the screen: another word would narrow it`
               : `${found.length} found`;
@@ -1621,6 +1621,9 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
 
   return {
     observe,
+
+    /** An app by the name it's asked for by: {name, running, missing?}, or null when that can't be told. */
+    appState: async (name) => (appState ? appState(name).catch(() => null) : null),
 
     /** Gets the task's first read of the screen ready ahead of it (read-ahead.js); `force`, however lately one was. */
     readAhead: (options) => ahead.start(options),

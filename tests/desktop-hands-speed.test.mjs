@@ -86,12 +86,13 @@ test('an ordinal is the name only when a control is named that exactly; else it 
 
 test('a plan may name a control to click; the prompt keeps its size', () => {
   const plan = validatePlan({ task: 'Mail', say: 'Done.', steps: [{ label: 'New message', action: 'click', target: 'New Message button' }, { label: 'Second Save', action: 'click', target: 'Save button', nth: 2 }] });
-  assert.deepEqual(plan.steps[1], { label: 'Second Save', action: 'click', target: 'Save button', nth: 2 });
+  assert.deepEqual(plan.paths[0].steps[1], { label: 'Second Save', action: 'click', target: 'Save button', nth: 2 });
   assert.throws(() => validatePlan({ task: '', say: 'x', steps: [{ label: 'x', action: 'click', target: 'Save', nth: 0 }] }), /nth/);
   assert.throws(() => validatePlan({ task: '', say: 'x', steps: [{ label: 'x', action: 'click', target: 'Save', id: 3 }] }), /Unexpected step field/);
   assert.throws(() => validatePlan({ task: '', say: 'x', steps: [{ label: 'x', action: 'click' }] }), /target/);
-  assert.ok(PLAN_SCHEMA.properties.steps.items.anyOf.some((part) => part.properties.action.enum[0] === 'click'));
-  assert.ok(plannerPrompt('win32').length < 1800, `${plannerPrompt('win32').length}`);
+  assert.ok(PLAN_SCHEMA.properties.paths.items.properties.steps.items.anyOf.some((part) => part.properties.action.enum[0] === 'click'));
+  // As long as three ways, made from the screen, take to ask for (desktop-planner's token test).
+  assert.ok(plannerPrompt('win32').length < 5200, `${plannerPrompt('win32').length}`);
   assert.match(plannerPrompt('darwin'), /^click: target/m);
 });
 
@@ -196,13 +197,15 @@ test('a named control not drawn yet is waited for, by looks, not a sleep', async
 });
 
 test('a named control that never comes, or two alike, goes to the model as before', async () => {
+  // Then another way is asked for (executor.js recover); here there's none.
+  const none = { task: '', say: '', outcomes: [], doneWhen: [], paths: [], blocked: 'There’s no way to' };
   const never = fakeMail({ appears: 1000 });
   const eyes = { action: { action: 'finish', success: false, say: 'There is no New Message button.' } };
-  const missing = scripted(planOf({ label: 'New message', action: 'click', target: 'New Message button' }), eyes);
+  const missing = scripted(planOf({ label: 'New message', action: 'click', target: 'New Message button' }), eyes, none);
   const steps = [];
   const gone = await runPlannedAgent({ goal: 'Start a new email in Mail', host: never.host, model: missing.model, confirm: noAsking, platform: 'darwin', now: never.now, onStep: (step) => steps.push(step) });
   assert.equal(gone.ok, false);
-  assert.equal(missing.requests.length, 2, 'the plan, then the model’s eyes');
+  assert.equal(missing.requests.length, 3, 'the plan, the model’s eyes, then another way');
   assert.equal(JSON.parse(missing.requests[1].prompt).doing.what, 'Click New Message button');
   const named = steps.find((step) => step.phase === 'named');
   assert.equal(named.found, false);
@@ -210,23 +213,23 @@ test('a named control that never comes, or two alike, goes to the model as befor
   assert.deepEqual(never.state.pressed, []);
 
   const two = fakeMail({ saves: 2 });
-  const alike = scripted(planOf({ label: 'Send', action: 'click', target: 'Send button' }), { action: { action: 'finish', success: false, say: 'Two Send buttons.' } });
+  const alike = scripted(planOf({ label: 'Send', action: 'click', target: 'Send button' }), { action: { action: 'finish', success: false, say: 'Two Send buttons.' } }, none);
   const looked = [];
   await runPlannedAgent({ goal: 'send my draft in Mail', host: two.host, model: alike.model, confirm: noAsking, platform: 'darwin', now: two.now, onStep: (step) => looked.push(step) });
-  assert.equal(alike.requests.length, 2);
+  assert.equal(alike.requests.length, 3);
   assert.deepEqual(two.state.pressed, [], 'no guess between two');
   assert.equal(looked.find((step) => step.phase === 'named').why, '2 alike');
-  assert.equal(two.state.looks, 1, 'two alike aren’t waited out');
+  assert.equal(two.state.looks, 2, 'two alike aren’t waited out: one look, and one for another way');
 
   // Only a name near it on screen: the model's at once, never clicked, and not waited out either.
   const near = fakeMail();
-  const nearly = scripted(planOf({ label: 'Get', action: 'click', target: 'Get button' }), { action: { action: 'finish', success: false, say: 'No Get button.' } });
+  const nearly = scripted(planOf({ label: 'Get', action: 'click', target: 'Get button' }), { action: { action: 'finish', success: false, say: 'No Get button.' } }, none);
   const told = [];
   await runPlannedAgent({ goal: 'get my mail', host: near.host, model: nearly.model, confirm: noAsking, platform: 'darwin', now: near.now, onStep: (step) => told.push(step) });
-  assert.equal(nearly.requests.length, 2);
+  assert.equal(nearly.requests.length, 3);
   assert.deepEqual(near.state.pressed, [], 'Get Mail isn’t Get');
   assert.equal(told.find((step) => step.phase === 'named').why, 'only names near it');
-  assert.equal(near.state.looks, 1);
+  assert.equal(near.state.looks, 2);
 });
 
 test('a control waited for is never matched in another app that came in front meanwhile', async () => {

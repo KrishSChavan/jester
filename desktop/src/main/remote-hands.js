@@ -68,6 +68,7 @@
 import { createRemoteScripts, snapshotIn } from './scripts.js';
 import { nowPart, runRouted } from './phone-hands.js';
 import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
+import { HOLD_MOST_MS } from './acting-lock.js';
 import { ARM_MS, begunAt, tooSoon } from './answer-timing.js';
 import { COMPOSE_IDLE_MS } from './compose.js';
 import { TEXT_QUESTION_MOST } from './work-cards.js';
@@ -76,6 +77,8 @@ import { TEXT_QUESTION_MOST } from './work-cards.js';
 const QUICK_MS = 5000;
 /** A task can take minutes; past this it's given up on here (the Mac may still finish it). */
 const RUN_MS = 10 * 60 * 1000;
+/** The longest a task there is waited for, however busy it says it is: as long as it can have the turn (acting-lock.js). */
+const RUN_MOST_MS = HOLD_MOST_MS;
 /** A question asked with no Mac, unanswered this long, is a no. */
 const ASK_MS = 60 * 1000;
 
@@ -185,18 +188,32 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
     return namedIn(text, [...macs.values()]) || byId(device) || nearest();
   }
 
-  function request(mac, op, args = {}, timeoutMs = QUICK_MS) {
+  /** `alive`: a task's, whose time starts over with each step it says it's on (stillAt): it runs as long as it's working. */
+  function request(mac, op, args = {}, timeoutMs = QUICK_MS, { alive = false } = {}) {
     if (!mac || !macs.has(mac.client)) return Promise.reject(Object.assign(new Error(NO_MAC), { code: 'no_mac' }));
     const id = ++nextId;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const late = () => {
         waiting.delete(id);
         reject(Object.assign(new Error('The Mac didn’t answer in time'), { code: 'timeout' }));
-      }, timeoutMs);
-      waiting.set(id, { resolve, reject, timer, client: mac.client });
+      };
+      const entry = { resolve, reject, timer: setTimeout(late, timeoutMs), client: mac.client };
+      if (alive) {
+        const until = now() + RUN_MOST_MS;
+        entry.still = () => {
+          clearTimeout(entry.timer);
+          entry.timer = setTimeout(late, Math.max(0, Math.min(timeoutMs, until - now())));
+        };
+      }
+      waiting.set(id, entry);
       mac.client.send({ t: 'hands', id, op, ...args });
     });
   }
+
+  /** A Mac's task said something of itself (a step, a question): it's still at work, and still waited for. */
+  const stillAt = (mac) => {
+    for (const entry of waiting.values()) if (entry.client === mac.client) entry.still?.();
+  };
 
   /** Ask a computer, and take `fallback` if it can't say. */
   const quick = (mac, op, args, fallback) => request(mac, op, args).catch((err) => (err.code !== 'no_mac' && log(`hands: ${op} not answered:`, err.message), fallback));
@@ -389,7 +406,7 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
         async run(text, said, context, more = {}) {
           try {
             // `by`: Hermes's, for the Mac to take the turn at its pointer and keys as Hermes's (main.js handsAsked).
-            const result = await request(own(target(`${text} ${said || ''}`)), 'run', { text, said, context: context || {}, ...(more?.where ? { where: more.where } : {}), ...(Array.isArray(more?.ways) && more.ways.length ? { ways: more.ways } : {}), ...(more?.by === 'Hermes' ? { by: 'Hermes' } : {}) }, RUN_MS);
+            const result = await request(own(target(`${text} ${said || ''}`)), 'run', { text, said, context: context || {}, ...(more?.where ? { where: more.where } : {}), ...(Array.isArray(more?.ways) && more.ways.length ? { ways: more.ways } : {}), ...(more?.by === 'Hermes' ? { by: 'Hermes' } : {}) }, RUN_MS, { alive: true });
             // The outcome as the Mac sent it: one that stopped part way has `did`, what it got done (done-so-far.js),
             // which mcp/tools.js takes as it may. One called off has no outcome, and may have `did` beside it.
             const did = didLines(result?.did);
@@ -578,6 +595,7 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
         // A setting changed on the Mac (its menu bar, a voice command there): his, everywhere (settings-sync.js).
         onSettings(frame.values, client);
       } else if (frame.t === 'hands-step') {
+        stillAt(mac);
         // A step of its task, for the phone's card of it: plain words, one line, and not a flood.
         const at = now();
         const step = String(frame.step ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);

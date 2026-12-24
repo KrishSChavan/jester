@@ -28,8 +28,11 @@ export const WAITING_LINE = 'Waiting for the other task to finish…';
  * caller is told, and how mcp/tools.js knows to wait its turn and try once more.
  */
 export const YOURS_FIRST = 'You’d started something of your own on the computer, so this wasn’t done. Try again once that’s finished.';
-/** The longest any one holder keeps the turn, stuck or not: longer than any task of his runs. */
-export const HOLD_MOST_MS = 20 * 60_000;
+/**
+ * The longest any one holder keeps the turn, stuck or not: longer than any task of his runs, which is fifteen minutes
+ * of work (agent/loop.js) and however long its questions waited.
+ */
+export const HOLD_MOST_MS = 30 * 60_000;
 /** How long a holder whose task was stopped has to let go before it's let go of. */
 export const STOPPED_GRACE_MS = 15_000;
 /**

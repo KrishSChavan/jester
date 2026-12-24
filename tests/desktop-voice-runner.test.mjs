@@ -742,6 +742,50 @@ test('“try again” gives the assistant the user’s own words back, and a tas
   }
 });
 
+test('a task that can be picked up is kept half an hour, given back where it stopped, and never put in what’s handed on', async () => {
+  const given = [];
+  const resume = { why: 'x', did: [], outcomes: ['the text'], finished: [1], tried: ['menu: x'], done: ['Send it'], doneSteps: [], madeNew: '', effects: [{ key: '["send","Messages","Trisha","on my way"]', state: 'done', label: 'Send it' }], refused: ['example.com'], answers: ['which Dad: Dad (work)'], spent: 5 };
+  let outcome = { ok: false, text: 'I’m waiting for your OK.', resume };
+  const assistant = { ready: async () => true, running: false, cancel() {}, replay: async () => assert.fail('nothing learned is replayed'), run: async (goal, options) => (given.push(options), { ...outcome }) };
+  const logged = [];
+  const { runner } = rig({ assistant, log: (...parts) => logged.push(parts.join(' ')) });
+  const realNow = Date.now;
+  try {
+    const first = await runner.run('text Trisha I am on my way, by hand', { talking: true });
+    assert.equal(given[0].resume, undefined);
+    assert.deepEqual(first.outcome, { ok: false, text: 'I’m waiting for your OK.' }, 'what was sent, and to whom, isn’t in what’s handed on');
+    const then = realNow();
+    Date.now = () => then + 25 * 60 * 1000;
+    assert.equal(await runner.knows('keep going'), true);
+    outcome = { ok: true, text: 'Done.', resume };
+    const again = await runner.run('keep going');
+    assert.deepEqual(given[1].resume, resume);
+    assert.deepEqual(again.outcome, { ok: true, text: 'Done.' });
+    assert.doesNotMatch(logged.join('\n'), /"send","Messages"/, 'nor in the log');
+
+    // Said to be done, and it wasn't: gone on with only when they say so, with nothing taken for finished, and what
+    // was sent asked about before it's sent again.
+    assert.equal(await runner.knows('try again'), false, 'done is done');
+    for (const words of ['try again it didn’t happen', 'It didn’t work, try again.', 'no, it didn\'t work so please do it again', 'try that again, it did not go through']) assert.equal(await runner.knows(words), true, words);
+    await runner.run('try again, it didn’t work');
+    const { why, tried, effects, finished, done, answers, refused } = given[2].resume;
+    assert.match(why, /The user says it didn’t work/);
+    assert.match(tried.at(-1), /^Send it \(I said it was done/);
+    assert.deepEqual([effects[0].state, finished, done, answers, refused], ['uncertain', undefined, undefined, resume.answers, resume.refused]);
+
+    // Anything else said since, and it's no longer what "it" is.
+    await runner.run('volume up');
+    assert.equal(await runner.knows('try again it didn’t happen'), false);
+    // Longer than half an hour, and it's let go of.
+    outcome = { ok: false, text: 'Stopped.', resume };
+    await runner.run('text Trisha I am on my way, by hand', { talking: true });
+    Date.now = () => then + 56 * 60 * 1000;
+    assert.equal(await runner.knows('keep going'), false);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 test('Chrome saying no tab matched isn’t done: it’s said as not done, not learned, and can be tried again', async () => {
   // Chrome 0.2.2 answers ok for it (2026-11-13: "close my YouTube and my canvas tabs" was learned from that).
   const learned = await learnedStore();

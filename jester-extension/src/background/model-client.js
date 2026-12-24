@@ -22,6 +22,8 @@ export const MODEL_REQUEST_LIMITS = Object.freeze({ maxElapsedMs: 10000, maxRetr
 const GROQ_GPT_OSS_MODELS = new Set(['openai/gpt-oss-20b', 'openai/gpt-oss-120b']);
 /** Room for a Claude model's thinking, on top of the reply's own output budget. */
 const CLAUDE_THINKING_TOKENS = 1500;
+/** How hard a Claude model may be asked to think about one request: `low` unless the caller says. */
+const EFFORTS = new Set(['low', 'medium', 'high']);
 /** How long Ollama keeps a model in memory after a request: a reload costs 5 s or more. */
 const OLLAMA_KEEP_ALIVE = '30m';
 /** A caller's own keep_alive, as Ollama writes durations. */
@@ -508,7 +510,7 @@ export function readAgentReply(config, data) {
  * isn't JSON but words and calls, and `messages` carries what's been called and found so far this turn, in the
  * provider's own blocks, after the prompt. */
 export function buildModelRequest(config, { system, prompt, images = [], maxOutputTokens = MODEL_REQUEST_LIMITS.maxOutputTokens,
-  schema = AGENT_RESPONSE_SCHEMA, history = [], stream = false, plain = false, tools = null, messages = null, conversation = null, asCall = false }) {
+  schema = AGENT_RESPONSE_SCHEMA, history = [], stream = false, plain = false, tools = null, messages = null, conversation = null, asCall = false, effort = 'low' }) {
   const tooled = Array.isArray(tools) && tools.length > 0;
   if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 8192) {
     throw new Error('Output token limit must be between 1 and 8192.');
@@ -559,8 +561,8 @@ export function buildModelRequest(config, { system, prompt, images = [], maxOutp
       { type: 'text', text: earlier.prompt }] : earlier.prompt },
       // This turn's calls and their results, as Claude wrote and was told them: its own blocks, unchanged.
       ...(tooled && Array.isArray(messages) ? messages : [])],
-      // Low effort keeps each step quick and cheap: a step picks one control, not a plan.
-      ...(thinks ? { output_config: { effort: 'low', ...held } } : {}) };
+      // Low effort keeps each step quick and cheap: a step picks one control. A plan, made once, may ask for more.
+      ...(thinks ? { output_config: { effort: EFFORTS.has(effort) ? effort : 'low', ...held } } : {}) };
   } else if (config.protocol === 'gemini') {
     headers['x-goog-api-key'] = config.key;
     const earlier = alternating(history, prompt);
@@ -1093,7 +1095,7 @@ async function requestOnce({ env, config = normalizeModelConfig(env), system, pr
   fetchImpl = globalThis.fetch, timeoutMs = MODEL_REQUEST_LIMITS.maxElapsedMs,
   maxElapsedMs = MODEL_REQUEST_LIMITS.maxElapsedMs, maxRetryWaitMs = MODEL_REQUEST_LIMITS.maxRetryWaitMs,
   maxRetries = MODEL_REQUEST_LIMITS.maxRetries, maxOutputTokens = MODEL_REQUEST_LIMITS.maxOutputTokens, onRetry, images = [], schema, history,
-  onText = null, onCall = null, plain = false, tools = null, messages = null, conversation = null, asCall = false }) {
+  onText = null, onCall = null, plain = false, tools = null, messages = null, conversation = null, asCall = false, effort = 'low' }) {
   checkAbort(signal);
   const tooled = Array.isArray(tools) && tools.length > 0;
   const conversing = tooled && Array.isArray(conversation);
@@ -1101,7 +1103,7 @@ async function requestOnce({ env, config = normalizeModelConfig(env), system, pr
   // input so far): Claude's tool call's input, likewise (readEvents).
   const listens = typeof onText === 'function' || (typeof onCall === 'function' && config.protocol === 'anthropic');
   const stream = !conversing && listens && streams(config) ? { config, onText: typeof onText === 'function' ? onText : null, onCall: typeof onCall === 'function' ? onCall : null } : null;
-  const build = () => buildModelRequest(config, { system, prompt, images, maxOutputTokens, schema, history, stream: !!stream, plain, tools, messages, conversation, asCall });
+  const build = () => buildModelRequest(config, { system, prompt, images, maxOutputTokens, schema, history, stream: !!stream, plain, tools, messages, conversation, asCall, effort });
   let request = build();
   const bounded = (value, fallback, min, max) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
   const elapsedLimit = bounded(maxElapsedMs, MODEL_REQUEST_LIMITS.maxElapsedMs, 1, 60000);

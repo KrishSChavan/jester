@@ -150,8 +150,8 @@ test('at most one sent-back finish and one check a task, however it goes', async
 test('a planned task’s look step ends unsure the same way, and learns nothing', async () => {
   const { model } = scripted({ action: { action: 'press', keys: 'space' } }, finish('Playing.'));
   const { host } = hostWith([{ unseen: true }]);
-  // "what's on screen" goals aren't planned: the whole task is one look step (plan.js reactivePlan).
-  const result = await runPlannedAgent({ goal: 'play what’s on screen', host, model, confirm: async () => true, platform: 'darwin', verify: false, note: 'a saved way failed' });
+  // A search's result to press isn't planned: the whole task is one look step (plan.js pickPlan).
+  const result = await runPlannedAgent({ goal: 'play what’s on screen', pick: true, host, model, confirm: async () => true, platform: 'darwin', verify: false });
   assert.equal(result.ok, true);
   assert.equal(result.say, `${UNSURE_DONE} Playing.`);
   assert.equal(result.unconfirmed, true);

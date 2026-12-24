@@ -121,10 +121,10 @@ async function replannedToWebsite({ missing = false } = {}) {
 
 test('an installed app that wouldn’t come forward isn’t traded for its website', async () => {
   const { result, executed, plans } = await replannedToWebsite();
-  assert.equal(plans, 2, 'the replan was asked for');
+  assert.equal(plans, 3, 'other ways were asked for, twice');
   assert.equal(executed.includes('open_url'), false, 'Spotify’s web player wasn’t opened');
   assert.equal(result.ok, false);
-  assert.match(result.say, /Spotify wouldn’t come to the front, so I stopped rather than use its website instead\./);
+  assert.match(result.say, /Spotify wouldn’t come to the front, so I stopped\./);
 });
 
 test('an app that isn’t installed may still be done on its website', async () => {

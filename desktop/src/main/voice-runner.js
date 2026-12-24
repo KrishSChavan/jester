@@ -20,6 +20,7 @@ import { describePlan, scrollPixels as plainScrollPixels } from './os-actions.js
 import { routeOf, siteWithNoApp } from './route.js';
 import { secretIn } from './vault-memory.js';
 import { didFrom } from './agent/loop.js';
+import { disputed } from './agent/executor.js';
 import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
 import { asksFirst, browserOnly, clearedThen, isBrowser, matchApp, parseSequence, repeatWords } from './voice-commands.js';
 import { decideOwn, keptFor, libraryOwner, libraryRows, ownedPhrase, ownQuestion, rankOwn, readAnswer, SEARCH_CHOICE, searchRows, searchWords } from './own-things.js';
@@ -58,8 +59,15 @@ const SEARCH_LOAD_MS = 1500;
  * and, the time after, the assignments themselves ("the History essay due Thursday…"), which nothing had read.
  * As the extension reads them (service-worker.js CONTINUE).
  */
-export const AGAIN = /^\W*(?:keep (?:going|at it|trying)|carry on|continue|go on|resume|try (?:it |that )?(?:again|now)|retry|do (?:it|that) again)\W*$/i;
+export const AGAIN = /^\W*(?:(?:no|nope|hey|jester|ok|okay|please)[\s,.]+)*(?:(?:it|that) (?:didn['’]?t|did not) (?:happen|work|do (?:it|anything)|go through|take)[\s,.;—-]+(?:so |please |(?:can|could) you )*)?(?:keep (?:going|at it|trying)|carry on|continue|go on|resume|try (?:it |that )?(?:again|now)|retry|do (?:it|that) again)(?:[\s,.;—-]+(?:because |since |cause )?(?:it|that) (?:didn['’]?t|did not) (?:happen|work|do (?:it|anything)|go through|take))?(?:[\s,]+please)?\W*$/i;
+/** Among those, words that say it didn't work: a task he called done is gone on with too (disputed). */
+const DIDNT = /\b(?:didn['’]?t|did not)\b/i;
 const AGAIN_MS = 5 * 60 * 1000;
+/**
+ * A task that can be picked up where it stopped (agent/executor.js resume) is kept this long, in memory only: long
+ * enough to have been away from the desk while it waited for a yes.
+ */
+const RESUME_MS = 30 * 60 * 1000;
 /**
  * "Again", "more", "a little more" said this soon after a quick thing (QUICK): that thing once more, with no model.
  * Later, or with a task failed since, "keep going" is the task again (AGAIN), as it always was. From Freefall, 2026-12-17.
@@ -330,8 +338,15 @@ export function createVoiceRunner({
   const ok = (text, front) => ({ ok: true, text, ...(front ? { front } : {}) });
   const bad = (text) => ({ ok: false, text });
   let catalog = null;
-  /** The last task the assistant or Chrome didn't get done: {text, said, where, at}, for "keep going". */
+  /** The last task the assistant or Chrome didn't get done: {text, said, where, at, resume}, for "keep going". */
   let failed = null;
+  /** The last one that ended done, the same way, for "try again, it didn't work". */
+  let didIt = null;
+  /**
+   * Where each of the assistant's tasks stopped, by its outcome. Beside it, never in it: it holds what was sent and
+   * to whom, and an outcome goes to the talking model, the log and the server.
+   */
+  const stoppedAt = new WeakMap();
   /** The last quick thing done (QUICK_ACTIONS, a scroll, the volume or brightness a notch), as a step: {step, at}, for "again". */
   let quick = null;
   /** The way the last scroll went, for "another page". */
@@ -341,7 +356,12 @@ export function createVoiceRunner({
   let generation = 0;
   /** Notes how a task for the assistant or Chrome ended, and gives the outcome back. `where`: where it was told to be done. */
   const ended = (outcome, text, said, where = '') => {
-    if (outcome) failed = outcome.ok ? null : { text, said: said || '', ...(where ? { where } : {}), at: now() };
+    if (outcome) {
+      const resume = stoppedAt.get(outcome);
+      const task = { text, said: said || '', ...(where ? { where } : {}), at: now(), ...(resume ? { resume } : {}) };
+      failed = outcome.ok ? null : task;
+      didIt = outcome.ok ? task : null;
+    }
     return outcome;
   };
   const noteQuick = (step) => {
@@ -360,7 +380,14 @@ export function createVoiceRunner({
    */
   const quickFresh = () => !!quick && now() - quick.at < REPEAT_MS && !assistant?.running;
   /** A task that didn't get done, recent enough for "keep going" to go on with. */
-  const failedFresh = () => !!failed && now() - failed.at < AGAIN_MS;
+  const failedFresh = () => !!failed && now() - failed.at < (failed.resume ? RESUME_MS : AGAIN_MS);
+  /** The task "keep going" or "try again, it didn't work" means, or null: the one that failed, or one he said was done and wasn't. */
+  const againOf = (text) => {
+    if (!AGAIN.test(text)) return null;
+    if (failedFresh()) return failed;
+    if (!DIDNT.test(text) || !didIt || now() - didIt.at >= AGAIN_MS) return null;
+    return { ...didIt, resume: disputed(didIt.resume) };
+  };
   /** The quick thing again; `scale` 0.5 for "a little more": half the scroll, or half the "by". */
   function repeated(scale) {
     const { step } = quick;
@@ -1051,15 +1078,16 @@ export function createVoiceRunner({
    * conversation, the user's own words, which are the task, `text` being only
    * how the conversation took them. What was done is kept under `text`, which
    * is what comes again, but only if the user asked nothing, and what it typed
-   * is in both: their words, and the command's (learned.js learnable).
+   * is in both: their words, and the command's (learned.js learnable). `resume`: where an earlier go of it stopped.
    */
-  async function assisted(text, note = '', done = [], { pick = false, said = '', ways = [] } = {}) {
+  async function assisted(text, note = '', done = [], { pick = false, said = '', ways = [], resume = null } = {}) {
     const goal = said || text;
     const reworded = gist(goal) !== gist(text);
     // `ways`: how the user likes things done, as they've said (ways.js): the assistant goes by them without asking.
-    const result = await assistant.run(goal, { ...(note ? { note } : {}), ...(pick ? { pick } : {}), ...(reworded ? { meant: text } : {}), ...(ways.length ? { ways } : {}) });
+    const result = await assistant.run(goal, { ...(note ? { note } : {}), ...(pick ? { pick } : {}), ...(reworded ? { meant: text } : {}), ...(ways.length ? { ways } : {}), ...(resume ? { resume } : {}) });
     if (!result) return null;
-    const { trace, ...outcome } = result;
+    const { trace, resume: left, ...outcome } = result;
+    if (left) stoppedAt.set(outcome, left);
     // A task that ended on a scroll or a media key: "again" does that once more, as for one said.
     if (outcome.ok && Array.isArray(trace) && trace.length) noteTaskStep(trace.at(-1)?.action);
     // Not done: what the learned way did before it stopped is done too, and goes first (done-so-far.js).
@@ -1104,7 +1132,7 @@ export function createVoiceRunner({
   }
 
   /** @returns {Promise<{steps:object[], outcome:{ok:boolean, text:string}|null}>} null: nothing to say */
-  async function runSentence(text, depth = 0, { said = '', again = '', already = '', runGeneration = generation, ...context } = {}) {
+  async function runSentence(text, depth = 0, { said = '', again: goOn = '', already = '', runGeneration = generation, ...context } = {}) {
     const superseded = () => runGeneration !== generation;
     const cancelled = () => ({ steps: [], outcome: null });
     // Said over a task at work, "again" and "more" aren't the scroll from before it: the task was said since.
@@ -1115,11 +1143,11 @@ export function createVoiceRunner({
     // "Keep going": what just failed, again, as it was asked. In Chrome the words go along, so a task it paused a
     // moment ago picks up where it stopped; one it's let go of is begun again from what was meant. Before a scroll
     // since: a task paused for them ("sign in first") is often looked over before it's gone on with.
-    if (depth === 0 && failedFresh() && AGAIN.test(text)) {
-      const again = failed;
+    const again = depth === 0 ? againOf(text) : null;
+    if (again) {
       quick = null;
       log('voice: again:', JSON.stringify(again.said || again.text));
-      return runSentence(again.text, depth + 1, { ...context, ...(again.where ? { where: again.where } : {}), talking: true, said: again.said, again: text, runGeneration });
+      return runSentence(again.text, depth + 1, { ...context, ...(again.where ? { where: again.where } : {}), talking: true, said: again.said, again: text, ...(again.resume ? { resume: again.resume } : {}), runGeneration });
     }
     // "Again", "a little more" a moment after a scroll or the volume: that, with no model.
     const more = quickBefore && quick === quickBefore ? repeatWords(text) : null;
@@ -1130,7 +1158,8 @@ export function createVoiceRunner({
     }
     // Anything else said is what "again" would now mean: the quick thing before it is let go of. One done in this
     // sentence ("scroll down a bit"), or by the task it hands on, is kept anew as it's done.
-    if (depth === 0) quick = null;
+    // So is the task done before it: "it didn't work" is about the last thing.
+    if (depth === 0) quick = didIt = null;
     // Texts (messages/intents.js): sent, read and answered through Messages itself, never by working its window by
     // hand, when Messages is turned on for him. Only what plainly is about texts; the log says which kind, never what.
     const texting = messages?.ready?.() ? messageIntent(text) : null;
@@ -1295,8 +1324,8 @@ export function createVoiceRunner({
     if ((unknown || tube) && (await chromes())) {
       if (superseded()) return cancelled();
       // The user's own words, and what the conversation took them to mean: Chrome hasn't heard what came before ("try now").
-      const meant = again ? text : said && gist(said) !== gist(text) ? text : '';
-      const words = again || said || text;
+      const meant = goOn ? text : said && gist(said) !== gist(text) ? text : '';
+      const words = goOn || said || text;
       log('voice: Chrome’s to do:', JSON.stringify(words), meant ? `(meaning ${JSON.stringify(meant)})` : '');
       const done = await browser.run(words, meant, { skipResearch: researched, ...(how.length ? { ways: how } : {}) });
       const did = !!done?.ok && !CAME_TO_NOTHING.test(done.text || '');
@@ -1319,7 +1348,7 @@ export function createVoiceRunner({
       // saver's put away then, never for a task nobody can do; a lock is said.
       const screenFree = async () => (machine ? await machine.clear().catch(() => '') : '');
       // A question's answer is the assistant's to find: a way learned for the command it came as would do it and tell nothing.
-      const known = !researched && learned && assistant?.replay && !asksToBeTold(said || text) ? await learned.find(text).catch(() => null) : null;
+      const known = !researched && !context.resume && learned && assistant?.replay && !asksToBeTold(said || text) ? await learned.find(text).catch(() => null) : null;
       if (superseded()) return cancelled();
       // Done already, before these words were handed on: not to be done again (the windows put away, above).
       let note = already ? `Already done, before this: ${already}. Do only the rest.` : '';
@@ -1332,7 +1361,7 @@ export function createVoiceRunner({
         if (superseded()) return cancelled();
         if (replayed.ok) {
           learned.used(known.key).catch(() => undefined);
-          return { steps, outcome: ok(replayed.text) };
+          return { steps, outcome: ended(ok(replayed.text), text, said, told) };
         }
         if (replayed.cancelled) return { steps, outcome: null };
         // They moved the mouse it was moving: left to them, and no model takes it up instead.
@@ -1348,7 +1377,7 @@ export function createVoiceRunner({
         const shut = await screenFree();
         if (shut) return { steps, outcome: bad(shut) };
         if (superseded()) return cancelled();
-        return stoppedOr(steps, await assisted(text, note, done, { said, ways: how }), (came) => ended(came, text, said, told));
+        return stoppedOr(steps, await assisted(text, note, done, { said, ways: how, resume: context.resume }), (came) => ended(came, text, said, told));
       }
       // The assistant could, given a model: say where to add one.
       const partly = done.length ? `The saved way did ${done.length} step${done.length > 1 ? 's' : ''}, then stopped` : 'Nothing was done';
@@ -1370,7 +1399,7 @@ export function createVoiceRunner({
     // Their own thing, but Spotify's library couldn't be read: the assistant looks for it, with no search opened first.
     if (outcome.ok && own) {
       if (assistant && !canPost()) return { steps, outcome: bad(`I couldn’t read your Spotify library. ${noInput()}`) };
-      if (await assistantReady()) return stoppedOr(steps, await assisted(text, '', [], { said, ways: how }));
+      if (await assistantReady()) return stoppedOr(steps, await assisted(text, '', [], { said, ways: how, resume: context.resume }), (came) => ended(came, text, said, told));
       return { steps, outcome: bad('I couldn’t read your library in Spotify, so nothing was played.') };
     }
     // A search found the music, but its result wasn't pressed: picking one is the assistant's.
@@ -1380,7 +1409,7 @@ export function createVoiceRunner({
       if (await assistantReady()) {
         await wait(SEARCH_LOAD_MS);
         // What was searched, when it was their choice to search: not "my …", or it'd be looked for among theirs again.
-        return stoppedOr(steps, await assisted(pickGoal || text, '', [], { pick: true, said: pickGoal ? '' : said, ways: how }));
+        return stoppedOr(steps, await assisted(pickGoal || text, '', [], { pick: true, said: pickGoal ? '' : said, ways: how, resume: context.resume }), (came) => ended(came, text, said, told));
       }
       if (assistant) return { steps, outcome: ok(`${outcome.text}. To have me press Play, choose a model for actions in my Settings › Models.`) };
     }
@@ -1546,7 +1575,7 @@ export function createVoiceRunner({
       // "Again", "more" a moment after a scroll or the volume: that once more.
       if (quickFresh() && repeatWords(text)) return true;
       // "Keep going", with a task just failed to go on with: its own, not the talking model's to make something of.
-      if (failedFresh() && AGAIN.test(text)) return true;
+      if (againOf(text)) return true;
       // "Cancel that", "forget that" with no task at work: what was just done, taken back, by the conversation.
       if (TAKES_BACK.test(text) && !assistant?.running) return false;
       if (learned && (await learned.phrase(text).catch(() => null))) return true;

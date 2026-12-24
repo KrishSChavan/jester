@@ -222,7 +222,7 @@ test('text is set outright where a field takes it, read back, and never sent wro
 
 test('scrolling is the scroll area\'s own first, the wheel only when that can\'t, and the end is said', async () => {
   const moved = scriptedDriver({ act: { moved: true, position: 0.4 } });
-  assert.deepEqual(await hostOn(moved.driver).execute({ action: 'scroll', direction: 'down' }, NOTES), { ok: true, detail: 'now 40% of the way' });
+  assert.deepEqual(await hostOn(moved.driver).execute({ action: 'scroll', direction: 'down' }, NOTES), { ok: true, moved: true, detail: 'now 40% of the way' });
   assert.deepEqual(moved.calls, [['act', { snapshot: 11, action: 'scrollPage', value: 'down' }]], 'no pointer, no front');
 
   const stuck = scriptedDriver({ act: { moved: false, position: 0.2 }, frontmost: inFront(50) });
@@ -809,13 +809,14 @@ test('find: more than it lists says how many there are; nothing with every word 
 });
 
 test('find, as he’s told of it: how many of how many, or that these are only the nearest', async () => {
+  const MISHEARD = '. Names said aloud are often misheard: one that fits the rest of what was asked is very likely what was meant';
   const host = createDesktopHost({ driver: { call: async () => ({}) }, openApp: async () => ({ ok: true }), activate: async () => undefined, openUrl: async () => undefined, dispatch: async () => ({ ok: true }), platform: 'darwin' });
   const told = async (query) => (await host.execute({ action: 'find', query }, RESULTS)).detail;
   assert.equal(await told('Next link'), '1 found');
   assert.equal(await told('best budget laptops'), '40 of 44 found, the first down the screen: another word would narrow it');
   // The result itself, and the search box for its one word.
-  assert.equal(await told('Hermes AI Agent by Gnosis Reach Search'), 'nothing has all of those words; the 2 nearest, by the words they share');
-  assert.equal(await told('Hermes Gnosis'), 'nothing has all of those words; the nearest, by the words they share');
+  assert.equal(await told('Hermes AI Agent by Gnosis Reach Search'), `nothing has all of those words; the 2 nearest, by the words they share${MISHEARD}`);
+  assert.equal(await told('Hermes Gnosis'), `nothing has all of those words; the nearest, by the words they share${MISHEARD}`);
   assert.equal(await told('zebra'), 'nothing on screen matches');
 });
 

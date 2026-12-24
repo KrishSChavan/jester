@@ -170,7 +170,10 @@ test('unanswered, the task ends saying what it wasn’t sure of, and clicks noth
     const { host, done } = hulu();
     const phases = [];
     const result = await runDesktopAgent({ goal: GOAL, host, model: scripted({ action: ASK }).model, confirm: noLeave, ...(inquire ? { inquire } : {}), onStep: (step) => phases.push(step), platform: 'darwin' });
-    assert.deepEqual(result, ended, why);
+    // `waiting`: the question, when it was asked and nobody answered, for "keep going" to come back to.
+    const { waiting, ...rest } = result;
+    assert.deepEqual(rest, ended, why);
+    assert.equal(waiting, inquire ? ASK.question : undefined, why);
     assert.deepEqual(done, [], why);
     assert.equal(phases.at(-1).ok, false, why);
   }
@@ -552,7 +555,7 @@ test('a profile pressed without asking: the press waits, the user is asked, and 
   for (const inquire of [async () => null, undefined]) {
     const left = hulu();
     const ended = await runDesktopAgent({ goal: GOAL, host: left.host, model: scripted(wrong).model, confirm: noLeave, ...(inquire ? { inquire } : {}), platform: 'darwin' });
-    assert.deepEqual(ended, { ok: false, say: UNSURE, actions: 0, unanswered: true });
+    assert.deepEqual({ ...ended, waiting: undefined }, { ok: false, say: UNSURE, actions: 0, unanswered: true, waiting: undefined });
     assert.deepEqual(left.done, []);
   }
   // Answered in words that name neither: nothing is pressed, the answer is the model's to go on by, and it's no
@@ -708,7 +711,9 @@ test('the assistant: his question is shown with its choices, answered by voice, 
   const second = assistant.run(GOAL);
   while (!assistant.asking) await tick();
   assistant.heard('never mind');
-  assert.deepEqual(await second, { ok: false, text: UNSURE });
+  const { resume: where, ...ended } = await second;
+  assert.deepEqual(ended, { ok: false, text: UNSURE });
+  assert.equal(where.why, UNSURE, 'where it stopped, for “keep going”');
   assert.deepEqual(pressed, []);
   assert.deepEqual(keeping, [{ about: 'Hulu profile', choice: 'Krish' }], 'the first task’s answer was handed over as it was made; the unanswered one gave nothing');
 

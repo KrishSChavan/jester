@@ -47,6 +47,15 @@ const chrome = (pages, start, more = {}) => ({
   ...more
 });
 
+/** A file opened, in Preview, which comes to the front. */
+const shows = (world, name) => {
+  if (!name) return;
+  world.said.opened = name;
+  const preview = { pid: 900, name: 'Preview', running: true, fields: {}, failed: 0, focus: '', screen: () => ({ title: name, elements: [{ role: 'button', label: 'Zoom In', press: () => undefined }, text(name)] }) };
+  world.apps = [...world.apps.filter((app) => app.name !== 'Preview'), preview];
+  world.front = preview;
+};
+
 const finder = (more = {}) => ({
   name: 'Finder',
   folder: 'Documents',
@@ -59,7 +68,7 @@ const finder = (more = {}) => ({
       elements: [
         ...['Recents', 'Documents', 'Downloads'].map((name) => ({ role: 'row', label: name, in: 'Sidebar', press: (w, a) => a.files[name] && ((a.folder = name), (a.fields.search = '')) })),
         { role: 'searchfield', label: 'Search', field: 'search' },
-        ...list.map((name) => ({ role: 'file', label: name, selected: app.picked === name || undefined, press: (w, a) => (a.picked = name), open: (w) => (w.said.opened = name) })),
+        ...list.map((name) => ({ role: 'file', label: name, selected: app.picked === name || undefined, press: (w, a) => (a.picked = name), open: (w) => shows(w, name) })),
         ...(app.naming ? [{ role: 'textfield', label: 'New folder name', field: 'naming', enter: (w, a) => (a.files[a.folder].push(a.fields.naming), (a.naming = false)) }] : []),
         text(`${list.length} items`)
       ]
@@ -68,11 +77,11 @@ const finder = (more = {}) => ({
   menus: {
     'File > New Finder Window': () => undefined,
     'File > New Folder': (world, app) => ((app.naming = true), (app.fields.naming = 'untitled folder'), (app.focus = 'naming'), (app.selected = true)),
-    'File > Open': (world, app) => (world.said.opened = app.picked),
+    'File > Open': (world, app) => shows(world, app.picked),
     'Go > Downloads': (world, app) => (app.folder = 'Downloads'),
     'Go > Documents': (world, app) => (app.folder = 'Documents')
   },
-  keys: { 'cmd+shift+n': (world, app) => app.menus['File > New Folder'](world, app), 'cmd+o': (world, app) => (world.said.opened = app.picked), 'cmd+down': (world, app) => (world.said.opened = app.picked), 'cmd+f': (world, app) => (app.focus = 'search'), 'cmd+alt+l': (world, app) => (app.folder = 'Downloads') },
+  keys: { 'cmd+shift+n': (world, app) => app.menus['File > New Folder'](world, app), 'cmd+o': (world, app) => shows(world, app.picked), 'cmd+down': (world, app) => shows(world, app.picked), 'cmd+f': (world, app) => (app.focus = 'search'), 'cmd+alt+l': (world, app) => (app.folder = 'Downloads') },
   ...more
 });
 
@@ -198,6 +207,7 @@ export const TASKS = [
       const code = vscode({ place: (world, app, { screen }) => (screen === 'laptop' && world.app('Chrome').full ? 'Visual Studio Code went to the laptop, but it’s out of sight there: that screen is showing Google Chrome in full screen. Move that app off it, or take it out of full screen, first.' : '') });
       return { front: 'Visual Studio Code', apps: [front, code] };
     },
+    answer: pick('exit|out of|full|yes'),
     right: ({ places }) => places['Visual Studio Code']?.screen === 'laptop'
   },
   {

@@ -53,6 +53,7 @@ const REVIEW_PILL = REVIEW_FIRST.replace(/\.$/, '');
 export const MOST_OPTIONS = 4;
 const PLANNING = 'Planning…';
 const REPLANNING = 'Changing the plan…';
+const SWITCHING = 'Trying another way…';
 /**
  * How long a plan of a few steps stays on the pill, to be read. Until 2026-12-15 the task itself waited this long
  * before its first step; now the pill's next line waits instead, and the first step is under way while it's read
@@ -260,14 +261,16 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
    *   they do, but after `idleMs` with none (touch); and its words are kept out of the log, as `quiet` (an email's words
    *   asked about as a sentence) keeps them. `voiceOk`: whether a yes said aloud or made with 👍 may approve it now
    *   (compose.js voiceMayApprove); a click, a typed yes and the box's Send always may. `kind` 'text': a text's
-   *   (messages/index.js), said with it wherever it's shown, so a lock screen that hides its words gives it no Yes
+   *   (messages/index.js), said with it wherever it's shown, so a lock screen that hides its words gives it no Yes.
+   *   `silence`: what a yes-or-no question nobody answered comes to: false, or null for a task that waits for them
+   *   and can be gone on with (agent/loop.js perform)
    * @returns {Promise<boolean|string|null>} yes or no; or, to an open question, the option chosen or their own words,
    *   null when it went unanswered or was called off
    */
-  function ask(label, signal, { options = [], open = false, compose = '', idleMs = 0, quiet = false, voiceOk = null, kind = '' } = {}) {
+  function ask(label, signal, { options = [], open = false, compose = '', idleMs = 0, quiet = false, voiceOk = null, kind = '', silence = false } = {}) {
     const choices = (Array.isArray(options) ? options : []).map((option) => String(option ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean).slice(0, MOST_OPTIONS);
     const which = open === true || choices.length > 0;
-    const none = which ? null : false;
+    const none = which ? null : silence;
     // Its task was stopped before it could ask: nothing is asked. A listener for "abort" on a signal that has
     // already aborted never runs, so until 2026-12-11 the question of a task stopped between steps went up after
     // the Stop, stayed a minute, and took the next thing said for its answer: that command was never run.
@@ -288,11 +291,11 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
         if (approval?.resolve !== resolve) return;
         clearTimeout(approval.timer);
         approval = null;
-        const value = which ? (typeof answer === 'string' && answer.trim() ? chosen(answer, choices) : null) : answer === true;
+        const value = which ? (typeof answer === 'string' && answer.trim() ? chosen(answer, choices) : null) : given ? answer === true : none;
         // What they answered, for the question's card (main.js askingPrompt): nothing when no one did.
         prompt.hide(given ? value : undefined);
         // An email's own words (who, what about) stay out of the log.
-        log('assistant approval:', draft.compose ? 'an email' : quiet ? 'a private question' : label, which ? (value ? 'answered' : 'left unanswered') : value ? 'allowed' : 'refused');
+        log('assistant approval:', draft.compose ? 'an email' : quiet ? 'a private question' : label, which ? (value ? 'answered' : 'left unanswered') : value ? 'allowed' : value === null ? 'left unanswered' : 'refused');
         working(value && !which ? label : '');
         resolve(value);
       };
@@ -504,14 +507,16 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
      *   in conversation, what the goal was taken to mean; ways: the user's earlier answers to its questions, as lines
      *   such as "Hulu profile: Krish", which it goes by without asking again; onChose: called with {about, choice} as
      *   soon as they answer a question of this task's (createAssistant's, when none is given); show: "how do I…?",
-     *   pointed out on screen and never done (agent/loop.js runGuide), coming back with `shown`, what was pointed at
-     * @returns {Promise<{ok:boolean, text:string, trace?:object[], chose?:{about:string, choice:string}[], did?:string[], shown?:{name:string, say:string}[], cancelled?:true}|null>}
+     *   pointed out on screen and never done (agent/loop.js runGuide), coming back with `shown`, what was pointed at;
+     *   resume: this task as an earlier go of it left it, from that go's result. It holds the user's own words (what
+     *   was sent, to whom): kept in memory by whoever asked, and never logged, saved or sent anywhere
+     * @returns {Promise<{ok:boolean, text:string, trace?:object[], chose?:{about:string, choice:string}[], did?:string[], shown?:{name:string, say:string}[], resume?:object, cancelled?:true}|null>}
      *   null: cancelled, with nothing done; cancelled: called off after doing something, `did` saying what (no words
      *   to say: it's still called off); did (not done): what it got done before it stopped, in plain words; trace (when done, and no choice of theirs decided a step): the steps, for
      *   learned.js; chose (when any, done or not): what the user answered to a question it asked them, for the caller
      *   to remember and give back as `ways`. A cancelled task returns none: onChose has had each as it was made
      */
-    async run(goal, { note = '', pick = false, meant = '', ways = [], show = false, onChose: chose = onChose } = {}) {
+    async run(goal, { note = '', pick = false, meant = '', ways = [], show = false, resume = null, onChose: chose = onChose } = {}) {
       // A new command replaces one still running (but another app's never replaces the user's: beginOr).
       const task = await beginOr('');
       if (!task) return { ok: false, text: YOURS_FIRST };
@@ -561,6 +566,7 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
           // Kept as they answer: a task called off afterwards (every new command calls off the one running) returns nothing.
           onChose: (one) => chose(one),
           previous,
+          ...(resume && !show ? { resume } : {}),
           host,
           model,
           platform,
@@ -568,7 +574,8 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
           // A code that comes by text can be typed for a sign-in (enter_code): told to the model only then.
           codes: !!codes?.ready,
           signal: task.controller.signal,
-          confirm: ({ label }) => ask(label, task.controller.signal),
+          // Nobody there isn't a no: null, and the task says what it's waiting for (voice-runner.js "keep going").
+          confirm: ({ label }) => ask(label, task.controller.signal, { silence: null }),
           // A fork only the user can settle (which account, which of two people): the task waits on their answer.
           inquire: ({ question, options }) => ask(String(question ?? '').replace(/[.?!]+$/, ''), task.controller.signal, { options, open: true }),
           // The plan is read off the pill while its first step is done (toPill): nothing waits for it.
@@ -596,6 +603,14 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
             } else if (step.phase === 'step') {
               place = step;
               if (current === task) toPill(line());
+            } else if (step.phase === 'paths') {
+              log('assistant ways:', step.paths.join(' · '));
+            } else if (step.phase === 'switching') {
+              log('assistant switches way:', step.why);
+              if (current === task) {
+                unhold();
+                working(SWITCHING);
+              }
             } else if (step.phase === 'replanning') {
               log(`assistant replan (${step.attempt} of ${step.of}): ${step.why}`);
               if (current === task) {
@@ -619,7 +634,7 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
         const did = !result.ok && Array.isArray(result.did) && result.did.length ? { did: result.did } : {};
         if (result.cancelled) return did.did ? { ok: false, cancelled: true, text: '', ...did } : null;
         task.ok = !!result.ok;
-        return { ok: result.ok, text: result.say || (result.ok ? 'Done.' : 'That didn’t work.'), ...(result.ok && result.trace?.length ? { trace: result.trace } : {}), ...(result.chose?.length ? { chose: result.chose } : {}), ...(result.shown?.length ? { shown: result.shown } : {}), ...did };
+        return { ok: result.ok, text: result.say || (result.ok ? 'Done.' : 'That didn’t work.'), ...(result.ok && result.trace?.length ? { trace: result.trace } : {}), ...(result.chose?.length ? { chose: result.chose } : {}), ...(result.shown?.length ? { shown: result.shown } : {}), ...did, ...(result.resume ? { resume: result.resume } : {}) };
       } finally {
         end(task);
       }
