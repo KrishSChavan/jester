@@ -30,6 +30,7 @@
     "behind-check": "node spikes/behind-check.mjs",
     "hear-check": "node scripts/hear-check.mjs",
     "task-check": "node scripts/task-check.mjs",
+    "path-check": "node scripts/path-check.mjs",
     "speed-check": "node scripts/speed-check.mjs",
     "hands-speed": "node scripts/hands-speed.mjs",
     "noise-check": "node scripts/noise-check.mjs",
