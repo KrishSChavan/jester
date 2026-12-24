@@ -632,7 +632,8 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
         // "The AI model’s replies didn’t make sense" isn't taken for nothing done (2026-12-15: chatgpt.com had opened,
         // and his brain told the user it hadn't). One called off with something done says what, and is still called off.
         const did = !result.ok && Array.isArray(result.did) && result.did.length ? { did: result.did } : {};
-        if (result.cancelled) return did.did ? { ok: false, cancelled: true, text: '', ...did } : null;
+        // What it had begun to send goes with it too, seen through or not (voice-runner.js: "keep going").
+        if (result.cancelled) return did.did || result.resume?.effects?.length ? { ok: false, cancelled: true, text: '', ...did, ...(result.resume ? { resume: result.resume } : {}) } : null;
         task.ok = !!result.ok;
         return { ok: result.ok, text: result.say || (result.ok ? 'Done.' : 'That didn’t work.'), ...(result.ok && result.trace?.length ? { trace: result.trace } : {}), ...(result.chose?.length ? { chose: result.chose } : {}), ...(result.shown?.length ? { shown: result.shown } : {}), ...did, ...(result.resume ? { resume: result.resume } : {}) };
       } finally {

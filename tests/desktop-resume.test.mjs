@@ -60,9 +60,10 @@ test('nobody answering isn’t a no: nothing is done, it says what it’s waitin
   assert.equal(messages.texts(), 1);
   assert.match(plans[0].replan.hint, /waiting for your OK/, 'the planner knows where it stands');
 
-  // A no is an answer: there's nothing to keep going with.
+  // A no is an answer: it's thought out afresh if they say "keep going", with only what was sent by then still known.
   const no = await run({ host: mac().host, model: planner().model, confirm: async () => false });
-  assert.deepEqual([no.declined, no.resume], [true, undefined]);
+  assert.equal(no.declined, true);
+  assert.deepEqual(no.resume, { why: no.say, effects: [], refused: [], answers: [], spent: 0 });
 });
 
 test('gone on with, what was sent isn’t sent again, whatever the new plan says', async () => {

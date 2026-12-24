@@ -598,11 +598,11 @@ test('a new plan that can’t be used, part way through, is told what was wrong 
   assert.equal(planned[1].yourLastPlanWasInvalid, undefined);
   assert.match(planned[2].yourLastPlanWasInvalid, /keys.* Return the plan with that put right\.$/);
   assert.equal(planned[2].replan.why, 'app_missing', 'and it’s still told where things stand');
-  // Unusable twice running, and the task ends there, having asked no third time.
+  // Unusable twice running, it isn't asked for a third time: what's left is worked from the screen (a model that can't be had here).
   const again = scripted(typo, bad, bad);
   const stopped = await runPlannedAgent({ goal: GROCERY, host: fakeTextEdit({ existing: '' }).host, model: again.model, confirm: noAsking, platform: 'darwin' });
   assert.equal(stopped.ok, false);
-  assert.equal(again.requests.length, 3);
+  assert.equal(again.planners().length, 3);
 });
 
 test('tokens: a plan and a step stay small, and a run’s prompts don’t grow', async () => {
@@ -648,15 +648,15 @@ test('tokens: a plan and a step stay small, and a run’s prompts don’t grow',
     // settles, that an app named isn't swapped for its site, and that a kept answer is named for what it was for
     // (about 70 tokens). 3,025 until that night, when "play my relax playlist" was searched for and a stranger's
     // played: "my" things are looked for among the user's own, and none fitting is said and asked (about 45 tokens).
-    // 3,075 until 2026-12-24, when a step's look was told not to do again what's done already and that names are misheard (about 70 tokens).
-    assert.ok(estimateTokens(request) <= 3150, `${estimateTokens(request)} tokens`);
+    // 3,075 until 2026-12-24, when a step's look was told not to do again what's done already and that names are misheard, and that a slider takes a number (about 100 tokens).
+    assert.ok(estimateTokens(request) <= 3185, `${estimateTokens(request)} tokens`);
     assert.ok(JSON.parse(request.prompt).screen.length <= SCREEN_LIMITS.chars);
   }
   // 3,000 until 2026-11-21, and 3,200 until 2026-11-22, for the same lines; 3,300 until 2026-12-07, when place
   // learned to name the window meant by words in its title (VS Code has one per folder: about 10 tokens); 3,325 until
   // 2026-12-15, for the reply tool's line; 3,360 until later that day, for "my" and the app over its site; 3,435
   // until that night, for "my" things looked for among the user's own.
-  for (const request of longest) assert.ok(estimateTokens(request) < 3560, `${estimateTokens(request)} tokens`);
+  for (const request of longest) assert.ok(estimateTokens(request) < 3595, `${estimateTokens(request)} tokens`);
   const without = ({ prompt }) => {
     const { lastResult, memory, ...rest } = JSON.parse(prompt);
     return JSON.stringify(rest).length;

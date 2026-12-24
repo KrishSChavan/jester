@@ -167,7 +167,7 @@ const TIMES = /\d{1,2}(?::\d{2})+(?:[.,]\d+)?/g;
  * again for a badge that had gone from 1 to 2, and three digits pressed in Calculator ended the task as getting
  * nowhere. A clock's figures are still set aside.
  */
-const state = (element) => JSON.stringify([element.value ?? null, element.checked ?? null, !!element.selected, !!element.disabled, plain(element.label).replace(TIMES, '#')]);
+const state = (element) => JSON.stringify([typeof element.value === 'string' ? element.value.replace(TIMES, '#') : element.value ?? null, element.checked ?? null, !!element.selected, !!element.disabled, plain(element.label).replace(TIMES, '#')]);
 
 /**
  * A screen's shape: its app and window, which controls it has, and which one has the focus; not what they hold. Two
@@ -182,6 +182,10 @@ export function screenShape(snapshot) {
 
 /** How far a control goes within its window before it has moved: less is a hover, a focus ring, a rounding. */
 const MOVED_PX = 12;
+/** One thing alone has to go this far: a badge or a spinner settling into place is no list sorted. */
+const ALONE_PX = 40;
+/** What moves by itself: a bar filling, a player's knob. */
+const DRIFTS = new Set(['progress', 'slider', 'scrollbar']);
 /** The controls that are the same on both reads but in another place in the window. */
 function movedAbout(before, after) {
   const at = (snapshot, element) => {
@@ -193,11 +197,18 @@ function movedAbout(before, after) {
   // Each by its whole name, figures and all: "Email 2" and "Email 3" having swapped is a move.
   const name = (element) => [element.role, plain(element.label), plain(element.in)].join('|');
   for (const element of before?.elements || []) left.set(name(element), [...(left.get(name(element)) || []), element]);
-  return (after?.elements || []).filter((element) => {
+  const moved = [];
+  let most = 0;
+  for (const element of after?.elements || []) {
     const was = left.get(name(element))?.shift();
     const [one, other] = [was && at(before, was), at(after, element)];
-    return !!one && !!other && (Math.abs(one.x - other.x) > MOVED_PX || Math.abs(one.y - other.y) > MOVED_PX);
-  });
+    if (!one || !other || DRIFTS.has(element.role)) continue;
+    const far = Math.max(Math.abs(one.x - other.x), Math.abs(one.y - other.y));
+    if (far <= MOVED_PX) continue;
+    moved.push(element);
+    most = Math.max(most, far);
+  }
+  return moved.length > 1 || most > ALONE_PX ? moved : [];
 }
 
 /**

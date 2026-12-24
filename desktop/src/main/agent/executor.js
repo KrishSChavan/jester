@@ -15,11 +15,11 @@
  * Last, what the plan said the screen would show is looked for, and what's missing is the next step, not a "Done".
  */
 
-import { rankPaths } from '../../../../jester-extension/src/common/paths.js';
+import { placesOf, rankPaths } from '../../../../jester-extension/src/common/paths.js';
 import { aboutTheScreen } from '../learned.js';
 import { ASK_LIMITS, classify, taskCaption, validateAction } from './actions.js';
 import { FIND_WAIT_MS, findNamed } from './find-named.js';
-import { aborted, anotherGo, askUser, createRun, insteadOf, learnt, lookStep, modelTrouble, perform, readAgain, screenChars, shortOf, tidy, UNREADABLE, UNSURE_DONE, unseen } from './loop.js';
+import { aborted, anotherGo, askUser, createRun, insteadOf, learnt, lookStep, modelTrouble, perform, readAgain, screenChars, shortOf, showedNothing, tidy, UNREADABLE, UNSURE_DONE, unseen, unsureSay } from './loop.js';
 import { borrowed, pickPlan, PLAN_LIMITS, PLAN_SCHEMA, plannerInput, plannerPrompt, PLANNER_MS, PLANNER_TOKENS, QUESTION_PROMPT, QUESTION_SCHEMA, reactivePlan, shouldPlan, STUCK_WHYS, untilMet, validatePlan, writeTarget } from './plan.js';
 import { plain, screenChanges, screenText } from './screen.js';
 
@@ -37,7 +37,7 @@ const NOT_EMPTY = 'The field already holds other text, so nothing was written: i
 
 const failed = (why, detail) => ({ failed: { why, detail } });
 /** A step by what it does: neither its words for the user nor what it's for make it another. */
-const stepKey = ({ label, outcome, ...step }) => JSON.stringify(step);
+const stepKey = ({ label, outcome, places, ...step }) => JSON.stringify(step);
 const screenNow = async (run) => (run.next ? { ok: true, snapshot: run.next } : run.host.observe());
 
 /** An address as it reads, its %20s and the like put back. */
@@ -136,7 +136,7 @@ async function directStep(run, step) {
     run.next = snapshot;
     return failed('step_failed', `${run.expectApp} isn’t in front, so nothing was done.`);
   }
-  const { label, outcome: _, ...concrete } = step;
+  const { label, outcome: _, places, ...concrete } = step;
   let action = step.action === 'write' ? await compileWrite(run, step, snapshot) : concrete;
   if (step.action === 'click') {
     const clicked = await findClicked(run, step, seen);
@@ -162,11 +162,11 @@ async function directStep(run, step) {
   // The planner has read the screen: an address or text of its that carries something from it is asked about first.
   const carries = step.action === 'open_url' ? decoded(step.url) : step.action === 'write' ? step.text : '';
   const said = [run.goal, run.meant, ...run.said.map(({ answer }) => answer)].join(' ');
-  const borrows = carries ? borrowed(carries, run.planScreen || snapshot, said, { asked: step.action === 'write' && aboutTheScreen(said) }) : '';
-  const outcome = await perform(run, action, seen, { verify: true, patient: VISIBLE_STEPS.has(step.action), borrows });
+  const borrows = carries ? borrowed(carries, run.planScreen || snapshot, said, { asked: step.action === 'write' && aboutTheScreen(said), more: run.planAround, blind: run.planPictured }) : '';
+  const outcome = await perform(run, action, seen, { verify: true, patient: VISIBLE_STEPS.has(step.action), borrows, planned: true });
   if (outcome.stop) return outcome;
   // Done once already, with the user's OK: that's this step, and it isn't done twice.
-  if (outcome.repeated) return { passed: true };
+  if (outcome.repeated) return { passed: true, before: true };
   // An app that isn't installed ends it there. One that is, and didn't come forward in time, is the model's to
   // look at, as any failed step is: until 2026-12-11 every failure to open was "missing", so it never looked,
   // the new plan gave the same step back, and the task ended on an app that was by then in front.
@@ -211,20 +211,27 @@ async function firstRead(run) {
 }
 
 /** A step for the model's eyes: over when it says so, or when the screen does. */
-async function eyesOn(run, { what, until, text, told, info, maxCalls }) {
+async function eyesOn(run, { what, until, text, enter = false, told, info, maxCalls }) {
   const start = await screenNow(run);
   if (start.ok) run.next = start.snapshot;
   // The text may be in after all (a busy app's write can land late): it's never put in twice.
-  if (text && start.ok && (await holds(run, start.snapshot, text))) return { passed: true };
+  const typed = !!text && start.ok && (await holds(run, start.snapshot, text));
+  // Typed isn't sent: one with Enter after it is done when that's pressed, which the text in its field doesn't show.
+  // Until its review (2026-12-24) it did, and "Sent." was said of a message still in the box.
+  if (typed && !enter) return { passed: true };
+  if (typed) {
+    what = `${what}: the text is in its field already, so never type it again. All that's left is Enter: press it, unless the screen shows it has gone`;
+    text = '';
+  }
   // What's already on screen proves nothing: it has to appear.
   const watching = until && start.ok && !untilMet(start.snapshot, until);
-  const done = text ? (screen) => holds(run, screen, text) : watching ? (screen) => untilMet(screen, until) : null;
+  const done = text && !enter ? (screen) => holds(run, screen, text) : watching ? (screen) => untilMet(screen, until) : null;
   const { done: shown, finished, stop, stuck } = await lookStep(run, { what, done, maxCalls, info: { ...info, ...(text ? { text } : {}), ...(told ? { told } : {}) } });
   if (stop) return { stop };
   if (stuck) return { stuck };
   if (shown) return { passed: true };
   // Done as far as could be told, but unseen (loop.js finishing): said so, and nothing of it is learned (learnt).
-  if (finished.ok) return { passed: true, say: finished.say, ...(finished.unconfirmed ? { unconfirmed: true } : {}) };
+  if (finished.ok) return { passed: true, say: finished.say, ...(finished.unconfirmed || finished.unseen ? { unconfirmed: true } : {}) };
   // It says it can't be done. Until 2026-12-24 that was the end: "Chrome is in full screen there" was said, with
   // View › Exit Full Screen in the menu bar. It's one way that failed, and there may be another (recover).
   return { stuck: { why: 'gave_up', say: finished.say || 'I couldn’t do that.', hint: finished.say } };
@@ -257,8 +264,17 @@ async function askPlanner(run, input, { again = false, picture = null } = {}) {
 
 /** The kinds of step after which the screen isn't the one the plan was made on. */
 const MOVES_ON = new Set(['open_url', 'menu', 'press', 'click', 'write', 'look']);
-/** What "New" is, by key or by menu: another way to a new document isn't a second new document. */
-const makesNew = (step) => (step.action === 'press' ? /^(?:cmd|ctrl|command|control)\+n$/i.test(String(step.keys).replace(/\s/g, '')) : step.action === 'menu' && /(?:^|>)\s*new\b[^>]*$/i.test(String(step.path)) && !/window|tab|folder/i.test(String(step.path)));
+/**
+ * What a step makes a new one of, or '': "new" by key or by menu is one thing, so another way to a new document isn't
+ * a second new document; a new folder or tab is known only by the same step.
+ */
+const makesNew = (step) => {
+  if (step.action === 'press') return /^(?:cmd|ctrl|command|control)\+n$/i.test(String(step.keys).replace(/\s/g, '')) ? 'new' : /\+(?:n|t)$/i.test(String(step.keys)) ? stepKey(step) : '';
+  if (step.action !== 'menu' || !/(?:^|>)\s*new\b[^>]*$/i.test(String(step.path))) return '';
+  return /window|tab|folder/i.test(String(step.path)) ? stepKey(step) : 'new';
+};
+/** Whether two names are one app's: "Code", "Visual Studio Code". */
+const sameApp = (one, other) => !!plain(one) && !!plain(other) && (plain(one).includes(plain(other)) || plain(other).includes(plain(one)));
 
 /**
  * What's known of each step of a path before any of it's done, for its score (common/paths.js scorePath): whether
@@ -323,11 +339,15 @@ async function checkPath(run, path, snapshot) {
 }
 
 /** The words of an answer that leaves the task there. */
-const LEAVE_IT = /^\W*(?:no\b.*|stop\b.*|leave (?:it|that)\b.*|never ?mind\b.*|forget (?:it|that)\b.*|cancel\b.*|i[’']?ll do (?:it|that)\b.*|nothing)$/i;
+const LEAVE = "(?:no(?: thanks| thank you| need)?|nope|stop(?: it| there| here| now| trying)?|(?:just )?leave (?:it|that|this)(?: there| here| alone| be| for now| as it is)?|(?:it|that)[’']?s (?:fine|okay|ok|all right)|never ?mind|forget (?:it|that|about it)|cancel(?: it| that)?|don[’']?t(?: bother| worry)?(?: about it)?|i[’']?ll (?:do|handle|sort) (?:it|that|this)(?: myself| later)?|nothing|okay|ok|please|thanks|thank you)";
+/** The whole of a short answer: "No, use the other window" says what to do, and is gone on with. */
+const LEAVE_IT = new RegExp(`^\\W*(?!(?:okay|ok|please|thanks|thank you)\\W*$)${LEAVE}(?:[\\s,.!;—-]+(?:and )?${LEAVE})*\\W*$`, 'i');
 /** Rounds of new ways with nothing more done between them, before the user is asked; and all the rounds a task may have. */
 const ROUNDS = Object.freeze({ idle: 2, most: 6 });
 /** A window with fewer controls than this to go on is shown to the planner as a picture too, when it can be. */
 const THIN = 6;
+/** How many ways may be left because the model's replies made no sense: past that it's the model, not the way. */
+const GARBLED = 2;
 /** How often what the plan said would show may be found missing and gone back to. */
 const SHORTFALLS = 2;
 
@@ -353,7 +373,7 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
   const { goal, meant, note, previous, ways, host, onStep, signal, platform, limits, now } = run;
   /** Steps that failed as things stood: no way that starts with one is tried again (checkPath). */
   run.struckSteps = new Set();
-  // Time and turns are the whole task's, however many goes it took.
+  // The time is the whole task's, however many goes it took; one asked for again still gets half of it, and its turns.
   run.startedAt -= Math.min(before.spent || 0, limits.runBudgetMs / 2);
 
   /** What was asked for, and the places (1, 2…) of those that are done. */
@@ -361,23 +381,25 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
   const finished = new Set(before.finished || []);
   /** The ways tried, and why each stopped: for a planner to go round. */
   const tried = [...(before.tried || [])];
-  /** The labels of the steps done, and those steps, which a new way may not do again. */
+  /** The labels of the steps done. */
   const done = [...(before.done || [])];
-  const doneSteps = new Set(before.doneSteps || []);
-  let madeNew = before.madeNew || '';
+  /** The new documents, folders and tabs made in this go at it, and in which app. Not kept for a later go: by then the user may be anywhere. */
+  const madeNew = new Map();
   /** The steps done with nothing on screen to show for it, and what each finished: taken back if the next gets stuck. */
   const unseenSteps = new Map();
   let plan = null;
 
+  const answers = () => [...new Set([...run.chose.map((item) => `${item.about}: ${item.choice}`), ...(before.answers || [])])];
   const close = (result) => ({
     ...result,
     calls: run.calls,
     ...(run.pictures ? { pictures: run.pictures } : {}),
-    // Not kept past a no or a stop: a no is an answer, and "keep going" after it would ask the same again. One that's
-    // done keeps it too, for "try again, it didn't work" (disputed).
-    ...(result.cancelled || result.declined
-      ? {}
-      : { resume: { why: result.say, did: result.did || [], outcomes, finished: [...finished], tried: tried.slice(-6), done: done.slice(-12), doneSteps: [...doneSteps], madeNew, effects: run.effects.list(), refused: [...run.refused], answers: [...new Set([...run.chose.map((item) => `${item.about}: ${item.choice}`), ...(before.answers || [])])], spent: now() - run.startedAt } })
+    // One that's done keeps it too, for "try again, it didn't work" (disputed); and one called off, or said no to, for
+    // what it had sent by then: gone on with, it would send that again. After a no it's only that, and what they
+    // answered: the rest is thought out afresh.
+    ...(result.declined
+      ? { resume: { why: result.say, effects: run.effects.list(), refused: [...run.refused], answers: answers(), spent: 0 } }
+      : { resume: { why: result.say, did: result.did || [], outcomes, finished: [...finished], tried: tried.slice(-6), done: done.slice(-12), effects: run.effects.list(), refused: [...run.refused], answers: answers(), spent: now() - run.startedAt } })
   });
   const cancelled = () => close(run.end(false, '', { cancelled: true }));
   // What the user said stands in for the caption until the plan gives a shorter one.
@@ -400,6 +422,8 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
     const chars = await screenChars(run, { ...rest, macNow }, plannerPrompt(platform));
     // Words a planned step carries are looked for on this screen, the one the planner read (directStep).
     run.planScreen = snapshot;
+    run.planAround = macNow;
+    run.planPictured = false;
     return plannerInput({ ...rest, macNow, screen: screenText(snapshot, { goal: [goal, meant].filter(Boolean).join(' '), chars }) });
   };
   /** A picture for a window whose controls say too little, when one can be taken. */
@@ -419,7 +443,10 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
   if (planned) {
     onStep({ phase: 'planning' });
     const picture = await pictured(first.snapshot);
-    const asked = await askPlanner(run, await input(run.next || first.snapshot, stoodAt), { picture, again: true });
+    const told = await input(run.next || first.snapshot, stoodAt);
+    // Words in a picture can't be looked up: what it plans to type or open is asked about by that (plan.js borrowed).
+    run.planPictured = !!picture;
+    const asked = await askPlanner(run, told, { picture, again: true });
     if (asked.stop) return close(asked.stop);
     plan = asked.plan || plan;
   }
@@ -435,10 +462,15 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
   const got = () => (outcomes.length ? finished.size : done.length);
   let gotAtRound = got();
   let asked = 0;
+  /** A new plan couldn't be had, and what's left was worked from the screen instead, once: why it was needed. */
+  let unplanned = '';
+  let garbled = 0;
   /** The last step that passed with nothing on screen to show for it. */
   let unconfirmed = '';
   /** What the model said of the last step, which it saw through. */
   let closing = '';
+  /** Its last step showed nothing, and the check of it couldn't be made: said, never a plain "Done". */
+  let unsure = false;
 
   /** The run's honest end: how far it got, and why it stopped. */
   const stopped = (reason, extra = {}) => {
@@ -459,19 +491,33 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
     onStep({ phase: 'plan', labels });
     await onPlan(labels);
   };
-  /** A step a way needn't do: what it's for is finished, or it was done already and is still so. */
-  const spare = (step, front) => {
-    if (step.outcome && finished.has(step.outcome)) return true;
-    if (madeNew && makesNew(step) && (!run.expectApp || plain(madeNew) === plain(run.expectApp))) return true;
-    if (!doneSteps.has(stepKey(step))) return false;
-    // An app opened before is only still open here if it's the one in front.
-    return step.action !== 'open_app' || !front || plain(front).includes(plain(step.name)) || plain(step.name).includes(plain(front));
+  /**
+   * The steps of a way that are still to do: all but those for something finished, and a second new document. The rest
+   * is done again however often it was done before: a page may have been left, a key gone to another window. What was
+   * sent or bought is never sent twice whatever is here (loop.js perform).
+   */
+  const stillToDo = (steps, front) => {
+    const over = (step) => !!step.outcome && finished.has(step.outcome);
+    let app = front || '';
+    return steps.filter((step, index) => {
+      if (step.action === 'open_app') {
+        app = step.name;
+        if (!over(step)) return true;
+        // Open already, but what comes next is done in it: it has to be in front.
+        const rest = steps.slice(index + 1);
+        const next = rest.findIndex(({ action }) => action === 'open_app');
+        return (next < 0 ? rest : rest.slice(0, next)).some((after) => !over(after));
+      }
+      if (step.action === 'open_url') app = '';
+      const thing = makesNew(step);
+      return !over(step) && !(thing && madeNew.has(thing) && sameApp(madeNew.get(thing), app));
+    });
   };
   /**
    * The best of the ways left, scored on the screen as it is now; its steps become the queue. False when there's none.
    */
   const choose = async (snapshot) => {
-    const left = paths.map((path) => ({ ...path, steps: path.steps.filter((step) => !spare(step, snapshot?.app?.name)) })).filter((path) => path.steps.length);
+    const left = paths.map((path) => ({ ...path, steps: stillToDo(path.steps, snapshot?.app?.name) })).filter((path) => path.steps.length);
     const checked = new Map();
     for (const path of left) checked.set(path, await checkPath(run, path, snapshot));
     const needed = outcomes.map((_, place) => place + 1).filter((place) => !finished.has(place));
@@ -493,15 +539,30 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
     paths = paths.filter((other) => other.how !== path.how || JSON.stringify(other.steps.map(stepKey)) !== path.key);
     return true;
   };
-  /** A plan taken up: its ways, each known by its steps, those that are the same as one already tried left out. */
+  /**
+   * A plan taken up: its ways, each known by its steps, those that are the same as one already tried left out. What was
+   * asked for is the first list, and stays so: a later plan that lists only what it's about to do, or words it
+   * another way, is read by it. Until its review (2026-12-24) the later list took its place, and "open Notes, Mail and
+   * Calendar" was done with Calendar never opened.
+   */
   const take = (fresh) => {
     plan = fresh;
-    if (fresh.outcomes?.length && !outcomes.length) outcomes = fresh.outcomes;
-    else if (fresh.outcomes?.length && !finished.size) outcomes = fresh.outcomes;
-    else if (JSON.stringify(fresh.outcomes) !== JSON.stringify(outcomes)) for (const path of fresh.paths) {
-      // What's left, listed anew: its numbers aren't the first list's, so nothing is taken for finished by them.
-      delete path.covers;
-      for (const step of path.steps) delete step.outcome;
+    if (!outcomes.length) {
+      outcomes = fresh.outcomes || [];
+      // Numbers of no list, or of one that's gone, finish nothing.
+      finished.clear();
+      if (!outcomes.length) for (const path of fresh.paths) for (const step of path.steps) delete step.outcome;
+    }
+    else if (fresh.outcomes?.length || !fresh.reactive) {
+      const places = placesOf(fresh.outcomes, outcomes, (place) => !finished.has(place));
+      for (const path of fresh.paths) {
+        for (const step of path.steps) {
+          const place = places[step.outcome - 1] || 0;
+          if (place) step.outcome = place;
+          else delete step.outcome;
+        }
+        if (path.covers) path.covers = [...new Set(path.steps.map((step) => step.outcome).filter(Boolean))];
+      }
     }
     if (fresh.doneWhen?.length) run.doneWhen = fresh.doneWhen;
     paths = fresh.paths.map((path) => ({ ...path, key: JSON.stringify(path.steps.map(stepKey)) }));
@@ -511,7 +572,7 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
   if (!(await choose(run.next || first.snapshot))) {
     // Nothing it planned can be done here (an app not installed): the ways are asked for again, told so.
     const [none] = paths;
-    queue = none ? none.steps.filter((step) => !spare(step)) : reactivePlan().paths[0].steps;
+    queue = none ? stillToDo(none.steps) : reactivePlan().paths[0].steps;
     paths = paths.slice(1);
   }
   await announce();
@@ -528,8 +589,10 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
     tried.push(tidy(`${how ? `${how}: ` : ''}${step.label || 'worked from the screen'} (${hint || say || why})`, 240));
     run.switched = true;
     // What showed nothing isn't counted on now that the step after it is stuck: it may be why.
-    for (const place of unseenSteps.values()) finished.delete(place);
     const soFar = done.map((label) => (unseenSteps.has(label) ? `${label} (nothing showed for it)` : label));
+    for (const place of unseenSteps.values()) finished.delete(place);
+    // Once: what a later way then finishes isn't taken back for them.
+    unseenSteps.clear();
     if (got() > gotAtRound) idleRounds = 0;
     gotAtRound = got();
     const seen = await readAgain(run, 1);
@@ -541,7 +604,11 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
       await announce();
       return { on: true };
     }
-    if (plan.reactive && !planned) return { result: stopped(say) };
+    // No plan was ever made of it, or none could be: the replies are what's wrong, not the way.
+    if (why === 'invalid') garbled += 1;
+    if (plan.reactive && (!planned || why === 'invalid')) return { result: stopped(say) };
+    if (garbled > GARBLED) return { result: stopped(say) };
+    run.invalid = run.invalidTotal = 0;
     if (run.calls >= limits.maxModelCalls || rounds >= ROUNDS.most) return { result: stopped(say) };
     const report = { finished: [...finished].map((place) => outcomes[place - 1]).filter(Boolean), done: soFar, tried: tried.slice(-6), stuckOn: step.label, why, hint: hint || say };
     if (idleRounds >= (limits.replans ?? ROUNDS.idle)) {
@@ -562,11 +629,18 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
     idleRounds += 1;
     onStep({ phase: 'replanning', attempt: rounds, of: ROUNDS.most, why });
     const picture = await pictured(front);
-    const reply = await askPlanner(run, await input(run.next || front, report), { again: true, picture });
+    const told = await input(run.next || front, report);
+    run.planPictured = !!picture;
+    const reply = await askPlanner(run, told, { again: true, picture });
     // The model not answering now isn't why the step failed: that's what's said.
     if (reply.stop) return { result: reply.stop.cancelled ? close(reply.stop) : stopped(say) };
     if (signal?.aborted) return { result: cancelled() };
-    if (!reply.plan) return { result: stopped(say) };
+    if (!reply.plan) {
+      // Cut off, or no plan: what's left is worked from the screen, as when the first one can't be used.
+      if (unplanned) return { result: stopped(say) };
+      unplanned = say;
+      reply.plan = reactivePlan();
+    }
     if (reply.plan.blocked && !reply.plan.paths.length) return { result: stopped(reply.plan.blocked) };
     take(reply.plan);
     if (await choose(run.next || front)) {
@@ -595,7 +669,9 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
       if (outcome.failed && outcome.failed.why !== 'app_missing') {
         const { why, detail } = outcome.failed;
         const told = { action: step.label, ok: false, detail: tidy(detail, 240) };
-        const taken = await eyesOn(run, { what: step.label, text: step.action === 'write' ? step.text : '', told, info, maxCalls: stepCalls });
+        const taken = await eyesOn(run, { what: step.label, text: step.action === 'write' ? step.text : '', enter: step.enter === true, told, info, maxCalls: stepCalls });
+        // Open after all, only late: it's the one the next keys are for.
+        if (taken.passed && step.action === 'open_app') run.expectApp = step.name;
         outcome = taken.stuck ? { stuck: { ...taken.stuck, why: STUCK_WHYS.includes(taken.stuck.why) && taken.stuck.why !== 'gave_up' ? why : taken.stuck.why, hint: taken.stuck.hint || detail } } : taken;
       } else if (outcome.failed) {
         outcome = { stuck: { why: outcome.failed.why, say: outcome.failed.detail, hint: outcome.failed.detail } };
@@ -603,40 +679,59 @@ export async function runPlannedAgent({ pick = false, onPlan = () => undefined, 
       if (outcome.stop) return close(outcome.stop);
 
       if (outcome.passed) {
-        done.push(step.label);
-        doneSteps.add(stepKey(step));
+        if (!outcome.before || !done.includes(step.label)) done.push(step.label);
         // ⌘N that showed nothing may have made nothing: File › New is still a way then.
-        if (makesNew(step) && !outcome.unconfirmed) madeNew = run.expectApp || run.next?.app?.name || 'here';
+        if (makesNew(step) && !outcome.unconfirmed) madeNew.set(makesNew(step), run.expectApp || run.next?.app?.name || '');
         queue = queue.slice(1);
         // The last step for something asked for: it's done, whichever way the rest goes.
         if (step.outcome && !queue.some((next) => next.outcome === step.outcome)) finished.add(step.outcome);
+        for (const place of step.places || []) finished.add(place);
         if (outcome.unconfirmed) unseenSteps.set(step.label, step.outcome);
+        // Shown now, whatever a step before it for the same thing showed.
+        else if (step.outcome) for (const [label, place] of unseenSteps) if (place === step.outcome) unseenSteps.delete(label);
         closing = outcome.say || '';
         if (outcome.unconfirmed) unconfirmed = step.label;
         continue;
       }
 
-      if (!STUCK_WHYS.includes(outcome.stuck.why)) return stopped(outcome.stuck.say);
+      if (!STUCK_WHYS.includes(outcome.stuck.why)) return stopped(outcome.stuck.why === 'model' && unplanned ? unplanned : outcome.stuck.say);
       if (signal?.aborted) return cancelled();
       const next = await recover(step, outcome.stuck);
       if (next.result) return next.result;
     }
 
     if (signal?.aborted) return cancelled();
-    // What the plan said would show, looked for: what isn't there is the next step, not a "Done".
-    const missing = await shortOf(run);
+    // What the plan said would show, looked for, with anything asked for that no step is known to have done: what isn't
+    // there is the next step, not a "Done".
+    const open = outcomes.map((_, place) => place + 1).filter((place) => !finished.has(place));
+    const { missing, untold } = await shortOf(run, open.map((place) => outcomes[place - 1]));
     if (signal?.aborted) return cancelled();
-    if (!missing.length) break;
+    // Not one of these was seen to be done, and it couldn't be checked: they're gone and looked at.
+    const left = missing.length ? missing : untold ? open.map((place) => outcomes[place - 1]) : [];
+    if (!left.length) {
+      for (const place of open) finished.add(place);
+      unsure = untold && (showedNothing(run) || (!!unconfirmed && unconfirmed === done.at(-1)));
+      break;
+    }
     if (run.shortfalls >= SHORTFALLS || run.calls >= limits.maxModelCalls) {
       run.unconfirmed = true;
-      return close(run.end(true, `${UNSURE_DONE} What I can’t see: ${missing.join('; ')}.`, { unconfirmed: true }));
+      return close(run.end(true, `${UNSURE_DONE} What I can’t see: ${left.join('; ')}.`, { unconfirmed: true }));
     }
     run.shortfalls += 1;
-    const what = tidy(`The screen doesn’t show this yet: ${missing.join('; ')}. Look at how it is now, and do what’s left for it. If it is so already, finish.`, 300);
-    queue = [{ label: tidy(missing[0], PLAN_LIMITS.label), action: 'look', what }];
+    // What these come under isn't finished after all, or no other way to it would be tried; which that is can't always
+    // be told, and then none of it is.
+    const back = placesOf(left, outcomes, () => false).filter(Boolean);
+    const places = back.length === left.length ? back : outcomes.map((_, place) => place + 1);
+    for (const place of places) finished.delete(place);
+    const what = tidy(`The screen doesn’t show this yet: ${left.join('; ')}. Look at how it is now, and do what’s left for it. If it is so already, finish.`, 300);
+    queue = [{ label: tidy(left[0], PLAN_LIMITS.label), action: 'look', what, places }];
     unconfirmed = '';
   }
 
+  if (unsure) {
+    run.unconfirmed = true;
+    return close(run.end(true, unsureSay(closing || plan.say), { unconfirmed: true }));
+  }
   const say = closing || (unconfirmed && !run.doneWhen.length ? `I did “${unconfirmed}”, but it doesn’t show on screen, so I can’t be sure it took.` : plan.say) || 'Done.';
   return close(run.end(true, say, { ...learnt(run), ...(run.unconfirmed ? { unconfirmed: true } : {}) }));
 }

@@ -26,7 +26,7 @@ export const PLANNER_TOKENS = 2400;
 /** How long it may take: longer than a step, being made once for all of them. */
 export const PLANNER_MS = 25_000;
 /** Why a step got stuck, as a replan is told. */
-export const STUCK_WHYS = Object.freeze(['app_missing', 'no_effect', 'no_field', 'field_not_empty', 'step_failed', 'step_too_long', 'gave_up']);
+export const STUCK_WHYS = Object.freeze(['app_missing', 'no_effect', 'no_field', 'field_not_empty', 'step_failed', 'step_too_long', 'gave_up', 'invalid']);
 
 const FIELDS = {
   open_app: ['name'],
@@ -277,23 +277,65 @@ export function plannerInput({ goal, meant = '', platform, front = '', screen = 
 const BORROWED_CHARS = 14;
 /** An address, a site or an email as it's written: short, and still something copied. */
 const ADDRESSES = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b/gi;
+/** A figure of four digits or more, however it's spaced: a code, an account, a phone number. */
+const FIGURES = /\d(?:[\d\s().,-]*\d)?/g;
+const digitsIn = (text) => (String(text).match(FIGURES) || []).map((one) => ({ one: one.trim(), digits: one.replace(/\D/g, '') })).filter(({ digits }) => digits.length >= 4 && !/^(?:19|20)\d\d$/.test(digits));
+/** Words so common that a few of them in a row are nobody's: "in the middle of the". */
+const COMMON = new Set('the a an and or of to in on at is are be it its this that my your with for as was has have been from by you me we our they them he she not no do does will would can could should i if so up out all one new now then than there here what when who how which into about just more some any'.split(' '));
+const wordsOf = (text) => plain(text).match(/[\p{L}\p{N}]+/gu) || [];
+
+/** Everything on a screen that can be read off it, a string each: its controls', and its landmarks'. */
+const shownOn = (snapshot, more = '') =>
+  [
+    snapshot?.window?.title,
+    ...(snapshot?.elements || []).flatMap(({ label, value, placeholder }) => [label, value, placeholder]),
+    ...(snapshot?.landmarks || []).flatMap(({ label, value, text: says, url }) => [label, value, says, url]),
+    ...String(more || '').split('\n')
+  ].filter((one) => typeof one === 'string' && one.trim());
+
 /**
  * What a planned address or text carries from the screen that the user never said, or '': a planner that reads the
  * screen could be talked by a page into opening an address with what's on it, or typing it somewhere. Found, the
  * step is asked about (loop.js perform). Someone who asked for what's on screen ("put this address in a note") meant
  * its words: only a site or an address they didn't say counts then.
+ *
+ * Until its review (2026-12-24) only a control's whole name counted: "code 482913" out of a longer line, or half of a
+ * message, went by. Now it's any address, any figure of four digits or more, and any few words in a row, wherever on
+ * the screen they are.
  * @param {string} given  the address, decoded, or the text
  * @param {object} snapshot
  * @param {string} said  the user's words, and what they were taken to mean
+ * @param {{asked?:boolean, more?:string, blind?:boolean}} [options]  asked: they asked for what's on screen; more: what
+ *   else the planner read (macNow); blind: it was shown a picture, whose words aren't known here, so anything of these
+ *   that the user didn't say counts as from it
  */
-export function borrowed(given, snapshot, said, { asked = false } = {}) {
+export function borrowed(given, snapshot, said, { asked = false, more = '', blind = false } = {}) {
   const has = plain(given);
   const spoken = plain(said);
-  const shown = (snapshot?.elements || []).flatMap(({ label, value }) => [label, value]).filter((one) => typeof one === 'string' && one.trim());
-  const words = plain(shown.join('\n'));
-  for (const [address] of has.matchAll(ADDRESSES)) if (words.includes(address) && !spoken.includes(address)) return address;
+  const shown = shownOn(snapshot, more);
+  const screen = plain(shown.join('\n'));
+  const onIt = (text) => blind || screen.includes(text);
+  // "Search google for…" is google.com said; an email address is said whole or not at all.
+  const named = (address) => spoken.includes(address) || (!address.includes('@') && hasWord(spoken, address.split('.').at(-2) || address));
+  for (const [address] of has.matchAll(ADDRESSES)) if (onIt(address) && !named(address)) return address;
   if (asked) return '';
-  return shown.map(plain).find((one) => one.length >= BORROWED_CHARS && has.includes(one) && !spoken.includes(one)) || '';
+  const theirFigures = digitsIn(spoken).map(({ digits }) => digits);
+  const itsFigures = digitsIn(shown.join('\n')).map(({ digits }) => digits);
+  for (const { one, digits } of digitsIn(has)) if ((blind || itsFigures.some((other) => other.includes(digits) || digits.includes(other))) && !theirFigures.some((other) => other.includes(digits))) return one;
+  const whole = shown.map(plain).find((one) => one.length >= BORROWED_CHARS && has.includes(one) && !spoken.includes(one));
+  if (whole) return whole;
+  // A few words in a row that are on the screen too, two of them at least that the user never said.
+  const mine = new Set(wordsOf(said));
+  const line = ` ${wordsOf(shown.join(' \n ')).join(' ')} `;
+  const words = wordsOf(given);
+  for (let from = 0; from < words.length; from++) {
+    let to = from;
+    while (to < words.length && to - from < 12 && line.includes(` ${words.slice(from, to + 1).join(' ')} `)) to += 1;
+    const run = words.slice(from, to);
+    const meant = run.filter((word) => word.length > 2 && !COMMON.has(word));
+    if (run.join(' ').length >= BORROWED_CHARS && meant.length >= 3 && meant.filter((word) => !mine.has(word)).length >= 2) return run.join(' ');
+  }
+  return '';
 }
 
 /**

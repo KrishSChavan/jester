@@ -6246,7 +6246,7 @@ async function handsAsked(frame) {
       return voiceRunner.scriptsAsk(text);
     case 'run': {
       // Where the server's conversation chose to have it done, and how the user likes things done, go with it.
-      const doing = () => voiceRunner.run(text, { talking: true, said: frame.said, context: frame.context || {},
+      const doing = () => voiceRunner.run(text, { talking: true, said: frame.said, context: frame.context || {}, ...(frame.by === 'Hermes' ? { outside: true } : {}),
         ...(frame.where === 'computer' || frame.where === 'browser' ? { where: frame.where } : {}),
         ...(Array.isArray(frame.ways) ? { ways: frame.ways.slice(0, 12).map((line) => String(line).slice(0, 120)) } : {}) });
       // Hermes's, from the server: it takes this Mac's turn at the pointer and keys as another app's would, behind any
@@ -6716,7 +6716,7 @@ async function start() {
       run: (text, more = {}) => {
         // Cancelled by whoever asked: his task is stopped.
         more.signal?.addEventListener('abort', () => void assistant.cancel(null, { commands: false }), { once: true });
-        return voiceRunner.run(text, { talking: true, said: text, ...(more.where ? { where: more.where } : {}), ...(more.ways?.length ? { ways: more.ways } : {}) });
+        return voiceRunner.run(text, { talking: true, said: text, outside: true, ...(more.where ? { where: more.where } : {}), ...(more.ways?.length ? { ways: more.ways } : {}) });
       },
       inquire: (asked) => assistant.inquire(asked),
       // Another app's computer use waits its turn behind whatever's at work, and has it while it works (acting-lock.js).

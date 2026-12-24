@@ -786,6 +786,51 @@ test('a task that can be picked up is kept half an hour, given back where it sto
   }
 });
 
+test('"keep going" is about the user’s own last task: never another app’s, one let go of, or the one before it (the review, 2026-12-24)', async () => {
+  const given = [];
+  const resume = { why: 'x', effects: [{ key: 'k', state: 'done', label: 'Send' }] };
+  const outs = [];
+  const assistant = { ready: async () => true, running: false, cancel() {}, replay: async () => assert.fail('nothing learned is replayed'), run: async (goal, options) => (given.push([goal, !!options.resume]), outs.length ? outs.shift() : { ok: true, text: 'Done.' }) };
+  const inFront = { claims: false };
+  const { runner } = rig({ assistant, browser: { claims: async () => inFront.claims, run: async () => assert.fail('Chrome doesn’t know what these hands sent') } });
+  const stuck = { ok: false, text: 'Stopped.', resume };
+  const TASK = 'text Trisha the plan by hand';
+
+  outs.push(stuck);
+  await runner.run(TASK, { talking: true });
+  // Another program's, and Hermes's: it neither takes theirs up nor takes its place.
+  await runner.run('rename the budget file to final', { talking: true, outside: true });
+  await runner.run('keep going', { talking: true, outside: true }).catch(() => undefined);
+  assert.ok(!given.slice(1).some(([goal, on]) => goal === TASK || on), 'another app never goes on with the user’s');
+  // Chrome in front by then: still these hands', which know what was sent.
+  inFront.claims = true;
+  outs.push(stuck);
+  await runner.run('keep going');
+  assert.deepEqual(given.at(-1), [TASK, true]);
+  inFront.claims = false;
+
+  // Another task, called off with nothing done: it's that one now, begun again.
+  outs.push(null);
+  await runner.run('rename the budget file to final', { talking: true });
+  await runner.run('keep going');
+  assert.deepEqual(given.at(-1), ['rename the budget file to final', false]);
+
+  outs.push(stuck);
+  await runner.run(TASK, { talking: true });
+  await runner.run('never mind');
+  assert.equal(await runner.knows('keep going'), false, 'let go of');
+});
+
+test('a sentence of two things whose music got stuck: "keep going" doesn’t do the first again', async () => {
+  const given = [];
+  const assistant = { ready: async () => true, running: false, cancel() {}, replay: async () => assert.fail(), run: async (goal) => (given.push(goal), { ok: false, text: 'stuck' }) };
+  const { runner, sent } = rig({ assistant });
+  await runner.run('press command n then play jazz on Spotify');
+  await runner.run('keep going');
+  assert.equal(given.at(-1), 'Play jazz on Spotify');
+  if (sent) assert.ok(sent.filter((call) => JSON.stringify(call).includes('"n"')).length <= 1);
+});
+
 test('Chrome saying no tab matched isn’t done: it’s said as not done, not learned, and can be tried again', async () => {
   // Chrome 0.2.2 answers ok for it (2026-11-13: "close my YouTube and my canvas tabs" was learned from that).
   const learned = await learnedStore();

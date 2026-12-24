@@ -231,7 +231,9 @@ test('the Mac’s assistant hands back what it did, and one called off after doi
     assistant.cancel();
     throw Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
   };
-  assert.deepEqual(await assistant.run(GOAL), { ok: false, cancelled: true, text: '', did: ['Opened chatgpt.com'] });
+  const { resume: left, ...off } = await assistant.run(GOAL);
+  assert.deepEqual(off, { ok: false, cancelled: true, text: '', did: ['Opened chatgpt.com'] });
+  assert.deepEqual(left.did, ['Opened chatgpt.com'], 'and where it stopped, for “keep going”');
   // Called off with nothing done: nothing, as ever.
   screen = WORDLE;
   globalThis.jesterDoneModel = async () => {

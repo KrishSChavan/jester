@@ -16,14 +16,14 @@
 import { requiresConfirmation } from '../../../../jester-extension/src/common/agent-permissions.js';
 import { createMemory, MEMORY_LIMITS, updateMemory } from '../../../../jester-extension/src/common/task-memory.js';
 import { addDid, shortName, siteOf } from '../../../../jester-extension/src/common/done-so-far.js';
-import { createEffects, effectKey } from '../../../../jester-extension/src/common/paths.js';
+import { createEffects, effectKey, sameText } from '../../../../jester-extension/src/common/paths.js';
 import { parseShortcut } from '../os-actions.js';
 import { secretIn } from '../vault-memory.js';
 import { ASK_LIMITS, askLabel, ASKS_SECRET, classify, describeAction, menuPath, PICTURES_PER_TASK, PLAYS, QUESTIONS_PER_TASK, quoted, READ_ACTIONS, shellLine, shellTyped, stillMeant, taskCaption, validateGuideTurn, validateTurn } from './actions.js';
 import { ARRANGE_PILL, arrangeWords } from './arranger.js';
 import { whoIsAsked, whoKept, whoMeant } from './fork.js';
 import { DESKTOP_SCHEMA, GUIDE_SCHEMA, guidePrompt, systemPrompt } from './prompt.js';
-import { elementById, findTarget, plain, SCREEN_LIMITS, screenText } from './screen.js';
+import { elementById, findTarget, hasWord, plain, SCREEN_LIMITS, screenText } from './screen.js';
 
 /**
  * A step's calls and a run's were 6 and 16 until 2026-11-14, when "work out 15 percent of 80" in Calculator took
@@ -389,23 +389,37 @@ async function whoFirst(run, action, seen) {
  * screen, and a model that can't see it asks to send it again.
  */
 function sensitiveKey(action, screen) {
-  const where = `${screen?.app?.name || ''} / ${screen?.window?.title || ''}`;
+  const where = `${screen?.app?.name || ''} / ${titleOf(screen)}`;
   const element = action.id === undefined ? null : elementById(screen, action.id);
   // A switch pressed when it's on is another step from one pressed when it's off: he may need to put it back.
   const now = TOGGLE_ROLES.has(element?.role) && element.checked !== undefined ? ` when ${element.checked ? 'on' : 'off'}` : '';
   if (now && action.action === 'click') return `click ${element.label}${now} in ${where}`;
   if (action.action === 'type') return `type ${action.text}${action.enter ? ', Enter' : ''} in ${where}`;
   if (action.action === 'click') return `click ${element?.label || action.under || action.what || action.id} in ${where}`;
-  if (action.action === 'press') return `press ${action.keys} in ${where}`;
-  if (action.action === 'menu') return `menu ${(action.resolved || menuPath(action.path)).join(' > ')} in ${where}`;
+  // ⌘⌫ on the next file down is another file gone, not the same one twice.
+  if (action.action === 'press') return `press ${action.keys}${chosenIn(screen)} in ${where}`;
+  if (action.action === 'menu') return `menu ${(action.resolved || menuPath(action.path)).join(' > ')}${chosenIn(screen)} in ${where}`;
   if (action.action === 'drag') return `drag ${elementById(screen, action.from)?.label || action.from} onto ${elementById(screen, action.to)?.label || action.to} in ${where}`;
   return `${action.action} ${action.url || ''} in ${where}`;
 }
 /** Reasons (actions.js classify) for asking that are a message going out, whatever key or button it goes by. */
-const SENDS = /^(?:it may send something|Enter may send it|it may send, buy or delete something)$/;
+const SENDS = /^(?:it may send something|Enter may send it|it may send, buy or delete something|Enter may press a button that sends or buys)$/;
 const SENDING_NAMES = /\b(?:send|reply|post|submit)\b/i;
 /** Fields a message is written in: what's in one is what a Send button, or Return, sends. */
 const MESSAGE_FIELDS = new Set(['textarea', 'textfield', 'combobox']);
+/** A window's title without its unread count: "(1) WhatsApp" is WhatsApp. */
+const titleOf = (screen) => String(screen?.window?.title || '').replace(/^\s*[([]\d+\+?[)\]]\s*/, '').replace(/\s*[([]\d+\+?[)\]]\s*$/, '');
+/** Who a window is with, by its title; '' when it only says the app's name, or nothing. */
+const whoseWindow = (screen) => {
+  const title = titleOf(screen);
+  const app = sameText(screen?.app?.name);
+  return !title || !app || sameText(title) === app ? '' : title;
+};
+/** What's selected in a window, as part of what a key or a command does there; '' when nothing is. */
+const chosenIn = (screen) => {
+  const rows = (screen?.elements || []).filter((element) => element.selected && element.label).map((element) => element.label);
+  return rows.length ? ` on ${rows.slice(0, 20).join(', ')}` : '';
+};
 /**
  * What a sensitive step comes to, so it's never done twice however it's done: Return in the box, the Send button and
  * Message › Send are one send of one text to one person. 2026-12-24 (path-check): a text typed and sent with Return
@@ -421,24 +435,51 @@ export function effectOf(action, screen, reason = '') {
   const written = (item) => (MESSAGE_FIELDS.has(item?.role) && typeof item.value === 'string' ? item.value : '');
   const fields = (screen?.elements || []).filter((item) => written(item) && /message|reply|comment|chat|post|compose/i.test(`${item.label || ''} ${item.placeholder || ''}`));
   const sent = action.action === 'type' ? action.text : written(focused) || (fields.length === 1 ? written(fields[0]) : '');
-  return sent.trim() ? effectKey({ kind: 'send', where: screen?.app?.name, to: screen?.window?.title, text: sent }) : step;
+  return sent.trim() ? effectKey({ kind: 'send', where: screen?.app?.name, to: whoseWindow(screen), text: sent }) : step;
 }
 /** Asked before a step that was begun once and never seen to finish (a driver that didn't answer): it may have gone through. */
 const MAYBE_DONE = 'I may have done this already, and can’t tell.';
+/** Asked before one very like one that was done, or the same with nothing to say it's to the same person. */
+const VERY_LIKE = 'I already sent something very like this.';
+const SAME_AGAIN = 'I already sent this once, and can’t tell if this is to someone else.';
+/** Whether an effect's record says who it was to (effectKey); any but a send is known by what it is. */
+const namesWho = (key) => {
+  const [kind, , to] = JSON.parse(key);
+  return kind !== 'send' || !!to;
+};
 /** The app this address would stand in for: one the user has that wouldn't come forward, and they never asked for its website. */
 export function insteadOf(run, url) {
   if (!run.stuckApps.size) return '';
   const words = [run.goal, run.meant, ...run.said.map(({ answer }) => answer)].join(' ');
-  if (/\b(?:website|web ?site|web player|browser|online|\.com)\b/i.test(words)) return '';
-  const site = String(siteOf(url) || url).toLowerCase().replace(/[^a-z0-9]/g, '');
-  return [...run.stuckApps].find((name) => site.includes(plain(name).replace(/[^a-z0-9]/g, ''))) || '';
+  if (/\b(?:web ?site|web|browser|online|chrome|safari|firefox)\b|\.com\b/i.test(words)) return '';
+  const host = String(siteOf(url) || '').toLowerCase().split('.');
+  // The part of it that's a name: "spotify" of open.spotify.com, "bbc" of bbc.co.uk. A stuck "X" is x.com, not netflix.com.
+  const main = host.at(/^(?:co|com|org|net|gov|ac)$/.test(host.at(-2) || '') && host.length > 2 ? -3 : -2) || '';
+  return [...run.stuckApps].find((name) => {
+    const parts = plain(name).match(/[a-z0-9]+/g) || [];
+    return !!main && (parts.join('') === main || (parts.includes(main) && parts.every((part) => host.includes(part)))) && !hasWord(plain(words), `${main}.com`);
+  }) || '';
 }
 /** The site of an address or of words typed, when it's one the user said no to (perform): '' when it isn't. */
 const refusedIn = (run, action) => {
   if (!run.refused.size) return '';
-  const text = String(action.action === 'open_url' ? action.url : action.action === 'type' ? action.text : '').toLowerCase();
-  return text ? [...run.refused].find((site) => text.includes(site)) || '' : '';
+  let text = String(action.action === 'open_url' ? action.url : action.action === 'type' ? action.text : '');
+  if (!text) return '';
+  // Inside another address too, encoded once or more: google.com/url?q=https%3A%2F%2Fexample.com.
+  const forms = [text];
+  for (let times = 0; times < 3; times++) {
+    try {
+      text = decodeURIComponent(text);
+    } catch {
+      break;
+    }
+    forms.push(text);
+  }
+  // The site or one under it, and no other that ends the same: no to x.com is no no to netflix.com.
+  return [...run.refused].find((site) => siteOf(action.url || '') === site || forms.some((form) => under(form, site))) || '';
 };
+/** Whether an address in this text is of a site under this one: m.example.com of example.com. */
+const under = (text, site) => (String(text).toLowerCase().match(/(?:[a-z0-9-]+\.)+[a-z]{2,}/g) || []).some((host) => host === site || host.endsWith(`.${site}`));
 const SITE_ASKED = 'it opens a site you didn’t name';
 /** How long the app is then given to show what the first press did, before the screen's read again. */
 const TOGGLE_WAIT_MS = 900;
@@ -716,6 +757,8 @@ export function createRun({ goal, previous = [], host, model, confirm, inquire =
      * for one again.
      */
     effects: createEffects(effects),
+    /** Addresses they said yes to, for the rest of this go at it. */
+    okayed: new Set(),
     /** Sites the user said no to: opened by no route for the rest of the task. */
     refused: new Set(refused),
     /** Apps the user has that wouldn't come forward: never traded for their websites (perform). */
@@ -762,6 +805,8 @@ export function createRun({ goal, previous = [], host, model, confirm, inquire =
      * judged by it (finishing).
      */
     lastStep: null,
+    /** What the last step done came to (effectOf), when it was a sensitive one. */
+    lastKey: '',
     /** A finish has been sent back once for a step that changed nothing, and checked once: never more in a task. */
     pushedBack: false,
     checked: false,
@@ -798,12 +843,13 @@ export function createRun({ goal, previous = [], host, model, confirm, inquire =
  * @param {object} [options.judged]  what the group's actions before it left (newGroup)
  * @param {string} [options.borrows]  words of the screen's, unsaid by the user, that a planned step would carry off (plan.js borrowed): it's asked about
  * @param {boolean} [options.patient]  a slow app gets a second look before "nothing changed"
+ * @param {boolean} [options.planned]  a step of a plan's, not one the model chose from the screen
  * @returns {Promise<{stop:object}|{halted:true, repeated?:boolean}|{result:object, moved:boolean}>}
  *   stop: the run is over; halted: not done, or failed, and the rest of its group goes with it
  *   (repeated: because it was done once already, with the user's OK); moved: this was a group's
  *   last action, and something came of it
  */
-export async function perform(run, chosen, seen, { verify = false, judged = newGroup(seen), patient = false, borrows = '' } = {}) {
+export async function perform(run, chosen, seen, { verify = false, judged = newGroup(seen), patient = false, borrows = '', planned = false } = {}) {
   const { host, signal, onStep, memory, platform, goal, confirm, effects, landed } = run;
   // Over a selection a field's id would otherwise add to the end, past what's selected.
   let action = judged.selectedAll && chosen.action === 'type' && chosen.id !== undefined && !chosen.mode ? { ...chosen, mode: 'insert' } : chosen;
@@ -873,7 +919,11 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
   if (no) return notDone(`Not done: the user said no to opening ${no}. Never open it by any route: find another way, or finish with success:false.`);
   if (action.action === 'open_url' && insteadOf(run, action.url)) return notDone(`Not done: the user asked for the ${insteadOf(run, action.url)} app, which they have. Its website isn’t it: open the app again, or finish with success:false.`);
   let verdict = judge(action, judged.screen === seen.snapshot ? [seen.snapshot] : [seen.snapshot, judged.screen], goal, { platform, shell: run.shell });
-  if (borrows && verdict.category !== 'blocked') verdict = { ...verdict, category: 'sensitive', reason: `it uses “${tidy(borrows, 60)}”, from the screen, which you didn’t mention` };
+  // A page they said yes to in this task may be opened again: it's looked at, not sent.
+  if (verdict.reason === SITE_ASKED && run.okayed.has(action.url)) verdict = { category: 'browse', reason: '' };
+  // Said beside why it's asked about anyway (a risky command, a send), never in place of it.
+  const carrying = borrows ? `It uses “${tidy(borrows, 60)}”, from your screen, which you didn’t mention.` : '';
+  if (borrows && verdict.category !== 'blocked' && verdict.category !== 'sensitive') verdict = { ...verdict, category: 'sensitive', reason: `it uses “${tidy(borrows, 60)}”, from the screen, which you didn’t mention` };
   const { category, reason } = verdict;
   if (category === 'blocked') {
     onStep({ phase: 'acted', label, ok: false, detail: reason });
@@ -893,20 +943,30 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
       return { halted: true };
     }
   }
-  let key = category === 'sensitive' ? effectOf(action, seen.snapshot, reason) : null;
-  if (key && effects.state(key) === 'done') {
-    run.repeats += 1;
+  let key = verdict.category === 'sensitive' && action.action !== 'open_url' ? effectOf(action, seen.snapshot, reason) : null;
+  /** Done once already in this task, and to the same person: never again. With nothing to say to whom, and something done since, it's asked (warned). */
+  const already = () => {
+    if (!key || effects.state(key) !== 'done' || !(namesWho(key) || run.lastKey === key)) return null;
+    // A plan's step that was done on another way is passed over (executor.js); a model that keeps asking for it is stopped.
+    if (!planned) run.repeats += 1;
     onStep({ phase: 'acted', label, ok: false, detail: 'not repeated' });
     if (run.repeats >= 2) return { stop: run.end(false, `I’d already done “${label}” once, so I stopped rather than do it again.`) };
     run.lastResult = { action: label, ok: false, detail: 'Already done once in this task, with the user’s OK. It is never repeated: if the goal is done, finish.' };
     return { halted: true, repeated: true };
-  }
+  };
+  /** The question, with what has to be known first: that it may have been done, and what it carries off. */
+  const warned = (question) => {
+    const state = key ? effects.state(key) : '';
+    const first = state === 'uncertain' ? MAYBE_DONE : state === 'done' ? SAME_AGAIN : key && effects.alike(key) ? VERY_LIKE : '';
+    return [first, carrying, question].filter(Boolean).join(' ');
+  };
+  const twice = already();
+  if (twice) return twice;
   /** The screen was read again after the user's yes: the step is done to that read, and checked (the rest of its group was chosen for the read before). */
   let reread = false;
-  if (requiresConfirmation(BOUNDARY, category)) {
+  if (requiresConfirmation(BOUNDARY, verdict.category)) {
     // Asked as a person would ask it; the pill, the log and the model keep the step's own words.
-    let question = askLabel(action, judged.screen, { ...verdict, platform });
-    if (effects.state(key) === 'uncertain') question = `${MAYBE_DONE} ${question}`;
+    let question = warned(askLabel(action, judged.screen, { ...verdict, platform }));
     for (let asked = 1; ; asked++) {
       onStep({ phase: 'asking', label: question });
       // The control it's about, outlined on screen for as long as the question waits (host.js hold).
@@ -932,6 +992,7 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
         }
       }
       if (!approved) return { stop: run.end(false, 'Okay, I didn’t do that.', { declined: true }) };
+      if (action.action === 'open_url') run.okayed.add(action.url);
       if (!RECHECKED.has(action.action)) break;
       // The yes may have taken many seconds: the screen is read again, and the step is done only to what they said
       // yes to (actions.js stillMeant). Changed, they're asked again about what it would be done to now.
@@ -971,7 +1032,10 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
       // Asked in the words for it now, or (it no longer needing a yes on its own) in the words it was asked in.
       if (now.category === 'sensitive') verdict = now;
       key = effectOf(action, seen.snapshot, verdict.reason);
-      question = changedQuestion(askLabel(action, seen.snapshot, { ...verdict, platform }), still.window ? seen.snapshot : null, still.picked);
+      // Now to someone it was sent to already, it may be: looked up again, and warned of again.
+      const sent = already();
+      if (sent) return sent;
+      question = warned(changedQuestion(askLabel(action, seen.snapshot, { ...verdict, platform }), still.window ? seen.snapshot : null, still.picked));
     }
   }
   if (reread) verify = true;
@@ -993,7 +1057,7 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
   onStep({ phase: 'acting', label: action.action === 'arrange' ? ARRANGE_PILL : label });
   let result;
   // Written down before it's tried: one cut off in between is asked about, never simply done again (paths.js createEffects).
-  if (key) effects.begin(key, label);
+  const stood = key ? effects.begin(key, label) : null;
   let threw = false;
   try {
     // The last of a group is checked: what it changed, read once, is the next step's screen.
@@ -1008,7 +1072,7 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
   }
   // Refused or not landed, it's known not to have happened, and may be tried again. One that broke part way isn't.
   if (key && result.ok === true) effects.done(key);
-  else if (key && !threw && !/may have/.test(String(result.detail || ''))) effects.undone(key);
+  else if (key && !threw && !/may have/.test(String(result.detail || ''))) effects.undone(key, stood);
   // The user took the pointer back (host.js handsOff): nothing was done, and the task is theirs.
   if (result.takeover) {
     onStep({ phase: 'acted', label, ok: false, detail: 'the user took over' });
@@ -1026,7 +1090,10 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
     onStep({ phase: 'acted', label, ok: false, detail: tidy(result.detail, 160) });
     return { stop: run.end(false, result.detail, { asking: true }) };
   }
+  // One that did something, and wasn't read after, leaves the read before it stale: a model shown the empty field from
+  // before typed the message again (2026-12-24, its review).
   if (result.snapshot) run.next = result.snapshot;
+  else if (!READ_ACTIONS.has(action.action)) run.next = null;
   // Said outright which way a switch now is: "Changed: switch …" was read as on when the press had turned it off (path-check, 2026-12-24).
   if (result.ok && action.action === 'click' && action.id !== undefined) {
     const before = elementById(seen.snapshot, action.id);
@@ -1070,6 +1137,7 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
   // long page, a value past what's listed).
   const proven = !!result.landed || result.moved === true;
   if (!READ_ACTIONS.has(action.action)) {
+    run.lastKey = key || '';
     run.trace.push(traced(action, seen.snapshot, category, result));
     // What a finish after it is judged by. Only a step that was done: one refused, or not done, left the screen as the one before it did.
     run.lastStep = { changed: proven ? true : result.changed, unseen: result.unseen === true && !proven, sensitive: category === 'sensitive', quiet: quietStep(action, seen.snapshot), toggle: isToggle(action, seen.snapshot), sent: !!key && SENDS.test(verdict.reason || '') };
@@ -1107,15 +1175,24 @@ async function checkDone(run, snapshot, what) {
 }
 
 /**
- * What of the plan's list the screen doesn't show, read afresh: [] when it's all there, it can't be told, or the last
- * step is one nothing on screen would show (a copy, a media key, a message sent with their OK). Each is one of the
- * list's own, never the checker's words: it reads the screen, and what it says next is done.
+ * What of the plan's list the screen doesn't show, read afresh. Each is one of the list's own, never the checker's
+ * words: it reads the screen, and what it says next is done. Until its review (2026-12-24) a check that failed, or
+ * answered in words of its own, came to "nothing's missing", and "Do Not Disturb is on" was said over a switch that
+ * was off.
+ * @param {object} run
+ * @param {string[]} [also]  outcomes asked for that no step is known to have finished: looked for with the rest
+ * @returns {Promise<{missing:string[], untold:boolean}>}  untold: it couldn't be checked. Nothing is missing, and it
+ *   isn't looked for, when the last step is one nothing on screen would show (a copy, a media key, a message sent
+ *   with their OK)
  */
-export async function shortOf(run) {
+export async function shortOf(run, also = []) {
   const last = run.lastStep;
-  if (!run.doneWhen.length || !run.verify || (last && ((last.quiet && !last.toggle) || last.sent))) return [];
+  const silent = !!last && ((last.quiet && !last.toggle) || last.sent);
+  const items = [...new Set([...(silent ? [] : run.doneWhen), ...also])];
+  if (!items.length) return { missing: [], untold: false };
+  if (!run.verify) return { missing: [], untold: true };
   const seen = run.next ? { ok: true, snapshot: run.next } : await readAgain(run, 1);
-  if (!seen.ok || run.signal?.aborted) return [];
+  if (!seen.ok || run.signal?.aborted) return { missing: [], untold: true };
   run.next = seen.snapshot;
   const label = 'Checking it worked';
   run.onStep({ phase: 'acting', label });
@@ -1123,18 +1200,27 @@ export async function shortOf(run) {
   let told = true;
   try {
     const goal = [run.goal, run.meant].filter(Boolean).join(' ');
-    const screen = screenText(seen.snapshot, { goal: [goal, ...run.doneWhen].join(' '), chars: CHECK_CHARS });
-    const verdict = await run.verify({ goal: tidy(run.meant ? goalWords(run.goal, run.meant) : run.goal, 400), doneWhen: run.doneWhen, did: didFrom(run.trace, run.platform), screen, signal: run.signal });
+    const screen = screenText(seen.snapshot, { goal: [goal, ...items].join(' '), chars: CHECK_CHARS });
+    const verdict = await run.verify({ goal: tidy(run.meant ? goalWords(run.goal, run.meant) : run.goal, 400), doneWhen: items, did: didFrom(run.trace, run.platform), screen, signal: run.signal });
     // A caller's own check (a test's) may still say yes or no to the whole.
-    if (verdict === false) missing = [...run.doneWhen];
-    else if (Array.isArray(verdict?.missing)) missing = run.doneWhen.filter((item) => verdict.missing.some((one) => plain(one) === plain(item) || plain(one).includes(plain(item)) || plain(item).includes(plain(one) || '\n')));
-    else told = verdict === true;
+    if (verdict === false) missing = [...items];
+    else if (Array.isArray(verdict?.missing)) {
+      missing = items.filter((item) => verdict.missing.some((one) => plain(one) === plain(item) || plain(one).includes(plain(item)) || plain(item).includes(plain(one) || '\n')));
+      // Something is missing, said in words that are none of these ("Do Not Disturb is off"): which, it isn't known.
+      if (!missing.length && verdict.missing.some((one) => plain(one))) missing = [...items];
+    } else told = verdict === true;
   } catch {
     told = false;
   }
-  run.onStep({ phase: 'acted', label, ok: told && !missing.length, detail: !told ? 'couldn’t check' : missing.length ? `${missing.length} of ${run.doneWhen.length} not there yet` : 'the screen shows it' });
-  return missing;
+  run.onStep({ phase: 'acted', label, ok: told && !missing.length, detail: !told ? 'couldn’t check' : missing.length ? `${missing.length} of ${items.length} not there yet` : 'the screen shows it' });
+  return { missing, untold: !told };
 }
+
+/** Whether the last thing done is one whose effect should have shown, and didn't. */
+export const showedNothing = (run) => {
+  const last = run.lastStep;
+  return !!last && !(last.quiet && !last.toggle) && !last.sent && (last.changed === false || last.unseen);
+};
 
 /**
  * A finish, believed or not (after Freefall's done check, 2026-12-17). One right after a step that changed nothing

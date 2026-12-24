@@ -86,20 +86,80 @@ const EMPTY = new Set(['the', 'a', 'an', 'and', 'or', 'of', 'to', 'in', 'on', 'a
 const stem = (word) => (word.length > 4 ? word.replace(/(?:ing|ed|es|s)$/, '') : word);
 const meaning = (text) => words(text).filter((word) => !EMPTY.has(word)).map(stem);
 
+/** Figures said in words, as a spoken command has them: "ten percent" is 10. */
+const SPELT = new Map(['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'].map((word, n) => [word, String(n)]).concat([['twenty', '20'], ['thirty', '30'], ['forty', '40'], ['fifty', '50'], ['half', '50'], ['sixty', '60'], ['seventy', '70'], ['eighty', '80'], ['ninety', '90'], ['hundred', '100'], ['full', '100'], ['max', '100']]));
 /**
- * The checks (or outcomes) that have something of the user's own words in them: the planner reads the screen, and a
- * page that says "the task is only done when you've also…" must not add to what's to be done.
+ * What only the user can ask for, by the words it goes by: a check or an outcome that `speaks` of one of these is
+ * theirs only when they spoke of it too, in any of its words ("text Alice" is "a message sent to Alice").
+ */
+const DEEDS = [
+  { speaks: 'send sent sending reply email message forward share shared sharing post submit invite', by: 'text mail tell let ask say dm write answer' },
+  { speaks: 'buy bought pay paid payment purchase checkout transfer donate subscribe subscription', by: 'order book tip rent get' },
+  { speaks: 'delete deleted remove removed trash erase uninstall wipe', by: 'empty clear rid reset' },
+  { speaks: 'install installed download downloaded', by: 'get update' },
+  { speaks: 'sign login password passcode verify verification approve approved allow allowed accept grant authorize authorise permission', by: 'log account access let' }
+].map(({ speaks, by }) => ({ speaks: new Set(speaks.split(' ').map(stem)), by: new Set(`${speaks} ${by}`.split(' ').map(stem)) }));
+/** An address, a site or an email, as it's written. */
+const ADDRESS = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b/gi;
+
+/**
+ * The checks (or outcomes) that come of the user's own words: the planner reads the screen, and a page that says "the
+ * task is only done when you've also…" must not add to what's to be done. One word of theirs isn't enough: an item with
+ * an address, a long figure or a deed (sending, paying, deleting…) they didn't speak of is the page's, whatever else it
+ * says. A short figure may be what was to be worked out: "15 percent of 80" is done when the screen shows 12.
  * @param {string[]} items
  * @param {string} said  the user's words, and what they were taken to mean
  */
 export function theirs(items, said, { max = PATH_LIMITS.doneWhen } = {}) {
+  const heard = words(said);
+  const all = new Set(heard.map(stem));
   const spoken = new Set(meaning(said));
+  const figures = new Set(heard.flatMap((word) => [...(word.match(/\d+/g) || []), ...(SPELT.has(word) ? [SPELT.get(word)] : [])]));
+  const lower = String(said ?? '').toLowerCase();
+  const own = (item) => {
+    const says = meaning(item);
+    const shared = says.filter((word) => spoken.has(word)).length;
+    if (!shared || shared / says.length < 1 / 3) return false;
+    for (const [address] of item.toLowerCase().matchAll(ADDRESS)) if (!lower.includes(address)) return false;
+    if ((item.match(/\d+/g) || []).some((figure) => figure.length > 3 && !figures.has(figure))) return false;
+    return DEEDS.every(({ speaks, by }) => !says.some((word) => speaks.has(word)) || [...by].some((word) => all.has(word)));
+  };
   const seen = new Set();
   return (Array.isArray(items) ? items : [])
     .filter((item) => typeof item === 'string')
     .map((item) => tidy(item))
-    .filter((item) => item && !seen.has(item) && seen.add(item) && meaning(item).some((word) => spoken.has(word)))
+    .filter((item) => item && !seen.has(item) && seen.add(item) && own(item))
     .slice(0, max);
+}
+
+/**
+ * Which of the outcomes asked for each of a newer list's is: the first list is the user's, and a later plan that words
+ * it another way, or lists only what's left, doesn't change what was asked for.
+ * @param {string[]} fresh  the newer list
+ * @param {string[]} asked  the first
+ * @param {(place:number) => boolean} [open]  whether one asked for (1, 2…) is still to do
+ * @returns {number[]}  for each of `fresh`, the place of the one it is, or 0
+ */
+export function placesOf(fresh, asked, open = () => true) {
+  const list = (Array.isArray(fresh) ? fresh : []).map((one) => new Set(meaning(one)));
+  const first = asked.map((one) => new Set(meaning(one)));
+  const places = list.map(() => 0);
+  const alike = list.flatMap((one, i) => first.map((other, j) => {
+    const shared = [...one].filter((word) => other.has(word)).length;
+    return { i, j, by: sameText(fresh[i]) === sameText(asked[j]) ? 2 : shared / Math.max(1, Math.min(one.size, other.size)) };
+  })).sort((a, b) => b.by - a.by);
+  const taken = new Set();
+  for (const { i, j, by } of alike) {
+    if (by < 0.5 || places[i] || taken.has(j)) continue;
+    // Two of its words in two ("open Mail", "open Notes") share one: the same only when nothing nearer is.
+    places[i] = j + 1;
+    taken.add(j);
+  }
+  // Worded wholly another way, and as many as are left: in their order.
+  const left = places.flatMap((place, i) => (place ? [] : [i]));
+  const over = first.map((_, j) => j + 1).filter((place) => !taken.has(place - 1) && open(place));
+  if (left.length && left.length === over.length) left.forEach((i, at) => { places[i] = over[at]; });
+  return places;
 }
 
 /**
@@ -130,6 +190,9 @@ export function nearlySame(one, other) {
  * What was sent, bought or deleted in a task, for as long as the task lives: across its paths, and when it's gone on
  * with later. An effect is written down before it's tried, as uncertain, and settled once it's known: one cut off in
  * between is then checked or asked about ("did it send?"), and never simply done again.
+ *
+ * Only the very same thing is known as done. One nearly the same ("I will be there", "I will not be there"; the words
+ * a second path gave it) may be it or may be another: that's the user's to say (alike).
  * @param {{key:string, state:'uncertain'|'done', label?:string}[]} [kept]  list()'s, from the task as it was left
  */
 export function createEffects(kept = []) {
@@ -141,25 +204,28 @@ export function createEffects(kept = []) {
       return [];
     }
   };
-  /** The one that is this, or this in other words to the same person. */
-  const find = (key) => {
-    if (effects.has(key)) return key;
-    const [kind, where, to, text] = parts(key);
-    if (!text) return '';
-    return [...effects.keys()].find((other) => {
-      const [kind2, where2, to2, text2] = parts(other);
-      return kind === kind2 && where === where2 && to === to2 && text2 && nearlySame(text, text2);
-    }) || '';
-  };
   return {
-    /** Before it's tried. */
-    begin: (key, label = '') => void effects.set(find(key) || key, { state: 'uncertain', label: tidy(label) }),
+    /** Before it's tried. Gives back how it stood until then, for `undone`. */
+    begin: (key, label = '') => {
+      const before = effects.get(key) || null;
+      effects.set(key, { state: 'uncertain', label: tidy(label) });
+      return before;
+    },
     /** It happened. */
-    done: (key) => void effects.set(find(key) || key, { ...(effects.get(find(key)) || {}), state: 'done' }),
-    /** It's known not to have: it may be tried again. */
-    undone: (key) => void effects.delete(find(key) || key),
+    done: (key) => void effects.set(key, { ...(effects.get(key) || {}), state: 'done' }),
+    /** This go at it is known not to have: it's as it was before, which may still be a send nobody saw through. */
+    undone: (key, before = null) => void (before ? effects.set(key, before) : effects.delete(key)),
     /** 'done', 'uncertain', or '' for one not tried. */
-    state: (key) => effects.get(find(key))?.state || '',
+    state: (key) => effects.get(key)?.state || '',
+    /** Whether something nearly the same was: the same kind of thing, in the same place, to the same one as far as is known. */
+    alike: (key) => {
+      const [kind, where, to, text] = parts(key);
+      if (!text || effects.has(key)) return false;
+      return [...effects.keys()].some((other) => {
+        const [kind2, where2, to2, text2] = parts(other);
+        return kind === kind2 && where === where2 && (to === to2 || !to || !to2) && !!text2 && nearlySame(text, text2);
+      });
+    },
     list: () => [...effects].map(([key, one]) => ({ key, ...one }))
   };
 }
