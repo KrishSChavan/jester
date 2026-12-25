@@ -193,7 +193,8 @@ export function createChats({ go, onPickedUp }) {
     button.setAttribute('aria-label', 'Delete this chat');
   }
 
-  async function open(id) {
+  /** `at`: how far down it was being read, when it's opened again where it was. */
+  async function open(id, { at = null } = {}) {
     const chat = (await ask({ op: 'get', id }))?.chat;
     if (!chat) return drawList();
     openId = id;
@@ -206,7 +207,7 @@ export function createChats({ go, onPickedUp }) {
     fitBox($('chat-type'));
     go('chat');
     // Read from the end, as a chat is: what was said last is nearest the box to carry on in.
-    $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
+    $('chat-scroll').scrollTop = at ?? $('chat-scroll').scrollHeight;
     return undefined;
   }
 
@@ -264,6 +265,11 @@ export function createChats({ go, onPickedUp }) {
   });
 
   return {
+    open,
+    /** The chat being read, and how far down: for a page about to start itself again (web/shim.js). */
+    get reading() {
+      return openId ? { id: openId, at: Math.round($('chat-scroll').scrollTop) } : null;
+    },
     /** A screen's coming in: Chats is listed afresh as it does. */
     shown(screen) {
       if (screen === 'chats') drawList();

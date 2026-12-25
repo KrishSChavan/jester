@@ -136,6 +136,8 @@ export function createCloudLink({ link: given, device = null, build = null, onWe
   let askedAt = 0;
   let lastState = '';
   let wantsClaim = true;
+  /** When the user last took him up here, whether or not the line was there to say so. */
+  let claimedAt = 0;
   /** Pieces of his voice the server asked for, being made here: id → its AbortController. */
   const making = new Map();
   /** Made, and kept until the server says to play them: id → {bytes, type, at}. */
@@ -233,7 +235,7 @@ export function createCloudLink({ link: given, device = null, build = null, onWe
       // until 2026-12-10 a Mac that came back after the server restarted, or after a blip in its Wi-Fi, took him
       // from the phone they were talking through, which went deaf until its page was tapped. Back at the Mac, it's
       // claimed then (main.js, presence).
-      if (wantsClaim && claims()) send({ t: 'voice-claim' });
+      if (wantsClaim && claims()) send({ t: 'voice-claim', again: true, ...(claimedAt ? { ago: Date.now() - claimedAt } : {}) });
       send({ t: 'presence', idleSeconds: idleSeconds() });
       pushState();
       // What its scripts are, for his brain there: Controls on his website reads them anyway when a Mac comes.
@@ -384,6 +386,7 @@ export function createCloudLink({ link: given, device = null, build = null, onWe
     /** The Mac is the one being talked to: its mic opens if he's listening, and his voice plays here. */
     claim() {
       wantsClaim = true;
+      claimedAt = Date.now();
       send({ t: 'voice-claim' });
     },
     /** The mic's audio, 16 kHz mono floats. */

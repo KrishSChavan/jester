@@ -1803,10 +1803,12 @@ small {
   color: var(--faint);
 }
 
-/* The list of pages. */
-.index .row.go {
+/* The list of pages, and a page's "On this Mac" row, which opens another. */
+.index .row.go,
+.page .cards > .mac-part {
   width: 100%;
   min-height: 50px;
+  padding: 11px 16px;
   justify-content: flex-start;
   border: 0;
   border-radius: 0;
@@ -1814,13 +1816,19 @@ small {
   text-align: left;
 }
 
-.index .row.go:hover {
+.index .row.go:hover,
+.page .cards > .mac-part:hover {
   background: var(--raised-hi);
 }
 
 /* Inside the row: the card's rounded clip would cut a ring drawn outside it. */
-.index .row.go:focus-visible {
+.index .row.go:focus-visible,
+.page .cards > .mac-part:focus-visible {
   outline-offset: -2px;
+}
+
+.mac-part > span:first-child {
+  flex: 1;
 }
 
 .index .glyph {
@@ -1844,7 +1852,8 @@ small {
   min-width: min-content;
 }
 
-.index .aside {
+.index .aside,
+.mac-part .aside {
   max-width: 45%;
   overflow: hidden;
   color: var(--faint);
@@ -1853,11 +1862,13 @@ small {
   text-overflow: ellipsis;
 }
 
-.index .aside[data-tone='warn'] {
+.index .aside[data-tone='warn'],
+.mac-part .aside[data-tone='warn'] {
   color: var(--warn);
 }
 
-.index .chev {
+.index .chev,
+.mac-part .chev {
   width: 16px;
   height: 16px;
   color: var(--faint);

@@ -318,9 +318,13 @@
               <span><strong>Speech model</strong><small id="speech-model-hint"></small></span>
               <select id="speechModel"></select>
             </label>
-            <div class="row">
-              <span><strong>Restart Jester</strong><small>Quit and start again, if something stops responding.</small></span>
+            <div class="row" id="restart-row">
+              <span><strong id="restart-title">Restart Jester</strong><small id="restart-words" aria-live="polite">Quit and start again, if something stops responding.</small></span>
               <button id="restart" type="button">Restart</button>
+            </div>
+            <div class="row" id="restart-server-row" hidden>
+              <span><strong>Restart his server</strong><small id="restart-server-words" aria-live="polite">Starts him again there, on the newest version. About 20 seconds.</small></span>
+              <button id="restart-server" type="button">Restart</button>
             </div>
             <div class="row">
               <span><strong>Check everything</strong><small id="checkup-words">Checks his server, your Mac, iPhone and Chrome, asks each model a one-word question, and says how to fix what’s wrong.</small></span>

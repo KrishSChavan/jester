@@ -17,6 +17,7 @@ import { DESKTOP_LABELS, bindable, describePlan, parseShortcut, wakeHint } from 
 import { watchPairing, watchStatus } from '../main/watch-status.js';
 import { createMessagesPage } from './messages-page.js';
 import { keepChange } from './settings-save.js';
+import { createRestartRow } from './restart-row.js';
 import { macSummaries } from './places.js';
 
 const $ = (id) => document.getElementById(id);
@@ -1108,6 +1109,7 @@ function render() {
   renderStatus();
   renderChrome();
   renderCloud();
+  renderRestart();
   renderPermissions();
   renderPictures();
   renderHearing();
@@ -1893,11 +1895,72 @@ $('watchSpeed').addEventListener('change', (event) => save({ watchSpeed: Number(
 $('watchInvertY').addEventListener('change', (event) => save({ watchInvertY: event.target.checked }));
 $('watch-pair').addEventListener('click', (event) => watchOp(event.target.dataset.op));
 $('watch-cancel').addEventListener('click', () => watchOp('cancel'));
-$('restart').addEventListener('click', (event) => {
-  event.target.disabled = true;
-  event.target.textContent = 'Restarting…';
-  chrome.runtime.sendMessage({ type: 'jester/desktop-restart' });
+// Restarting him (main/restart.js). In the app: this app. On his website, so in his iPhone app and the Mac's window:
+// his server, and his app on the Mac.
+const inMacWindow = !!globalThis.jesterWeb?.macWindow;
+const askRestart = (more) => chrome.runtime.sendMessage({ type: 'jester/desktop-restart', ...more });
+/**
+ * The Mac its row restarts: this window's own, which his server knows; from anywhere else, the one being used. With two
+ * of them, one that was asked stays the one it's about for as long as it says how that went, or offers "anyway".
+ */
+let macAsked = null;
+/** The Mac whose window this is, as it says itself: two of them at home look like one to his server, by their address. */
+let ownMac = '';
+if (inMacWindow) addEventListener('jester-mac', (event) => ((ownMac = String(event.detail?.self || '')), renderRestart()));
+const macShown = () => (restartRows?.mac.showing && macAsked) || (desktop?.server?.macs || []).find(({ id }) => !ownMac || id === ownMac) || null;
+const restartRows = !globalThis.jesterWeb ? null : {
+  server: createRestartRow({
+    button: $('restart-server'),
+    words: $('restart-server-words'),
+    idle: () => 'Starts him again there, on the newest version. About 20 seconds.',
+    ask: ({ anyway }) => askRestart({ what: 'server', ...(anyway ? { anyway } : {}) }),
+    up: () => document.documentElement.dataset.server === 'on',
+    which: () => globalThis.jesterWeb.boot || '',
+    who: () => 'His server'
+  }),
+  mac: createRestartRow({
+    button: $('restart'),
+    words: $('restart-words'),
+    idle: () => 'Quits his app there and starts it again. About 10 seconds.',
+    ask({ anyway }) {
+      return askRestart({ what: 'mac', ...(!macAsked || (inMacWindow && !ownMac) ? {} : { mac: macAsked.id }), ...(anyway ? { anyway } : {}) });
+    },
+    // His server says which Macs are there; with its own line down, nothing's known, so nothing's taken from it.
+    // It's asked through his server: with that out of reach, it can't be, however the Mac is.
+    reached: () => document.documentElement.dataset.server === 'on',
+    up: () => document.documentElement.dataset.server !== 'on' || (desktop?.server?.macs || []).some(({ id }) => !macAsked || id === macAsked.id),
+    // Its line there is another once it's back, though this page never saw it gone (the phone was locked meanwhile).
+    which: () => String((desktop?.server?.macs || []).find(({ id }) => !macAsked || id === macAsked.id)?.line || ''),
+    who: () => `Jester on ${macAsked?.name || macShown()?.name || 'your Mac'}`,
+    drawn: () => ($('restart-title').textContent = inMacWindow ? 'Restart Jester on this Mac' : `Restart Jester on ${macShown()?.name || 'your Mac'}`)
+  })
+};
+function renderRestart() {
+  if (!restartRows) return;
+  $('restart-server-row').hidden = !desktop?.server;
+  // While its Mac's away for this, its row stays as it was.
+  $('restart-row').hidden = restartRows.mac.state === 'idle' && !macShown();
+  for (const row of Object.values(restartRows)) if (row.state === 'idle') row.draw();
+}
+$('restart').addEventListener('click', async (event) => {
+  if (restartRows) {
+    // Before the click: it's about this one from now on, whichever's used meanwhile.
+    macAsked = macShown();
+    return void restartRows.mac.click();
+  }
+  const button = event.target;
+  button.disabled = true;
+  button.textContent = 'Restarting…';
+  const reply = await askRestart();
+  if (reply?.ok !== false) return;
+  button.disabled = false;
+  button.textContent = 'Restart';
+  $('restart-words').textContent = String(reply.text || 'That didn’t work. Try it again.');
 });
+$('restart-server').addEventListener('click', () => restartRows?.server.click());
+// This page was started again with him, as he came back on something newer (web/shim.js): said where it was asked. Not
+// when it was only this page ("restart your iPhone app"): his server never stopped.
+if (globalThis.jesterWeb?.restarted?.server) restartRows.server.back(`Restarted just now${globalThis.jesterWeb.restarted.newer ? ', on the newest version' : ''}.`);
 // His checkup (main/doctor.js): every piece looked at, what's broken first, each with exactly how to fix it.
 const CHECKUP_AREAS = { server: 'Server', mac: 'Mac', phone: 'iPhone', chrome: 'Chrome', here: 'This computer' };
 $('checkup').addEventListener('click', async (event) => {

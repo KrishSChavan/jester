@@ -27,11 +27,12 @@ export const STATUS_TEXT = {
  * @param {{paired?:boolean}} [state.watch]  the Apple Watch (watch.js)
  * @param {{scripts:{id:string, name:string, summary:string, items:object[]}[], scenes:{id:string, name:string}[]}|null} [state.scripts]
  *   the user's scripts shown in the menu bar, and their scenes (scripts.js menu)
+ * @param {{connected:boolean}|null} [state.server]  his server, when this Mac's linked to one: it can be restarted from here
  * @param {boolean} [state.face]  the user's face is scanned: training mode can be switched on (main.js, face-witness.js)
  * @param {string} [state.platform]
  * @returns {{tooltip:string, title:string, items:object[]}} title: beside the icon, on a Mac
  */
-export function trayModel({ engine, settings, missing = [], voice = 'missing', watch = null, ringing = null, scripts = null, face = false, platform = process.platform }) {
+export function trayModel({ engine, settings, missing = [], voice = 'missing', watch = null, ringing = null, scripts = null, face = false, server = null, platform = process.platform }) {
   const on = !!settings?.enabled;
   // Off, the camera's closed and voice, the watch and talking to him carry on.
   const gestures = settings?.gesturesEnabled !== false;
@@ -85,7 +86,7 @@ export function trayModel({ engine, settings, missing = [], voice = 'missing', w
     });
   }
   if (scripts?.scenes?.length) items.push({ id: 'scenes', label: 'Scenes', submenu: scripts.scenes.map((scene) => ({ id: `scene:${scene.id}`, label: scene.name, scene: scene.id })) });
-  items.push({ id: 'controls', label: 'Controls…' }, { id: 'talk', label: 'Talk to Jester…' }, { id: 'settings', label: 'Settings…' }, { type: 'separator' }, { id: 'restart', label: 'Restart Jester' }, { id: 'quit', label: 'Quit Jester' });
+  items.push({ id: 'controls', label: 'Controls…' }, { id: 'talk', label: 'Talk to Jester…' }, { id: 'settings', label: 'Settings…' }, { type: 'separator' }, { id: 'restart', label: 'Restart Jester' }, ...(server ? [{ id: 'restart-server', label: server.connected ? 'Restart Jester’s Server' : 'Restart Jester’s Server — can’t reach it', enabled: server.connected }] : []), { id: 'quit', label: 'Quit Jester' });
   const tooltip = missing.length ? `Jester — needs ${missing.map((item) => item.label).join(' and ')}` : `Jester — ${on ? status : 'off'}`;
   // The extension's badge says the same: asleep looks just like awake otherwise.
   return { tooltip, title: asleep ? 'Zz' : '', items };

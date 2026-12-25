@@ -12,8 +12,8 @@
 import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
 import { useLabel, useWork } from './phone-uses.js';
 
-/** Tools that aren't work to show: a question (it has its own card), staying quiet, and a choice kept or forgotten. */
-export const QUIET_TOOLS = new Set(['ask_user', 'stay_quiet', 'remember_choice', 'forget_choice', 'use_connection']);
+/** Tools that aren't work to show: a question (it has its own card), staying quiet, a choice kept or forgotten, and starting again. */
+export const QUIET_TOOLS = new Set(['ask_user', 'stay_quiet', 'remember_choice', 'forget_choice', 'use_connection', 'restart_jester']);
 
 /** Tools whose rows don't go on a tool card: the list has its own card, a search its sources, a code nothing at all. */
 const NOT_ON_CARD = new Set([...QUIET_TOOLS, 'set_task', 'search_web', 'find_videos', 'read_page', 'search_notes', 'say_code']);

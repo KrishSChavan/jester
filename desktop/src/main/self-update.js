@@ -67,6 +67,8 @@ const PEER_CHECK_MS = 10 * 60 * 1000;
 const SOON_POLL_MS = 5 * 1000;
 /** An update that failed isn't tried again for the same commit before this. */
 const RETRY_FAILED_MS = 12 * 60 * 60 * 1000;
+/** Asked to start again, how long he looks for a new version first. */
+const QUICK_LOOK_MS = 12_000;
 const KEEP_HISTORY = 40;
 const KEEP_TOLD = 100;
 
@@ -208,6 +210,8 @@ export function createSelfUpdate({
   let pending = null;
   let restartWaiting = false;
   let working = false;
+  /** An update's going in right now (working is also only looking for one). */
+  let applying = false;
   let lastCheck = 0;
   /** Following a Mac that's ahead: no waiting for minutes of quiet. The commit it was on, and the timer looking for the moment. */
   let soon = false;
@@ -476,11 +480,15 @@ export function createSelfUpdate({
     return steps;
   }
 
-  /** The update itself, at a calm moment: true when it's in and he only has to start again. */
-  async function apply() {
+  /**
+   * The update itself, at a calm moment: true when it's in and he only has to start again. `asked`: he was asked to
+   * start again (lookQuick), so he says he's back himself, and what was done isn't told on top of it.
+   */
+  async function apply({ asked = false } = {}) {
     const going = pending;
     if (!going || working) return false;
     working = true;
+    applying = true;
     const steps = [];
     let found = {};
     let merged = false;
@@ -534,8 +542,8 @@ export function createSelfUpdate({
       if (going.helpers?.length) await buildHelpers(going.helpers, { steps, notes, again: true });
       pending = null;
       restartWaiting = true;
-      record({ outcome: 'updated', from: going.from, to: going.to, toTime: going.toTime, steps, notes, told: false });
-      log('update: done:', steps.join('; '), notes.length ? `(${notes.join('; ')})` : '', '— starting again at a calm moment');
+      record({ outcome: 'updated', from: going.from, to: going.to, toTime: going.toTime, steps, notes, told: false, ...(asked ? { asked: true } : {}) });
+      log('update: done:', steps.join('; '), notes.length ? `(${notes.join('; ')})` : '', asked ? '— starting again now' : '— starting again at a calm moment');
       return true;
     } catch (err) {
       const step = err.step || 'a step';
@@ -564,7 +572,33 @@ export function createSelfUpdate({
       return false;
     } finally {
       working = false;
+      applying = false;
     }
+  }
+
+  /**
+   * Asked to start again now (restart.js): an update that's there is taken first, as he's going anyway, with none of
+   * the waiting for quiet. Only a quick one: packages to install, or a driver or helpers to build, take minutes, and
+   * those wait for their calm moment as ever. No answer from origin in `limitMs`, and he starts again without it.
+   *
+   * Looked for here, and nothing changed: he may yet be told not to. What takes it is handed back, for once he's going.
+   * @returns {Promise<(() => Promise<boolean>)|null>}  null with nothing to take
+   */
+  async function lookQuick({ limitMs = QUICK_LOOK_MS } = {}) {
+    if (stamp?.packaged) return null;
+    // The files are in already: starting again was all that was left.
+    if (restartWaiting) return async () => true;
+    let limit = null;
+    const late = new Promise((resolve) => (limit = setTimeout(() => resolve('late'), limitMs)));
+    // One being had already may be the one that finds it.
+    const looked = await Promise.race([Promise.resolve(looking || check({ reason: 'asked to start again' })).catch(() => null), late]);
+    clearTimeout(limit);
+    if (looked === 'late') log('update: starting again without a look for a new version: it took too long');
+    // (A driver and helpers are only ever built on the computer they're for: on his Linux server they're no wait at all.)
+    const slow = pending?.lock || ((platform === 'darwin' || platform === 'win32') && (pending?.driver || pending?.helpers?.length));
+    if (looked === 'late' || !pending || working || slow) return null;
+    // It may have found its own calm moment in between.
+    return async () => restartWaiting || apply({ asked: true });
   }
 
   /** What an update waiting needs, if now's a calm moment: the update, or the restart after it. */
@@ -600,6 +634,8 @@ export function createSelfUpdate({
         tell(`I updated my files on ${place} to ${words(entry.to, entry.toTime)}, but I’m still running ${stampWords(stamp)}. Restart me to finish it.`);
         continue;
       }
+      // They asked for the restart that took it: he says he's back, on the newest version (restart.js).
+      if (entry.asked) continue;
       tell(`I updated myself on ${place} while things were quiet: from ${entry.from.slice(0, 7)} to ${words(entry.to, entry.toTime)}${extra.length ? `, and ${listOf(extra)}` : ''}.${missed}${stayed}`);
     }
     if (changed) save();
@@ -652,6 +688,7 @@ export function createSelfUpdate({
     },
     check,
     poll,
+    lookQuick,
     tellDone,
     /** Helpers this copy has never built, built now: what was done (start does it by itself, soon after). */
     buildMissing,
@@ -679,7 +716,7 @@ export function createSelfUpdate({
       return true;
     },
     get state() {
-      return { pending: pending ? { from: pending.from, to: pending.to } : null, restartWaiting, working };
+      return { pending: pending ? { from: pending.from, to: pending.to } : null, restartWaiting, working, applying };
     },
     /** What was done, the newest last. */
     history: () => kept.history.map((entry) => ({ ...entry })),

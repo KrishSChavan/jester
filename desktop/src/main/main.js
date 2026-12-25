@@ -66,6 +66,8 @@ import { createRemoteHands } from './remote-hands.js';
 import { cloudKeyFor, createCloudLink, parseCloudLink, serverOrigin } from './cloud-link.js';
 import { buildFrame, checkoutVersions, cleanBuild, compareVersions, extensionChangedAt, linkGap, ownStamp, REPO_DIR, stampWords, versionLines } from './build-stamp.js';
 import { createSelfUpdate, createUpdateTeller } from './self-update.js';
+import { createRestarts } from './restart.js';
+import { startWatchdog } from './server-watchdog.js';
 import { createBriefs, CHECKIN_MIN, EVENING_AT, EVENING_KEEP_MS, MORNING_ENDS, MORNING_KEEP_MS } from './briefs.js';
 import { callOffer, createOfferRunner, createOfferSource, createOffers, gmailCall, mailOffers, openerLine, replyFit } from './offers.js';
 import { briefingRequest, createBriefingManager } from './briefing-manager.js';
@@ -826,12 +828,12 @@ function desktopState() {
     day: dayState(),
     fakeMedia: !!env.JESTER_FAKE_MEDIA,
     // On a server: whether the Mac's connected. On a Mac: whether it uses him in the cloud, and where.
-    server: SERVER ? { mac: !!remoteHands?.connected } : null,
+    server: SERVER ? { mac: !!remoteHands?.connected, macs: (remoteHands?.list() || []).map(({ id, name, line, abilities }) => ({ id, name, line, restarts: abilities?.restarts === true })) } : null,
     // `refused`: the server no longer takes this Mac's key (it was replaced): signing in again mends it.
     cloud: cloudTarget ? { on: true, server: cloudTarget.origin, connected: !!cloudLink?.connected, reachable: cloudReachable(), refused: !!cloudLink?.refused } : { on: false }
   };
   // Linked, his website's Settings in this Mac's window lists the Mac's own pages as they stand here (places.js).
-  if (cloudTarget && settings) tellCloudWindow(macSummaries({ settings, desktop: state, platform: process.platform }));
+  if (cloudTarget && settings) tellCloudWindow({ ...macSummaries({ settings, desktop: state, platform: process.platform }), self: thisDevice?.id || '' });
   return state;
 }
 
@@ -960,7 +962,7 @@ function toolsState() {
 
 /** His menu, as things stand. */
 function updateTray() {
-  tray?.update(trayModel({ engine, settings, missing: missingFor(permissions, settings), voice: voiceState(), watch: watch?.state, ringing: ring?.ringing || null, scripts: scripts?.menu() || null, face: !!faceprint }));
+  tray?.update(trayModel({ engine, settings, missing: missingFor(permissions, settings), voice: voiceState(), watch: watch?.state, ringing: ring?.ringing || null, scripts: scripts?.menu() || null, face: !!faceprint, server: cloudTarget ? { connected: !!cloudLink?.connected } : null }));
 }
 
 /**
@@ -4043,6 +4045,9 @@ let commandCount = 0;
 async function onVoiceCommand(text) {
   // Said aloud: what's asked about it is asked aloud.
   conversation.spoke();
+  // "Restart yourself", or not to, whatever he's waiting on (restart.js).
+  const waiting = { asking: assistant.asking, label: assistant.asked?.label || '', asked: assistant.asked?.open ? assistant.asked.label : '' };
+  if (restarts?.callsOff(text, waiting) || restarts?.read(text, waiting)) return void conversation.told(text);
   // An answer to the assistant's question, or "stop": the assistant's, not a command.
   if (assistant.heard(text)) return;
   // On purpose, and for him: he answers it as he would anything else, aloud.
@@ -4153,8 +4158,12 @@ async function onTrayAction(id, checked, item) {
       return showSettings({ page: 'permissions' });
     case 'settings':
       return showSettings();
-    case 'restart':
-      return restart();
+    case 'restart': {
+      const no = restartHere();
+      return no ? overlays.toast('Not restarted yet', { tone: 'warn', detail: no }) : undefined;
+    }
+    case 'restart-server':
+      return restartServerFromMenu();
     case 'quit':
       return app.quit();
     default:
@@ -4166,6 +4175,155 @@ async function onTrayAction(id, checked, item) {
 function restart() {
   app.relaunch();
   app.quit();
+}
+
+/**
+ * This Mac's app, asked to start again (his menu, Settings, or his server): '' once it's going, or why it can't just
+ * now. Half way through an update, new files would be left with old packages; and it starts again by itself after.
+ */
+function restartHere({ inMs = 0 } = {}) {
+  if (selfUpdate?.state.applying) return 'It’s part way through updating itself, and starts again on its own once that’s in.';
+  setTimeout(restart, inMs);
+  return '';
+}
+
+/**
+ * On his server: its service starts him again by itself (setup.sh: Restart=always), once he's quit, tidily if he can.
+ * Run by hand, with no service over him, he starts himself, as on a Mac.
+ */
+function restartServer() {
+  if (!env.INVOCATION_ID) app.relaunch();
+  app.quit();
+  setTimeout(() => app.exit(0), 15_000).unref?.();
+}
+
+/** A question of his is waiting on them, in whatever chat, or on whichever Mac. */
+const questionWaiting = () => !!assistant?.asking || askingNow.size > 0 || (remoteHands?.list() || []).some((computer) => computer.asking);
+
+/**
+ * What starting again now would lose, said to the user; '' for nothing. That he's in a conversation isn't it: that's
+ * how it's asked for, and it's all kept. (updateBusy is for starting again unasked, which waits for far more.)
+ */
+function restartLoses() {
+  const computers = remoteHands?.list() || [];
+  if (questionWaiting()) return 'A question of mine is waiting for your answer.';
+  if (outbox.size) return 'An email of yours is about to send.';
+  if (phoneWorks.size) return 'I’m in the middle of something on your iPhone.';
+  const working = computers.find((computer) => computer.running);
+  if (working) return `I’m in the middle of a task on ${working.name}.`;
+  if (assistant?.running) return 'I’m in the middle of a task.';
+  if (chromeLink?.running) return 'I’m in the middle of something in Chrome.';
+  if (teaching) return 'I’m learning your voice.';
+  if (mailBusy) return 'A Google sign-in is open.';
+  if (chatLearner?.status().running) return 'I’m reading your imported chats.';
+  return '';
+}
+
+/** Him, asked to start again (restart.js): from Settings, his menu, in words, or by his own tool. Made in start(). */
+let restarts = null;
+const pagesOf = (app) => (webGateway?.clients || []).filter((client) => client.role === 'page' && (!app || client.build?.app === app));
+function startRestarts() {
+  const startedAt = Date.now();
+  restarts = createRestarts({
+    server: SERVER,
+    linked: () => !!cloudTarget,
+    busy: restartLoses,
+    asking: questionWaiting,
+    // One that's been at it for a minute may be what the restart is for.
+    answering: () => (sessions?.list() || []).some(({ conversation: talk }) => talk?.speaking || (talk?.answeringSince && Date.now() - talk.answeringSince < 60_000)),
+    quiet: () => !(sessions?.list() || []).some((session) => session.conversation?.replying || session.conversation?.speaking),
+    saying: () => (sessions?.list() || []).some((session) => session.conversation?.speaking),
+    hearing: () => !!(listening && speech?.hearing),
+    macs: () => (remoteHands?.list() || []).map(({ id, name, line, abilities }) => ({ id, name, line, restarts: abilities?.restarts === true })),
+    restartMac: (id) => remoteHands.restart(id),
+    kindOf: (device) => ((remoteHands?.list() || []).some(({ id }) => id === device) ? 'mac' : pagesOf('iphone').some((client) => devices?.idOf(client) === device) ? 'iphone' : device ? 'browser' : ''),
+    phoneOpen: () => pagesOf('iphone').length > 0,
+    reloadPhone: (device) => {
+      const open = pagesOf('iphone');
+      const there = open.filter((client) => devices?.idOf(client) === device);
+      for (const client of there.length ? there : open) webGateway.tell(client, { t: 'restart-page' });
+      return open.length > 0;
+    },
+    look: () => selfUpdate?.lookQuick() || null,
+    updating: () => !!selfUpdate?.state.applying,
+    leaving: ({ fresh }) => webGateway?.broadcast({ t: 'restarting', ...(fresh ? { fresh: true } : {}) }),
+    go: SERVER ? restartServer : restart,
+    file: path.join(app.getPath('userData'), 'restarted.json'),
+    stamp: myStamp,
+    // Back, and settled: a page that starts itself again as he comes back (web/shim.js) isn't told on the line it's
+    // about to drop, and aloud only once there's somewhere to say it.
+    there: (device, { written }) => {
+      if (!conversation) return false;
+      if (!SERVER) return written || listening || Date.now() - startedAt > 20_000;
+      const lines = (webGateway?.clients || []).filter((client) => Date.now() - (client.since || 0) > 3000);
+      const theirs = lines.filter((client) => devices?.idOf(client) === device).sort((a, b) => (b.role === 'mac') - (a.role === 'mac'));
+      if (device && !theirs.length) return false;
+      return written ? lines.length > 0 : lines.includes(webGateway?.voiceClient);
+    },
+    // Asked aloud through it, it's the one talked through again once he's back. A Mac nobody's touched for ten minutes
+    // doesn't take his voice as its line opens (cloud-link.js claims), so "restart yourself" from across the room left
+    // him deaf: no "I'm back", and the mic closed. Never from a device they've taken up since (web-gateway.js
+    // giveVoice: his app opened, or tapped, rather than its line having come back), and not in the middle of anything said.
+    regain: (device) => {
+      const voice = webGateway?.voiceClient;
+      if (!SERVER || !device || speech?.hearing || (sessions?.list() || []).some(({ conversation: talk }) => talk?.replying || talk?.speaking)) return;
+      const theirs = webGateway.clients.filter((client) => devices?.idOf(client) === device && Date.now() - (client.since || 0) > 3000).sort((a, b) => (b.role === 'mac') - (a.role === 'mac'));
+      if (theirs.length && !theirs.includes(voice)) webGateway.giveVoice(theirs[0]);
+    },
+    took: (device, at) => webGateway?.took(device, at),
+    say: (text, { written }) => (teaching || (listening && speech?.hearing) ? null : conversation.announce(text, { written: written || !listening })),
+    log
+  });
+  setInterval(() => restarts.tick(), 5000).unref?.();
+}
+
+/** The device these words came from: typed on a page just now, else the one being talked through. */
+const askedFrom = () => (!SERVER ? '' : Date.now() - typedFrom.at < 3000 ? typedFrom.device : activeDevice());
+
+/**
+ * His server, asked to start again from this Mac: over the link, and it says whether it will ('restart-reply'). One
+ * that can't be reached can't be asked, and one from before 2026-12-24 doesn't answer.
+ */
+let serverAnswers = null;
+function askServerRestart({ anyway = false } = {}) {
+  if (!cloudLink?.connected) return Promise.resolve({ ok: false, text: 'This Mac can’t reach his server right now.' });
+  return new Promise((resolve) => {
+    const settle = (reply) => {
+      clearTimeout(timer);
+      if (serverAnswers === settle) serverAnswers = null;
+      resolve(reply);
+    };
+    const timer = setTimeout(() => settle({ ok: false, text: 'His server didn’t answer. It may be on an older version, from before it could be asked.' }), 6000);
+    serverAnswers?.({ ok: false, text: 'It was asked again.' });
+    serverAnswers = settle;
+    cloudLink.send({ t: 'restart', ...(anyway ? { anyway: true } : {}) });
+  });
+}
+/** "Restart Jester’s Server", from the menu bar: said on the screen, and again once he's back, or isn't. */
+let serverHeldAt = 0;
+let serverBackTimer = null;
+async function restartServerFromMenu() {
+  const anyway = Date.now() - serverHeldAt < 60_000;
+  const before = cloudLink?.serverBuild?.commit || '';
+  const reply = await askServerRestart({ anyway });
+  serverHeldAt = reply.busy ? Date.now() : 0;
+  if (!reply.ok) return overlays.toast(reply.busy ? 'Not restarted yet' : 'His server wasn’t restarted', { tone: 'warn', detail: reply.busy ? `${reply.text} Choose it again to restart anyway.` : reply.text });
+  overlays.toast('Restarting his server', { detail: 'He’ll be back in about 20 seconds.' });
+  clearInterval(serverBackTimer);
+  const askedAt = Date.now();
+  let gone = false;
+  serverBackTimer = setInterval(() => {
+    if (!cloudLink?.connected) gone = true;
+    else if (gone && cloudLink.serverBuild) {
+      clearInterval(serverBackTimer);
+      const build = cloudLink.serverBuild;
+      return overlays.toast('His server is back', { detail: build.commit && before && build.commit !== before ? `On the newest version, ${stampWords(build)}` : 'Restarted' });
+    }
+    if (Date.now() - askedAt < 90_000) return undefined;
+    clearInterval(serverBackTimer);
+    return overlays.toast(gone ? 'His server hasn’t come back yet' : 'His server didn’t restart', { tone: 'warn', detail: gone ? 'It’s tried again on its own; look again in a minute.' : 'Try it once more from the menu.' });
+  }, 500);
+  return undefined;
 }
 
 /** Which Jester this is (build-stamp.js): read once, from git in a checkout or the stamp baked into a packaged build. */
@@ -4270,9 +4428,8 @@ function startSelfUpdate() {
     linkHold,
     // How long since anyone touched anything: on the server, its website or a linked Mac (as presence counts it).
     idleSeconds: () => (SERVER ? Math.min((Date.now() - webActiveAt) / 1000, remoteHands?.idleSeconds() ?? Infinity) : powerMonitor.getSystemIdleTime()),
-    // The server's service starts him again by itself (setup.sh: Restart=always), once he's quit, tidily if he can;
-    // a Mac as his menu's Restart does.
-    restart: SERVER ? () => (app.quit(), setTimeout(() => app.exit(0), 15_000).unref?.()) : restart,
+    // On the server its service starts him again; a Mac as his menu's Restart does.
+    restart: SERVER ? restartServer : restart,
     tell: tellUpdate,
     file: path.join(app.getPath('userData'), 'self-update.json'),
     log
@@ -4511,9 +4668,19 @@ function listenToPages() {
       case 'jester/desktop-calibrate':
         showCalibration(pointerDisplay());
         return { ok: true };
-      case 'jester/desktop-restart':
-        restart();
-        return { ok: true };
+      // Settings › General: his server, or his app on a Mac. From his website (the iPhone app and the Mac's window
+      // too) both are the server's to do; from a Mac's own Settings, this app.
+      case 'jester/desktop-restart': {
+        if (SERVER) {
+          const what = message.what === 'mac' ? 'mac' : 'server';
+          // With no `what`, it's a page from before 2026-12-24, which can neither show why not nor ask again.
+          const reply = restarts.ask({ what, anyway: message.anyway === true || message.what === undefined, by: 'button', device: devices?.idOf(sender?.remote) || '', mac: what === 'mac' ? String(message.mac || '').slice(0, 80) : '' });
+          // His app on the Mac: whether it went is known here, and is what the button says.
+          return what === 'mac' && reply.ok ? { ...reply, ...(await restarts.outcome()) } : reply;
+        }
+        const no = restartHere({ inMs: 100 });
+        return no ? { ok: false, text: no } : { ok: true };
+      }
       // Settings › General › Check everything (doctor.js): the whole checkup, found and said.
       case 'jester/desktop-checkup': {
         const report = await checkupNow();
@@ -5842,6 +6009,8 @@ function startWebGateway() {
       // Its part of his checkup, once it's settled in: only what's broken is told (doctor.js).
       macCheckupSoon();
     },
+    // "Restart Jester’s Server", from its menu bar.
+    onRestart: ({ anyway }, computer) => restarts?.ask({ what: 'server', anyway, by: 'button', device: computer.id }) || { ok: false, text: 'He’s still starting.' },
     // What its Jester did about updating itself: told as any line of his is, naming the Mac.
     onUpdate: (text, computer) => tellUpdate(text.replace(/\bthis Mac\b/g, computer.name || 'your Mac')),
     // Its always-on mic went dead, or came back (mic-watch.js): to their phone, once each way.
@@ -5888,7 +6057,7 @@ function startWebGateway() {
     onStep: (chat, step, computer) => macStep(chat, step, computer),
     // A task begun on a computer itself is the chat in front's.
     adopt: () => sessions?.frontKey || 'local',
-    onChange: () => (syncTraining(), post(desktopState()), devicesChanged(), laterSoon()),
+    onChange: () => (syncTraining(), post(desktopState()), devicesChanged(), laterSoon(), restarts?.macsChanged()),
     // The Mac's scripts changed, or the Mac came or went: Controls, on his website, reads them again. A Mac that came,
     // or whose scripts changed, seals its shared files for his phones again (phone-hands.js): at once as it joins (its
     // scripts arrive just after its hello, and remote-hands.js asks again then), and at most every little while after,
@@ -5916,11 +6085,14 @@ function startWebGateway() {
     // A task on the iPhone (phone-tasks.js): the app's poll for its next command, or a word the phone heard.
     onPhoneTask: (asked, options) => phoneTasks.handle(asked, options),
     onZone: (zone) => deviceZone.use(zone),
+    // Which of the user's devices a line is (devices.js): his page in the Mac's window is that Mac.
+    deviceOf: (client) => devices?.idOf(client) || '',
     // Google's sign-in, come back to his own address (google.js landed): no sign-in of his needed, only its state.
     onGoogleBack: (params) => (google ? google.landed(params) : { status: 404, html: 'Not here.' }),
     port: Number(env.JESTER_WEB_PORT) || 8770,
     log,
     onConnect: (client) => {
+      client.since = Date.now();
       // Which of the user's devices it is, for where he's open and whose chat is whose (devices.js).
       devices.join(client);
       // A computer is his hands (and maybe his ears); a browser is his window.
@@ -6087,9 +6259,12 @@ async function fromServer(frame, { moved = false } = {}) {
 /** When the link to his server was last found down: out of reach this long, his window here is this Mac's. */
 let cloudDownSince = Date.now();
 const CLOUD_GONE_MS = 20_000;
+/** It said it was starting again (restart.js): given longer, as a new version may take a moment to come up. */
+let serverLeavingAt = 0;
+const goneAfterMs = () => (Date.now() - serverLeavingAt < 60_000 ? 60_000 : CLOUD_GONE_MS);
 let cloudGoneTimer = null;
 /** His server can be reached: linked now, or not down for long (a restart there takes a few seconds). */
-const cloudReachable = () => !!cloudLink?.connected || Date.now() - cloudDownSince < CLOUD_GONE_MS;
+const cloudReachable = () => !!cloudLink?.connected || Date.now() - cloudDownSince < goneAfterMs();
 
 function startCloudLink() {
   setCloudPage(cloudTarget.page, { onFocus: cloudFocused, reachable: cloudReachable });
@@ -6161,6 +6336,8 @@ function startCloudLink() {
       if (frame?.t === 'chats') {
         return void storage.local.get('cloudMoved').then(({ cloudMoved }) => cloudMoved === cloudTarget.origin && chatSync?.fromServer(frame)).catch((err) => log('chats: couldn’t keep the server’s:', err.message));
       }
+      if (frame?.t === 'restart-reply') return void serverAnswers?.({ ok: frame.ok === true, ...(frame.busy ? { busy: true } : {}), text: String(frame.text || '').slice(0, 300) });
+      if (frame?.t === 'restarting') return void (serverLeavingAt = Date.now());
       if (frame?.t !== 'moved-in') return;
       log(frame.ok ? 'cloud: this Mac’s Jester moved to the server: it’s starting again with it' : `cloud: nothing moved to the server: ${frame.why || 'it didn’t say why'}`);
       if (frame.ok || frame.already) {
@@ -6176,6 +6353,8 @@ function startCloudLink() {
       switches: { enabled: settings?.enabled !== false, gestures: settings?.gesturesEnabled !== false, pointer: settings?.pointerEnabled !== false, training: trainingWanted() } }),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
     onChange: (connected) => {
+      // "Restart Jester’s Server" in his menu is there to choose only while it can be asked.
+      updateTray();
       // Out of reach for a while: his window here is this Mac's, with the chats kept here (windows.js cloudGone).
       clearTimeout(cloudGoneTimer);
       if (connected) cloudBack();
@@ -6185,7 +6364,7 @@ function startCloudLink() {
           if (cloudLink?.connected) return;
           post(desktopState());
           cloudGone();
-        }, CLOUD_GONE_MS);
+        }, goneAfterMs());
         cloudGoneTimer.unref?.();
       }
       post(desktopState());
@@ -6213,6 +6392,8 @@ async function refreshMacAbilities() {
     gestures: settings?.gesturesEnabled !== false,
     watch: !!watch?.state?.paired,
     scripts: (scripts?.count || 0) > 0,
+    // Its app can be asked to start again from his server (restart.js): one from before 2026-12-24 can't.
+    restarts: true,
     ...messagesAbilities(),
     blocked: await blockedNow().catch(() => ({})),
     os: OS_NAME
@@ -6400,6 +6581,11 @@ async function handsAsked(frame) {
     // Mac's own dialog with the code; its answer goes to the server on its own ('phone-paired').
     case 'pair':
       return phonePairing().handle(frame);
+    // This app started again, asked of his server (restart.js, which has seen to it that nothing's lost): once this
+    // answer's gone back.
+    case 'restart':
+      log('restart: his server asked this Mac’s app to start again');
+      return restartHere({ inMs: 500 }) ? { ok: false, updating: true } : { ok: true };
     // His checkup, on the server: this Mac's own part (doctor.js macPart), plain data.
     case 'checkup':
       return doctor ? JSON.parse(JSON.stringify(await doctor.macPart())) : [];
@@ -6456,6 +6642,9 @@ async function start() {
   installMediaPermissions();
   // A server asks no OS for a camera or a mic: browsers ask for their own.
   permissions = SERVER ? [] : readPermissions(process.platform, otherStatuses());
+  startRestarts();
+  // Frozen, his server can't be asked to restart: something beside him sees to that (server-watchdog.js).
+  if (SERVER && env.INVOCATION_ID) startWatchdog({ log });
   if (SERVER) startWebGateway();
   // "Use Jester in the cloud": set in Settings, taken up at launch (changing it restarts him).
   else cloudTarget = parseCloudLink((await storage.local.get('cloudBrain')).cloudBrain?.link);
@@ -7083,6 +7272,8 @@ async function start() {
           ...(HERMES ? { jobs: jobsFor(key) } : {}),
           // The phone's own features (use_phone): on the phone being talked to, or typed from, first (phone-hands.js).
           phone: (request) => (phoneHands ? phoneHands.use({ ...request, device: Date.now() - typedFrom.at < PHONE_TYPED_MS ? typedFrom.device : activeDevice() }) : { ok: false, text: NO_PHONE }),
+          // "Restart yourself": his server, his app on the Mac or the iPhone's page (restart.js).
+          restart: { read: (text, context) => restarts?.read(text, context), callsOff: (text, context) => !!restarts?.callsOff(text, context), cancel: () => restarts?.cancel(), ask: (asked) => restarts.ask({ ...asked, device: askedFrom() }) },
           // Any app on the iPhone, worked by touch through Jester's helper there (work_phone).
           phoneWork: (task, more) => phoneWork(key, hands, task, more)
         }
@@ -7091,6 +7282,8 @@ async function start() {
           knows: async (text) => checkupAsked(text) || voiceRunner.knows(text),
           risky: (text) => voiceRunner.risky(text),
           scriptsAsk: (text) => voiceRunner.scriptsAsk(text),
+          // "Restart yourself" (restart.js): this app.
+          restart: { read: (text, context) => restarts?.read(text, context), callsOff: (text, context) => !!restarts?.callsOff(text, context), cancel: () => restarts?.cancel(), ask: (asked) => restarts.ask(asked) },
           // "How do I…?", pointed out on this screen (show_me).
           show: (how) => showHow(how),
           // Files and folders by name, read-only (find-files.js): "look through my Mac for that file".
@@ -7508,6 +7701,8 @@ async function start() {
 
   // Kept up to date by itself, at calm moments (self-update.js); what it did before a restart is said now.
   startSelfUpdate();
+  // Asked to start again before this, he says he's back (restart.js).
+  void restarts.back().catch((err) => log('restart: couldn’t say he’s back:', err.message));
   // His checkup (doctor.js): a silent one a minute in, telling only what's broken.
   startDoctor();
   if (cloudTarget) {

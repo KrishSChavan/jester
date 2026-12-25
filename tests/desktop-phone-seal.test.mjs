@@ -9,11 +9,14 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkSeal, openBox, sealFor, versionOf } from '../desktop/src/main/phone-seal.js';
 
+/** A private key at its full 32 bytes: node leaves off a leading zero, one key in 256. */
+const whole32 = (key) => Buffer.concat([Buffer.alloc(32), key]).subarray(-32);
+
 /** A phone's key, as the app makes it: the seal it tells the server, and the private bytes kept in its Keychain. */
 function phoneKey() {
   const ecdh = crypto.createECDH('prime256v1');
   const seal = ecdh.generateKeys('base64', 'uncompressed');
-  return { seal, privateKey: ecdh.getPrivateKey() };
+  return { seal, privateKey: whole32(ecdh.getPrivateKey()) };
 }
 
 const FIELDS = { phoneId: 'phone-7f3a', block: 'roku', kind: 'roku-ecp' };

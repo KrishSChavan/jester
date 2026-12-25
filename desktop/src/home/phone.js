@@ -40,6 +40,8 @@ const WORK_STALE_MS = 10 * 60_000;
 const ANSWERED_MS = 10_000;
 /** The server out of reach this long before it's said: a moment's drop as the phone wakes isn't news. */
 const OFFLINE_MS = 4000;
+/** Asked to restart and not back by now, it's more than a restart: it's said as any other time he can't be reached. */
+const RESTART_SLOW_MS = 65_000;
 
 const $ = (id) => document.getElementById(id);
 
@@ -1256,19 +1258,36 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
   // ——— His server, out of reach and back ———
 
   let offlineTimer = null;
+  let slowTimer = null;
   let saidOffline = false;
+  const cantReach = () => {
+    saidOffline = 'offline';
+    toast({ id: 'offline', type: 'warning', title: 'Can’t reach Jester’s server', text: 'Trying again…', ms: null });
+  };
+  let serverWas = html.dataset.server;
   new MutationObserver(() => {
     const server = html.dataset.server;
+    // Each try that fails says "off" again (web/shim.js): how long he's been gone is from the first.
+    if (server === serverWas) return;
+    serverWas = server;
     clearTimeout(offlineTimer);
+    clearTimeout(slowTimer);
     if (server === 'off')
       offlineTimer = setTimeout(() => {
-        saidOffline = true;
-        toast({ id: 'offline', type: 'warning', title: 'Can’t reach Jester’s server', text: 'Trying again…', ms: null });
+        if (!html.dataset.restarting) return cantReach();
+        // Asked to restart (web/shim.js), he's gone because he was told to be: until that's gone on too long to be it.
+        saidOffline = 'restarting';
+        toast({ id: 'offline', type: 'info', title: 'Jester is restarting', text: 'Back in a few seconds.', ms: null });
+        slowTimer = setTimeout(() => {
+          delete html.dataset.restarting;
+          cantReach();
+        }, RESTART_SLOW_MS);
       }, OFFLINE_MS);
     else if (server === 'on' && saidOffline) {
+      const back = saidOffline === 'restarting' ? 'Jester is back' : 'Back online';
       saidOffline = false;
       dismiss('offline');
-      toast({ id: 'online', type: 'success', title: 'Back online', ms: 2200, haptic: '' });
+      toast({ id: 'online', type: 'success', title: back, ms: 2200, haptic: '' });
     }
   }).observe(html, { attributes: true, attributeFilter: ['data-server'] });
 

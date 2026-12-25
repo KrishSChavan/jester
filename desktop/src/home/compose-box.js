@@ -481,6 +481,14 @@ function forget(id) {
   drafts.delete(id);
 }
 
+/**
+ * Whether any email here has something in it that main hasn't got: typed and not saved yet, or refused, or with his
+ * server out of reach. A page about to start itself again (web/shim.js) would lose it.
+ */
+export function composeUnsaved() {
+  return [...drafts.values()].some((draft) => draft.view && !FINAL.has(draft.view.status) && (draft.dirty.size > 0 || !!draft.timer || draft.saving > 0 || !!draft.busy || Object.values(draft.typed).some((text) => String(text || '').trim())));
+}
+
 /** For tests and for phone.js: what the box has for an email now. */
 export function peekCompose(id) {
   const draft = drafts.get(String(id));

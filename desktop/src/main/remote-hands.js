@@ -25,6 +25,7 @@
  *   server → Mac   { t: 'hands', id, op, ...args }            op: knows | risky | scriptsAsk | run | show | confirm | answer | reask | cancel | scripts | scripts-run | find | messages | where | set
  *                                                             | media-now (what's playing: now-playing.js, or null)
  *                                                             | media-do { action: toggle|next|previous|volume, value?, app? } → { ok, media?, text? }
+ *                                                             | restart → { ok, text?, updating? }: its app starts again, just after it answers (restart.js)
  *                                                             | checkup { ping } → its part of his checkup: doctor.js findings (doctor.js macPart)
  *                                                             | seal-for { phones: [{id, seal}] } → { boxes: [{phone, block, kind, version, box, sig}],
  *                                                             unpaired: [phoneId], changed: [phoneId], versions }: its scripts' shared files
@@ -48,6 +49,8 @@
  *                                                             once each way, for his notification to the phone
  *   Mac → server   { t: 'update', text }                      what its Jester did about updating itself (self-update.js):
  *                                                             told here as any line of his is
+ *   Mac → server   { t: 'restart', anyway? }                  "Restart Jester’s Server", from its menu bar: answered with
+ *                                                             { t: 'restart-reply', ok, busy?, text } (restart.js)
  *   Mac → server   { t: 'told', text }                        typed in the Mac's own window: said to him here
  *   Mac → server   { t: 'note', text }                        a line the Mac said itself (a text came in): kept in the
  *                                                             conversation as his, who wrote and never what
@@ -151,6 +154,8 @@ export function namedIn(text, computers) {
  *   card for it goes (main.js showAsking)
  * @param {(text:string, computer:object) => void} [deps.onTold]   typed to him in a computer's own window
  * @param {(text:string, computer:object) => void} [deps.onUpdate]   what a computer's Jester did about updating itself
+ * @param {(asked:{anyway:boolean}, computer:object) => {ok:boolean, busy?:boolean, text?:string}} [deps.onRestart]   this server asked to
+ *   start again, from a computer's menu bar (restart.js)
  * @param {(text:string, computer:object) => void} [deps.onNote]   a line a computer said itself (a text came in), for the conversation to keep
  * @param {(state:object) => void} [deps.onChange]   a computer came, went, or its state changed
  * @param {(change:object) => void} [deps.onScriptsChanged]   a computer's scripts changed, or one came or went: Controls reads them again
@@ -162,7 +167,7 @@ export function namedIn(text, computers) {
  * @param {() => number} [deps.now]
  * @param {number} [deps.armMs]  how long a question asked here is up before a yes to it counts (answer-timing.js)
  */
-export function createRemoteHands({ onMic = () => undefined, onUpdate = () => undefined, onGone = () => undefined, onAsk = () => undefined, onSettled = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onOrbTap = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, onStep = () => undefined, adopt = () => 'local', phones = null, log = () => undefined, now = Date.now, armMs = ARM_MS } = {}) {
+export function createRemoteHands({ onMic = () => undefined, onUpdate = () => undefined, onRestart = () => ({ ok: false, text: 'He can’t restart from here.' }), onGone = () => undefined, onAsk = () => undefined, onSettled = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onOrbTap = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, onStep = () => undefined, adopt = () => 'local', phones = null, log = () => undefined, now = Date.now, armMs = ARM_MS } = {}) {
   /** The computers connected, by the gateway's client: { client, id, name, state, idle, joinedAt, owner }. */
   /**
    * The last computer that went, while none is connected: its name, when it went, what it could do and its scripts.
@@ -230,7 +235,7 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
   }
 
   /** A computer as it's listed: for Settings' Devices, and for him to know of. */
-  const listed = (mac) => ({ id: mac.id, name: mac.name, running: !!mac.state.running, asking: !!mac.state.asking, doing: mac.state.doing || '', engine: mac.state.engine || '', switches: { ...mac.state.switches }, abilities: mac.state.abilities, idleSeconds: idleOf(mac), chat: mac.owner || '', build: mac.client?.build || null });
+  const listed = (mac) => ({ id: mac.id, name: mac.name, line: mac.joinedAt, running: !!mac.state.running, asking: !!mac.state.asking, doing: mac.state.doing || '', engine: mac.state.engine || '', switches: { ...mac.state.switches }, abilities: mac.state.abilities, idleSeconds: idleOf(mac), chat: mac.owner || '', build: mac.client?.build || null });
 
   /** Whose scripts a chat sees: the computer it's on, if it has any; else the one being used that has some. */
   const hasScripts = (mac) => !!(mac?.scripts?.blocks.length || mac?.scripts?.scenes.length);
@@ -607,6 +612,8 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
         onPillHidden(listed(mac));
       } else if (frame.t === 'orb-tap') {
         onOrbTap(listed(mac));
+      } else if (frame.t === 'restart') {
+        mac.client.send({ t: 'restart-reply', ...onRestart({ anyway: frame.anyway === true }, listed(mac)) });
       } else if (frame.t === 'settings') {
         // A setting changed on the Mac (its menu bar, a voice command there): his, everywhere (settings-sync.js).
         onSettings(frame.values, client);
@@ -655,6 +662,18 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
     clients: () => [...macs.keys()],
     /** The computers connected, the one being used first. */
     list: () => [...macs.values()].sort((a, b) => idleOf(a) - idleOf(b) || b.joinedAt - a.joinedAt).map(listed),
+    /**
+     * A computer's own app, asked to start again (restart.js): it answers, then goes. One from before 2026-12-24 can't
+     * be asked, and says so.
+     */
+    async restart(id) {
+      try {
+        const done = await request(byId(id), 'restart');
+        return { ok: done?.ok === true, text: String(done?.text || '').slice(0, 300), ...(done?.updating === true ? { updating: true } : {}) };
+      } catch (err) {
+        return { ok: false, text: /Not something the Mac does/.test(String(err.message)) ? 'it’s an older version, which can’t be asked to' : err.code === 'no_mac' ? 'it isn’t connected' : String(err.message) };
+      }
+    },
     /** What the computer being used says it can do (abilities.js's state), or null with none connected. */
     get abilities() {
       return nearest()?.state.abilities || null;

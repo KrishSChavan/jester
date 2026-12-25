@@ -142,6 +142,9 @@ test('the phone reads when a box’s files last changed, and won’t take an old
       main,
       `import CryptoKit
 import Foundation
+
+/** A private key at its full 32 bytes: node leaves off a leading zero, one key in 256. */
+const whole32 = (key) => Buffer.concat([Buffer.alloc(32), key]).subarray(-32);
 @main enum Ask {
   static func main() throws {
     let a = CommandLine.arguments
@@ -168,7 +171,7 @@ import Foundation
       const made = sealFor({ phoneId: 'phone-7f3a9c21', seal, block: 'lights', kind: 'cync-ble', plaintext });
       return [made.version, made.box];
     };
-    const got = execFileSync(binary, [ecdh.getPrivateKey().toString('base64'), ...box(1765000000123), ...box(null)], { encoding: 'utf8' }).trim().split('\n');
+    const got = execFileSync(binary, [whole32(ecdh.getPrivateKey()).toString('base64'), ...box(1765000000123), ...box(null)], { encoding: 'utf8' }).trim().split('\n');
     assert.deepEqual(got, ['1765000000123', '0', 'true', 'false', 'false'], 'the Mac’s `at` read whole; none is 0; only an earlier one is older');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

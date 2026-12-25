@@ -36,6 +36,9 @@ import { PHONE_USES, useArgs } from '../desktop/src/main/phone-uses.js';
 import { createCloudLink, parseCloudLink } from '../desktop/src/main/cloud-link.js';
 import { createWebGateway } from '../desktop/src/main/web-gateway.js';
 
+/** A private key at its full 32 bytes: node leaves off a leading zero, one key in 256. */
+const whole32 = (key) => Buffer.concat([Buffer.alloc(32), key]).subarray(-32);
+
 // The assistant reaches Electron through chrome-bridge.js: a page list is all it needs here.
 const electron = `data:text/javascript,
   export const app = {}, BrowserWindow = {}, ipcMain = {};
@@ -418,7 +421,7 @@ test('the box the Mac seals carries the block’s checked manifest, and a change
   const manifest = checkManifest(LIGHTS).manifest;
   const job = (made) => sealBoxes({ phones: [{ id: 'phone-use-1', seal }], blocks: [{ id: 'lights', folder: dir, manifest: made }], pins: { 'phone-use-1': { seal } }, sign: () => Buffer.alloc(64, 1).toString('base64') });
   const box = job(manifest).boxes[0];
-  const plain = JSON.parse(openBox({ phoneId: 'phone-use-1', privateKey: ecdh.getPrivateKey(), block: 'lights', kind: 'cync-ble', version: box.version, box: box.box }));
+  const plain = JSON.parse(openBox({ phoneId: 'phone-use-1', privateKey: whole32(ecdh.getPrivateKey()), block: 'lights', kind: 'cync-ble', version: box.version, box: box.box }));
   assert.deepEqual(plain.manifest, manifest);
   assert.deepEqual(plain.manifest.controls.map((control) => control.id), ['on', 'off']);
   assert.equal(plain.v, 1, 'still v1: an older app ignores the manifest');
@@ -929,7 +932,7 @@ test('a jester.json edited alone makes a newer box, so the phone refuses the one
     const seal = ecdh.generateKeys(null, 'uncompressed').toString('base64');
     const plain = (manifest) => {
       const box = sealBoxes({ phones: [{ id: 'phone-use-2', seal }], blocks: [{ id: 'lights', folder: dir, manifest }], pins: { 'phone-use-2': { seal } }, sign: () => Buffer.alloc(64, 1).toString('base64') }).boxes[0];
-      return JSON.parse(openBox({ phoneId: 'phone-use-2', privateKey: ecdh.getPrivateKey(), block: 'lights', kind: 'cync-ble', version: box.version, box: box.box }));
+      return JSON.parse(openBox({ phoneId: 'phone-use-2', privateKey: whole32(ecdh.getPrivateKey()), block: 'lights', kind: 'cync-ble', version: box.version, box: box.box }));
     };
     const before = plain(checkManifest(LIGHTS).manifest);
     assert.equal(before.at, then.getTime());

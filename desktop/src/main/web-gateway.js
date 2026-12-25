@@ -248,6 +248,11 @@ export function landingAddress(pasted, page) {
   return `http://127.0.0.1:${asked.port}/?${new URLSearchParams(kept)}`;
 }
 
+/** A device whose line came back while another was being used waits this long for that one to go. */
+const HELD_MS = 2 * 60_000;
+/** A page that starts itself again is back within this. */
+const PAGE_BACK_MS = 4000;
+
 /**
  * @param {object} options
  * @param {string} options.key
@@ -263,16 +268,34 @@ export function landingAddress(pasted, page) {
  * @param {(client:object) => void} [options.onVoiceClient]   the client being talked to changed
  * @param {object|null} [options.build]   which Jester the server is (build-stamp.js buildFrame): each client's hello is
  *   answered with it ({t:'welcome', build}), and each client's own, as it said it, is kept as `client.build`
+ * @param {(client:object) => string} [options.deviceOf]   which of the user's devices a client is (devices.js idOf)
  * @param {((asked:object, options:{signal:AbortSignal}) => Promise<object>|object)|null} [options.onPhoneTask]   his
  *   iPhone app's side of a task on the phone (phone-tasks.js handle): a poll, held, or a word heard
  */
-export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessage, onStorage, onConnect = () => undefined, onClose = () => undefined, onAudio = () => undefined, onVoiceStatus = () => undefined, onOther = () => undefined, onVoiceClient = () => undefined, onSeen = () => undefined, onZone = () => undefined, onLive = null, onPhoneTask = null, onGoogleBack = null, login = null, log = () => undefined, beatMs = BEAT_MS, build = null }) {
+export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessage, onStorage, onConnect = () => undefined, onClose = () => undefined, onAudio = () => undefined, onVoiceStatus = () => undefined, onOther = () => undefined, onVoiceClient = () => undefined, onSeen = () => undefined, onZone = () => undefined, onLive = null, onPhoneTask = null, onGoogleBack = null, login = null, log = () => undefined, beatMs = BEAT_MS, build = null, deviceOf = (client) => client.device?.id || '', heldMs = HELD_MS }) {
   if (!key || key.length < 16) throw new Error('The web gateway needs a key of at least 16 characters');
   const clients = new Set();
   /** The client being talked to: the mic is theirs, and so is his voice. */
   let voiceClient = null;
+  /**
+   * When each device was last taken up by the user themself (his page opened or tapped, the Mac come back to, or he was
+   * asked something through it), by devices.js's id: kept over its line dropping.
+   */
+  const takenUp = new Map();
+  const usedAt = (client) => takenUp.get(deviceOf(client)) || 0;
+  function took(device, at = Date.now()) {
+    if (!device || at <= (takenUp.get(device) || 0)) return;
+    // The latest last, and only so many: a tab with no id of its own is another each time.
+    takenUp.delete(device);
+    takenUp.set(device, at);
+    if (takenUp.size > 40) takenUp.delete(takenUp.keys().next().value);
+  }
+  /** One whose line came back while they were using another: {client, at}. It's talked through once that one's gone. */
+  let heldClaim = null;
   /** Whether the mic should be open (the continuous assistant is listening). */
   let voiceWanted = false;
+  /** Which start of him this is. */
+  const boot = Date.now().toString(36);
   let clientCount = 0;
   /** Pieces of his voice a Mac's been asked to make: id → {client, finish}. */
   const making = new Map();
@@ -535,7 +558,15 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
     if (client.ws.readyState === 1) client.ws.send(JSON.stringify(frame));
   }
 
+  /**
+   * A line that's only come back (`again`) doesn't take his voice from a device they've taken up since: until
+   * 2026-12-25 any that did took it, so with him restarted, the Mac's app coming back a few seconds later than the
+   * iPhone's page closed the mic they were talking into. A page out of sight (the phone locked) keeps nothing.
+   */
+  const keepsVoice = (from) => !!voiceClient && voiceClient !== from && voiceClient.visible !== false && deviceOf(voiceClient) !== deviceOf(from) && usedAt(voiceClient) > usedAt(from);
+
   function setVoiceClient(client) {
+    if (client) heldClaim = null;
     if (voiceClient === client) return;
     const before = voiceClient;
     voiceClient = client;
@@ -614,7 +645,8 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
             client.zone = String(frame.zone ?? '').slice(0, 64);
             client.build = cleanBuild(frame.build) || phoneAppBuild(client.agent);
             // Which Jester this server is, for a piece that's behind to notice (self-update.js).
-            if (build) send(client, { t: 'welcome', build });
+            // `boot`: this start of him, for a page to tell one from the next (home/restart-row.js).
+            if (build) send(client, { t: 'welcome', build, boot });
             keepTime(client, { opened: true });
             onConnect(client);
             return;
@@ -628,6 +660,15 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
             return;
           case 'voice-claim':
             keepTime(client);
+            // Taken up by them there: his page opened or tapped. (`again`: only its line, come back; `ago`: how long since it
+            // was last taken up, as that may have been said down a line that was dead, or to him before he restarted.)
+            if (frame.again !== true) took(deviceOf(client));
+            else if (Number.isFinite(frame.ago) && frame.ago >= 0) took(deviceOf(client), Date.now() - frame.ago);
+            if (frame.again === true && keepsVoice(client)) {
+              heldClaim = { client, at: Date.now() };
+              log('web: still talking through', `${voiceClient.role} #${voiceClient.id}: ${client.role} #${client.id} only came back`);
+              return;
+            }
             setVoiceClient(client);
             return;
           case 'voice-status':
@@ -650,6 +691,8 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
           // Its page came to the front or went behind.
           case 'here':
             onSeen(client, { visible: frame.visible === true });
+            // Put away: one whose line came back while this was in use has his voice now.
+            if (frame.visible !== true && client === voiceClient && heldClaim && clients.has(heldClaim.client) && Date.now() - heldClaim.at < heldMs) setVoiceClient(heldClaim.client);
             return;
           default:
             onOther(client, frame);
@@ -671,6 +714,9 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
         voiceClient = null;
         onVoiceStatus({ gone: true });
         onVoiceClient(null);
+        // One that would have had it, but for this one, has it now: unless this was a page starting again, back by then.
+        const held = heldClaim;
+        if (held) setTimeout(() => !voiceClient && heldClaim === held && clients.has(held.client) && Date.now() - held.at < heldMs && setVoiceClient(held.client), PAGE_BACK_MS).unref?.();
       }
     });
   }
@@ -715,6 +761,17 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
     installToken,
     get voiceClient() {
       return voiceClient;
+    },
+    /** They're talking to him through that device, or were `at` then: a line that only comes back doesn't take his voice from it. */
+    took,
+    /**
+     * The one being talked to, though it didn't say so itself: he was asked to restart through it (restart.js). Not
+     * once they've taken up another. @returns {boolean} whether it is
+     */
+    giveVoice(client) {
+      if (!clients.has(client) || [...takenUp].some(([device, at]) => device !== deviceOf(client) && at > usedAt(client))) return voiceClient === client;
+      setVoiceClient(client);
+      return true;
     },
     /** The mic opens on the client being talked to, now and whenever another claims it. */
     openVoice() {

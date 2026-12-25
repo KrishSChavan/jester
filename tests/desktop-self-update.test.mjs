@@ -115,6 +115,40 @@ test('origin ahead, nothing of its own here: fast-forwarded at a calm moment, st
   assert.equal((await again.self.check()).state, 'current');
 });
 
+test('asked to start again: what’s waiting is taken there and then, busy or not, and isn’t told on top of “I’m back”', async (t) => {
+  const r = repos(t);
+  const { self, calls, told, restarts } = updater(r, { role: 'server', platform: 'linux', busy: () => 'he’s in a conversation', idle: () => 0 });
+  assert.equal(await self.lookQuick(), null, 'nothing new');
+  // On the server the driver and the Mac helpers are nobody's to build: no wait.
+  const after = r.push({ 'desktop/src/main/a.js': 'export const a = 2;\n', 'desktop/native/jester-driver/src/main.rs': 'fn main() { }\n', 'desktop/native/jester-eyes/eyes.swift': '// new\n' });
+  const take = await self.lookQuick();
+  assert.notEqual(r.head(), after, 'only looked for: he may yet be told not to');
+  assert.equal(await take(), true);
+  assert.equal(r.head(), after);
+  assert.deepEqual([calls.length, restarts.length, told.length], [0, 0, 0], 'starting again is whoever asked’s');
+  assert.equal(await (await self.lookQuick())(), true, 'in already');
+  const back = updater(r, { role: 'server', platform: 'linux', stamp: { commit: after, time: 2 } });
+  back.self.start({ auto: false });
+  assert.deepEqual(back.told, []);
+});
+
+test('asked to start again: packages to install, the driver on a Mac, and an origin that doesn’t answer all wait', async (t) => {
+  const r = repos(t);
+  const before = r.head();
+  r.push({ 'desktop/package-lock.json': '{"lockfileVersion":3,"x":1}\n' });
+  const { self, calls } = updater(r, { role: 'server', platform: 'linux' });
+  assert.equal(await self.lookQuick(), null);
+  assert.equal(r.head(), before);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(self.state.pending?.from, before, 'it’s still waiting for its calm moment');
+  const mac = repos(t);
+  mac.push({ 'desktop/native/jester-driver/src/main.rs': 'fn main() { }\n' });
+  assert.equal(await updater(mac).self.lookQuick(), null);
+  const slow = repos(t);
+  slow.push({ 'desktop/src/main/a.js': 'export const a = 2;\n' });
+  assert.equal(await updater(slow, { role: 'server' }).self.lookQuick({ limitMs: 0 }), null);
+});
+
 test('changes not committed: left as it is, and told once why', async (t) => {
   const r = repos(t);
   const before = r.head();

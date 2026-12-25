@@ -98,7 +98,7 @@ test('linked, Settings is one: the menu bar’s is his website’s, and only wha
   assert.doesNotMatch(read('web/web.css'), /\[data-go='settings\//, 'the website’s list of the Mac’s pages is places.js alone');
   // Which window it is, said once, by the website's shim; how the Mac's pages stand, sent in by the Mac.
   assert.match(read('web/shim.js'), /globalThis\.jesterWeb = \{ claim: \(\) => claim\(\), installPrompt: null, macWindow: inMacWindow[,} ]/);
-  assert.match(read('main/main.js'), /if \(cloudTarget && settings\) tellCloudWindow\(macSummaries\(\{ settings, desktop: state, platform: process\.platform \}\)\);/);
+  assert.match(read('main/main.js'), /if \(cloudTarget && settings\) tellCloudWindow\(\{ \.\.\.macSummaries\(\{ settings, desktop: state, platform: process\.platform \}\), self: thisDevice\?\.id \|\| '' \}\);/);
 });
 
 test('the Mac’s own pages and parts are all in Settings, each part with rows that are the Mac’s', async () => {

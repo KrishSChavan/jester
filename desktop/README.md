@@ -80,6 +80,8 @@ front window fills its display.
 | `src/main/assistant.js`, `src/main/agent/` | The assistant: the screen as the model reads it, and what a step changed (`screen.js`), its actions and how careful each is (`actions.js`), its prompt (`prompt.js`), the loop (`loop.js`), the messages it writes until they've gone (`outbox.js`), the hands (`host.js`), the numbers drawn on a picture of the window (`marks.js`) and learned tasks done again (`replay.js`); and the plan first: one to three ways there (`plan.js`), scored and done (`executor.js`, the extension's `common/paths.js`), from a map of the window (`landmarks.js`) and where things were before (`app-map.js`); and what's asked of where windows are, settled by where they landed (`window-checks.js`). |
 | `src/main/eyes.js`, `native/jester-eyes/` | The screen watched while a task runs (Mac only): a Swift helper that keeps the picture in its own memory and sends only where something changed and when it went still. |
 | `src/main/glow.js`, `native/jester-glow/` | The thin purple border round the screen while he has the pointer and keys (Mac only): a Swift helper with a clear, click-through window over each display. It goes by who has the turn (`acting-lock.js`). |
+| `src/main/restart.js`, `src/home/restart-row.js` | Started again when he's asked to: his server, his app on a Mac, or his page in the iPhone app. Everything that asks comes here: Settings › General's buttons, the Mac's menu, the words themselves (with no model in it) and his own `restart_jester`. It knows what a restart would interrupt, says so and asks first ("Still want me to restart?", or, with a question of his already waiting, only the words "restart anyway", so a yes is never taken for the wrong one), can be called off until he goes, and says he's back after. |
+| `src/main/server-watchdog.js` | On his server, a small process beside him that ends him when he's frozen (nothing at all from him for a minute and a half), so systemd starts him again: a button can't reach a process that's stuck. |
 | `src/main/window-shot.js` | A picture of the window the assistant is working in, for a model that reads pictures. |
 | `src/main/driver.js`, `native/jester-driver/` | Rust helper for OS input and the accessibility tree, JSON lines over stdio. Also Chrome's native-messaging relay. |
 | `src/main/watch.js`, `watch-status.js`, `native/jester-watch/` | The Apple Watch: its app, the Mac's Swift Bluetooth helper, and steering the cursor with them (Mac only). |
@@ -4328,6 +4330,27 @@ None tried with your Messages.
 294. **The server keeps up.** After an update, Restart Jester on the Mac: within a minute or so of nobody talking to
      him, he says he's updated himself on the server (or "the server is on" in `~/Library/Logs/Jester/dev.log` has the
      same version as "version:").
+295. **Restart his server, from the iPhone** (built 2026-12-24; pressed on a pretend phone and a scratch server, never
+     yours). In the iPhone app: Settings › General › **Restart his server**. The button says Restarting…, the line under
+     it "His server is starting again…", and in about 20 seconds "Restarted just now." If he was on an older version he
+     comes back on the newest, and the app opens again on the same page to match.
+296. **And from the Mac.** The same button in his window, and menu bar › **Restart Jester's Server**: "Restarting his
+     server" on the screen, then "His server is back".
+297. **Jester on the Mac, from the iPhone.** Settings › General › **Restart Jester on (your Mac's name)**: the app there
+     quits and comes back, and the button says so. Not the Mac itself.
+298. **"Restart yourself"**, aloud. He says "Restarting. I'll be back in about 20 seconds.", both go, and he says "I'm
+     back" where you asked, and hears you again; once from across the room too, with the Mac untouched for ten minutes.
+     Then "restart your server" (only that), "restart your app on my Mac" (only that), and the same typed on the phone.
+     Say it once more and cut in with "no, stop": "Okay, I won't restart." "Restart your app", then "no, restart your
+     server", is the server alone. "Restart my Mac" must never restart him, or the Mac, and "restart this app" is the
+     app in front. Asked on the iPhone, it's still the iPhone that hears you once the Mac's app is back a few seconds
+     after him.
+299. **In the middle of something.** Give him a task of a few steps and press Restart his server while he's at it: it
+     says what he's doing, and the button becomes **Restart anyway**. Aloud: "restart yourself", and he says what he's in
+     the middle of and "Still want me to restart?" A "no" leaves everything as it was; a "yes" goes ahead. With an email
+     waiting for your OK he asks no second question: he says it's waiting, and that "restart anyway" restarts him all
+     the same, then asks about the email again. A plain "yes" or "no" there is the email's; "restart anyway", or "yes,
+     please restart", restarts him and drops the email unsent, and "don't restart" keeps it waiting.
 
 
 ### Hermes, for big jobs (2026-12-10)

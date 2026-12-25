@@ -127,7 +127,8 @@ test('the Mac says which Jester it is as it links, and the server says which it 
   await new Promise((resolve) => phone.on('open', resolve));
   phone.send(JSON.stringify({ t: 'hello', role: 'page', device: { id: 'phone-1', app: true } }));
   await until(() => frames.length);
-  assert.deepEqual(frames[0], { t: 'welcome', build: server });
+  assert.deepEqual([frames[0].t, frames[0].build], ['welcome', server]);
+  assert.match(frames[0].boot, /^[a-z0-9]+$/, 'and which start of him it is');
   const client = gateway.clients.find((one) => one.device.id === 'phone-1');
   assert.deepEqual(client.build, { commit: '', time: 0, version: '0.1.0', link: 0, app: 'iphone' });
 });

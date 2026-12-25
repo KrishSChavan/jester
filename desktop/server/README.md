@@ -232,6 +232,11 @@ ssh ubuntu@<server IP> sudo systemctl restart jester
 | Is Hermes running? (if set up) | `systemctl status jester-hermes` |
 | What's Hermes doing? | `journalctl -u jester-hermes -f`, and Jester's side: `grep -i hermes ~/.config/Jester/logs/dev.log \| tail` |
 
+**Restarting him** needs none of that: Settings › General › **Restart his server** (on his website, so in the iPhone
+app and the Mac's window), the Mac's menu bar › **Restart Jester's Server**, or tell him "restart your server". A small
+update that's waiting is taken as he goes. Frozen altogether he can't be asked, so a process beside him
+(`src/main/server-watchdog.js`) ends him after a minute and a half of silence, and systemd starts him again.
+
 **He updates himself** (`src/main/self-update.js`): every few hours, and soon after a linked Mac says it's on
 something newer, he fetches `origin main`. Only a fast-forward is ever taken, and only at a calm moment (no task
 running or asking, nobody talking to him by voice or touching anything for a few minutes): `npm ci` if

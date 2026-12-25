@@ -84,6 +84,9 @@ const keepAims = () => {
 const held = new Set();
 const cards = new Map();
 let screen = 'main';
+/** When something was last changed on the screen it's on: a scene half made is lost if this page starts again. */
+let changedAt = 0;
+const CHANGED_MS = 30 * 60_000;
 let editingScenes = false;
 let justAdded = '';
 /** Why there's nothing to show (his website, with the Mac away), or '' when there's a list. */
@@ -93,6 +96,7 @@ let away = '';
 
 function show(name) {
   screen = name;
+  changedAt = 0;
   for (const section of root.querySelectorAll('.screen')) {
     const on = section.id === name;
     section.classList.toggle('shown', on);
@@ -869,7 +873,7 @@ function bind() {
  * @param {() => void} [given.leave]  back to the orb
  * @param {boolean} [given.onMac]  the Mac's own window (his, or his website in it): folders can be chosen, and Finder shown
  * @param {boolean} [given.canDrop]  a dropped folder's place can be known (his own window's preload)
- * @returns {{opened: () => void}}  opened: its screen's come in, so what's on is read again
+ * @returns {{opened: () => void, editing:boolean}}  opened: its screen's come in, so what's on is read again; editing: something here isn't saved
  */
 export function mountControls(host, given = {}) {
   options = { ...options, ...given };
@@ -881,7 +885,13 @@ export function mountControls(host, given = {}) {
   root.prepend(style);
   bind();
   reload();
+  // Before what a click does, so opening a scene (show) isn't a change to it.
+  for (const type of ['input', 'change', 'click']) root.addEventListener(type, () => (changedAt = Date.now()), true);
   return {
+    /** A scene, or a script's controls, being changed here and not saved yet (web/shim.js keeps this page for it). */
+    get editing() {
+      return ['scene', 'review'].includes(screen) && Date.now() - changedAt < CHANGED_MS;
+    },
     opened() {
       // As his window's other screens do: the way back has the focus.
       if (screen === 'main') $('leave').focus({ preventScroll: true });

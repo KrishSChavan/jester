@@ -23,6 +23,14 @@
   let nextId = 0;
   let tries = 0;
   let claimed = false;
+  /** When they last took him up here (opened, tapped): said again as the line comes back, as it may have been dead then. */
+  let claimedAt = 0;
+  /** Which Jester his server is, as this line's welcome said. */
+  let serverCommit = '';
+  /** Which start of him it is: another after he's restarted (home/restart-row.js). */
+  let serverBoot = '';
+  /** He said he was starting again, because he was asked to (main/restart.js): {fresh, commit} as he went. */
+  let leaving = null;
 
   /**
    * Which of the user's devices this is (main/devices.js): an id made here once and kept, apart for a browser and for
@@ -59,7 +67,7 @@
       tries = 0;
       // The Mac's own window (his website in Electron) says so: the Mac says where it is for it (device-location.js).
       socket.send(JSON.stringify({ t: 'hello', role: 'page', device: { id: deviceId(), app: standalone() }, zone: zoneName(), visible: document.visibilityState !== 'hidden', ...(/\bElectron\//.test(navigator.userAgent) ? { macWindow: true } : {}), ...(makesVoiceHere() ? { makesVoice: true } : {}) }));
-      if (claimed) socket.send(JSON.stringify({ t: 'voice-claim' }));
+      if (claimed) socket.send(JSON.stringify({ t: 'voice-claim', again: true, ...(claimedAt ? { ago: Math.max(0, Date.now() - claimedAt) } : {}) }));
       for (const frame of queue) socket.send(frame);
       queue = [];
       // What the phone app can do, told again; then what was asked through Siri meanwhile, if it's still fresh.
@@ -108,9 +116,25 @@
       else if (frame.t === 'make') makeHere(frame);
       else if (frame.t === 'unmake') unmakeHere(frame.id);
       else if (frame.t === 'warm') phoneVoice()?.warm(typeof frame.voice === 'string' ? frame.voice : undefined);
+      else if (frame.t === 'restarting') {
+        leaving = { fresh: frame.fresh === true, commit: serverCommit, at: Date.now() };
+        // Out of reach because he was asked to be: the phone says so, rather than that he can't be reached (home/phone.js).
+        document.documentElement.dataset.restarting = 'yes';
+      }
+      else if (frame.t === 'restart-page') startAgain({ newer: false, server: false });
+      else if (frame.t === 'welcome') {
+        const was = leaving;
+        leaving = null;
+        delete document.documentElement.dataset.restarting;
+        serverCommit = String(frame.build?.commit || '');
+        serverBoot = String(frame.boot || '');
+        const newer = !!was?.commit && !!serverCommit && was.commit !== serverCommit;
+        if (was && Date.now() - was.at < 5 * 60_000 && (was.fresh || newer)) startAgain({ newer, server: true });
+      }
     };
     socket.onclose = () => {
       open = false;
+      serverBoot = '';
       forgetMadeHere();
       closeMic();
       stopPlaying();
@@ -120,6 +144,82 @@
       waiting.clear();
       setTimeout(connect, RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)]);
     };
+  }
+
+  /**
+   * This page, started again with him: it's from the version he was on, and he was asked to start afresh. In his
+   * iPhone app and the Mac's window only: a page in a browser would have to be let use the mic again by a tap. Not
+   * with something half typed here. Where it was, it is again (home.js).
+   */
+  const AGAIN = 'jesterRestarted';
+  /** Something typed here is still to be sent or kept: looked at again this often, for this long, and then it stays. */
+  const UNSENT_LOOK_MS = 2000;
+  const UNSENT_MS = 2 * 60_000;
+  /** Typed longer ago than this and left, a box in Settings is no longer being filled in. */
+  const TYPED_MS = 30 * 60_000;
+  /** A form sent is his server's to answer: this long after, what's still in its boxes is only what they show, unless it was refused. */
+  const SENT_MS = 10_000;
+  /** He's gone again meanwhile: not started again then, and not waited for longer than this in all. */
+  const AGAIN_MOST_MS = 10 * 60_000;
+  let againTimer = null;
+  /**
+   * The boxes typed in and not saved since, and when, whether or not they still have the keyboard: a form in Settings
+   * left half filled in. One outside a form saves as it's left ('change': this device's name), and keeps its words, as
+   * a form's boxes may once it's sent. (An email's own box says for itself what's saved: home.js unsaved.)
+   */
+  const typedIn = new Map();
+  const isBox = (field) => /^(?:TEXTAREA|INPUT)$/.test(field?.tagName || '') && !/^(?:checkbox|radio|range|button|color|file)$/.test(field.type || '');
+  document.addEventListener('input', (event) => isBox(event.target) && typedIn.set(event.target, Date.now()), true);
+  document.addEventListener('change', (event) => !event.target?.form && event.target?.type !== 'password' && typedIn.delete(event.target), true);
+  const sentForms = new WeakMap();
+  document.addEventListener('submit', (event) => event.target && sentForms.set(event.target, Date.now()), true);
+  /** Sent, answered, and not refused: a form that was says why, with its words left to be put right. */
+  function formSent({ form }, at) {
+    const sentAt = (form && sentForms.get(form)) || 0;
+    return sentAt >= at && Date.now() - sentAt > SENT_MS && ![...((form.closest?.('.cards') || form).querySelectorAll?.('[role="alert"], .error') || [])].some((line) => !line.hidden && String(line.textContent || '').trim());
+  }
+  const has = (field) => isBox(field) && !!String(field.value || '').trim();
+  function unsent() {
+    // The boxes he's written to in are emptied as they're sent.
+    if (has(document.getElementById('text')) || has(document.getElementById('chat-text'))) return true;
+    for (const [field, at] of typedIn) {
+      if (field.isConnected === false || !has(field) || Date.now() - at > TYPED_MS) typedIn.delete(field);
+      else if (!field.closest?.('.compose-box') && !formSent(field, at)) return true;
+    }
+    return globalThis.jesterHome?.unsaved === true;
+  }
+  /** `server`: he was started again, and this page with him; else only this page. */
+  function startAgain({ newer, server, since = Date.now(), waited = 0 }) {
+    if (!/\b(?:Electron|JesterPhone)\//.test(navigator.userAgent)) return;
+    clearTimeout(againTimer);
+    const typed = unsent();
+    // With his server out of reach there'd be no page to come back to, and what's been said to him and is still to go
+    // would be lost with this one.
+    const away = !open || queue.length > 0;
+    if (typed || away) {
+      const more = { newer, server, since, waited: waited + (typed && !away ? UNSENT_LOOK_MS : 0) };
+      if (more.waited <= UNSENT_MS && Date.now() - since < AGAIN_MOST_MS) againTimer = setTimeout(() => startAgain(more), UNSENT_LOOK_MS);
+      // They asked for this page to be, and it wasn't: why (home.js).
+      else if (!server) document.dispatchEvent(new CustomEvent('jester/page-kept', { detail: typed ? 'typed' : 'away' }));
+      return;
+    }
+    try {
+      const home = globalThis.jesterHome;
+      sessionStorage.setItem(AGAIN, JSON.stringify({ at: Date.now(), newer, server, screen: home?.current || '', ...(home?.current === 'chat' && home.chat ? { chat: home.chat } : {}) }));
+    } catch {
+      /* it only opens on his screen */
+    }
+    location.reload();
+  }
+  /** What startAgain left for the page it started: {newer, server, screen}, once. */
+  function startedAgain() {
+    try {
+      const left = JSON.parse(sessionStorage.getItem(AGAIN) || 'null');
+      sessionStorage.removeItem(AGAIN);
+      return left && Date.now() - left.at < 60_000 ? { newer: left.newer === true, server: left.server === true, screen: String(left.screen || ''), chat: left.chat && typeof left.chat === 'object' ? { id: String(left.chat.id || ''), at: Number(left.chat.at) || 0 } : null } : null;
+    } catch {
+      return null;
+    }
   }
 
   function send(frame) {
@@ -152,7 +252,9 @@
   globalThis.chrome.runtime = {
     id: RUNTIME_ID,
     getURL: (file = '') => `/app/ext/${String(file).replace(/^\/+/, '')}`,
-    sendMessage: (message) => (opensHere(message) ? openAsked(message) : ask({ t: 'msg', message })),
+    // Asked to restart with his server out of reach, it isn't kept for when he's back: minutes later, having been told
+    // it didn't reach him, it's no longer wanted (home/restart-row.js).
+    sendMessage: (message) => (!open && message?.type === 'jester/desktop-restart' ? Promise.resolve(undefined) : opensHere(message) ? openAsked(message) : ask({ t: 'msg', message })),
     onMessage: event(messageListeners)
   };
 
@@ -229,7 +331,7 @@
   const inMacWindow = /\bElectron\//.test(navigator.userAgent);
   // `micAnalyser()`: this device's mic, for his orb while he listens (home.js): his server's website has no voice
   // page to send the orb its tone, so before 2026-12-07 the listening orb on a phone never moved with the voice.
-  globalThis.jesterWeb = { claim: () => claim(), installPrompt: null, macWindow: inMacWindow, micAnalyser: () => (micWanted && context?.state === 'running' ? analyser : null),
+  globalThis.jesterWeb = { claim: () => claim(), installPrompt: null, macWindow: inMacWindow, restarted: startedAgain(), get boot() { return serverBoot; }, micAnalyser: () => (micWanted && context?.state === 'running' ? analyser : null),
     // The mic's latest samples as they go to his server, for an orb whose analyser hands back nothing.
     micSamples: () => (micWanted && lastPiece && Date.now() - pieceAt < 400 ? { samples: lastPiece, at: pieceAt, rate: context?.sampleRate || 16000 } : null),
     // What the orb found, once each time it listens, for his server's log (`web orb:`).
@@ -323,6 +425,7 @@
   /** This browser is the one being talked to: its mic opens if he's listening, and his voice plays here. */
   function claim() {
     claimed = true;
+    claimedAt = Date.now();
     if (open) socket.send(JSON.stringify({ t: 'voice-claim' }));
   }
 
@@ -997,7 +1100,8 @@
     addEventListener('keydown', claim, { capture: true });
     for (const type of ['touchend', 'click', 'keydown']) addEventListener(type, ready, { capture: true, passive: true });
     if (standalone()) {
-      if (document.visibilityState !== 'hidden') claim();
+      // (Started again with him, by nobody's hand: talked through as it was, unless they've taken up another since.)
+      if (document.visibilityState !== 'hidden') globalThis.jesterWeb.restarted ? (claimed = true) : claim();
       document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && claim());
     }
     // Back in front with the mic still wanted (the connection lasted while it was away): the kept one, going again, or

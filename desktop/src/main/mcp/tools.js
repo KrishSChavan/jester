@@ -35,6 +35,7 @@
 import { YOURS_FIRST } from '../acting-lock.js';
 import { SETTING_NAMES } from '../system-settings.js';
 import { NOT_SEEN } from '../brief-done.js';
+import { restartWanted } from '../restart.js';
 import { timedWords } from '../timed-words.js';
 import { PLACES } from '../tiles.js';
 import { LIST_ACTIONS, MUSIC_ACTIONS, NOW_USES, PHONE_USES, UNTRUSTED_USES, useArgs } from '../phone-uses.js';
@@ -357,6 +358,20 @@ const DEFINITIONS = Object.freeze([
     on: () => true
   },
   {
+    name: 'restart_jester',
+    title: 'Restart himself',
+    description:
+      'Restart yourself: your server, your app on their Mac, or both. Only when they ask for you to be restarted, or say yes to your offer to; it takes about 20 seconds, and you say you’re back. what: "all" ("restart yourself"), "server" ("restart your server"), "mac" (your own app on their Mac), "iphone" (your app on their iPhone). It is never for their Mac or iPhone itself, another app, a timer, a song or a video. anyway: true only when you’ve told them what a restart would interrupt and they say to go ahead.',
+    input_schema: object({
+      what: { type: 'string', enum: ['all', 'server', 'mac', 'iphone'] },
+      anyway: { type: 'boolean', description: 'true only after you’ve said what’s in the way and they still want it.' }
+    }, ['what']),
+    quick: true,
+    needs: 'restart',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    on: () => true
+  },
+  {
     name: 'stay_quiet',
     title: 'Say nothing: it wasn’t said to him',
     description: 'Call this, and write nothing at all, when the user’s words were overheard and were not meant for you: talk with someone else in the room, on a call or to a game. Only when the brackets say the words came without your name.',
@@ -535,12 +550,14 @@ export function outcomeText(outcome, stoppedDid = []) {
  * @param {(task:string, more:{said?:string, app?:string, ways?:string[], overheard?:boolean, typed?:boolean, signal?:AbortSignal}) => Promise<{outcome:object|null, did?:string[]}>} [deps.phoneWork]
  *   any app on the iPhone, worked by touch through Jester's helper (agent/phone-loop.js, by way of main.js), shaped as
  *   `run`'s; none but on his server
+ * @param {(asked:{what:string, anyway:boolean}) => {ok:boolean, text:string}} [deps.restart]  himself started again, just after he's said
+ *   so (restart.js): the user's own conversation only, never another app's or Hermes's
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createTools({ run = null, show = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, windows = null, search = null, videos = null, read = null, ways = null, jobs = null, acting = null, phone = null, phoneWork = null, log = () => undefined } = {}) {
+export function createTools({ restart = null, run = null, show = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, windows = null, search = null, videos = null, read = null, ways = null, jobs = null, acting = null, phone = null, phoneWork = null, log = () => undefined } = {}) {
   const byName = new Map(DEFINITIONS.map((definition) => [definition.name, definition]));
   /** What a tool that `needs` something is offered only with. */
-  const given = { show, phoneWork, windows };
+  const given = { show, phoneWork, windows, restart };
   const lines = () => ways?.lines() || [];
   /**
    * Pages that may be read: ones a search found or a page read linked to, lately. A page's words could ask for any
@@ -876,6 +893,16 @@ export function createTools({ run = null, show = null, inquire = null, recall = 
           : { ok: false, text: `Nothing was stopped: ${clip(stopped?.why || 'there’s no job at work', 200)}. Tell them so.` };
       }
       return { ok: false, text: '"op" must be one of: start, status, add, stop.' };
+    },
+    /** Himself, started again (restart.js): on the user's own words, as a page's or a note's could ask for it too. */
+    async restart_jester({ what, anyway = false }, ctx) {
+      if (!restart) return { ok: false, text: 'You can’t be restarted from here.' };
+      const wanted = restartWanted(ctx.said || '', { last: ctx.last || '', before: ctx.before || '' });
+      if (wanted === 'timed') return { ok: false, text: 'They asked for it at a time, and a restart can’t be kept for later: nothing was restarted. Tell them so, and offer to do it now: “Want me to restart now?”' };
+      if (wanted === 'no') return { ok: false, text: 'They said not to: nothing was restarted.' };
+      if (!wanted) return { ok: false, text: 'Nothing was restarted: they didn’t ask for it. If you think it would help, offer it: “Want me to restart?”' };
+      const done = restart({ what, anyway: anyway === true });
+      return { ok: done.ok, text: done.text, say: done.text };
     },
     async remember_choice({ about, choice }) {
       if (!ways) return { ok: false, text: 'Choices can’t be kept here.' };

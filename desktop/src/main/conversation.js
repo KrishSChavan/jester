@@ -43,6 +43,7 @@ import { askLine, composable, GENERIC_LINE, lockLine, logLine, REVIEW_FIRST, voi
 import { askingOptions, askingQuestion, calendarAsked, mediaAsked, showsWork, taskCards, tasksAsked, toolCard, toolItem, weatherAsked, workLabel } from './work-cards.js';
 import { didSentence } from '../../../jester-extension/src/common/done-so-far.js';
 import { tooSoon } from './answer-timing.js';
+import { besidesRestarting, haltAsked, ofRestarting } from './restart.js';
 import { onlyFinishes, restAfter, wholeCommand } from './early-act.js';
 
 /** How long he waits for more: after just his name, and after answering, with no need to say it again. */
@@ -236,6 +237,8 @@ const plainWords = (text) => String(text ?? '').toLowerCase().replace(/['’]/g,
 export function agrees(meant, label = '') {
   const said = String(meant ?? '');
   if (YES.test(said)) return true;
+  // "Yes, please restart", with an email waiting: him, restarting (restart.js), and no leave to send it (2026-12-25).
+  if (ofRestarting(said, label)) return false;
   const words = plainWords(said);
   if (!YES_FIRST.test(said) || NOT_PLAIN.test(said) || words.length > MOST_YES_WORDS) return false;
   if (GOES_AHEAD.test(said)) return true;
@@ -1183,8 +1186,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   let typing = false;
   /** The typed turn at work, if one is: it never needed the mic, so listening ending doesn't end it. */
   let typedTurn = 0;
-  /** Turns heard and not yet answered. */
+  /** Turns heard and not yet answered, and when the newest was begun. */
   let answering = 0;
+  let answeringSince = 0;
   /**
    * Bumped when what's going on is over for good (Forget it all, another chat picked up): a task's result coming
    * after that belongs nowhere. A newer turn alone doesn't bump it: a typed task's result is still written then.
@@ -1627,6 +1631,108 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * {text, since, until}. Gone once anything's said to him.
    */
   let question = null;
+  /** The question asked next is one that's waiting, asked again for no fault in the answer: with no "Sorry". */
+  let plainly = false;
+  /** Lines said beside a waiting question (besideQuestion), and when the last was: what's said next may be to that, not to the question. */
+  let asides = 0;
+  let asideAt = 0;
+  /** How many times a question's been asked, again or for the first time. */
+  let timesAsked = 0;
+  /**
+   * From when a waiting question was asked to when, after such a line, it's asked again: {from, until}. It's waiting all
+   * the while, so words begun then are to it as ever, but for a bare yes or no, which may be to the line.
+   */
+  let aside = null;
+  const inAside = (startedAt) => !!aside && startedAt >= aside.from && startedAt < aside.until;
+  /** "Okay", "no": said over what he says of restarting, it isn't the question's. "Send it" says what it's to. */
+  function bareToLine(meant, startedAt) {
+    if (!inAside(startedAt)) return false;
+    const label = String(assistant.asked?.label || '');
+    return (NO.test(meant) || agrees(meant, assistant.asked?.open ? '' : label)) && !plainWords(meant).includes(plainWords(label)[0]);
+  }
+  /** When somebody was last heard speaking to him. */
+  let voiceAt = 0;
+  /** Cut off by them, he waits for them to be done, and for their words to be read: no longer than this. */
+  const DONE_AFTER_MS = 1800;
+  const DONE_LOOK_MS = 250;
+  const DONE_MOST_LOOKS = 60;
+  /** When a question of his was left because he was restarting all the same (restart.js): said, should that be called off. */
+  let droppedAt = 0;
+  const DROPPED_MS = 60_000;
+
+  /**
+   * These words, if they're "restart yourself" or an answer to his "Still want me to restart?" (restart.js read). `last`:
+   * the line before them, when it isn't the newest kept.
+   */
+  function restartIn(words, { last = memory.current(1).at(-1), unnamed = false } = {}) {
+    return commands.restart?.read(words, { last: last?.who === 'jester' ? last.text : '', unnamed, asking: assistant.asking, label: assistant.asked?.label || '', asked: assistant.asked?.open ? assistant.asked.label || '' : '' }) || null;
+  }
+
+  /** "Okay, I won't restart.", and what went when he'd said he would. */
+  function wontRestart() {
+    const dropped = droppedAt && now() - droppedAt < DROPPED_MS;
+    droppedAt = 0;
+    return `Okay, I won’t restart.${dropped ? ' What I’d asked you before that is gone, though: tell me again if you still want it.' : ''}`;
+  }
+
+  /**
+   * What he says of restarting with a question of his waiting that waits on: beside the turn that asked it, never as a
+   * turn of its own. That would end the other: until 2026-12-25 its answer was taken after, and nothing came of it.
+   * Then it's asked again, so it's the last thing said, and no "yes" or "okay" begun before then is its answer. Not if
+   * it's been answered, or left for something else said over the line.
+   */
+  async function besideQuestion(text, line, { typed = false, ok = true, matched = false } = {}) {
+    const mine = (asides += 1);
+    const during = turns;
+    dropPending();
+    hush();
+    ring?.stop('their talking to him');
+    typing = typed;
+    show({ phase: 'heard', text, matched });
+    memory.add('you', text);
+    const which = () => JSON.stringify([assistant.askedId || '', assistant.asked]);
+    const asked = which();
+    const times = timesAsked;
+    const waits = () => mine === asides && during === turns && assistant.asking && which() === asked && times === timesAsked;
+    if (!typed) aside = { from: Math.min(aside?.from ?? Infinity, leaveAskedAt, now()), until: Infinity };
+    asideAt = now();
+    const hushed = hushes;
+    await say(line, { written: typed, ok });
+    // Cut off by them, he doesn't start again over what they're saying, which may be its answer.
+    for (let looks = 0; hushes !== hushed && waits() && now() - voiceAt < DONE_AFTER_MS && looks < DONE_MOST_LOOKS; looks += 1) await new Promise((resolve) => setTimeout(resolve, DONE_LOOK_MS).unref?.());
+    if (!waits()) {
+      if (mine === asides && aside) aside.until = Math.min(aside.until, now());
+      return;
+    }
+    // "Restart anyway" to this needs no name, as an answer doesn't.
+    if (!typed) question = { text: line, since: now(), until: now() + ASKED_MS };
+    asideAt = now();
+    plainly = true;
+    assistant.reask?.();
+  }
+
+  /**
+   * "Restart yourself", "don't restart", with a question of his waiting (restart.js).
+   * @returns {{said:Promise<void>}|{asked:object}|null}  said: he's answered, and asks his question again; asked: he's
+   *   restarting all the same (restart.js ask), and the question goes with him; null: these words are something else
+   */
+  function restartOver(text, { typed, unnamed, matched }) {
+    if (!commands.restart || !assistant.asking) return null;
+    if (commands.restart.callsOff?.(text, { asking: true })) {
+      commands.restart.cancel();
+      return { said: besideQuestion(text, wontRestart(), { typed, matched }) };
+    }
+    const again = restartIn(text, { unnamed });
+    if (!again) return null;
+    if (again.reply === 'no') {
+      commands.restart.cancel();
+      return { said: besideQuestion(text, 'Okay, I won’t.', { typed, matched }) };
+    }
+    const { reply: _, ...what } = again;
+    const asked = commands.restart.ask({ ...what, by: typed ? 'typed' : 'voice' });
+    return asked.ok && asked.ends ? { asked } : { said: besideQuestion(text, asked.text, { typed, matched, ok: asked.ok }) };
+  }
+
   /**
    * He's finished a line, spoken: he listens on for what's said next, for longer when it asked something, and a bare
    * yes or no to that is his whoever says it. Without a voiceprint nothing else is listened on for: his own voice
@@ -1958,6 +2064,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         phone: commands.phone ? (request) => commands.phone(request) : null,
         // Any app on the iPhone, worked by touch through Jester's helper (work_phone): only on his server.
         phoneWork: commands.phoneWork ? (task, more) => commands.phoneWork(task, more) : null,
+        // Himself, started again (restart.js): this conversation's to ask for, never another app's or Hermes's.
+        restart: commands.restart ? (asked) => commands.restart.ask({ ...asked, by: typing ? 'typed' : 'voice' }) : null,
         ways,
         log
       })
@@ -2208,7 +2316,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * for isn't made, and the model is told so, rather than the user.
    * @returns {Promise<{ok:boolean, text:string, say?:string, card?:object|null, kept?:boolean}>}
    */
-  async function quickly(call, { said, lines, lastHis, typed, keptCard }) {
+  async function quickly(call, { said, lines, lastHis, before = '', typed, keptCard }) {
     const input = call.input || {};
     const why = kit.refused(call.name, input);
     if (why) return { ok: false, text: `That call can’t be taken: ${why}` };
@@ -2293,7 +2401,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       }
       default: {
         // A choice kept or forgotten (ways.js): nothing's said of it but what he says himself.
-        const done = await kit.call(call.name, input, { said });
+        const done = await kit.call(call.name, input, { said, last: lastHis, before });
         return { ...done, kept: done.ok && call.name === 'remember_choice' };
       }
     }
@@ -2415,6 +2523,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     const answer = (line, more = {}) => say(line, googled ? { ...more, google: true } : more);
     const { system, prompt, history: turnsSoFar, tools: offered, messages } = first.tooled;
     const lastHis = history.at(-1)?.who === 'jester' ? history.at(-1).text : '';
+    /** Theirs before that: "restart", say, that his "My server, or the app on your Mac?" was about (restart.js). */
+    const before = String(history.findLast((entry) => entry.who === 'you')?.text || '');
     /** Their words this turn, with what they've answered him since: what a model's claim is checked against. */
     let said = text;
     /** Other people's words are in play (a note, a page, a calendar): what could do harm asks first. */
@@ -2542,7 +2652,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         const slow = [];
         /** A lesson's stop, for the call it's about (lessonAgainst). */
         let stop = null;
-        for (const call of round.calls) {
+        // Himself, started again, is the last of whatever was asked with it: "open Spotify and restart yourself".
+        const inOrder = [...round.calls.filter((call) => call.name !== 'restart_jester'), ...round.calls.filter((call) => call.name === 'restart_jester')];
+        for (const call of inOrder) {
           if (results.has(call.id)) {
             const done = results.get(call.id);
             if (done.say) told.push(done.say);
@@ -2567,7 +2679,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
               const ended = workBegun(call.name, nowInput);
               let done;
               try {
-                done = await quickly({ ...call, input: nowInput }, { said, lines, lastHis, typed, keptCard });
+                done = await quickly({ ...call, input: nowInput }, { said, lines, lastHis, before, typed, keptCard });
               } catch (err) {
                 ended({ ok: false });
                 throw err;
@@ -2601,13 +2713,13 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           } else if ((stop = scriptedAgainst(call, said, stopped))) {
             // About what one of their scripts works (the projector's Hulu): theirs, not the computer's.
             results.set(call.id, stop);
-          } else if (kit.quick(call.name) && !(call.name === 'arrange_windows' && slow.length)) {
+          } else if (kit.quick(call.name) && !(['arrange_windows', 'restart_jester'].includes(call.name) && slow.length)) {
             // Windows wait for what's asked before them that opens or moves one: they'd be put right and then moved.
             // Quick, but the user's scripts and the computer's settings can take a few seconds: shown as work too.
             const ended = ['run_scripts', 'computer_settings', 'arrange_windows'].includes(call.name) ? workBegun(call.name, call.input || {}) : () => undefined;
             let outcome;
             try {
-              outcome = await quickly(call, { said, lines, lastHis, typed, keptCard });
+              outcome = await quickly(call, { said, lines, lastHis, before, typed, keptCard });
             } catch (err) {
               ended({ ok: false });
               throw err;
@@ -2631,6 +2743,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         // right itself. What it wrote meanwhile, supposing it done, isn't said. So with what a script said is on: his
         // model answers from it.
         const unsettled = !slow.length && [...results.values()].some((done) => (done.ok === false && !done.say) || done.phrase === true);
+        // Started again just after this, he can't be asked for it again: an answer asked for in the same breath ("what's
+        // on this week, and then restart yourself") is given, and then that he's going.
+        const besides = told.length && round.calls.some((call) => call.name === 'restart_jester') ? besidesRestarting(round.say) : '';
+        if (besides) told.unshift(besides);
         const line = slow.length
           ? [round.say, ...told].filter(Boolean).join(' ')
           : unsettled
@@ -2655,7 +2771,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           // On the phone, a live card while it works: "Searching the web", then how it went (jester/work).
           const ended = workBegun(call.name, call.input || {});
           const plugin = connections?.plugins?.toolOf?.(call.name);
-          const came = call.name === 'use_connection' ? await openPlugin(call.input, offered) : plugin ? await pluginCall(call, plugin) : await kit.call(call.name, call.input, { said, context, overheard: tainted, typed, moved: over });
+          const came = call.name === 'use_connection' ? await openPlugin(call.input, offered) : plugin ? await pluginCall(call, plugin) : await kit.call(call.name, call.input, { said, context, overheard: tainted, typed, moved: over, last: lastHis, before });
           if (plugin?.google) googled = true;
           ended(came);
           noteRouted(call, came);
@@ -2822,6 +2938,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     if (!yes && !EARLY_NO.test(meant)) return false;
     // Done on, it can't be undone (SURE_YES): only the plainest.
     const sure = (yes ? SURE_YES : SURE_NO).test(meant);
+    // Just told how to restart him all the same, "Yes…" may be "Yes, restart anyway": the whole of it says.
+    if (assistant.asking && asideAt && now() - asideAt < ASKED_MS) return false;
     if (assistant.asking) return sure && !assistant.asked?.open && startedAt >= leaveAskedAt && (!yes || !tooSoon(leaveAskedAt, startedAt));
     if (assistant.running) return false;
     if (question && startedAt >= question.since - EARLY_MS && startedAt < question.until) return true;
@@ -2865,6 +2983,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   }
 
   async function turn(text, { overheard, typed = false, unsure = false, unnamed = false, mentioned = false, lead = '', lag = NaN, startedAt, briefingId = '', offerIds = null } = {}) {
+    // Of restarting, with a question of his waiting: said beside it, and it waits on; or it goes with him.
+    const over = briefingId || offerIds ? null : restartOver(text, { typed, unnamed, matched: overheard && knowsYou() && !unsure });
+    if (over?.said) return over.said;
     const beganAt = Number.isFinite(startedAt) ? startedAt : now();
     const clarification = searchClarification && beganAt >= searchClarification.askedAt && searchClarification.expiresAt > beganAt ? searchClarification : null;
     searchClarification = null;
@@ -2951,7 +3072,50 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // Reaching here at all, overheard, is what a voiceprint says it was them, unless it only maybe was.
     show({ phase: 'heard', text, matched: overheard && knowsYou() && !unsure });
     answering += 1;
+    answeringSince = now();
     try {
+      /** What he says of restarting, and what he waits on after it. `asks`: it ends "Still want me to restart?", for a yes or a no. */
+      const restartSaid = async (line, { ok = true, asks = false } = {}) => {
+        await answer(line, { ok });
+        if (stale() || typed) return;
+        if (asks) waitOnAnswer(line);
+        else if (knowsYou()) {
+          stayOpen();
+          // "No, stop" is as short as a yes, and wanted at once: read whoever's voice it seems.
+          if (ok) expect(OPEN_MS);
+        }
+      };
+      // "Restarting…", and "no, stop": he doesn't, and says so.
+      if (!over && commands.restart?.callsOff?.(text, { asking: false })) {
+        begun?.controller.abort();
+        commands.restart.cancel();
+        // "Stop" to a task at work as well stops that too, as it would have. ("Never mind" is only to this.)
+        const stops = assistant.running && haltAsked(text);
+        if (stops) assistant.cancel();
+        await restartSaid(stops ? 'Okay, I’ve stopped that, and I won’t restart.' : wontRestart());
+        return;
+      }
+      // "Restart yourself": his server, his app, or both (restart.js), on their own words and with no model in it, as
+      // one that's stuck is a reason to ask. First of all, so nothing he's waiting on takes the words for an answer.
+      const again = over || briefingId || offerIds ? null : restartIn(text, { last: history.at(-1), unnamed });
+      if (over || again) {
+        begun?.controller.abort();
+        if (again?.reply === 'no') {
+          commands.restart.cancel();
+          return void (await restartSaid('Okay, I won’t.'));
+        }
+        const { reply: _, ...what } = again || {};
+        const asked = over?.asked || commands.restart.ask({ ...what, by: typed ? 'typed' : 'voice' });
+        // What he's waiting on goes with him, as they've said it may: left now, so an "okay" to this is never leave
+        // for that.
+        if (over) {
+          expect(0);
+          assistant.answer(false);
+          droppedAt = now();
+        }
+        await restartSaid(asked.text, { ok: asked.ok, asks: asked.asks === true });
+        return;
+      }
       const readBrief = async (made, request = null) => {
         if (!made) return void (await answer('That briefing is not available.'));
         const atHush = hushes;
@@ -3368,10 +3532,13 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     const sure = knowsYou() && !unsure;
     // What he's waiting on, answered: a yes or a no to leave he's asked, or anything at all to a question only they
     // can settle. Not words begun before he'd asked: those were a yes to something else.
-    const asking = assistant.asking && !(Number.isFinite(startedAt) && startedAt < leaveAskedAt);
+    // (Asked again after a line of his about restarting, it was waiting all along.)
+    const beforeAsked = Number.isFinite(startedAt) && startedAt < leaveAskedAt;
+    const asking = assistant.asking && !(beforeAsked && !inAside(startedAt));
     // A yes begun in the first half second of his asking (the user, 2026-12-17) is no yes: it was on its way before
     // the question was there to hear. A no then still is one.
-    const tooSoonYes = asking && Number.isFinite(startedAt) && tooSoon(leaveAskedAt, startedAt) && !assistant.asked?.open && agrees(meant, assistant.asked?.label);
+    const toLine = asking && bareToLine(meant, startedAt);
+    const tooSoonYes = toLine || (asking && Number.isFinite(startedAt) && tooSoon(leaveAskedAt, startedAt) && !inAside(startedAt) && !assistant.asked?.open && agrees(meant, assistant.asked?.label));
     // An open answer could be anything, so his own voice garbled could pass for one: begun while he was still
     // speaking, it counts only in a voice that's surely theirs.
     const answers = asking && !!meant && !tooSoonYes && (assistant.asked?.open ? sure || !overlapped : agrees(meant, assistant.asked?.label) || NO.test(meant));
@@ -3379,6 +3546,20 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // name and whatever the voiceprint makes of a word. Not one begun while he was still speaking, which could be his
     // own voice, nor one his question holds the words of.
     const replies = !asking && !woken && !!question && !overlapped && Number.isFinite(startedAt ?? now()) && (startedAt ?? now()) >= question.since - EARLY_MS && (startedAt ?? now()) < question.until && !!bareAnswer(meant, question.text);
+    /** "Restart yourself", or an answer to his "Still want me to restart?" (restart.js), whatever else he's waiting on. */
+    const again = (meant && restartIn(meant, { unnamed: !woken })) || null;
+    const inAnswer = !overlapped && !!question && (startedAt ?? now()) >= question.since - EARLY_MS && (startedAt ?? now()) < question.until;
+    /**
+     * Begun once he'd asked it, and not his own words come back late: an answer, whatever the voiceprint makes of it.
+     * ("Restart anyway" is his own words, as he'd just told them to say it; but with the question that's waiting asked
+     * again after it, those aren't what a late echo would be of.)
+     */
+    const restarts = !!again && inAnswer && !!(again.reply || again.anyway) && (!repeatedPlayback(meant) || (!again.reply && asking && !beforeAsked));
+    // "Restarting…", and "no, stop", over him or just after: called off (turn), whatever else those words might stop.
+    if (meant && commands.restart?.callsOff?.(meant, { asking: assistant.asking }) && !playbackEcho(meant)) return turn(meant, { overheard: true, unsure, lag, startedAt });
+    // Before anything a "yes", a "never mind" or a "stop" could be to: this was the last thing he asked. Over him, only
+    // in a voice that's surely theirs.
+    if (again?.reply && (restarts || (overlapped && sure))) return turn(meant, { overheard: true, unsure, lag, startedAt });
     // Short output echoes such as "yes" still need screening after the quiet
     // guard expires; they must never become an approval of his own question.
     if (overlapped && !cutIn && !sure && playbackEcho(meant)) return passed(text, 'playback echo');
@@ -3422,7 +3603,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         // too: a "yes" is too short for the voiceprint to be sure of, and it comes at once. Until 2026-11-21 both
         // were let pass here for 1.2 s after his last word, and a yes never got through ("he is unable to register
         // my simple yes"). His own voice began while he was speaking (overlapped), and was screened just above.
-        const quick = !talking && !overlapped && (woken || replies || !playbackEcho(meant));
+        const quick = !talking && !overlapped && (woken || replies || restarts || !playbackEcho(meant));
         if (answers) {
           // He needn't finish asking what's been answered.
           if (talking) hush();
@@ -3445,7 +3626,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // and where the room hears him late (a speaker over AirPlay), a piece of his offer come back is his words to
     // the letter ("draft a reply to Sam Lee"), which this still isn't taken from.
     const takesUp = !overlapped && answersOffer(meant, startedAt, { anyWords: true }) && !repeatedPlayback(meant);
-    if (cutIn ? !cutIn.verified && repeatedPlayback(meant) : !sure && !(answers && !overlapped) && !replies && !takesUp && echoes(meant)) {
+    if (cutIn ? !cutIn.verified && repeatedPlayback(meant) : !sure && !(answers && !overlapped) && !replies && !takesUp && !restarts && echoes(meant)) {
       log('that was me:', JSON.stringify(text));
       return null;
     }
@@ -3457,6 +3638,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       // A question only they can settle (which profile, which of two people): what they say is the answer, in their
       // own words, and "never mind" leaves it unanswered. A voice that only may be theirs will do: it chooses, it
       // doesn't give leave, and anything that sends or buys still asks for a yes of its own.
+      // "Restart yourself" is no answer to it: he says it's in the way, and asks it again (restart.js).
+      if (again && (woken || sure || withinWindow(startedAt) || restarts)) return turn(meant, { overheard: true, unsure, unnamed: !woken, lag, startedAt });
       if (assistant.asked?.open) {
         if (!answers) return passed(text, 'he was still asking');
         typing = false;
@@ -3467,7 +3650,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         answerAsked(left ? null : meant, { startedAt });
         return null;
       }
-      if (tooSoonYes) return passed(text, 'a yes begun as he started asking');
+      if (tooSoonYes) return passed(text, toLine ? 'begun before he’d asked it again' : 'a yes begun as he started asking');
       // An email that's been changed, or has waited: a yes aloud isn't the one to send it (mustReviewFirst).
       if (agrees(meant, assistant.asked?.label) && mustReviewFirst(meant)) {
         log('a yes to an email that was changed or has waited: not taken, he asks them to look at it first');
@@ -3514,7 +3697,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // taken for theirs: it's an answer to him, seconds after he spoke (2026-11-15: every "yes" to a question of his
     // scored as maybe, and went unheard).
     if (replies) log(`a ${bareAnswer(meant, question.text)} on its own, to what he’d just asked: taken${unsure ? ', in a voice that may be yours' : ''}`);
-    if (!woken && !cutIn && !instead && !replies && !withinWindow(startedAt) && !answersOffer(meant, startedAt)) {
+    if (!woken && !cutIn && !instead && !replies && !restarts && !withinWindow(startedAt) && !answersOffer(meant, startedAt)) {
       // His name within it, though not as a call: all of it goes to his model, which says whether it was to him.
       if (named(meant)) return turn(meant, { overheard: true, unsure, unnamed: true, mentioned: true, lag, startedAt });
       return passed(text, 'not said to him', { theirs: !unsure });
@@ -3579,6 +3762,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     },
     /** A finished utterance from the always-on mic, for him or not; `unsure` as for overheard(). `lag`: how long after the last word it got here, for the log. */
     heard(text, { unsure = false, lag = NaN, startedAt } = {}) {
+      voiceAt = now();
       if (Number.isFinite(startedAt)) heardWhole = startedAt;
       const acted = Number.isFinite(startedAt) && actedEarly?.startedAt === startedAt ? actedEarly : null;
       if (!acted) return receive(text, { unsure, lag, startedAt });
@@ -3614,6 +3798,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     },
     /** Speech that began in time keeps the pill listening until its words arrive. */
     hearing({ startedAt, interrupt = false, verified = false, text = '', unsure = false } = {}) {
+      voiceAt = now();
       if (Number.isFinite(startedAt) && currentSpeech && !currentSpeech.interrupted) {
         if (overlaps.size >= 8 && !overlaps.has(startedAt)) overlaps.delete(overlaps.values().next().value);
         overlaps.add(startedAt);
@@ -3743,6 +3928,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       const said = String(text).trim();
       // Typed, a reply's punctuation and curly quotes aren't speech's: "Yes, please" and "Don’t" are words like said ones.
       const words = said.toLowerCase().replace(/[‘’]/g, "'").replace(/[^\p{L}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' ').trim();
+      // Himself, to start again or not to, whatever he's waiting on or doing (restart.js): never an answer to that.
+      // (A tap on a question's Yes or No, or an email's Send, comes here too, as "Yes" or "No": always that question's.)
+      if (said && commands.restart?.callsOff?.(said, { asking: assistant.asking })) return turn(said, { overheard: false, typed });
+      if (said && assistant.asking && restartIn(said)) return turn(said, { overheard: false, typed });
       if (typed && said && (assistant.asking || (assistant.running && STOP.test(words)))) {
         // In the conversation first: a question asked again comes after what it's answering.
         typing = true;
@@ -3768,6 +3957,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       // as its words aren't checked by a voice he heard: a yes doesn't send an email that's changed or waited, their
       // own words answer a question only they can settle, and anything else leaves the question and is answered.
       if (!typed && said && assistant.asking) {
+        if (bareToLine(said, now())) return Promise.resolve();
         typing = false;
         expect(0);
         if (assistant.asked?.open) {
@@ -3840,6 +4030,14 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     /** A command he handed on is at work, or its result being said: its conversation isn't over (conversation-log.js busy). */
     get acting() {
       return acting > 0;
+    },
+    /** He's working out an answer, or saying it: a restart waits for it to be said (restart.js). */
+    get replying() {
+      return answering > 0 || talking > 0;
+    },
+    /** When the answer he's working out was begun; 0 for none. One that's been a minute at it may be stuck. */
+    get answeringSince() {
+      return answering > 0 ? answeringSince : 0;
     },
     /** He's saying something, or only just has: what the mic hears now has his voice in it. */
     get speaking() {
@@ -3956,7 +4154,16 @@ export function createConversation({ chat, speaker, memory, recollections, comma
      * app behind the app it's working: main.js phoneWork).
      */
     ask(label, more = {}) {
-      const line = questionLine(label, more);
+      // Asked again after what he's said of restarting (restartSaid): plainly, as nothing came back to be sorry for.
+      const line = questionLine(label, plainly ? { ...more, again: false } : more);
+      if (!plainly && more?.again !== true) {
+        asideAt = 0;
+        aside = null;
+      }
+      plainly = false;
+      timesAsked += 1;
+      /** It's being asked, again or for the first time: a bare yes from now on is to it. */
+      const askedNow = () => aside && (aside.until = Math.min(aside.until, now()));
       // On the phone it's a card too, answered with a tap (jester/asking: main.js gives it its id). Asked again, the
       // first card is still the one.
       // An email's own question (compose.js): his line says who it goes to, but what's kept of it (the chat, the archive,
@@ -3978,6 +4185,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         log('couldn’t show his question:', err.message);
       }
       const cards = id && more?.again !== true ? [{ kind: 'ok', id, question, options, status: 'open' }] : [];
+      if (typing || more?.quiet === true) askedNow();
       if (typing || more?.quiet === true) return say(line, { written: true, cards, ...(kept ? { keepLine: kept } : {}) });
       // Words begun before he starts asking aren't its answer, and he starts when its own line does: behind a line
       // he's still saying ("Texting your mom now."), that's after it. Until 2026-12-10 it counted as asked from
@@ -3988,6 +4196,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       const hushed = hushes;
       // Before its line is queued, so this runs first when what's ahead of it is done.
       queue.then(() => {
+        askedNow();
         if (mine === leaveAsks && hushed === hushes) leaveAskedAt = now();
       });
       const asked = say(line, { cards, ...(kept ? { keepLine: kept } : {}) });

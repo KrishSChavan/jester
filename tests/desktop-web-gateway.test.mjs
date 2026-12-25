@@ -142,6 +142,122 @@ test('the mic is the browser last clicked in, and only while he listens', async 
   assert.equal((await laptop.next((f) => f.t === 'voice')).op, 'open');
 });
 
+test('a line that only comes back doesn’t take his voice from the device they’re using', async (t) => {
+  const { g } = gateway({ heldMs: 60_000 });
+  t.after(() => g.close());
+  const port = await g.ready;
+  const join = async (id, role = 'page') => {
+    const each = connect(port);
+    await each.opened;
+    each.say = (frame) => each.ws.send(JSON.stringify(frame));
+    each.say({ t: 'hello', role, device: { id }, visible: true });
+    return each;
+  };
+  const talked = () => g.voiceClient?.device?.id || '';
+  const soon = () => new Promise((resolve) => setTimeout(resolve, 40));
+  g.openVoice();
+  const phone = await join('phone-1');
+  phone.say({ t: 'voice-claim' });
+  await soon();
+  // The Mac's app back a few seconds after: the mic they're talking into stays open.
+  const mac = await join('mac-1', 'mac');
+  mac.say({ t: 'voice-claim', again: true });
+  await soon();
+  assert.equal(talked(), 'phone-1');
+  // They sit down at it: that's another thing.
+  mac.say({ t: 'voice-claim' });
+  await soon();
+  assert.equal(talked(), 'mac-1');
+  // The phone's page started again, with them at the Mac.
+  phone.ws.close();
+  const later = await join('phone-1');
+  later.say({ t: 'voice-claim', again: true });
+  await soon();
+  assert.equal(talked(), 'mac-1');
+  // Asked on the phone and then restarted: known before any line's there (restart.js back).
+  g.took('phone-1');
+  later.say({ t: 'voice-claim', again: true });
+  await soon();
+  assert.equal(talked(), 'phone-1');
+  // A phone that's been locked keeps nothing.
+  g.clients.find((client) => client.device.id === 'phone-1').visible = false;
+  mac.say({ t: 'voice-claim', again: true });
+  await soon();
+  assert.equal(talked(), 'mac-1');
+  // Given back to the one he was asked on, unless they've taken up another since.
+  const lines = Object.fromEntries(g.clients.map((client) => [client.device.id, client]));
+  g.took('mac-1');
+  assert.equal(g.giveVoice(lines['phone-1']), false);
+  assert.equal(talked(), 'mac-1');
+  await soon();
+  g.took('phone-1');
+  assert.equal(g.giveVoice(lines['phone-1']), true);
+  assert.equal(talked(), 'phone-1');
+});
+
+test('a line that comes back says how long since its device was taken up: that may have been said down a dead line', async (t) => {
+  const { g } = gateway({ heldMs: 60_000 });
+  t.after(() => g.close());
+  const port = await g.ready;
+  const join = async (id, role = 'page') => {
+    const each = connect(port);
+    await each.opened;
+    each.say = (frame) => each.ws.send(JSON.stringify(frame));
+    each.say({ t: 'hello', role, device: { id }, visible: true });
+    return each;
+  };
+  const talked = () => g.voiceClient?.device?.id || '';
+  const soon = () => new Promise((resolve) => setTimeout(resolve, 60));
+  g.openVoice();
+  const mac = await join('mac-1', 'mac');
+  mac.say({ t: 'voice-claim' });
+  await soon();
+  // The iPhone's app opened a moment ago, on a line that had died: they're on the phone now.
+  const phone = await join('phone-1');
+  phone.say({ t: 'voice-claim', again: true, ago: 10 });
+  await soon();
+  assert.equal(talked(), 'phone-1');
+  // The Mac's line back, last used before that: it stays with the phone.
+  mac.say({ t: 'voice-claim', again: true, ago: 5000 });
+  await soon();
+  assert.equal(talked(), 'phone-1');
+  // The phone put away soon after: the Mac, whose line is there, has his voice.
+  phone.say({ t: 'here', visible: false });
+  await soon();
+  assert.equal(talked(), 'mac-1');
+  // Nonsense is no time at all.
+  g.took('mac-1');
+  for (const ago of [-5, 'now', null]) phone.say({ t: 'voice-claim', again: true, ago });
+  await soon();
+  assert.equal(talked(), 'mac-1');
+  // The phone put away with nothing waiting for his voice keeps it, as it always has.
+  phone.say({ t: 'here', visible: true });
+  phone.say({ t: 'voice-claim' });
+  await soon();
+  phone.say({ t: 'here', visible: false });
+  await soon();
+  assert.equal(talked(), 'phone-1');
+});
+
+test('one whose line came back while another was in use has his voice once that one’s gone', async (t) => {
+  const { g } = gateway();
+  t.after(() => g.close());
+  const port = await g.ready;
+  const [phone, mac] = [connect(port), connect(port)];
+  await Promise.all([phone.opened, mac.opened]);
+  phone.ws.send(JSON.stringify({ t: 'hello', role: 'page', device: { id: 'phone-1' }, visible: true }));
+  mac.ws.send(JSON.stringify({ t: 'hello', role: 'mac', device: { id: 'mac-1' } }));
+  phone.ws.send(JSON.stringify({ t: 'voice-claim' }));
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  mac.ws.send(JSON.stringify({ t: 'voice-claim', again: true }));
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  phone.ws.close();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(g.voiceClient, null, 'its page may only be starting again');
+  await new Promise((resolve) => setTimeout(resolve, 4000));
+  assert.equal(g.voiceClient?.device.id, 'mac-1');
+});
+
 test('his voice plays on the browser being talked to, and is over when it says so', async (t) => {
   let voice;
   const { g } = gateway({ onVoiceStatus: (report) => voice.status(report) });

@@ -20,6 +20,7 @@ import { fitBox, putInBox, typingBox } from './typing.js';
 import { mountControls } from '../controls/controls.js';
 import { startInstall } from './install.js';
 import { createOthers } from './others.js';
+import { composeUnsaved } from './compose-box.js';
 import { createDevicesPage } from './devices-page.js';
 import { createPhone, PHONE_ORB_PX } from './phone.js';
 import { createToneTracker, spectrumOf } from '../voice/tone.js';
@@ -987,13 +988,18 @@ onRender(({ desktop }) => {
 addEventListener('resize', () => document.querySelector('.orb-intro') || orb.resize(orbSize()));
 
 // Where it opens: the orb, with its intro, unless the menu bar asked for Settings. A chat needs picking from Chats.
-const asked = decodeURIComponent(location.hash.slice(1)) || 'main';
+// Started again with him (web/shim.js): where it was, with no opening over it. In Settings, that's where the button says
+// how it went; a chat being read is opened again, as far down as it was.
+const again = globalThis.jesterWeb?.restarted || null;
+const wasOn = again?.screen && again.screen !== 'main' && document.querySelector(`[data-screen="${CSS.escape(again.screen)}"]`) ? again.screen : '';
+const asked = decodeURIComponent(location.hash.slice(1)) || wasOn || 'main';
 const first = asked === 'chat' ? 'chats' : asked;
 // On a phone, its own opening: the orb big in the middle, coming down into its place (phone.js).
 if (first === 'main') phone.intro() || intro();
 else {
   document.body.classList.remove('opening');
   screens.go(first, { instant: true });
+  if (asked === wasOn && asked === 'chat' && again.chat?.id) chats.open(again.chat.id, { at: again.chat.at }).catch(() => undefined);
 }
 showing(screens.current);
 // Something done outside his window (the models downloaded in a terminal, Ollama started) shows when they come back.
@@ -1052,10 +1058,26 @@ chrome.runtime.sendMessage({ type: 'jester/briefings', op: 'list' }).then((reply
 chrome.runtime.sendMessage({ type: 'jester/offers', op: 'list' }).then((reply) => reply?.ok && drawOffers(reply.offers)).catch(() => undefined);
 // A change in Settings that couldn't be kept (settings.js save: his server out of reach for the moment).
 document.addEventListener('jester/unsaved', () => say('I can’t reach my server just now, so that wasn’t changed. Try it again in a moment.'));
+// Asked to start this page again, and it couldn't be (web/shim.js).
+document.addEventListener('jester/page-kept', (event) => say(event.detail === 'typed' ? 'I didn’t restart this page: something you’ve typed here isn’t sent or saved yet.' : 'I didn’t restart this page: I can’t reach my server just now.'));
 document.addEventListener('jester/briefing-navigate', (event) => {
   if (event.detail === 'tasks') screens.go('tasks');
 });
 startSettings().then(drawMain);
 
 // For main.js's self-test, and anyone checking the window from outside: go to a screen.
-window.jesterHome = { go: (screen, options) => screens.go(screen, options) };
+window.jesterHome = {
+  go: (screen, options) => screens.go(screen, options),
+  /** The screen showing, for a page that's about to start itself again (web/shim.js). */
+  get current() {
+    return screens.current;
+  },
+  /** The chat being read, and how far down it. */
+  get chat() {
+    return chats.reading;
+  },
+  /** An email being written here, or a scene being made in Controls, has something in it that's nowhere else yet. */
+  get unsaved() {
+    return composeUnsaved() || controls.editing;
+  }
+};

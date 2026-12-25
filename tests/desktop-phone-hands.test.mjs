@@ -21,6 +21,9 @@ import { abilitiesPart } from '../desktop/src/main/abilities.js';
 import { createConversation } from '../desktop/src/main/conversation.js';
 import { createWays } from '../desktop/src/main/ways.js';
 
+/** A private key at its full 32 bytes: node leaves off a leading zero, one key in 256. */
+const whole32 = (key) => Buffer.concat([Buffer.alloc(32), key]).subarray(-32);
+
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const VERBS = ['on', 'off', 'power', 'vol', 'mute', 'input', 'launch', 'watch', 'profile', 'playback', 'press', 'status'];
 
@@ -48,7 +51,7 @@ const RAW = {
 function phoneKey() {
   const ecdh = crypto.createECDH('prime256v1');
   const pub = ecdh.generateKeys(null, 'uncompressed');
-  return { seal: pub.toString('base64'), privateKey: ecdh.getPrivateKey() };
+  return { seal: pub.toString('base64'), privateKey: whole32(ecdh.getPrivateKey()) };
 }
 
 let clients = 0;

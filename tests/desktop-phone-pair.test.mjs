@@ -23,6 +23,9 @@ import { commandLines } from '../desktop/src/main/script-remote.js';
 import { snapshotIn } from '../desktop/src/main/scripts.js';
 import { openBox } from '../desktop/src/main/phone-seal.js';
 
+/** A private key at its full 32 bytes: node leaves off a leading zero, one key in 256. */
+const whole32 = (key) => Buffer.concat([Buffer.alloc(32), key]).subarray(-32);
+
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const ticks = async (n = 8) => {
   for (let i = 0; i < n; i += 1) await tick();
@@ -62,7 +65,7 @@ function fakePhone() {
   const ecdh = crypto.createECDH('prime256v1');
   const seal = ecdh.generateKeys('base64', 'uncompressed');
   const nonce = crypto.randomBytes(32);
-  return { seal, privateKey: ecdh.getPrivateKey(), nonce, commit: commitOf(seal, nonce) };
+  return { seal, privateKey: whole32(ecdh.getPrivateKey()), nonce, commit: commitOf(seal, nonce) };
 }
 
 function tmp(t, name) {
