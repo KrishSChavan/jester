@@ -104,7 +104,7 @@ const wanted = [
   ...(fresh
     ? [{ name: 'a new Jester starts with gestures off: the camera isn’t opened', line: /^\[jester\] status off Gestures off/m }]
     : [{ name: 'the engine is running on the pretend camera', line: /^\[jester\] status running/m, soft: true }]),
-  ...(listens ? [{ name: 'his own voice loaded (Kokoro)', line: /voice loaded: Kokoro/, soft: true }] : [])
+  ...(listens ? [{ name: 'his own voice loaded (Kokoro)', line: /voice loaded: Kokoro/, soft: true }, { name: 'what tells whether you’ve finished loaded (Smart Turn)', line: /turn model loaded: /, soft: true }] : [])
 ];
 /** What it must never say. */
 const never = [/ERR_MODULE_NOT_FOUND/, /Cannot find module/, /is not built/, /speech service exited/, /voice service exited/];

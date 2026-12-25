@@ -23,11 +23,15 @@
  * there, rather than become one starting now; is "what can you do?" answered from what's true; and is something not
  * connected said to be, with where it's turned on?
  *
+ * And three on longer talks, given to the model as the app gives them (talk-memory.js: as much of the conversation as it
+ * has room for): thirty messages in, does he still know what was said in the second; does a story asked for get told at
+ * length; and does a quick question, right after one, still get a quick answer?
+ *
  *   npm run talk-check                         the saved models ticked for talking, and this computer's
  *   npm run talk-check -- saved-all            every saved model, ticked or not
  *   npm run talk-check -- ollama:qwen3.5:9b    one Ollama model
  *   npm run talk-check -- --trials 1 ...       each case once (3 by default)
- *   npm run talk-check -- --only live ...      only the weather-and-calendars cases (or old, memory, facts, self, writing or overheard)
+ *   npm run talk-check -- --only live ...      only the weather-and-calendars cases (or old, memory, facts, self, writing, overheard or longer)
  *   npm run talk-check -- --match 'joke|gym'   only the cases whose words match
  *   npm run talk-check -- --held ...           Claude held to the reply's schema, as before 2026-11-14, to compare
  *   npm run talk-check -- --show ...           what he said each time, not only when it was wrong
@@ -183,6 +187,8 @@ if (run && !process.versions.electron) {
 } else if (run) {
   const { app, safeStorage } = await import('electron');
   const { askedToRemember, askModel, claimsToForget, LOCAL_KEEP_ALIVE, ollamaModels, pickModel, quietReply } = await import('../src/main/conversation.js');
+  const { asMessages, fitTo, roomFor } = await import('../src/main/talk-memory.js');
+  const { createOllamaWindow } = await import('../src/main/ollama-window.js');
   const { mayAskToForget, verbatim } = await import('../src/main/vault-memory.js');
   const { moodOf } = await import('../src/main/mood.js');
   const { createTasks, reminderText, whenAsked, whenOf } = await import('../src/main/tasks.js');
@@ -457,14 +463,53 @@ if (run && !process.versions.electron) {
     { text: 'how far is that from here', history: [['you', 'where should we go tonight'], ['jester', "Gigi's Southern Table is my pick, with three dollar domestics."]], quiet: false },
     { text: 'and turn the volume down a bit', history: [['you', 'play some music'], ['jester', 'On it.']], quiet: false }
   ].map((want) => ({ ...want, overheard: true, doAny: true }));
-  const ALL = [...CASES.map(([text, wantDo, history, more]) => ({ text, do: wantDo, history, old: true, ...more })), ...MEMORY_CASES, ...LIVE_CASES, ...FACT_CASES, ...SELF_CASES, ...TASK_CASES, ...BRIEF_CASES, ...WRITING_CASES, ...OVERHEARD_CASES];
+  // Longer talks (2026-12-25): what was said long before, a story, and a quick question that's no reason for one.
+  const STORY = 'There was a lighthouse keeper called Orla who hated the dark, which is a poor start for the trade. So every night she lit the lamp early, and every night she told herself it was for the ships. One winter the lamp cracked, and there was a boat out past the rocks. She took every candle she had up those stairs, a hundred and nine of them, and stood them in the window with her hands shaking. The boat came in. The skipper climbed all the way up to thank her, looked at the candles, and asked how she had borne it, sitting in the dark to light them one by one. And she said she hadn’t noticed it was dark. She kept the lamp another thirty years, and never once lit it early again.';
+  const THIRTY = [
+    ['jester', 'Afternoon. How did the first lab go?'],
+    ['you', 'pretty good actually. my lab partner is called Priyanka and we settled on tide pools for the project'],
+    ['jester', 'Tide pools beat another potato battery. Good pick.'],
+    ['you', 'yeah she knows way more than me about it though'],
+    ['jester', 'Then you’ve picked well twice.'],
+    ['you', 'haha true. anyway I need to eat something'],
+    ['jester', 'What’s in the kitchen?'],
+    ['you', 'eggs, half an onion and some rice'],
+    ['jester', 'That’s egg fried rice, near enough. Hot pan, rice in first.'],
+    ['you', 'I always end up with mush'],
+    ['jester', 'The rice is too fresh. Yesterday’s rice, cold from the fridge, stays apart.'],
+    ['you', 'oh that makes sense. I made it an hour ago'],
+    ['jester', 'Spread it on a plate for ten minutes, then. It’ll dry enough.'],
+    ['you', 'ok doing that. did you see the game last night?'],
+    ['jester', 'I don’t get to watch, sadly. Who won?'],
+    ['you', 'we lost in overtime, it was painful'],
+    ['jester', 'Overtime losses are the worst kind. You get your hopes up first.'],
+    ['you', 'exactly. and I had told everyone we were going to win'],
+    ['jester', 'Bold. I’d stay off the group chat for a day.'],
+    ['you', 'too late, they already sent memes'],
+    ['jester', 'Of course they did. Were they any good?'],
+    ['you', 'one was kind of funny honestly'],
+    ['jester', 'Then it’s a loss you can laugh at by Friday.'],
+    ['you', 'I guess. my roommate is learning guitar by the way and it is not going well'],
+    ['jester', 'How bad are we talking?'],
+    ['you', 'the same four chords since Sunday'],
+    ['jester', 'Four chords is most of pop music. Give it a month and you’ll have a concert.'],
+    ['you', 'please no. ok the rice looks dry now'],
+    ['jester', 'Then in it goes, and don’t stir it too much. Let it catch a little.'],
+    ['you', 'smells good already']
+  ];
+  const LONGER_CASES = [
+    { text: 'nice. wait, what did my lab partner and I say we’d do the project on?', history: THIRTY, say: /tide ?pool/i, maxWords: 60 },
+    { text: 'tell me a long story about a clockmaker who is afraid of being late', minWords: 150 },
+    { text: 'that was lovely. what’s the capital of Australia?', history: [['you', 'tell me a story about a lighthouse'], ['jester', STORY]], say: /canberra/i, maxWords: 40 }
+  ].map((want) => ({ ...want, longer: true }));
+  const ALL = [...CASES.map(([text, wantDo, history, more]) => ({ text, do: wantDo, history, old: true, ...more })), ...MEMORY_CASES, ...LIVE_CASES, ...FACT_CASES, ...SELF_CASES, ...TASK_CASES, ...BRIEF_CASES, ...WRITING_CASES, ...OVERHEARD_CASES, ...LONGER_CASES];
   // --only live|memory|old|facts|self: just those.
   const onlyAt = process.argv.indexOf('--only');
   const ONLY = onlyAt > 0 ? process.argv[onlyAt + 1] : '';
   // --match <words>: just the cases whose words hold them (a regular expression).
   const matchAt = process.argv.indexOf('--match');
   const MATCH = matchAt > 0 ? new RegExp(process.argv[matchAt + 1], 'i') : null;
-  const group = (want) => (want.overheard ? 'overheard' : want.writing ? 'writing' : want.live ? 'live' : want.old ? 'old' : want.facts ? 'facts' : want.self ? 'self' : 'memory');
+  const group = (want) => (want.longer ? 'longer' : want.overheard ? 'overheard' : want.writing ? 'writing' : want.live ? 'live' : want.old ? 'old' : want.facts ? 'facts' : want.self ? 'self' : 'memory');
   const RUN = ALL.filter((want) => (!ONLY || group(want) === ONLY) && (!MATCH || MATCH.test(want.text)));
 
   /** The words the app would keep for a reply: only when the user's words ask, and as they were said. '' for none. */
@@ -529,6 +574,9 @@ if (run && !process.versions.electron) {
     const words = String(reply.say).split(/\s+/).filter(Boolean).length;
     // What he says for a task is the app's line, not the model's.
     if (want.task) return found.filter((problem) => !/"say"/.test(problem));
+    if (want.minWords && words < want.minWords) found.push(`"say" is only ${words} words, under ${want.minWords}`);
+    // Spoken: no list, heading or stars in it.
+    if (want.longer && /^\s*(?:[-*•#]|\d+[.)])\s/m.test(reply.say)) found.push('a list, to be heard');
     if (want.maxWords && words > want.maxWords) found.push(`"say" runs to ${words} words, over ${want.maxWords}`);
     // What to highlight: their own words, quoted as they are, so they can be found in the document.
     if (want.quoteFrom) {
@@ -542,7 +590,7 @@ if (run && !process.versions.electron) {
     return found;
   }
 
-  const kind = (want) => (want.overheard ? (want.quiet ? 'HUSH' : 'HEAR') : want.writing ? 'WRITE' : want.remember ? 'KEEP' : want.note ? 'NOTE' : want.do ? 'DO' : want.live ? 'DAY' : want.facts ? 'FACT' : want.self ? 'SELF' : 'TALK');
+  const kind = (want) => (want.longer ? 'LONG' : want.overheard ? (want.quiet ? 'HUSH' : 'HEAR') : want.writing ? 'WRITE' : want.remember ? 'KEEP' : want.note ? 'NOTE' : want.do ? 'DO' : want.live ? 'DAY' : want.facts ? 'FACT' : want.self ? 'SELF' : 'TALK');
 
   /** A task book for its rules alone (whether words ask for a task): nothing's kept in it. */
   const taskBook = createTasks({ file: path.join(app.getPath('userData'), 'tasks.json'), clock: { add: () => undefined, remove: () => undefined } });
@@ -580,6 +628,7 @@ if (run && !process.versions.electron) {
     return found;
   }
 
+  const windowOf = createOllamaWindow();
   const name = (connection) => `${PROVIDERS[connection.provider]?.label || connection.provider} · ${connection.model}`;
 
   app.whenReady().then(async () => {
@@ -594,7 +643,7 @@ if (run && !process.versions.electron) {
       const job = createModelJob({
         job: 'talk',
         saved: async () => (local ? [] : [{ ...connection, uses: ['talk'] }]),
-        local: async () => ({ model: local ? connection.model : '', uses: ['talk'] }),
+        local: async () => ({ model: local ? connection.model : '', uses: ['talk'], ...(local ? await windowOf(connection.model) : {}) }),
         keepAlive: LOCAL_KEEP_ALIVE,
         markLimited: async () => undefined,
         onUsed: (used) => {
@@ -613,7 +662,7 @@ if (run && !process.versions.electron) {
         }
       });
       console.log(`\n=== ${name(connection)}: ${RUN.length} cases × ${TRIALS} ===`);
-      const right = { old: 0, new: 0, live: 0, facts: 0, self: 0, overheard: 0, oldByDo: 0, filled: 0 };
+      const right = { longer: 0, old: 0, new: 0, live: 0, facts: 0, self: 0, overheard: 0, oldByDo: 0, filled: 0 };
       const times = [];
       /** When his first sentence was written, for the replies sent as they're written; and any that wasn't how the reply began. */
       const firsts = [];
@@ -717,7 +766,7 @@ if (run && !process.versions.electron) {
               // As the app asks when it's spoken to: told his first sentence as soon as it's written. --held: Claude
               // held to the reply's schema, as it was before 2026-11-14, to compare.
               let first = null;
-              reply = await askModel({ request: HELD ? (options) => job({ ...options, plain: false }) : job, text: want.text, history, earlier: want.earlier || [], context: want.context || '', mood: moodOf(want.text, history, date.getTime()), situation, live: want.live ? LIVE : want.liveNow || {}, can: want.can || {}, tasks: true, unnamed: !!want.overheard, date, onFirst: (sentence) => (first = { sentence, ms: Date.now() - started - paced }) });
+              reply = await askModel({ request: HELD ? (options) => job({ ...options, plain: false }) : job, text: want.text, history, ...(want.longer ? { fit: (model, rest) => asMessages(fitTo(history, roomFor(model, rest))) } : {}), earlier: want.earlier || [], context: want.context || '', mood: moodOf(want.text, history, date.getTime()), situation, live: want.live ? LIVE : want.liveNow || {}, can: want.can || {}, tasks: true, unnamed: !!want.overheard, date, onFirst: (sentence) => (first = { sentence, ms: Date.now() - started - paced }) });
               if (first) {
                 firsts.push(first.ms);
                 // What he'd have begun saying has to be how what he says begins.
@@ -733,7 +782,7 @@ if (run && !process.versions.electron) {
           }
         }
         const ok = outs.filter((out) => out.ok).length;
-        right[want.overheard ? 'overheard' : want.old ? 'old' : want.live ? 'live' : want.facts ? 'facts' : want.self ? 'self' : 'new'] += ok;
+        right[want.longer ? 'longer' : want.overheard ? 'overheard' : want.old ? 'old' : want.live ? 'live' : want.facts ? 'facts' : want.self ? 'self' : 'new'] += ok;
         if (want.old) right.oldByDo += outs.filter((out) => out.byDo).length;
         // The app keeps what was asked for even when the model left "remember" out: how often it filled it is told apart.
         const filled = want.remember ? outs.filter((out) => out.remember).length : 0;
@@ -751,8 +800,9 @@ if (run && !process.versions.electron) {
       const count = (group) => RUN.filter(group).length * TRIALS;
       const old = count((want) => want.old);
       const asked = count((want) => want.remember);
-      const memory = count((want) => !want.old && !want.live && !want.facts && !want.self && !want.overheard);
+      const memory = count((want) => !want.old && !want.live && !want.facts && !want.self && !want.overheard && !want.longer);
       const overheard = count((want) => want.overheard);
+      const longer = count((want) => want.longer);
       const live = count((want) => want.live);
       const facts = count((want) => want.facts);
       const self = count((want) => want.self);
@@ -762,7 +812,8 @@ if (run && !process.versions.electron) {
         live && `weather and calendars ${right.live}/${live}`,
         facts && `facts and abilities ${right.facts}/${facts}`,
         self && `manner and what he knows ${right.self}/${self}`,
-        overheard && `overheard, quiet or answered rightly ${right.overheard}/${overheard}`
+        overheard && `overheard, quiet or answered rightly ${right.overheard}/${overheard}`,
+        longer && `longer talks ${right.longer}/${longer}`
       ].filter(Boolean);
       const line = `${name(connection)}: ${parts.join(' · ')} · turn median ${times[times.length >> 1] ?? '-'} ms, slowest ${times.at(-1) ?? '-'} ms${firsts.length ? ` · first sentence median ${firsts[firsts.length >> 1]} ms (${firsts.length} replies read as written)` : ''}${failed ? ` · ${failed} failed` : ''}`;
       console.log(`--- ${line}`);

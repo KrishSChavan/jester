@@ -104,20 +104,24 @@ front window fills its display.
 | `src/home/cards.js` | Cards: a timer, a reminder, a task or a note as a thing to look at and act on, on his line in the chat, on the shelf over the orb, and in the Tasks screen. |
 | `src/home/tasks.js` | The Tasks screen in his window: every timer, reminder and task as a card, by when it's for, and the notes he's made lately. |
 | `src/main/model-jobs.js` | Which of the user's models talks and which acts (Settings › Models): paid before free, and who covers for one that fails. |
+| `src/main/talk-memory.js` | How much of a conversation the model asked has room for, and the notes that keep what no longer fits. |
+| `src/main/ollama-window.js` | How much context Ollama really gives this computer's model, and asking for more when it's too little. |
+| `src/main/turn.js`, `src/main/turn/` | Whether they sound finished, at each short pause: Pipecat's Smart Turn in a process of its own (`service.js`), and the port of its features (`features.js`). |
+| `src/main/barge-in.js` | Words said over him: only "go on" ("mm-hmm", "right"), or an interruption. |
 | `src/main/spend.js` | What the saved models' replies have cost this month, as near as their token counts say. |
 | `scripts/live-check.mjs` | `npm run live-check`: the real app on a scratch profile with scripted model servers, typed to and read back. |
 | `scripts/task-check.mjs` | `npm run task-check`: real tasks on this computer, typed to the real app one after another, with the real driver, the saved models and the linked Chrome. Acts for real. |
 | `scripts/pill-check.mjs` | `npm run pill-check`: the voice pill drawn for real in a window nobody sees, given a task's steps, what's heard, answers, him speaking and the pointer at its ×, and measured against the words in it after each. |
-| `scripts/hear-check.mjs` | `npm run hear-check`: his own speech service on audio from files: a made-up voice learned from use, or (`kept`) what he wasn't sure of, scored against the real voiceprint. |
+| `scripts/hear-check.mjs` | `npm run hear-check`: his own speech service on audio from files: a made-up voice learned from use, or (`kept`) what he wasn't sure of, scored against the real voiceprint; `pauses` and `turns`, when he takes them to have finished. |
 | `src/main/abilities.js` | What he can do, for his prompt: one entry per ability, a connector's listed as his when it's on and as not connected (with where in Settings) when it's off. |
 | `src/main/scripts.js`, `script-manifest.js`, `script-runner.js`, `script-words.js`, `script-draft.js` | The user's own scripts: folders added in Controls, each with a `jester.json` saying what its block holds; run one command at a time, plainly or served; matched from their words with no model; a folder without one drafted by the talking model. |
 | `src/controls/` | Controls, a screen of his window and his website, drawn in a shadow root (`mountControls`): a card for each script (buttons, sliders, colours, chips that aim them), scenes, and adding a folder (+, or dropped on it) with a review before it's added. |
 | `src/main/script-remote.js` | What his website's Controls may ask of the Mac's scripts, through the server: running them, yes; reading or adding a folder only once it's picked in the Mac's own dialog, and a new or changed command only once the Mac's own dialog says yes. |
 | `scripts/talk-check.mjs` | `npm run talk-check`: how well a model talks as Jester, and how fast. |
 | `scripts/speed-check.mjs` | `npm run speed-check`: how soon his voice starts after he hears you, with the real model and his real voice, against how it was. |
-| `scripts/voice-check.mjs` | `npm run voice-check`: his real voice making the kinds of line he says: how soon the first sound is ready, and each read back by his own recognizer. `-- --play` to hear it, `-- --voice lewis` for another. |
-| `src/main/kokoro.js` | His own voice from the main process's side: starts `voice/service.js` when there's a line to make, lets it go after three idle minutes. |
-| `src/main/voice/` | `service.js`: Kokoro through sherpa-onnx, in a process of its own, a WAV per line. `voices.js`: the voices Settings offers, and the model's config. |
+| `scripts/voice-check.mjs` | `npm run voice-check`: his real voice making the kinds of line he says: how soon the first sound is ready, and each read back by his own recognizer. `-- --play` to hear it, `-- --voice lewis` for another, `-- --both` for Kokoro and Phonon side by side, saved as WAV files. |
+| `src/main/kokoro.js`, `src/main/phonon.js` | His own voice from the main process's side, each over `voice/engine.js`: starts its service when there's a line to make, lets it go after three idle minutes. |
+| `src/main/voice/` | `service.js`: Kokoro through sherpa-onnx, in a process of its own, a WAV per line. `phonon-service.js`: Phonon, its sound sent in parts as it's made (`parts.js`). `engines.js`: whichever makes the voice chosen. `phrase.js`: where he goes on from after a pause. `voices.js`: the voices Settings offers, and the model's config. |
 | `scripts/vault-eval.mjs` | How well memory finds things in a vault: a sample vault and the questions it's scored on. |
 | `spikes/` | Phase 0 experiments, and `link-live.mjs`, the link end to end in a throwaway Chrome. |
 
@@ -229,10 +233,12 @@ checkout](#installed-not-run-from-a-checkout)). The models:
 | `voice` | 40 MB | Tells the user's voice from anyone else's; without it, he listens to everyone |
 | `parakeet-110m` | 130 MB | Turns speech into text |
 | `kokoro` | 334 MB | His own voice (Kokoro v1.0); without it, he speaks with the computer's |
+| `turn` | 8 MB | Tells whether they sound finished; without it, a turn ends on 0.6 s of quiet |
 
 To add one that isn't in the default set, name it: `npm run models --
 parakeet-0.6b` (the Accurate recognizer, ~650 MB) or `npm run models --
-moonshine-tiny`.
+moonshine-tiny` or `npm run models -- phonon` (Gradium's voices, 64 MB, which he
+fetches himself once one of them is chosen).
 
 Memory searches an Obsidian vault by meaning through Ollama's `nomic-embed-text`
 (274 MB): `ollama pull nomic-embed-text`. Without it the vault is searched by
@@ -863,8 +869,8 @@ puts it right. So is a turn they've moved on from.
 
 Claude is asked as its current models want (2026-11-14, `model-client.js`): the
 system prompt as a cached block, read back at a tenth of the price for five
-minutes (512 tokens is the least the 5 generation caches; his prompt is about
-1,800), and a reply held to its schema with `output_config.format` (his own
+minutes (512 tokens is the least the 5 generation caches; his prompt was about
+1,800 then, and is 4,000 to 5,000 by the app's own estimate in December), and a reply held to its schema with `output_config.format` (his own
 spoken reply aside: see how soon he starts to answer, below) when the
 schema is one Claude takes as it stands (`claudeTakesSchema`: his reply's is;
 the agents' have `minimum` and `maxItems`, so they're asked for in words, as
@@ -890,7 +896,8 @@ below). Three things changed:
 - The reply is read as it's written (`onText`: server-sent events from Claude
   and from Ollama; Groq's JSON mode sends everything at once either way, so
   it's asked as before), and he starts on his first sentence while the rest
-  comes (`firstSaid`, `sayAhead` in conversation.js). The rest's sound is
+  comes (`firstSaid`, `sayAhead` in conversation.js), and since 2026-12-25 on each one
+  after it as it's finished (Longer talks, below). The rest's sound is
   fetched while the first sentence plays, and the whole line goes in the
   conversation as one. He waits for the whole reply as before when it was
   typed, when a note or remembering was asked for (what he says is then how
@@ -953,6 +960,7 @@ them to Anthropic, Gemini and OpenAI's Responses API too, alternating and starti
 with the user, as those want, with an unanswered turn of the user's folded into the
 new one. The pool's token estimate counts them. A reply gets 600 tokens (300
 before): Gemini's thinking counts against it, though a reply is a sentence or two.
+Since 2026-12-25 it's up to 1,500, for a long one (Longer talks, below).
 
 `npm run talk-check` puts nineteen things people say to him (a joke, "what's
 15 percent of 80", "open my Canvas bookmark and tell me what's due") to each
@@ -973,7 +981,10 @@ assuming and on what he can do (2026-11-13): a class in last week's
 conversations kept there rather than made one starting now, "what can you do?",
 and "can you…?" with connectors on and off. On qwen3.5:9b, two tries each: the
 class kept in the past 6 of 6; booking a flight or ordering food 4 of 4 once
-told the laptop can, short of the card number (0 of 4 before).
+told the laptop can, short of the card number (0 of 4 before). `-- --only longer`
+runs three on longer talks (2026-12-25), given the conversation the way the app
+gives it: thirty messages in, what was said in the second; a long story; and a
+quick question straight after one.
 
 #### What's remembered goes stale
 
@@ -1212,6 +1223,92 @@ summed up once the vault is open. Up to six of those sentences,
 the ones sharing words with what's being said and then the latest, reach the model
 marked as over and separate, to use only if they matter.
 
+#### Longer talks (2026-12-25)
+
+Three things kept a conversation short: he was given its last 20 lines whatever the model, told to say one to three
+sentences whatever was asked, and cut off at 400 characters.
+
+- **How much he's given** goes by the model that's asked (`talk-memory.js` `roomFor`), in tokens by the app's own
+  estimate: 12,000 of the conversation for a paid one, 6,000 for a free one with room to spare, half of what a tight
+  free plan's minute has left (Groq's), and up to 4,000 for this computer's, within the context Ollama really gives
+  it. The last eight lines always go.
+- **What Ollama gives it** wasn't known before. On a computer with little memory for models it's 4,096 tokens, about
+  what his instructions come to, and what doesn't fit is dropped with nobody told: a llama.cpp model given that much
+  read 34 tokens of a long history and lost the name at the start of it, and asked for 8,192 read 5,087 and gave the
+  name back. `ollama-window.js` reads what a model was loaded with and asks for 8,192 when it's less. Ollama's MLX
+  runner (qwen3.5:9b on a Mac) takes no notice of the figure and reads it all.
+- **What no longer fits** is folded into notes by the model he talks through: names, plans, decisions, what's still
+  open, what they were on. It's done a moment after he's finished speaking, never while anyone waits; with this
+  computer's model it's called off the moment someone speaks, as Ollama does one thing at a time. A cloud model's
+  conversation isn't handed to this computer's for it, nor Google's data to a free plan that hadn't had it. The notes
+  go before the conversation as information, never instructions, and stay marked untrusted, or Google's, if any line
+  in them was. A password, a code or a PIN is left out of them, and so is what he's told to forget. On qwen3.5:9b,
+  folding thirty lines took 4.4 s.
+- **The front of the prompt stays put.** The conversation is cut in steps, not a line a turn, so what Ollama has
+  already read isn't read again: a 6,088-token prompt took qwen3.5:9b 17.3 s the first time and 0.23 s the next.
+- **How long he talks.** A quick question or a command still gets one to three sentences. A story, an explanation,
+  advice, what he thinks, or a real discussion gets as long as it takes, in plain spoken words: up to 1,500 tokens and
+  4,000 characters aloud, each sentence said as it's written. On qwen3.5:9b a long story came to 210 words in seven
+  pieces, the first of them said while the rest was being written. Groq, Gemini and OpenAI send a reply all at once,
+  so there it's said once it's in. A reply that runs out of room is said as far as its last whole sentence; if there
+  was something to do in it, he says that isn't done.
+- **How he talks.** In casual talk he's told to react to what was said, have a view of his own, come back to earlier
+  things, and not end every reply on a question; asked for something he can't place ("send that to her"), he still asks
+  what, shortly. With qwen3.5:9b the questions didn't change: over 48 replies, 20 ended on one, and 21 before.
+
+`npm run talk-check -- local`, three times over with qwen3.5:9b: what was said in the second of thirty messages, a long
+story, and a quick question kept short straight after one, 9 of 9. The other cases came to 334 of 408, and 342 and 340
+before any of this: about the same, for a model that differs by as much from run to run. It still loses things in a long
+conversation: in another run it had what was said in the first of thirty lines right 3 times in 5.
+
+#### Whether they've finished (2026-12-25)
+
+A turn ended on 0.6 s of quiet, whoever was thinking of the next word. Now, at the 0.3 s pause, Pipecat's Smart Turn
+v3.2 listens to the whole turn so far, on this computer (`turn.js`): it goes by how it sounds, not by the words.
+
+- **Finished**, and it's ordinary talk: the turn ends there. **Not finished**: he listens on, up to 1.5 s of quiet
+  (`MAX_PAUSE_S`, speech/service.js), and what comes next joins the same turn, all of which is listened to again.
+- Ended there too soon, what's begun within the 0.6 s it would have had goes on from it, and needs no name.
+- A command, an answer to something he asked, and everything `early-act.js` acts on early keep the timing they had. No
+  model is asked anything more for it, so it's the same on a free plan and with Ollama.
+- The model runs through onnxruntime-web (WebAssembly) in a process of its own. onnxruntime-node was the other way: on
+  Windows it brings a DLL of the same name as sherpa-onnx's, and its builds report to Microsoft unless told not to. On
+  four threads of an M4 Pro an answer takes about 50 ms; an answer later than 250 ms is no use, and three of those
+  running let it go till he's next started. With no model, no process, or "Wait for me to finish" off (Settings ›
+  Assistant and voice), a turn ends as it did.
+- `turn/features.js` is a port of Pipecat's features, and `tests/desktop-smart-turn.test.mjs` holds it to the Python
+  version's own output on four clips.
+- The log's `turn:` line has it: `sounded unfinished (0.12, read in 51 ms), waited on past 1 pause`.
+
+`npm run hear-check -- turns` says lines to the real speech service in made-up voices (macOS `say`): 15 of 18 whole
+lines sounded finished, and 12 of 18 stopped part-way sounded unfinished; an answer took a median 57 ms, 65 at most. A
+finished line was heard 372 ms after its last sound, a sentence with a 1 s pause in it came as one, and one left
+part-way was over at 1,507 ms. When it's wrong about a line that isn't finished, he takes it at the pause, sooner than
+he used to. What it makes of a real voice isn't measured.
+
+#### "Mm-hmm" over him (2026-12-25)
+
+With a voiceprint, any sound surely theirs stopped him for good. Now it pauses him (`speaker.js` `pause`): quiet at
+once, with his place, the sound already made and the reply still being written all kept.
+
+- `barge-in.js` reads the words: only an acknowledgment ("mm-hmm", "yeah", "right", "okay", "wow", a laugh), or a
+  cough with no words in it, and he goes on from the start of the phrase he was on (`voice/phrase.js`: the last quiet
+  gap before it). It's no turn of the conversation. Anything else, or anything unsure, is an interruption, as before,
+  and "stop", "wait", "no" and "hold on" always are. No words within 2.5 s: he stays quiet and listens.
+  Anything else begun while he's paused, he waits for too.
+- **Never while he's asking, or waiting on an answer**: an OK, a question, an offer, which one they meant, a timer
+  ringing, or a question in the sentence he's on or close by it. There "yeah" and "okay" are answers, taken as they
+  always were.
+- Interrupted, only what was heard of his line is kept, marked as cut off, and his model is told where he'd got to and
+  what he hadn't said yet.
+- Where the sound is played decides how it goes on. A Mac or a browser linked to his server keeps the last three
+  pieces it played. A piece the iPhone app made itself is said again from its start, not from the phrase. The
+  computer's own voice has no place to go on from, so it stops, as before; so does everything without a voiceprint.
+
+Through the real recognizers, with five made-up voices, "yeah", "right", "okay" and "wow" were mostly read right, and
+hums came out as anything ("MMHM", "EMHM", "M H M": they're matched by their shape); none of "stop", "wait", "no" and
+"hold on" was ever taken for a nod. A made-up laugh was never read as one: a real one isn't tried.
+
 #### His window
 
 `src/home/` is the only window Jester has: Menu bar › Talk to Jester opens it on
@@ -1380,6 +1477,21 @@ characters, which a night of timing runs used up; that's why it's gone.
   54 voices (`voices.js`; George, British, by default) and plays a line in it. A
   British voice reads from the British pronunciation list and an American from
   the American, so changing accent reloads the model.
+
+**Phonon, another voice** (2026-12-25). Settings also offers seven of Gradium's voices, all British men: Reuben, Hugh,
+Edwin, Spencer, Toby, Alfie and Teddy. They're Phonon 31M English (Apache-2.0; Gradium's other Phonon models aren't
+for commercial use), through `phonon-tts`, which is WebAssembly made for a browser: `voice/phonon-service.js` uses its
+raw module in a process of its own, on one thread. Kokoro and George stay the default.
+
+- Its sound is played as it's made (`parts.js`): the first part is about a quarter of a second, the rest 0.8 s, each
+  parted at its quietest moment and queued behind the last. So a sentence is never cut in two to be heard sooner.
+  Talked to through his server, a line is made whole first, as Kokoro's is.
+- Choosing one fetches the model and all seven voices (64 MB), here and on the server; until they're here, and whenever
+  Phonon won't start, he's George. His iPhone app has only Kokoro's voices, so there he's George too.
+- It can't be sped up or slowed, so how he paces himself to someone's mood is Kokoro's alone.
+- `npm run voice-check -- --both` has both say the same eleven lines and saves them side by side. On an M4 Pro, from
+  being asked to the first sound: Kokoro's George a median 493 ms, 844 at most; Phonon's Reuben 55 ms, 62 at most.
+  Both read every line back right. A line of 8.8 s took Phonon 1.1 s to make.
 
 `npm run voice-check` makes ten kinds of line with the real model and has his own
 recognizer read each back: on 2026-11-15 all ten came back with their words, the
@@ -4368,6 +4480,23 @@ None tried with your Messages.
 304. **Still asked every time**: a text, a post, a purchase, deleting something, signing out, a Terminal command, graded
      work handed in, a security setting. Say yes
      to one, then have him do another like it: he must ask again.
+305. **A long talk** (305–314 built 2026-12-25; only made-up voices have tried any of it). Talk for fifteen minutes, then
+     ask about something from the first minute. Then "tell me a long story", and right after it, "what time is it?":
+     long, then short.
+306. **What he thinks.** Ask his opinion of something and argue with it. He should have one, answer what you said, and
+     not end every reply on a question.
+307. **Stopping to think.** "I was thinking we could, um…", a second's quiet, and the rest: one turn, answered once. Then
+     a whole sentence: he should answer sooner than he did. dev.log's `turn:` line says how each sounded.
+308. **Commands as quick as ever**: "volume 30", "pause", "open Spotify", and a yes to something he asks.
+309. **"Mm-hmm" on headphones.** While he tells a story: "mm-hmm", "yeah", "right", a laugh, a cough. He pauses, and goes
+     on from the phrase he was on. Then the same on the Mac's speakers, at the volume you use.
+310. **And what stops him**: "stop", "wait", "no", "hold on", and "yeah, but what about…", on both.
+311. **"Yeah" as an answer.** Say it over him as he asks "Shall I send it?", and over an offer: it must be taken as yes,
+     as it always was.
+312. **Cut off, and back.** Interrupt a story with a question of your own, then "go on": he picks up near where he was.
+313. **Phonon.** Settings › Assistant and voice › Jester's voice: pick one of Phonon's, wait for the 64 MB, Hear it,
+     then talk to him, on speakers and headphones. Any click between its parts? "Mm-hmm" and "stop" as with George.
+314. **On his website and the iPhone app**: 307, 309 and 310 again, where you're heard by the server.
 
 
 ### Hermes, for big jobs (2026-12-10)

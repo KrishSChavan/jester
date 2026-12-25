@@ -19,15 +19,12 @@
  * How long he talks (the user, 2026-12-25: "more natural, longer spoken conversations"). Told only "one to three short
  * sentences", as he was until then, a story was three sentences and so was what he thought of anything.
  */
-export const LENGTH = 'How long you talk goes by what they want. A quick question, something to be done, or small talk gets one to three short sentences: that is most of what they say. When they ask for a story, for something explained, for advice or for what you think, or the two of you are deep in a real conversation, take the room it needs, up to a few minutes of talk: several sentences or several paragraphs, told the way you would tell it out loud, one thought leading to the next. Never pad a short answer out to seem thorough.';
+export const LENGTH = 'A quick question, something to be done, or small talk gets one to three short sentences: that is most of what they say. A story, an explanation, advice, what you think, or a real discussion gets the room it needs, up to a few minutes of talk, told the way you would tell it out loud. Never pad a short answer.';
 
 /** How he is in casual talk: not an interviewer. */
-export const CHAT = 'When you\'re just chatting, be someone to talk to: react to what they actually said, say what you think of it yourself, and pick up something they told you earlier in the conversation when it fits. Don\'t end every reply with a question, and never two replies in a row: ending on a thought of your own is better more often than not.';
+export const CHAT = 'In casual talk, react to what they just said and say what you think of it, and come back to something they told you earlier in it when it fits. Don\'t end every reply with a question. When they want something done and you don\'t know what or who they mean, just ask, in one short question.';
 
-/**
- * Said beside their words when his last reply ended on a question: a small model (qwen3.5:9b, 2026-12-25) asked
- * something at the end of nearly every reply with only CHAT to go by.
- */
+/** Said beside their words when his last reply ended on a question: a small model loses sight of CHAT, so far back. */
 export const ASKED_LAST = 'Your last reply ended on a question, so end this one on something else, unless you can’t go on without the answer.';
 export const askedLast = (history) => {
   const last = history?.at?.(-1);
