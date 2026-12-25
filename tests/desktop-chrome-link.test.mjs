@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { browserish, createChromeLink } from '../desktop/src/main/chrome-link.js';
+import { ACCOUNT_MS, browserish, createChromeLink, TRIED_MS } from '../desktop/src/main/chrome-link.js';
 import { EXTENSION_IDS, idForPath, installLinkHost, linkOrigins, unpackedId } from '../desktop/src/main/link-host.js';
-import { createDesktopLink, desktopBindings, LINK_STATE } from '../jester-extension/src/background/desktop-link.js';
+import { createDesktopLink, desktopBindings, endingOf, joinTried, LINK_STATE } from '../jester-extension/src/background/desktop-link.js';
 
 const pause = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -135,6 +135,91 @@ test('a task stopped from the app is cancelled in Chrome, and one cut off by the
   assert.deepEqual(await cut, { ok: false, text: 'The link to Chrome closed before that was done.' });
   assert.equal(await aimed, null);
   assert.deepEqual(await link.task('anything'), { ok: false, text: 'Chrome isn’t linked.' });
+});
+
+test('what a task had sent when it stopped goes with the same words said again, and never with others', async () => {
+  // 2026-12-24: "keep going" by voice from the app is a new task to the extension, which had nothing to say that the
+  // message had gone already.
+  let clock = 1000;
+  const { link, sent } = appSide({ now: () => clock });
+  link.connected('o', { browser: 1 });
+  link.message(hello);
+  const tried = { struck: ['Search on the page'], done: ['Sam is texted'], refused: ['ads.example'], effects: [{ key: 'send sam', state: 'done', label: 'Click “Send” (“hello” to Sam)' }] };
+  const first = link.task('text Sam hello and book a table');
+  assert.equal('tried' in sent.at(-1), false, 'nothing learnt, nothing said');
+  link.message({ type: 'done', id: sent.at(-1).id, ok: false, say: 'I got stuck.', tried });
+  assert.deepEqual((await first).tried, tried);
+  link.task('Text Sam “hello”, and book a table!');
+  // The site they said no to is asked about again: saying it all over may be a change of mind.
+  assert.deepEqual(sent.at(-1).tried, { ...tried, refused: [] });
+  link.task('text Sam goodbye');
+  assert.equal('tried' in sent.at(-1), false, 'another request');
+  clock += TRIED_MS + 1;
+  link.task('text Sam hello and book a table');
+  assert.equal('tried' in sent.at(-1), false, 'and not hours later');
+});
+
+test('a task called off still tells what it had done; one that ended well leaves its words free to be said again', async () => {
+  const { link, sent } = appSide();
+  link.connected('o', { browser: 1 });
+  link.message(hello);
+  const effects = [{ key: 'send sam', state: 'uncertain', label: 'Click “Send”' }];
+  const stopping = new AbortController();
+  const stopped = link.task('text Sam good morning', { signal: stopping.signal });
+  const { id } = sent.at(-1);
+  stopping.abort();
+  assert.equal(await stopped, null);
+  link.message({ type: 'done', id, ok: false, say: '', tried: { effects } });
+  const again = link.task('text Sam good morning');
+  assert.deepEqual(sent.at(-1).tried.effects, effects);
+  link.message({ type: 'done', id: sent.at(-1).id, ok: true, say: 'Sent.', tried: { effects: [{ ...effects[0], state: 'done' }] } });
+  assert.equal((await again).ok, true);
+  link.task('text Sam good morning');
+  assert.equal('tried' in sent.at(-1), false, 'tomorrow’s good morning is another');
+  link.message({ type: 'done', id: sent.at(-1).id, ok: true, say: 'Sent.' });
+  link.task('text Sam good morning', { tried: { effects } });
+  assert.deepEqual(sent.at(-1).tried.effects, effects, 'and what a caller kept itself goes as it was given');
+});
+
+test('the same words said again while the task runs wait for what it had done; others, and a silence, wait for nothing long', async () => {
+  // 2026-12-24: the account of the one replaced came back after the new one had left without it, and an order was placed twice.
+  const { link, sent } = appSide();
+  link.connected('o', { browser: 1 });
+  link.message(hello);
+  const effects = [{ key: 'buy mug', state: 'uncertain', label: 'Click “Place your order”' }];
+  const tasks = () => sent.filter(({ type }) => type === 'task');
+  const first = link.task('order the blue mug');
+  const second = link.task('Order the blue mug.');
+  assert.equal(await first, null);
+  assert.deepEqual([tasks().length, link.running], [1, true], 'the cancel has gone, the task waits');
+  link.message({ type: 'done', id: tasks()[0].id, ok: false, say: '', tried: { effects } });
+  await new Promise((resolve) => { setTimeout(resolve); });
+  assert.deepEqual(tasks()[1].tried.effects, effects);
+  link.message({ type: 'done', id: tasks()[1].id, ok: true, say: 'Ordered.' });
+  assert.equal((await second).ok, true);
+  // Another request leaves at once.
+  link.task('order the red mug');
+  link.task('close the tab');
+  assert.equal(tasks().at(-1).text, 'close the tab');
+  // Said three times running: the one that never left isn't sent, and the last still has what the first had done.
+  const before = tasks().length;
+  link.task('book the table');
+  const { id } = sent.at(-1);
+  const unsent = link.task('book the table');
+  const third = link.task('book the table');
+  assert.equal(await unsent, null);
+  link.message({ type: 'done', id, ok: false, say: '', tried: { effects } });
+  await new Promise((resolve) => { setTimeout(resolve); });
+  assert.equal(tasks().length, before + 2);
+  assert.deepEqual(tasks().at(-1).tried.effects, effects);
+  // No account comes: a second at most, and it goes without one.
+  const from = Date.now();
+  const fourth = link.task('book the table');
+  assert.equal(await third, null);
+  await new Promise((resolve) => { setTimeout(resolve, ACCOUNT_MS + 100); });
+  assert.ok(Date.now() - from < 2 * ACCOUNT_MS && tasks().length === before + 3);
+  link.disconnected();
+  assert.equal((await fourth).ok, false);
 });
 
 test('a gesture’s action and an aim are answered by the extension', async () => {
@@ -282,7 +367,7 @@ test('with the app closed it waits, trying every half minute; with it not instal
   assert.equal(side.link.state, LINK_STATE.WAITING);
   assert.deepEqual(side.alarms.get('jester-desktop-link'), { periodInMinutes: 0.5 });
   assert.equal(side.link.pill({ phase: 'thinking' }), false, 'no pill but its own while the app is away');
-  assert.equal(await side.link.ask('Anything'), false);
+  assert.equal(await side.link.ask('Anything'), null, 'nobody there to answer, which isn’t a no');
   side.listeners.alarm.forEach((fn) => fn({ name: 'jester-desktop-link' }));
   await pause();
   assert.equal(side.ports.length, 2, 'tried again');
@@ -483,4 +568,88 @@ test('desktop-approved UI fallback carries skipResearch once so the extension do
   assert.equal(app.sent.at(-1).skipResearch,true);
   app.link.message({type:'done',id:app.sent.at(-1).id,ok:true,say:'Read Canvas'});
   return waiting;
+});
+
+/** A task under way on a linked app: `asks` puts a question to the user, `ends` posts the extension's own end. */
+function underway(answer, text = 'order the mug') {
+  const side = appSide({ onAsk: async (label, more) => answer(label, more) });
+  side.link.connected('o', { browser: 1 });
+  side.link.message(hello);
+  const result = side.link.task(text);
+  const { id } = side.sent.at(-1);
+  return { ...side, result, asks: async (label, more = {}) => { side.link.message({ type: 'ask', id: 'q1', label, ...more }); await pause(); return side.sent.at(-1); },
+    ends: (more) => { side.link.message({ type: 'done', id, ...more }); return result; } };
+}
+const endings = ({ ok, declined, unanswered, cancelled, clarification, unconfirmed }) => JSON.parse(JSON.stringify({ ok, declined, unanswered, cancelled, clarification, unconfirmed }));
+
+test('how a task ended comes back as the extension says it did', async () => {
+  // 2026-12-24: a no, a Stop in Chrome and a question back were all a plain failure here, and the app did the task again.
+  for (const [ending, expected] of [
+    [{ ok: false, say: 'Okay, I didn’t do that.', declined: true }, { ok: false, declined: true }],
+    [{ ok: false, say: '', cancelled: true }, { ok: false, cancelled: true }],
+    [{ ok: false, say: 'No answer came.', unanswered: 'Click “Buy”' }, { ok: false, unanswered: 'Click “Buy”' }],
+    [{ ok: false, say: 'Which one?', clarification: { question: 'Which one?', options: ['A', 'B'] } }, { ok: false, clarification: { question: 'Which one?', options: ['A', 'B'] } }],
+    [{ ok: true, say: 'Done.', unconfirmed: true }, { ok: true, unconfirmed: true }],
+    [{ ok: true, say: 'Done.' }, { ok: true }],
+    [{ ok: false, say: 'It isn’t there.' }, { ok: false }]
+  ]) assert.deepEqual(endings(await underway(async () => true).ends(ending)), expected, JSON.stringify(ending));
+});
+
+test('an extension older than that: a no, a silence and a Stop are worked out from what was asked here', async () => {
+  const no = underway(async () => false);
+  assert.deepEqual(await no.asks('Click “Buy”'), { type: 'answer', id: 'q1', approved: false });
+  assert.deepEqual(endings(await no.ends({ ok: false, say: 'Okay, I didn’t do that.' })), { ok: false, declined: true });
+  // Nobody answered: to such an extension it was a no, and the site went down as one they'd refused.
+  const silent = underway(async () => null);
+  assert.deepEqual(await silent.asks('Open collector.example'), { type: 'answer', id: 'q1', approved: false, unanswered: true });
+  const ended = await silent.ends({ ok: false, say: 'Okay, I didn’t do that.', tried: { struck: ['the shelf'], refused: ['collector.example'] } });
+  assert.deepEqual(endings(ended), { ok: false, unanswered: 'Open collector.example' });
+  assert.deepEqual([ended.tried.struck, ended.tried.refused], [['the shelf'], []]);
+  // A yes, and then it failed by itself; a no to one step, and done all the same; stopped in Chrome.
+  const failed = underway(async () => true);
+  await failed.asks('Click “Buy”');
+  assert.deepEqual(endings(await failed.ends({ ok: false, say: 'It’s sold out.' })), { ok: false });
+  const round = underway(async () => false);
+  await round.asks('Open ads.example');
+  assert.deepEqual(endings(await round.ends({ ok: true, say: 'It’s in.' })), { ok: true });
+  assert.deepEqual(endings(await underway(async () => true).ends({ ok: false, say: '' })), { ok: false, cancelled: true });
+});
+
+test('the extension hears a no and a silence apart, and posts how its task ended', async () => {
+  const side = extensionSide();
+  side.link.start();
+  await pause();
+  const [port] = side.ports;
+  port.receive({ type: 'welcome', version: '0.1.0' });
+  const answered = async (answer) => { const asked = side.link.ask('Click “Buy”'); port.receive({ type: 'answer', id: port.posted.at(-1).id, ...answer }); return asked; };
+  assert.equal(await answered({ approved: false }), false);
+  assert.equal(await answered({ approved: false, unanswered: true }), null);
+  assert.equal(await answered({ approved: true }), true);
+  const waiting = side.link.ask('Click “Buy”');
+  port.close();
+  assert.equal(await waiting, null, 'the app went while it was being asked');
+  assert.deepEqual(endingOf({ ok: true, say: 'x', declined: true, unconfirmed: true }), { unconfirmed: true }, 'done is no ending of the other kind');
+  assert.deepEqual(endingOf({ ok: false, declined: true, unconfirmed: true }), { declined: true });
+});
+
+test('two accounts of a task are joined, the surer of each send kept, and kept for half an hour', async () => {
+  const sent = (state, key = 'send sam') => ({ key, state, label: 'Send' });
+  const joined = joinTried({ struck: ['the shelf'], done: ['A'], effects: [sent('done')] }, { struck: ['the menu', 'the shelf'], refused: ['ads.example'], effects: [sent('uncertain'), sent('uncertain', 'send ana')] });
+  assert.deepEqual(joined, { struck: ['the shelf', 'the menu'], done: ['A'], refused: ['ads.example'], effects: [sent('done'), sent('uncertain', 'send ana')] });
+  assert.deepEqual(joinTried({ effects: [sent('uncertain')] }, { effects: [sent('done')] }).effects, [sent('done')], 'whichever has it');
+  assert.equal(joinTried(null, {}), null);
+  let clock = 1000;
+  const { link, sent: posted } = appSide({ now: () => clock });
+  link.connected('o', { browser: 1 });
+  link.message(hello);
+  const first = link.task('text Sam hello');
+  link.message({ type: 'done', id: posted.at(-1).id, ok: false, say: 'Stopped.', tried: { effects: [sent('done')] } });
+  await first;
+  clock += 29 * 60_000;
+  link.task('text Sam hello', { tried: { struck: ['Messages on the Mac'], effects: [sent('uncertain'), sent('uncertain', 'send ana')] } });
+  assert.deepEqual(posted.at(-1).tried, { struck: ['Messages on the Mac'], done: [], refused: [], effects: [sent('done'), sent('uncertain', 'send ana')] });
+  // "It didn't work": what's kept here as done is no surer than what they say.
+  link.message({ type: 'done', id: posted.at(-1).id, ok: false, say: 'Stopped.', tried: { struck: ['the shelf'], done: ['Sam is texted'], effects: [sent('done')] } });
+  link.task('text Sam hello', { tried: { disputed: true, effects: [sent('uncertain')] } });
+  assert.deepEqual(posted.at(-1).tried, { struck: ['the shelf'], done: [], refused: [], effects: [sent('uncertain')] });
 });

@@ -43,14 +43,59 @@ const BINDING_KEYS = ['bindings', 'windowedBindings', 'swipeBindings', 'windowed
 export const desktopBindings = (settings) => Object.fromEntries(BINDING_KEYS.filter((key) => key in (settings || {})).map((key) => [key, settings[key]]));
 
 /**
+ * What was learnt when a task was tried before, as it may cross the link either way: the ways that failed, what was
+ * done, the sites said no to, and what was sent, bought or deleted (paths.js createEffects list). Short, and text only;
+ * null when there's none. It's held in memory by both, and never written down.
+ */
+export function triedOf(value) {
+  if (!value || typeof value !== 'object') return null;
+  const lines = (list) => (Array.isArray(list) ? list : []).filter((line) => typeof line === 'string' && line.trim()).slice(-12).map((line) => line.trim().slice(0, 140));
+  const effects = (Array.isArray(value.effects) ? value.effects : []).filter((one) => typeof one?.key === 'string' && one.key.length <= 5000).slice(-30)
+    .map((one) => ({ key: one.key, state: one.state === 'done' ? 'done' : 'uncertain', label: String(one.label || '').slice(0, 140) }));
+  const kept = { struck: lines(value.struck), done: lines(value.done), refused: lines(value.refused), effects };
+  return Object.values(kept).some((list) => list.length) ? kept : null;
+}
+
+/**
+ * Two accounts of the same task as one: everything either has, and of a thing sent, bought or deleted that both have, the
+ * surer. Until 2026-12-24 one was taken in place of the other, and a message sent just before a stop was forgotten.
+ */
+export function joinTried(one, other) {
+  const both = [triedOf(one), triedOf(other)].filter(Boolean);
+  const lines = (name) => [...new Set(both.flatMap((tried) => tried[name]))];
+  const effects = new Map();
+  for (const effect of both.flatMap((tried) => tried.effects)) if (effects.get(effect.key)?.state !== 'done') effects.set(effect.key, effect);
+  return triedOf({ struck: lines('struck'), done: lines('done'), refused: lines('refused'), effects: [...effects.values()] });
+}
+
+/**
+ * How a task ended, as it goes to the app: `unconfirmed`, done but not seen to be; or, not done, one of `declined` (the
+ * user said no), `cancelled` (stopped or replaced here), `unanswered` (the question nobody answered, which is no "no")
+ * and `clarification` ({question, options?}, what the research has to know first). Without them all four came to the
+ * app as a failure, and it did the task again (2026-12-24).
+ */
+export function endingOf(result) {
+  if (result?.ok) return result.unconfirmed === true ? { unconfirmed: true } : {};
+  const question = (value) => (typeof value === 'string' ? value.trim().slice(0, 400) : '');
+  if (question(result?.clarification?.question)) {
+    const options = (Array.isArray(result.clarification.options) ? result.clarification.options : []).filter((one) => typeof one === 'string' && one.trim()).slice(0, 4).map((one) => one.trim().slice(0, 80));
+    return { clarification: { question: question(result.clarification.question), ...(options.length ? { options } : {}) } };
+  }
+  if (result?.cancelled === true) return { cancelled: true };
+  if (result?.declined === true) return { declined: true };
+  return question(result?.unanswered) ? { unanswered: question(result.unanswered) } : {};
+}
+
+/**
  * @param {object} deps
  * @param {() => typeof chrome} [deps.api]
  * @param {string} deps.version  this extension's
  * @param {() => Promise<object>} deps.settings
- * @param {(id:string, text:string, meant:string, options:{skipResearch:boolean, ways:string[]}) => Promise<{ok:boolean, say:string, chose?:{about:string, choice:string}[]}>} deps.task
+ * @param {(id:string, text:string, meant:string, options:{skipResearch:boolean, ways:string[], tried?:object}) => Promise<{ok:boolean, say:string, chose?:{about:string, choice:string}[], unconfirmed?:boolean, declined?:boolean, cancelled?:boolean, unanswered?:string, clarification?:{question:string, options?:string[]}}>} deps.task
  *   a command from the app, carried out; `meant`: what the app's conversation took the words to mean, or ''; `ways`:
  *   the user's earlier answers to "which?" ("Hulu profile: Krish"), to go by without asking again; `chose`: what
- *   they chose when this task asked, for the app to remember
+ *   they chose when this task asked, for the app to remember; `tried`: what was learnt when it was tried before
+ *   (triedOf), given back filled in again with `done`
  * @param {() => void} deps.cancel  the app stopped it
  * @param {(op:string, args:object, options?:{signal:AbortSignal}) => Promise<unknown>} deps.request  a question from the app: knows, aim, act, web
  * @param {(state:string, detail:string) => void} [deps.onChange]
@@ -154,12 +199,14 @@ export function createDesktopLink({ api = () => globalThis.chrome, version, sett
         return become(LINK_STATE.WAITING, String(message.detail || 'Jester Desktop isn’t running.'));
       case 'task': {
         const ways = (Array.isArray(message.ways) ? message.ways : []).filter((way) => typeof way === 'string' && way.trim()).slice(0, 12).map((way) => way.trim().slice(0, 120));
-        const result = await task(String(message.id), String(message.text || ''), String(message.meant || ''), { skipResearch: message.skipResearch === true, ways }).catch((err) => ({ ok: false, say: String(err?.message || err) }));
+        const tried = triedOf(message.tried);
+        const result = await task(String(message.id), String(message.text || ''), String(message.meant || ''), { skipResearch: message.skipResearch === true, ways, ...(tried ? { tried } : {}) }).catch((err) => ({ ok: false, say: String(err?.message || err) }));
         const chose = (Array.isArray(result?.chose) ? result.chose : []).filter((entry) => typeof entry?.about === 'string' && typeof entry?.choice === 'string' && entry.about && entry.choice)
           .slice(-5).map((entry) => ({ about: entry.about.slice(0, 40), choice: entry.choice.slice(0, 80) }));
         // did: what a task that stopped part way got done (done-so-far.js), so Jester doesn't take it for nothing done.
         const did = result?.ok ? [] : didLines(result?.did);
-        return void post({ type: 'done', id: message.id, ok: !!result?.ok, say: String(result?.say || ''), ...(typeof result?.answer === 'string' ? { answer: result.answer.slice(0, 6000) } : {}), ...(Array.isArray(result?.sources) ? { sources: result.sources.slice(0, 24) } : {}), ...(Array.isArray(result?.trace) ? { trace: result.trace.slice(-40).map((line) => String(line).slice(0, 220)) } : {}), ...(chose.length ? { chose } : {}), ...(did.length ? { did } : {}) });
+        const learnt = triedOf(result?.tried);
+        return void post({ type: 'done', id: message.id, ok: !!result?.ok, say: String(result?.say || ''), ...(typeof result?.answer === 'string' ? { answer: result.answer.slice(0, 6000) } : {}), ...(Array.isArray(result?.sources) ? { sources: result.sources.slice(0, 24) } : {}), ...(Array.isArray(result?.trace) ? { trace: result.trace.slice(-40).map((line) => String(line).slice(0, 220)) } : {}), ...(chose.length ? { chose } : {}), ...(did.length ? { did } : {}), ...(learnt ? { tried: learnt } : {}), ...endingOf(result) });
       }
       case 'cancel':
         return cancel();
@@ -365,7 +412,7 @@ export function createDesktopLink({ api = () => globalThis.chrome, version, sett
      * The app asks the user, and listens for their answer: a yes or no to a step, or, to a question only they can
      * settle (`open`: which profile, which account), the option they chose or their own words, null when none came.
      * An app from before such questions answers one with a bare yes or no: a yes that says nothing of which is no
-     * answer, and is never taken for one.
+     * answer, and is never taken for one. A yes or no that nobody gave is null too, where the app says so (2026-12-24 on).
      * @param {{open?:boolean, options?:string[]}} [more]
      * @returns {Promise<boolean|string|null>}
      */
@@ -373,10 +420,10 @@ export function createDesktopLink({ api = () => globalThis.chrome, version, sett
       const id = String(++next);
       const choices = open ? (Array.isArray(options) ? options : []).filter((option) => typeof option === 'string' && option.trim()).slice(0, 4).map((option) => option.trim().slice(0, 80)) : [];
       return new Promise((resolve) => {
-        const none = open ? null : false;
+        const none = null;
         if (!post({ type: 'ask', id, label: String(label).slice(0, 400), ...(open ? { open: true } : {}), ...(choices.length ? { options: choices } : {}) })) return resolve(none);
         asking.set(id, (answer) => resolve(!answer ? none
-          : !open ? answer.approved === true
+          : !open ? (answer.unanswered === true ? none : answer.approved === true)
             : answer.approved === true && typeof answer.text === 'string' && answer.text.trim() ? answer.text.trim().slice(0, 400) : null));
         signal?.addEventListener('abort', () => (asking.delete(id), resolve(none)), { once: true });
       });

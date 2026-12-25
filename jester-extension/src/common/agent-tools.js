@@ -25,7 +25,7 @@ const POINT = { type: 'array', items: { type: 'number' }, minItems: 2, maxItems:
  */
 export function agentTools({ vision = false, codes = false } = {}) {
   const tools = [
-    { name: 'read_page', description: 'An outline of the page: a line for each element in view, with a ref ("ref_12") to act on. Same-named elements are separate lines with separate refs. filter "interactive" lists only controls; "all" also lists what is scrolled out of view. A ref reads only inside that element.',
+    { name: 'read_page', description: 'An outline of the page by region (a dialog first, then the main content, menus, footer): a line for each element in view, with a ref ("ref_12") to act on. Same-named elements are separate lines with separate refs. filter "interactive" lists only controls; "all" also lists what is scrolled out of view. A ref reads only inside that element or region, for what a long one left out.',
       input_schema: { type: 'object', properties: { filter: { type: 'string', enum: ['visible', 'interactive', 'all'] }, ref: REF,
         max_chars: { type: 'integer', minimum: 500, maximum: AGENT_TOOL_LIMITS.chars } } } },
     { name: 'find', description: 'Finds elements anywhere on the page by their words or purpose ("search box", "add to cart"), with their refs. Quicker than reading a long page.',

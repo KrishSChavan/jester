@@ -19,12 +19,14 @@ import { createRealInput } from './real-input.js';
 import { abortableDelay, normalizeModelConfig, requestModel, supportsImages, agentToolsSupported } from './model-client.js';
 import { runBrowserAgent } from './browser-agent.js';
 import { createAgentHands } from './agent-hands.js';
+import { closedBy, closedSite } from './agent-ways.js';
 import { webPage, requiresConfirmation } from '../common/agent-permissions.js';
 import { BROWSER_READS } from '../common/agent-actions.js';
 import { createBrowserTools, publicAddress } from './browser-tools.js';
 import { approvalAnswer, bookmarkNames, parseBrowserIntent, quickBrowserAction, spokenCommand } from './browser-intent.js';
 import { createDesktopLink, desktopBindings } from './desktop-link.js';
 import { chooserPick } from '../common/chooser.js';
+import { sameText } from '../common/paths.js';
 import { siteOf } from '../common/sites.js';
 import { loadCalibration, clearCalibration } from '../common/gaze-store.js';
 import { fromJester, fromEngine, fromPage } from '../common/senders.js';
@@ -1405,12 +1407,12 @@ const approvalState = () => approval ? {id:approval.id,label:approval.label,...(
 function publishApproval() {
   post({type:'jester/approval-state',approval:approvalState()});
 }
-/** Settles what is waiting: a step by a yes (true), a question by the user's words. Anything else is a no, or no answer. */
+/** Settles what is waiting: a step by a yes (true) or a no, a question by the user's words. null: nobody answered. */
 function clearApproval(answer = false) {
   if (!approval) return;
   const current = approval; approval = null;
   clearTimeout(current.timer);
-  current.resolve(current.open ? (typeof answer === 'string' && answer.trim() ? answer.trim().slice(0,400) : null) : answer === true);
+  current.resolve(current.open ? (typeof answer === 'string' && answer.trim() ? answer.trim().slice(0,400) : null) : answer === null ? null : answer === true);
   publishApproval();
 }
 
@@ -1418,17 +1420,24 @@ function clearApproval(answer = false) {
 const spokenOptions = (options) => options.length > 1 ? `${options.slice(0,-1).join(', ')} or ${options.at(-1)}` : options[0] || '';
 
 /**
- * Asks the user before a step: their yes or no. With `open`, it is a question only they can settle (which profile,
+ * Asks the user before a step: their yes or no, or null when nobody answered, which is no yes and no "no" either. With `open`, it is a question only they can settle (which profile,
  * which account), asked the same way and answered in their own words or with one of `options`: what comes back is
  * that answer, or null when none came. An answer chooses between things; it is never a yes to a step.
  */
 async function requestApproval(run, label, {directQuestion = false, open = false, options = []} = {}) {
   const none = open ? null : false;
   if (run.signal.aborted) return none;
+  const answer = await putToUser(run,label,{directQuestion,open,options});
+  // How the last question went is how the task ended, when it ends without being done: Jester Desktop is told which.
+  if (!run.signal.aborted) run.lastAsk = {question:String(label).slice(0,400),how:answer === null ? 'none' : answer === false ? 'no' : 'answered'};
+  return answer;
+}
+async function putToUser(run, label, {directQuestion, open, options}) {
+  const none = open ? null : false;
   const choices = open ? options.filter(option => typeof option === 'string' && option.trim()).slice(0,4).map(option => option.trim().slice(0,80)) : [];
   const wait = (resolve,id) => {
     // Linked, Jester Desktop waits a minute for the answer to a question: this one outwaits it, so its answer is the one taken.
-    approval = {id,label:String(label).slice(0,400),...(open ? {open:true,options:choices} : {}),resolve,timer:setTimeout(() => clearApproval(false),open && desktop.linked ? 75000 : 60000)};
+    approval = {id,label:String(label).slice(0,400),...(open ? {open:true,options:choices} : {}),resolve,timer:setTimeout(() => clearApproval(null),open && desktop.linked ? 75000 : 60000)};
     run.signal.addEventListener('abort',() => clearApproval(false),{once:true});
     publishApproval();
   };
@@ -1608,8 +1617,24 @@ async function executeAgent(run, action) {
     if (NEVER_SCHEMES.test(classification.external || '')) return {ok:false,detail:'This link does not lead to a web page.'};
   }
   let approved = false;
+  // A site they said no to stays closed for the task, whichever address or tool asks for it next.
+  const going = ['browser','navigate'].includes(name) ? [action.url,...(action.urls || [])].filter(Boolean) : [];
+  const shut = going.map(url => { const site = closedSite(run.refused,url); return site.includes('/') || !run.on?.has(hostOf(url)) ? site : ''; }).find(site => site);
+  if (shut) return {ok:false,site:shut,detail:`Action was not approved: the user already said no to opening ${shut}.`};
   if (requiresConfirmation(settings.agentPermissionBoundary,classification.category)) {
-    approved = await requestApproval(run,pageStepLabel(action,classification));
+    const said = await requestApproval(run,pageStepLabel(action,classification));
+    approved = said === true;
+    // Nobody there to answer is no "no": the site isn't kept as one they refused.
+    if (said === null && run.agentic) {
+      run.unanswered = pageStepLabel(action,classification);
+      return {ok:false,detail:'The user was asked, and no answer came.'};
+    }
+    if (!approved && run.agentic) {
+      // The browser agent ends on a no by itself (browser-agent.js), and only strikes the ways that need the site when
+      // the no is to opening one they hadn't named.
+      const unnamed = going.find(url => !knownDestination(run,url));
+      return {ok:false,...(unnamed ? {site:closedBy(unnamed,run.on)} : {}),detail:'Action was not approved.'};
+    }
     if (!approved) { run.abort(); return {ok:false,detail:'Action was not approved.'}; }
   }
   if (run.signal.aborted || assistantRun !== run) return {ok:false,detail:'cancelled'};
@@ -1825,6 +1850,7 @@ const agentHands = createAgentHands({
   pageAccess,
   cover:coverFields,
   seen:(run,addresses) => noteHosts(run,addresses),
+  known:(run,address) => knownDestination(run,address),
   mac:onMac,
   // A verification code that came by text to the Mac, for this tab's site: from Jester Desktop over the local link.
   codeFor:(run,host) => assistantRun === run ? desktop.code(host,{signal:run.signal}) : Promise.resolve({ok:false,why:'That task is over.'})
@@ -1972,7 +1998,7 @@ async function handleWebResearch(command, understood, {fromDesktop,generation,cl
         clearApproval(false);
         return {approvedInteraction:true,goal:run.goal,scrapeConfidence:strategy.scrapeConfidence,strategyReason:strategy.reason};
       }
-      result = {ok:false,text:`${why} Browser interaction was not approved.`};
+      result = {ok:false,text:`${why} ${approved === null ? 'I asked whether to do it by hand, and no answer came.' : 'Browser interaction was not approved.'}`};
     }
   } catch (error) {
     if (assistantRun !== run || run.signal.aborted || error?.name === 'AbortError') return null;
@@ -1999,16 +2025,25 @@ async function handleWebResearch(command, understood, {fromDesktop,generation,cl
   if (generation !== assistantGeneration) return null;
   await recordAction({source:'voice',action:'ASSISTANT',label:`Voice: ${command.slice(0,70)}`,ok:outcome.ok,detail:say});
   if (outcome.clarification && !fromDesktop && generation === assistantGeneration) post({type:MSG.VOICE_CONTROL,action:'start'});
-  return outcome;
+  if (!fromDesktop) return outcome;
+  // A question back is no answer: Jester Desktop took "Which Blue Bottle do you mean?" for the opening hours (2026-12-24).
+  return outcome.clarification ? {...outcome,ok:false,clarification:{question:outcome.clarification.question}} : {...outcome,...endedOn(run,outcome)};
 }
+
+/** What a task that ended without being done ended on, for Jester Desktop: the user's no, or a question nobody answered. */
+const endedOn = (run, result) => result?.ok ? {} : run.declined || run.lastAsk?.how === 'no' ? {declined:true}
+  : run.lastAsk?.how === 'none' ? {unanswered:run.lastAsk.question} : {};
 
 /**
  * `fromDesktop`: Jester Desktop heard it and hands it over (desktop-link.js); its pill
- * shows the task, and it says the outcome, which this returns: {ok, say}, or null.
+ * shows the task, and it says the outcome, which this returns: {ok, say}, and how it ended when it wasn't done
+ * (declined, cancelled, unanswered, clarification: desktop-link.js), or null for one replaced before it began.
  * `meant`: what the words were taken to mean in conversation with Jester Desktop,
  * which has what came before ("try now": try what).
+ * `tried`: what was learnt when the same task was tried before (browser-agent.js), from Jester Desktop, which keeps it
+ * longer than this worker does; it's handed back, filled in again, with the outcome.
  */
-async function handleVoiceCommand(text, explicitResume = false, {fromDesktop = false, meant = '', skipResearch = false, ways = []} = {}) {
+async function handleVoiceCommand(text, explicitResume = false, {fromDesktop = false, meant = '', skipResearch = false, ways = [], tried = null} = {}) {
   let command = String(text || '').trim().slice(0,2000);
   let understood = fromDesktop ? String(meant || '').trim().slice(0,2000) : '';
   if (!command && !explicitResume) return null;
@@ -2142,21 +2177,27 @@ async function handleVoiceCommand(text, explicitResume = false, {fromDesktop = f
         run.agentic = true;
         Object.assign(run,{goal:asked,meant:taken,ways:[...kept],chose});
         if (settings.agentRealInput === false) run.syntheticOnly = true;
+        const learnt = {...(tried || {})};
+        run.tried = learnt;
         const carried = pausedConversation?.goal === asked && pausedConversation.expiresAt > Date.now() ? pausedConversation.saved : null;
         pausedConversation = null;
         await agentHands.begin(run);
         console.info('[jester] browser agent',JSON.stringify({provider:paid.provider,model:paid.model,carried:!!carried}));
         try {
-          const outcome = await runBrowserAgent({goal:asked,meant:taken,previous:recent,ways:kept,trace,chose,did,signal,saved:carried,
+          const outcome = await runBrowserAgent({goal:asked,meant:taken,previous:recent,ways:kept,trace,chose,did,signal,saved:carried,plans:true,tried:learnt,
             vision:supportsImages(paid) && settings.agentScreenshots !== false,mac:onMac,codes:desktop.codes,
             model:options => pooledModel({...options,accept:connection => connection.id === paid.id}),
             host:{
+              begin:({effects,refused,went}) => Object.assign(run,{effects,refused,went}),
+              judge:step => agentHands.judge(run,step),
+              been:where => [...(run.on || [])].some(host => sameText(host) === where),
               act:(tool,input,extra) => agentHands.act(run,tool,input,extra),
               ask:({question:asking,options}) => assistantRun === run ? requestApproval(run,asking,{open:true,options}) : Promise.resolve(null),
               thinking:status => assistantRun === run ? showPill(run,{phase:'thinking',step:String(status || '')}) : Promise.resolve(),
               log:line => console.info('[jester] agent',line)
             }});
           console.info('[jester] agent trace',trace.join(' | '));
+          if (outcome?.refused) run.declined = true;
           // "Keep going" carries on in the same conversation, for a while after the pause: only while this is still the
           // task, since a new command that stopped it has already let it go.
           if (outcome?.saved && (outcome.paused || outcome.cancelled) && assistantRun === run) {
@@ -2189,7 +2230,8 @@ async function handleVoiceCommand(text, explicitResume = false, {fromDesktop = f
       }});
     }
   } catch (err) { result = {ok:false,say:String(err?.message || err).slice(0,350)}; }
-  if (assistantRun !== run) return null;
+  // Stopped by them, or by a new command: what it had sent, bought or tried is still told, so that it isn't done again.
+  if (assistantRun !== run) return fromDesktop ? {ok:false,say:'',cancelled:true,...(run.tried ? {tried:run.tried} : {})} : null;
   // The debugging bar is only for the length of a task.
   await realInput.release(run.tabId);
   // What the user chose when asked is theirs to be remembered by, however the task went on to end.
@@ -2204,7 +2246,8 @@ async function handleVoiceCommand(text, explicitResume = false, {fromDesktop = f
   } else if (result.ok) await persist(null);
   assistantRun = null;
   clearApproval(false);
-  const said = result.say || (run.declined ? 'Okay, I didn’t do that.' : result.ok ? 'Done.' : 'I had to stop there.');
+  const ending = endedOn(run,result);
+  const said = result.say || (ending.declined ? 'Okay, I didn’t do that.' : ending.unanswered ? 'I asked, and no answer came, so I stopped there.' : result.ok ? 'Done.' : 'I had to stop there.');
   // Jester Desktop says how it went, on its own pill.
   if (!fromDesktop) await reply(run.tabId,{phase:'answer',text:said,ok:!!result.ok});
   else releaseBadge();
@@ -2212,7 +2255,8 @@ async function handleVoiceCommand(text, explicitResume = false, {fromDesktop = f
   // What was done, step by step, for Jester Desktop's log (assistant.js `trace`); and, not done, what it got done
   // before it stopped (`did`, done-so-far.js), so Jester's brain isn't told it did nothing (2026-12-15).
   return {ok:!!result.ok,say:said,...(fromDesktop && Array.isArray(result.trace) ? {trace:result.trace} : {}),...(fromDesktop && chose.length ? {chose} : {}),
-    ...(fromDesktop && !result.ok && Array.isArray(result.did) && result.did.length ? {did:result.did} : {})};
+    ...(fromDesktop && !result.ok && Array.isArray(result.did) && result.did.length ? {did:result.did} : {}),
+    ...(fromDesktop && run.tried ? {tried:run.tried} : {}),...(fromDesktop && result.ok && result.unconfirmed ? {unconfirmed:true} : {}),...(fromDesktop ? ending : {})};
 }
 
 // ---------------------------------------------------------------------------
@@ -2435,7 +2479,9 @@ const desktop = createDesktopLink({
   version: chrome.runtime.getManifest?.().version || '',
   settings: getSettings,
   task: async (_id, text, meant, options) => {
-    return handleVoiceCommand(text,false,{fromDesktop:true,meant,skipResearch:options?.skipResearch === true,ways:options?.ways});
+    // Nothing to say of it: stopped, or replaced by another task of Chrome's own.
+    return await handleVoiceCommand(text,false,{fromDesktop:true,meant,skipResearch:options?.skipResearch === true,ways:options?.ways,tried:options?.tried})
+      || {ok:false,say:'',cancelled:true};
   },
   cancel: () => cancelAssistant(),
   // A task of its own at work (the popup's, a typed one, one going on): the app's ask to reload waits for it.

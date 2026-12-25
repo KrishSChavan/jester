@@ -9,6 +9,7 @@ import { parseYouTubeIntent, chooseYouTubeAction, noteModelStep } from './youtub
 import { quickBrowserAction, parseBrowserIntent, chooseBrowserAction } from './browser-intent.js';
 import { chooserStep, chooserPick, findChooser, siteName } from '../common/chooser.js';
 import { addDid, shortName, siteOf } from '../common/done-so-far.js';
+import { passingError } from './browser-agent.js';
 export { rateLimits, spentModels } from './model-client.js';
 
 /** The smallest page a model step is sent, however tight its provider's token ceiling. */
@@ -637,6 +638,7 @@ async function runAssistantSteps({
   let page;
   let lastResult = null;
   let invalidReplies = 0;
+  let askedAgain = false;
   let previousSignature = '';
   let repeats = 0;
   let count = 0;
@@ -1026,7 +1028,7 @@ async function runAssistantSteps({
             trace, chose, did, signal });
           if (signal?.aborted || outcome?.cancelled) return cancelled();
           if (outcome?.paused) return pause(outcome.say, outcome.reason || 'paused', outcome.retryAt || 0);
-          if (outcome?.ok) return finish(outcome.say || 'Done.');
+          if (outcome?.ok) return { ...await finish(outcome.say || 'Done.'), ...(outcome.unconfirmed ? { unconfirmed: true } : {}) };
           stopReason = 'agent-failed';
           await host.checkpoint?.(null);
           return { ok: false, say: outcome?.say || 'I had to stop there.', resume: null };
@@ -1120,6 +1122,7 @@ async function runAssistantSteps({
             continue;
           }
           invalidReplies = 0;
+          askedAgain = false;
         } catch (error) {
           if (signal?.aborted || error?.name === 'AbortError' || error?.message === 'cancelled') {
             return cancelled();
@@ -1132,6 +1135,14 @@ async function runAssistantSteps({
               return pause('I couldn’t make sense of the model’s answer, so say “keep going” and I’ll try again.', 'invalid-reply');
             }
             pendingShot = shot; // the screenshot went unused, so it rides along with the retry
+            continue;
+          }
+          // A provider busy or out of reach for a moment is asked once more; one that took too long has had its time.
+          if (!askedAgain && error?.retryable === true && passingError(error)) {
+            askedAgain = true;
+            noted(`the model didn’t answer (${String(error?.code || 'error').slice(0, 40)}), so it was asked once more`);
+            await delay(Math.max(500, error?.retryAfterMs || 0), signal);
+            pendingShot = shot;
             continue;
           }
           recordResult(state.memory, { action: 'observe' }, {

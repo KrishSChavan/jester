@@ -339,7 +339,7 @@ const claudeBlock = (block) => block.type === 'image'
  * `native` (the provider's own reply) goes back unchanged to the model that wrote it: Claude's thinking and
  * Gemini's thought signatures must come back as they were.
  */
-function agentRequest(config, { system, tools, conversation, maxOutputTokens }) {
+function agentRequest(config, { system, tools, conversation, maxOutputTokens, effort = 'low' }) {
   const headers = { 'content-type': 'application/json' };
   const turns = conversation.filter((turn) => turn && typeof turn === 'object');
   const replay = (turn) => turn.native?.protocol === config.protocol && turn.native?.model === config.model ? structuredClone(turn.native.value) : null;
@@ -371,8 +371,9 @@ function agentRequest(config, { system, tools, conversation, maxOutputTokens }) 
     if (described.length) described[described.length - 1].cache_control = { type: 'ephemeral' };
     body = { model: config.model, max_tokens: maxOutputTokens + (thinks ? CLAUDE_THINKING_TOKENS : 0), tools: described,
       system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }], messages,
-      // Low effort keeps each turn quick: most turns pick the next few presses, not a plan.
-      ...(thinks ? { output_config: { effort: 'low' } } : {}) };
+      // Low effort keeps each turn quick: most turns pick the next few presses, not a plan. Working out the ways to do
+      // a task is one, and asks for more (agent-ways.js).
+      ...(thinks ? { output_config: { effort: EFFORTS.has(effort) ? effort : 'low' } } : {}) };
   } else if (config.protocol === 'openai-responses') {
     if (config.key) headers.authorization = `Bearer ${config.key}`;
     const reasons = /^(?:o\d|gpt-5)/i.test(config.model);
@@ -403,7 +404,7 @@ function agentRequest(config, { system, tools, conversation, maxOutputTokens }) 
       tools: tools.map(({ name, description, input_schema: input }) => ({ type: 'function', name, description, parameters: input, strict: false })),
       max_output_tokens: maxOutputTokens + (reasons ? 2000 : 0),
       // Without storage its reasoning comes back sealed, to be handed back with the rest.
-      ...(reasons ? { reasoning: { effort: 'low' }, include: ['reasoning.encrypted_content'] } : {}) };
+      ...(reasons ? { reasoning: { effort: EFFORTS.has(effort) ? effort : 'low' }, include: ['reasoning.encrypted_content'] } : {}) };
   } else if (config.protocol === 'gemini') {
     headers['x-goog-api-key'] = config.key;
     const contents = [];
@@ -518,7 +519,7 @@ export function buildModelRequest(config, { system, prompt, images = [], maxOutp
   // The browser agent's own conversation, for any provider that can run it.
   if (tooled && Array.isArray(conversation)) {
     if (!agentToolsSupported(config)) throw new ToolsUnsupportedError(config.provider);
-    return agentRequest(config, { system, tools, conversation, maxOutputTokens });
+    return agentRequest(config, { system, tools, conversation, maxOutputTokens, effort });
   }
   if (tooled && config.protocol !== 'anthropic') throw new ToolsUnsupportedError(config.provider);
   const pictures = (Array.isArray(images) ? images : []).filter((image) =>

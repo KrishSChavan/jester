@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import { boot } from './fixtures/worker-harness.mjs';
 
 const h = await boot({});
+/** The paid agent asks for its ways to do a task before anything else (agent-ways.js, 2026-12-24). */
+const WAYS = { calls: [{ name: 'ways', input: { outcomes: [], done_when: [], paths: [{ name: 'this page', covers: [], steps: [{ do: 'press it', where: 'later' }] }] } }] };
 
 /** Back to the one tab the task began in, with nothing running and nothing remembered of the last. */
 async function reset() {
@@ -105,7 +107,7 @@ test('a paid task stopped while its new tab opens leaves no debugger behind', as
   await h.setSettings({ agentLikeClaude: true, agentRealInput: true });
   await h.saveModel('paid');
   h.loadDelay = 400;
-  h.modelReplies.push({ calls: [{ name: 'tabs', input: { op: 'open', url: 'https://www.reddit.com/' } }] });
+  h.modelReplies.push(WAYS, { calls: [{ name: 'tabs', input: { op: 'open', url: 'https://www.reddit.com/' } }] });
   await h.say('add the cheapest item on this page to my cart');
   await h.until(() => h.created.length === 1, 'the tab to be asked for');
   await h.message({ type: 'jester/cancel-task' });
@@ -128,7 +130,7 @@ test('a paid task told no part way through a batch is told, on “keep going”,
     }
     return undefined;
   };
-  h.modelReplies.push({ calls: [{ name: 'batch', input: { actions: [{ tool: 'click', input: { ref: 'ref_1' } }, { tool: 'click', input: { ref: 'ref_2' } }] } }] });
+  h.modelReplies.push(WAYS, { calls: [{ name: 'batch', input: { actions: [{ tool: 'click', input: { ref: 'ref_1' } }, { tool: 'click', input: { ref: 'ref_2' } }] } }] });
   await h.say('add this to my cart and order it');
   await h.until(() => h.approval(), 'the question about the order');
   assert.equal(h.approval().label, 'Click “Place your order”');

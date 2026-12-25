@@ -8,14 +8,20 @@
  * password or payment field is never typed into, a page that asks who's there (a profile picker) is the user's to
  * answer (chooser.js), and a destination nobody named is sensitive. Nothing here runs script in the page.
  */
-import { requiresConfirmation } from '../common/agent-permissions.js';
+import { requiresConfirmation, webPage } from '../common/agent-permissions.js';
 import { chooserStep, chooserPick } from '../common/chooser.js';
+import { effectKey, nearlySame, sameText } from '../common/paths.js';
+import { closedSite, saysMore, wentThrough } from './agent-ways.js';
 import { parseCombo } from './real-input.js';
 
 /** The longest edge and the most pixels a screenshot is sent at: about 1,500 tokens a picture. */
 export const SHOT = Object.freeze({ edge: 1568, pixels: 1150000, quality: 75 });
 const MESSAGE_MS = 8000;
 const LOAD_MS = 4000;
+/** How much of a page a step lands on is said with the step. */
+const ARRIVED_CHARS = 6000;
+/** Tools that do something to the page, whose result says what came of it. */
+const DOES = new Set(['click', 'hover', 'drag', 'type', 'key', 'scroll', 'scroll_to', 'set_value', 'wait']);
 
 /** A JPEG's width and height, from its frame header: no decoding. */
 export function jpegSize(base64) {
@@ -50,7 +56,123 @@ export function pagePoint(point, frame) {
   return { x: Math.min(frame.viewWidth - 1, x * frame.viewWidth / frame.imageWidth), y: Math.min(frame.viewHeight - 1, y * frame.viewHeight / frame.imageHeight) };
 }
 
-const quoted = (text) => `“${String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)}”`;
+const hostOf = (address) => { try { return new URL(address).hostname.replace(/^www\./, ''); } catch { return ''; } };
+
+const SENDS = /\b(?:send|post|publish|reply|tweet|share|submit|forward|invite|comment)\b/i;
+const BUYS = /\b(?:buy|purchase|order|pay|payment|check ?out|subscribe|book|booking|reserve|reservation|bid|rent|donate|transfer|withdraw|deposit|confirm)\b/i;
+const DELETES = /\b(?:delete|remove|trash|discard|erase|deactivate|unsubscribe|cancel (?:my |the |this |your )?(?:order|subscription|booking|reservation|membership|plan|trip))\b/i;
+/** The press that settles a purchase, on whatever page it is: "Buy now" on a product isn't "Place your order". */
+const SETTLES = /\b(?:place|pay|complete|confirm|submit)\b/i;
+/** Buttons that leave what a page asks about, rather than go on with it. */
+const LEAVES = /^(?:no|cancel|close|dismiss|keep|go back|back|not now|never ?mind|x|×|don[’']?t)(?![\p{L}])/iu;
+const leaves = (name) => LEAVES.test(name) && !DELETES.test(name);
+
+/**
+ * What a step that needs a yes comes to: a send, a purchase or something deleted, and about what (page-refs.js
+ * draftOf). null for one that is none of those (a sign-in, a box typed into).
+ */
+export function effectOf(about, url, { enter = false, text = '' } = {}) {
+  if (about?.category !== 'sensitive') return null;
+  // A click into a box sends nothing, whatever the box is called. Until 2026-12-24 one called "Send a message" was down
+  // as something sent each time it was gone into, and the second message typed there was refused.
+  if (about.field && !enter) return null;
+  const draft = about.draft || {};
+  const name = enter && about.field && draft.submit ? draft.submit : `${about.name || about.label || ''}`;
+  // Return in a box with no button of its own sends what's in it, whatever the box is called ("Order notes").
+  const kind = enter && about.field && !draft.submit ? 'send' : DELETES.test(name) ? 'delete' : BUYS.test(name) ? 'buy' : SENDS.test(name) || (enter && about.field) ? 'send' : '';
+  if (!kind) return null;
+  const where = hostOf(url);
+  const words = text || draft.text || '';
+  // No words to go with it ("Reply", which opens the box, or an editor that can't be read): only the same button on the
+  // same page is the same thing.
+  if (kind === 'send') return { kind, where, to: draft.to || (words ? '' : draft.path || ''), text: words || name, words: !!words, sure: !!(draft.to && words) };
+  if (kind === 'buy') return { kind, where, to: SETTLES.test(name) ? '' : draft.path || '', text: name, words: false, sure: false };
+  return { kind, where, to: draft.row ? '' : draft.path || '', text: draft.row || name, words: false, sure: false };
+}
+/** The record's key for it: one the user says is another of the same is a thing of its own. */
+const keyOf = (effect) => effectKey(effect.another ? { ...effect, to: `${effect.to} another ${effect.another}` } : effect);
+
+/** What the page can be asked without reading it (page-refs.js stand), in words for the check of whether it went (agent-ways.js wentRequest). */
+export function factsOf(effect, now) {
+  const names = (list) => list.map(({ name }) => quoted(name)).join(', ');
+  const fresh = (now.asks || []).filter(({ link, name }) => !link && name).slice(0, 12);
+  return [
+    now.same ? 'It’s the same page as before the press.' : 'A new page has loaded since the press.',
+    !effect.words ? '' : now.held ? 'The message is still in a box to write in.' : now.box === 'clear' ? 'The box the message was in is empty again.' : now.box === 'gone' ? 'The box the message was in is gone.' : '',
+    !effect.words ? '' : now.more ? 'The message’s words stand on the page where they didn’t before.' : now.shown ? 'The message’s words are on the page.' : 'The message’s words are nowhere on the page.',
+    effect.kind !== 'delete' ? '' : now.row === 'gone' ? 'Its row is gone from the list, and the rest of the list is there.' : now.row === 'there' ? 'Its row is still in the list.' : 'Whether its row is gone can’t be told.',
+    now.same && now.control ? `The button pressed is ${{ there: 'still there', gone: 'gone', renamed: 'called something else now' }[now.control]}.` : '',
+    now.code ? 'A box for a code has come up.' : '',
+    !effect.words && !now.code && now.writes?.length ? `A box to write in has come up${now.writes.some(Boolean) ? `: ${now.writes.filter(Boolean).map((name) => quoted(name)).join(', ')}` : ''}.` : '',
+    now.unread ? `What was pressed is in ${now.unread === 'frame' ? 'a frame' : 'a drawing'} that can’t be read, so what it shows there isn’t known.` : '',
+    now.cut ? 'The page is longer than could be read.' : '',
+    now.dialog ? `A dialog came up: ${quoted(now.dialog.text, 300)}` : '',
+    fresh.length ? `Buttons that weren’t there before: ${names(fresh)}.` : ''
+  ].filter(Boolean);
+}
+
+/**
+ * Whether all that a press did was open a box to write in ("Post", "Reply", "Send a message"), by the page's structure:
+ * nothing was sent, and there's nothing for the model to look at. (2026-12-24: left to the look, it was "asking", and
+ * the post itself then passed for the rest of the same press, neither recorded nor looked at in its own words.)
+ */
+const onlyOpened = (effect, now) => effect.kind === 'send' && !effect.words && !!now?.ok && !!now.opener;
+
+/**
+ * What a press that would send, buy or delete came to. Only a look at the page by the model (`verdict`, agent-ways.js
+ * readWent) can say that it's done. What can be told from the page's structure alone can say that something is asked
+ * first, and can stand against a "done"; it never makes one. (2026-12-24, three reviews running: a message quoted by
+ * "Is this right?", an order "placed by 2pm", a row with "Delete this file? Yes No" in its place were each down as done,
+ * by lists of words that the next page always worded another way.)
+ * No verdict, and nothing else to go by, is uncertain: that's what has it looked for before "done", and the user asked
+ * before it's tried again.
+ * @param {object} effect  effectOf's
+ * @param {object|null} now  page-refs.js stand()'s, or null when the page couldn't say
+ * @param {{verdict?:{state:string, button?:string}|null, pressed?:string, told?:boolean}} [look]  `pressed`: the
+ *   button's name; `told`: the page has something new on it besides the message
+ * @returns {{came:'done'|'undone'|'asking'|'uncertain', buttons?:string[], dialog?:string, sure?:boolean, opened?:boolean}}
+ *   `sure`: the check too says that the page is asking, so that leaving it leaves the thing not done
+ */
+export function cameOf(effect, now, { verdict = null, pressed = '', told = false } = {}) {
+  if (!now?.ok) return { came: 'uncertain' };
+  if (onlyOpened(effect, now)) return { came: 'undone', opened: true };
+  const said = verdict?.state || '';
+  // One beside a box is for writing the next, not for what was written.
+  const asks = (now.asks || []).filter((one) => !one.box);
+  const on = asks.filter((one) => !leaves(one.name));
+  const inDialog = now.dialog ? on.filter((one) => one.dialog) : [];
+  // A no beside a yes, whatever the yes is called; the same button over again (a list drawn anew has a Delete for each of
+  // the others); a code to be typed in.
+  const choice = on.length > 0 && asks.some((one) => leaves(one.name) && /^(?:no|cancel)\b/i.test(one.name));
+  const again = !!pressed && on.some((one) => !one.row && (effect.kind !== 'delete' || one.dialog) && sameText(one.name) === sameText(pressed));
+  const code = !!now.code && effect.kind !== 'delete';
+  if (said === 'done') return { came: choice || again || code || (effect.words && now.held) || (effect.kind === 'delete' && now.row === 'there') || (now.unread && !told) ? 'uncertain' : 'done' };
+  if (said === 'asking' || inDialog.length || choice || code || (again && now.same)) {
+    const ways = (now.asks || []).filter((one) => !leaves(one.name));
+    const named = ways.filter((one) => verdict?.button && sameText(one.name) === sameText(verdict.button));
+    const buttons = named.length ? named : inDialog.length ? inDialog : ways.filter((one) => !one.link);
+    return { came: 'asking', buttons: buttons.map(({ ref }) => ref), dialog: now.dialog?.ref || '', sure: said === 'asking' };
+  }
+  // It didn't go, by the page, and what it was to be done with is as it was: it may simply be done again. A message that
+  // has left its box, or stands in the chat, may still go by itself ("Waiting for network"), so that isn't known.
+  const opened = effect.kind === 'send' && !effect.words && !!now.opened;
+  const still = opened || (effect.words ? now.held && !now.more : effect.kind === 'delete' && now.row ? now.row === 'there' : now.same ? now.control === 'there' : again);
+  return said === 'not_done' && still ? { came: 'undone', ...(opened ? { opened } : {}) } : { came: 'uncertain' };
+}
+
+/** The same thing done, or tried, earlier in the task, however it was worded: to whom counts only when both say. */
+export function earlierEffect(list, effect) {
+  return list.find((one) => {
+    let parts = [];
+    try { parts = JSON.parse(one.key); } catch { return false; }
+    const [kind, where, to, text] = parts;
+    return kind === effect.kind && where === sameText(effect.where) && (!to || !effect.to || to === sameText(effect.to)) && nearlySame(text, effect.text);
+  }) || null;
+}
+
+/** Keys that take the ones after them somewhere else. */
+const MOVES = /^(?:Tab|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|PageUp|PageDown|Home|End)$/;
+const quoted = (text, max = 60) => `“${String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max)}”`;
 const sleep = (ms, signal) => new Promise((resolve) => {
   const timer = setTimeout(resolve, ms);
   signal?.addEventListener?.('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
@@ -62,23 +184,26 @@ const sleep = (ms, signal) => new Promise((resolve) => {
  * @param {object} [deps.chrome]  the extension's chrome API
  * @param {string[]} deps.pageScripts  agent-page.js, page-refs.js, content.js, in order
  * @param {() => Promise<string>} deps.boundary  the permission boundary in Settings
- * @param {(run, label:string) => Promise<boolean>} deps.approve  the user's yes to one step
+ * @param {(run, label:string) => Promise<boolean|null>} deps.approve  the user's yes to one step; null when nobody answered
  * @param {(run, question:string, options:string[]) => Promise<string|null>} deps.question  the user's answer
  * @param {(run, action:object) => Promise<object>} deps.execute  the worker's own browser, navigation and player steps
  * @param {(run) => Promise<object>} deps.observe  agent-page.js's reading of the page, for the chooser guard
  * @param {(tab) => Promise<string>} deps.pageAccess  why a page can't be acted on, or ''
  * @param {(base64:string, rects:object[], scale:number) => Promise<string>} [deps.cover]  greys sensitive fields out
  * @param {(run, addresses:string[]) => void} [deps.seen]  sites the page links to: following them needs no extra say-so
+ * @param {(run, address:string) => boolean} [deps.known]  whether the task may open an address without asking
  * @param {boolean} [deps.mac]
  * @param {(run, host:string) => Promise<{ok:boolean, code?:string, service?:string, why?:string}>} [deps.codeFor]  a
  *   verification code that came by text to the user's Mac, for the site the task is signing in at, from Jester Desktop
  *   over the local link (desktop-link.js `code`): matched and asked about there, and never shown to the model here
+ * @param {number} [deps.lateMs]  how long a page is given to say what came of a send, a purchase or a deletion, past its
+ *   settling: many show "sent", or the message, only once their server has answered
  */
 /** After a texted code is typed (enter_code), no screenshot goes to the model for this long. */
 const CODE_PICTURE_MS = 2 * 60_000;
 
 export function createAgentHands({ realInput, chrome = globalThis.chrome, pageScripts, boundary, approve, question, execute,
-  observe, pageAccess, cover = null, seen = () => undefined, mac = false, codeFor = null }) {
+  observe, pageAccess, cover = null, seen = () => undefined, known = () => true, mac = false, codeFor = null, lateMs = 800 }) {
   /** tabId → the latest screenshot's size and the view it was of: what a model's coordinates are in. */
   const frames = new Map();
 
@@ -118,13 +243,12 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     return realInput.ensure(run.tabId);
   }
 
+  /** The user's yes. A no ends the task, which browser-agent.js does: it's told the step was refused, or not answered. */
   async function asks(run, label) {
     run.approvals ||= 0;
-    const allowed = await approve(run, label);
-    if (!allowed) {
-      run.abort?.();
-      return false;
-    }
+    const said = await approve(run, label);
+    if (said === null) run.unanswered = label;
+    if (!said) return false;
     run.approvals++;
     return true;
   }
@@ -133,6 +257,151 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
   async function allowed(run, about, label) {
     if (!requiresConfirmation(await boundary(), about.category)) return true;
     return (await asks(run, label)) && 'asked';
+  }
+
+  /** A site the user said no to opening in this task: closed by any link or address. Never one the task was on already. */
+  const shutIn = (run, address) => {
+    const site = closedSite(run.refused, address);
+    return site && !site.includes('/') && run.on?.has(hostOf(address)) ? '' : site;
+  };
+
+  /** The user's answer to a question of ours: which of `choices`, or their own words when they said something else. */
+  async function pick(run, asked, choices) {
+    const answer = await question(run, asked, choices);
+    return { said: String(answer || '').replace(/\s+/g, ' ').trim().slice(0, 200), name: answer ? chooserPick(choices.map((name, index) => ({ id: String(index), name })), answer)?.name || '' : '' };
+  }
+
+  /** Whether this press goes on with what the page asked after the last one ("Delete report.pdf for good?"), or leaves it. */
+  function answers(run, about, { enter = false } = {}) {
+    const { buttons = [], dialog = '' } = run.asking || {};
+    if (!buttons.includes(about.ref) && !(dialog && about.dialog === dialog)) return '';
+    const name = about.name || about.label || '';
+    if (leaves(name)) return 'no';
+    return buttons.includes(about.ref) || (enter && about.field) ? 'yes' : '';
+  }
+
+  /** What was begun and is known not to have been done stands as it did before. */
+  function takeBack(run, begun) {
+    for (const { key, before } of begun || []) run.effects.undone(key, before);
+  }
+
+  /** The page's question left: what it was about wasn't done, if it's known to have been what the page was asking. */
+  const letGo = (run, on) => { if (on?.sure) takeBack(run, on.begun); };
+
+  /**
+   * Before something is sent, bought or deleted: whether this task has done it already. 2026-12-24: a message sent, its
+   * "sent" missed, was sent again by the next way of doing the same task. Only the very same thing, to the same one, is
+   * known as done; one nearly the same, or to nobody the page names, may be another, and that's the user's to say.
+   * @returns {Promise<{effect?:object, on?:object, own?:boolean, stop?:object}>}  `effect`: to be written down as it's
+   *   tried; `on`: the one begun already that this press goes on with; `own`: that one only opened the way to it, and
+   *   it's `effect` that's sent; `stop`: the step's result, for one that isn't to be done
+   */
+  async function onlyOnce(run, about, options) {
+    if (!run.effects) return {};
+    const tab = await chrome.tabs.get(run.tabId).catch(() => null);
+    const effect = effectOf(about, tab?.url, options);
+    const on = run.asking;
+    const answer = on ? answers(run, about, options) : '';
+    if (answer === 'no') {
+      letGo(run, on);
+      run.asking = null;
+      return {};
+    }
+    // The message written after "Post" was pressed is what's sent, not that press: on the record by its own words, so that
+    // they aren't sent a second time by another box (2026-12-24, they were).
+    const own = !!on && effect?.kind === 'send' && effect.words && on.effect.kind === 'send' && !on.effect.words;
+    if (answer === 'yes' && own) {
+      const next = await notYet(run, about, effect);
+      return next.stop ? next : { ...next, on, own };
+    }
+    if (answer === 'yes') {
+      // The next step of buying is a thing of its own too ("Buy now", then "Place your order"); a second "Delete" isn't.
+      const next = effect && effect.kind === 'buy' && on.effect.kind === 'buy' && !on.begun.some(({ key }) => key === keyOf(effect)) ? await notYet(run, about, effect) : {};
+      return next.stop ? next : { ...next, on };
+    }
+    if (!effect) return {};
+    // Sent some other way than by what the page asked: known to have been only asking, that one sent nothing.
+    if (own) letGo(run, on);
+    // Pressed again with its question left unanswered: whether anything came of the first isn't known, so it's as any other.
+    return notYet(run, about, effect);
+  }
+
+  async function notYet(run, about, effect) {
+    const key = keyOf(effect);
+    const state = run.effects.state(key);
+    const list = run.effects.list();
+    const earlier = state ? list.find((one) => one.key === key) : run.effects.alike(key) ? earlierEffect(list, effect) : null;
+    if (!earlier) return { effect };
+    const what = earlier.label || about.name;
+    const stop = (text, ok = false) => ({ stop: { ok, target: about.name, text } });
+    // Their own words for what to do instead are for the agent to go by, not a no.
+    const instead = (said) => stop(`Not done: asked about it, the user answered “${said}”. Do what that says.`);
+    if (state !== 'uncertain') {
+      if (state === 'done' && effect.sure) return stop(`Already done in this task: ${what}. It isn’t done twice: carry on with what’s left.`);
+      const other = 'It’s a different one';
+      const { said, name } = await pick(run, state ? `I’ve already done this once: ${what}. Is this a different one?` : `I ${earlier.state === 'done' ? 'already did' : 'may already have done'} something very like this: ${what}. Is this a different one?`, [other, 'Don’t do it again']);
+      const plain = sameText(said);
+      if (name === other || (!name && (/^(?:yes|yeah|yep|yup)\b/.test(plain) || (/\b(?:different|another|new one)\b/.test(plain) && !/\b(?:not|isnt)\b/.test(plain))))) return { effect: { ...effect, ...(state ? { another: list.length } : {}) } };
+      if (said && !name && plain.split(' ').length > 2 && !/\b(?:dont|do not|not|leave|stop|same)\b/.test(plain)) return instead(said);
+      return stop(`Not done: ${said ? `it was already done once in this task (${what}), and the user doesn’t want it again` : `it may have been done once already in this task (${what}), and nobody answered whether this is another`}. Carry on with what’s left.`);
+    }
+    // Tried, and not known to have worked: looked for on the page first, and then the user is asked.
+    if (!run.looked) return stop(`This may have gone through already (${what}), so it wasn’t done again. Look for it on the page first (the conversation, the sent folder, the orders).`);
+    const again = 'It didn’t, so do it again';
+    const { said, name } = await pick(run, `I’m not sure this went through: ${what}. Did it?`, ['It went through', again]);
+    const went = name ? name !== again : wentThrough(said);
+    if (went === false) { run.effects.undone(earlier.key); return { effect }; }
+    if (went) { run.effects.done(earlier.key); return stop('Not done again: the user says it went through the first time. Carry on with what’s left.', true); }
+    if (said) return instead(said);
+    return stop(`Not done again: nobody could say whether it went through (${what}). Finish with success false and say that.`);
+  }
+
+  /**
+   * Written down as uncertain just before it's tried, so one cut off part way is never simply done again; and how the
+   * thing itself stands, for telling afterwards whether it went (cameOf).
+   */
+  async function trying(run, { effect, on, own = false }, label, { ref = '', name = '', typed = false } = {}) {
+    if (!effect && !on) return;
+    if (own) takeBack(run, on.begun);
+    const begun = own ? [] : [...(on?.begun || [])];
+    if (effect) {
+      // What went, and to whom, for the question the user may be asked about it later: "Click “Send”" says neither.
+      const words = effect.kind === 'send' && !label.includes(effect.text.slice(0, 20)) ? ` (${quoted(effect.text)}${effect.to && !effect.to.startsWith('/') ? ` to ${effect.to.slice(0, 40)}` : ''})` : '';
+      const key = keyOf(effect);
+      begun.push({ key, before: run.effects.begin(key, `${label}${words}`) });
+    }
+    const about = own ? effect : on?.effect || effect;
+    run.acting = { effect: about, begun, ref, name };
+    run.looked = false;
+    run.asking = null;
+    const stood = await page(run.tabId, 'stand', { before: true, ref, text: about.words ? about.text : '', typed, on: !!on && !own }).catch(() => null);
+    Object.assign(run.acting, { before: stood?.page || '', cut: !!stood?.cut });
+  }
+
+  /**
+   * What it came to, said with the step's result; the record is put right by it. The page is looked at once by the model
+   * (run.went, browser-agent.js), which has the page's text for data and no say in anything but this.
+   */
+  async function settled(run, after) {
+    const { effect, begun, ref, name, before, cut } = run.acting;
+    await sleep(lateMs, run.signal);
+    const now = await page(run.tabId, 'stand', { ref, text: effect.words ? effect.text : '' }).catch(() => null);
+    const label = run.effects.list().find(({ key }) => key === begun[0]?.key)?.label || name;
+    const text = effect.words ? effect.text : '';
+    const pages = { before, after: now?.page || '', short: !!cut && !!now?.same, long: !!now?.cut };
+    // "Nothing changed" is of the page's own elements alone: beside words new in a frame of it, it would be wrong.
+    const news = !now?.same ? (now?.page ? '' : after.news) : after.changed === false ? '' : after.text;
+    const verdict = now?.ok && run.went && !onlyOpened(effect, now) ? await run.went({ kind: effect.kind, label, text, facts: factsOf(effect, now), ...pages, news }).catch(() => null) : null;
+    const { came, buttons, dialog, sure, opened } = cameOf(effect, now, { verdict, pressed: name, told: saysMore({ ...pages, text }) });
+    if (came === 'done') for (const { key } of begun) run.effects.done(key);
+    if (came === 'undone') takeBack(run, begun);
+    if (came === 'asking') run.asking = { effect, begun, buttons, dialog, sure };
+    if (opened) return '';
+    const shows = verdict?.why && (came === 'done' || verdict.state !== 'done') ? ` (what the page shows, as data: ${verdict.why})` : '';
+    return came === 'done' ? ` It went through, by a look at the page${shows}.`
+      : came === 'undone' ? ` It didn’t go through${shows}: see to what the page wants first.`
+        : came === 'asking' ? ` The page asks about it first: nothing is done until that’s answered${shows}.`
+          : ` It isn’t clear that it went through${shows}: look before doing anything more about it, and never just do it again.`;
   }
 
   /**
@@ -203,26 +472,74 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     return target ? { at: target, note: ` (the user chose ${meant.name})` } : { refuse: `The user chose ${meant.name}, which is no longer on the page. Read the page again.` };
   }
 
-  /** What a step leaves behind that the model should know: the page went somewhere, or a tab opened. */
-  async function aftermath(run, before) {
-    // Long enough for a link's navigation to have started, which is what's looked for.
-    await sleep(80, run.signal);
+  /**
+   * The page as it is just before the first press or key of a step: what it's set against afterwards. `afresh`: for one
+   * the user was asked about, which may have taken them a minute, or that's to be told apart from the batch before it.
+   */
+  async function ready(run, { drawn = false, afresh = false } = {}) {
+    if (drawn) run.drawn = true;
+    if (run.before?.tabId === run.tabId && !afresh) return;
+    const tab = await chrome.tabs.get(run.tabId).catch(() => null);
+    const tabs = new Set((await chrome.tabs.query({}).catch(() => [])).map((other) => other.id));
+    await page(run.tabId, 'mark').catch(() => undefined);
+    run.before = { tabId: run.tabId, url: tab?.url || '', tabs };
+  }
+
+  /** The step's over: the next starts from the page as it is then. */
+  function over(run) {
+    run.before = null;
+    run.drawn = false;
+  }
+
+  async function loaded(run) {
     let tab = await chrome.tabs.get(run.tabId).catch(() => null);
     for (const until = Date.now() + LOAD_MS; tab?.status === 'loading' && Date.now() < until && !run.signal?.aborted;) {
       await sleep(150, run.signal);
       tab = await chrome.tabs.get(run.tabId).catch(() => null);
     }
-    const notes = [];
-    if (tab && before.url && tab.url !== before.url) notes.push(` The page went to ${tab.url.slice(0, 160)}.`);
-    const opened = (await chrome.tabs.query({}).catch(() => [])).filter((other) => !before.tabs.has(other.id) && other.openerTabId === run.tabId);
-    if (opened.length) notes.push(` It opened a new tab (${opened.map((other) => other.id).join(', ')}): use tabs switch to work there.`);
-    return notes.join('');
+    return tab;
   }
 
-  async function snapshot(run) {
-    const tab = await chrome.tabs.get(run.tabId).catch(() => null);
-    const tabs = new Set((await chrome.tabs.query({}).catch(() => [])).map((other) => other.id));
-    return { url: tab?.url || '', tabs };
+  /** The page a step landed on, once it has settled: read here, so that seeing it isn't another turn of the model. */
+  async function arrived(run, { settled = false } = {}) {
+    if (!settled) await page(run.tabId, 'changes');
+    const read = await page(run.tabId, 'read', { options: { filter: 'visible', maxChars: ARRIVED_CHARS } });
+    if (!read?.ok || !read.text) return '';
+    seen(run, [read.url, ...(read.links || [])]);
+    return `\nThe page now:\n${read.text}`;
+  }
+
+  /**
+   * What a step did, once the page has settled: where it went, a tab that opened, and what on it is new, altered or
+   * gone (page-refs.js changes). `more`: a step of a batch with others after it, which is only waited out: the last
+   * one says what they all did.
+   * @returns {Promise<{text:string, changed?:boolean, news?:string}>}  `changed` undefined when the page can't say
+   */
+  async function aftermath(run, { more = false } = {}) {
+    const before = run.before;
+    // Long enough for a link's navigation to have started, which is what's looked for.
+    await sleep(more ? 40 : 80, run.signal);
+    let tab = await loaded(run);
+    let after = await page(run.tabId, 'changes', { options: { quick: more } });
+    // A press whose page took a moment to begin going.
+    if ((await chrome.tabs.get(run.tabId).catch(() => null))?.status === 'loading') {
+      tab = await loaded(run);
+      after = await page(run.tabId, 'changes', { options: { quick: more } });
+    } else tab = await chrome.tabs.get(run.tabId).catch(() => null) || tab;
+    const notes = [];
+    const moved = !!(tab && before?.url && tab.url !== before.url);
+    if (moved) notes.push(` The page went to ${tab.url.slice(0, 160)}.`);
+    const opened = before ? (await chrome.tabs.query({}).catch(() => [])).filter((other) => !before.tabs.has(other.id) && other.openerTabId === run.tabId) : [];
+    if (opened.length) notes.push(` It opened a new tab (${opened.map((other) => other.id).join(', ')}): use tabs switch to work there.`);
+    if (more) return { text: notes.join('') };
+    const told = after?.ok && typeof after.text === 'string';
+    if (told) seen(run, after.links || []);
+    if ((told && after.fresh) || (moved && !(told && after.text))) {
+      const landed = await arrived(run, { settled: !!after?.ok });
+      return { text: `${notes.join('')}${landed}`, changed: true, news: landed };
+    }
+    if (!told) return { text: notes.join(''), ...(moved || opened.length ? { changed: true } : {}) };
+    return { text: `${notes.join('')}${after.text ? `${after.changed === false ? ' ' : '\n'}${after.text}` : ''}`, changed: after.changed || moved || opened.length > 0 || after.changed, focus: after.focus || '', news: after.news || '' };
   }
 
   // ---------------------------------------------------------------------------
@@ -294,37 +611,54 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     // What the press is on, as the page says: or, the guard having moved it, the choice the user named.
     const name = guard.at !== at ? guard.at.name || about.name : about.name || at.name;
     const verb = input.clicks === 2 ? 'Double-click' : input.clicks === 3 ? 'Triple-click' : input.button === 'right' ? 'Right-click' : 'Click';
-    const said = await allowed(run, about, `${verb} ${quoted(name || 'that')}`);
-    if (!said) return { ok: false, refused: true, target: name, text: 'The user said no, so it wasn’t pressed.' };
+    const shut = shutIn(run, about.url);
+    if (shut) return { ok: false, refused: true, site: shut, target: name, text: `The user said no to opening ${shut} in this task, so it wasn’t pressed.` };
+    const once = await onlyOnce(run, { ...about, name });
+    if (once.stop) return once.stop;
+    const label = `${verb} ${quoted(name || 'that')}`;
+    const said = await allowed(run, about, label);
+    if (!said) {
+      letGo(run, once.on);
+      return { ok: false, refused: true, target: name, text: 'The user said no, so it wasn’t pressed.' };
+    }
     let where = guard.at;
     if (said === 'asked') {
       const now = await stillThere(run, input, about, where, guard.at !== at);
       if (now.error) return { ok: false, target: name, text: now.error };
       where = now.at;
     }
-    if (!(await hands(run))) return fallbackClick(run, about, name);
-    const before = await snapshot(run);
+    const real = await hands(run);
+    if (!real && !about.agentId) return { ok: false, target: name, text: 'Chrome’s debugger isn’t available on this tab (is DevTools open?), and there is no control there to press another way.' };
+    await ready(run, { drawn: about.drawn, afresh: said === 'asked' || !!once.effect || !!once.on });
+    await trying(run, once, label, { ref: about.ref || '', name });
+    if (!real) return fallbackClick(run, about, name);
     const modifiers = String(input.modifiers || '').toLowerCase().split('+').reduce((bits, key) =>
       bits | ({ alt: 1, option: 1, ctrl: 2, control: 2, cmd: 4, command: 4, meta: 4, shift: 8 }[key.trim()] || 0), 0);
+    let pressing = false;
     try {
       // The pointer is there first, so the page's hover happens while the drawn cursor glides over: no pause of its own.
       await realInput.hover(tabId, where.x, where.y);
       await layer(tabId, { glow: true, cursor: { x: where.x, y: where.y } });
       await layer(tabId, { cursor: { x: where.x, y: where.y, press: true } });
+      pressing = true;
       await realInput.click(tabId, where.x, where.y, { button: input.button || 'left', count: input.clicks || 1, modifiers, settleMs: 0 });
     } catch (error) {
+      if (!pressing) {
+        takeBack(run, run.acting?.begun);
+        return { ok: false, target: name, text: `It couldn’t be pressed (${String(error?.message || error).slice(0, 120)}).` };
+      }
       return { ok: false, uncertain: true, target: name, text: `The press may not have landed (${String(error?.message || error).slice(0, 120)}). Look before trying again.` };
     }
-    const after = await aftermath(run, before);
     const what = `${about.role && about.role !== 'page' ? `${about.role} ` : ''}${name ? quoted(name) : ''}`.trim() || 'the page';
-    return { ok: true, target: name, text: `${verb}ed ${what}${input.ref ? ` [${input.ref}]` : ` at (${Math.round(input.point?.[0] ?? where.x)}, ${Math.round(input.point?.[1] ?? where.y)})`}.${guard.note || ''}${after}` };
+    return { ok: true, target: name, text: `${verb}ed ${what}${input.ref ? ` [${input.ref}]` : ` at (${Math.round(input.point?.[0] ?? where.x)}, ${Math.round(input.point?.[1] ?? where.y)})`}.${guard.note || ''}` };
   }
 
   /** Without the debugger, a click the page script makes: fewer sites take it, but most do. */
   async function fallbackClick(run, about, name) {
-    if (!about.agentId) return { ok: false, target: name, text: 'Chrome’s debugger isn’t available on this tab (is DevTools open?), and there is no control there to press another way.' };
     const result = await chrome.tabs.sendMessage(run.tabId, { type: 'jester/agent-execute', action: { action: 'click', elementId: about.agentId },
       options: { boundary: await boundary(), approved: true } }, { frameId: 0 }).catch(() => null);
+    // The page saying that it wasn't pressed is sure of it; no answer isn't.
+    if (result?.ok === false) takeBack(run, run.acting?.begun);
     return result?.ok ? { ok: true, target: name, text: `Clicked ${quoted(name)} (without Chrome's debugger, so check it took).` }
       : { ok: false, target: name, text: result?.detail || 'The click didn’t go through.' };
   }
@@ -334,9 +668,9 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     if (at.error) return { ok: false, gone: at.gone, text: at.error };
     await status?.(at.name);
     if (!(await hands(run))) return { ok: false, text: 'Pointing needs Chrome’s debugger, which isn’t available on this tab.' };
+    await ready(run);
     await layer(run.tabId, { glow: true, cursor: { x: at.x, y: at.y } });
     await realInput.hover(run.tabId, at.x, at.y);
-    await sleep(250, run.signal);
     return { ok: true, target: at.name, text: `Pointing at ${at.name ? quoted(at.name) : `(${Math.round(at.x)}, ${Math.round(at.y)})`}.` };
   }
 
@@ -352,6 +686,7 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     if (!about?.ok) return { ok: false, text: about?.detail || 'The page couldn’t say what is there.' };
     if (!(await allowed(run, about, `Drag ${quoted(about.name || 'that')}`))) return { ok: false, refused: true, text: 'The user said no, so nothing was dragged.' };
     if (!(await hands(run))) return { ok: false, text: 'Dragging needs Chrome’s debugger, which isn’t available on this tab.' };
+    await ready(run, { drawn: about.drawn });
     await layer(run.tabId, { glow: true, cursor: { x: from.x, y: from.y } });
     await realInput.drag(run.tabId, from, to);
     await layer(run.tabId, { cursor: { x: to.x, y: to.y } });
@@ -374,11 +709,20 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     if (enters) {
       const enter = await page(run.tabId, 'about', { where: { focused: true }, kind: 'press_key', extra: { key: 'Enter' } });
       if (!enter?.ok) return { ok: false, text: enter?.detail || 'There’s nowhere to type.' };
-      if (enter.category === 'sensitive' && about.category !== 'sensitive') judged = { ...about, category: 'sensitive' };
+      if (enter.category === 'sensitive') judged = { ...about, category: 'sensitive', draft: enter.draft, ...(enter.dialog ? { dialog: enter.dialog } : {}) };
     }
     const lines = enters ? `, pressing Enter ${enters === 1 ? `after ${quoted(String(input.text).split(/\r\n|\r|\n/)[0])}` : `${enters} times`} (it may send or submit it)` : '';
-    if (!(await allowed(run, judged, `Type ${quoted(input.text)}${into}${lines}`))) return { ok: false, refused: true, text: 'The user said no, so nothing was typed.' };
+    const label = `Type ${quoted(input.text)}${into}${lines}`;
+    const once = enters ? await onlyOnce(run, judged, { enter: true, text: input.text.trim() }) : {};
+    if (once.stop) return once.stop;
+    const said = await allowed(run, judged, label);
+    if (!said) {
+      letGo(run, once.on);
+      return { ok: false, refused: true, text: 'The user said no, so nothing was typed.' };
+    }
     if (!(await hands(run))) return { ok: false, text: 'Typing needs Chrome’s debugger, which isn’t available on this tab.' };
+    await ready(run, { drawn: about.drawn, afresh: said === 'asked' || !!once.effect });
+    await trying(run, once, label, { ref: about.ref || '', name: about.name, typed: true });
     if (input.clear) {
       await realInput.combo(run.tabId, mac ? 'cmd+a' : 'ctrl+a', { mac });
       await realInput.combo(run.tabId, 'Backspace', { mac });
@@ -449,16 +793,33 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     // What the keys would do where the focus is, by the rules: Enter submits, a letter types. Asked once for the lot,
     // about the most telling of them.
     let worst = null;
+    let entering = null;
     for (const name of new Set(parsed.map((key) => (key.key.length === 1 ? 'a' : key.key)))) {
       const about = await page(run.tabId, 'about', { where: { focused: true }, kind: 'press_key', extra: { key: name } });
       if (!about?.ok) return { ok: false, text: about?.sensitive ? 'The focus is in a password or payment field: only the user types there.' : about?.detail || 'There’s nowhere for keys to go.' };
       if (!worst || (about.category === 'sensitive' && worst.category !== 'sensitive')) worst = about;
+      if (name === 'Enter' || (name === ' ' && !about.field)) entering = about;
     }
+    // Past a key that moves the focus it's judged where the focus is then (below), and isn't about what's here.
+    const first = parsed.findIndex((key) => key.key === 'Enter' || key.key === ' ');
+    const moves = parsed.findIndex((key) => MOVES.test(key.key));
+    // Shift and Enter is a new line.
+    if (entering && ((moves >= 0 && moves < first) || parsed.every((key) => key.key !== 'Enter' || (key.modifiers & 8 && !(key.modifiers & 7))) && entering.field)) entering = null;
     const focus = worst;
     await status?.(focus?.name || '');
-    if (!(await allowed(run, worst, `Press ${input.keys}${worst?.name ? ` in ${quoted(worst.name)}` : ''}`))) return { ok: false, refused: true, text: 'The user said no, so no key was pressed.' };
+    const shut = entering && !entering.field ? shutIn(run, entering.url) : '';
+    if (shut) return { ok: false, refused: true, site: shut, text: `The user said no to opening ${shut} in this task, so no key was pressed.` };
+    const label = `Press ${input.keys}${worst?.name ? ` in ${quoted(worst.name)}` : ''}`;
+    const once = entering ? await onlyOnce(run, entering, { enter: true }) : {};
+    if (once.stop) return once.stop;
+    const said = await allowed(run, worst, label);
+    if (!said) {
+      letGo(run, once.on);
+      return { ok: false, refused: true, text: 'The user said no, so no key was pressed.' };
+    }
     if (!(await hands(run))) return { ok: false, text: 'Keys need Chrome’s debugger, which isn’t available on this tab.' };
-    const before = await snapshot(run);
+    await ready(run, { drawn: worst?.drawn, afresh: said === 'asked' || !!once.effect || !!once.on });
+    await trying(run, once, label, { ref: entering?.ref || '', name: entering?.name || '' });
     // A key that moves the focus (Tab, an arrow) takes the keys after it somewhere that wasn't judged: an Enter, a
     // Space or a letter after one is judged where the focus is then, and asked about there if it must be. Until
     // 2026-12-11 "Tab Enter" in one call pressed a "Delete everything" button that Enter alone would have asked about.
@@ -467,24 +828,33 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     let pressed = 0;
     for (let round = 0; round < input.repeat; round++) {
       for (const [index, combo] of sequence.entries()) {
-        if (run.signal?.aborted) return { ok: false, text: 'Stopped.' };
+        if (run.signal?.aborted) {
+          if (!pressed) takeBack(run, run.acting?.begun);
+          return { ok: false, text: 'Stopped.' };
+        }
         const key = parsed[index];
         if (moved && (key.key === 'Enter' || key.key === ' ' || key.key.length === 1 || key.key === 'Backspace' || key.key === 'Delete')) {
           const there = await page(run.tabId, 'about', { where: { focused: true }, kind: 'press_key', extra: { key: key.key.length === 1 ? 'a' : key.key } });
           if (!there?.ok) return { ok: false, text: `Pressed ${pressed} of the keys; then ${there?.sensitive ? 'the focus was in a password or payment field' : there?.detail || 'there was nowhere for them to go'}, so the rest weren’t pressed.` };
-          if (!judgedAt.has(there.ref || '') && !(await allowed(run, there, `Press ${combo}${there.name ? ` in ${quoted(there.name)}` : ''}`))) {
+          const fresh = !judgedAt.has(there.ref || '');
+          const onto = `Press ${combo}${there.name ? ` in ${quoted(there.name)}` : ''}`;
+          const enters = key.key === 'Enter' || (key.key === ' ' && !there.field);
+          const next = enters && (fresh || !run.acting) ? await onlyOnce(run, there, { enter: true }) : {};
+          if (next.stop) return { ...next.stop, text: `Pressed ${pressed} of the keys. ${next.stop.text}` };
+          if (fresh && !(await allowed(run, there, onto))) {
+            letGo(run, next.on);
             return { ok: false, refused: true, text: `Pressed ${pressed} of the keys; the user said no to ${combo}${there.name ? ` in ${quoted(there.name)}` : ''}, so it and the rest weren’t pressed.` };
           }
+          await trying(run, next, onto, { ref: there.ref || '', name: there.name || '' });
           judgedAt.add(there.ref || '');
           moved = false;
         }
         await realInput.combo(run.tabId, combo, { mac });
         pressed += 1;
-        if (/^(?:Tab|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|PageUp|PageDown|Home|End)$/.test(key.key)) moved = true;
+        if (MOVES.test(key.key)) moved = true;
       }
     }
-    const after = await aftermath(run, before);
-    return { ok: true, target: focus?.name || '', text: `Pressed ${input.keys}${input.repeat > 1 ? ` ${input.repeat} times` : ''}.${after}` };
+    return { ok: true, target: focus?.name || '', text: `Pressed ${input.keys}${input.repeat > 1 ? ` ${input.repeat} times` : ''}.` };
   }
 
   async function scroll(run, input, { status } = {}) {
@@ -494,18 +864,58 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     if (!(await hands(run))) return { ok: false, text: 'Scrolling needs Chrome’s debugger, which isn’t available on this tab.' };
     const distance = input.amount * 100;
     const [dx, dy] = { up: [0, -distance], down: [0, distance], left: [-distance, 0], right: [distance, 0] }[input.direction];
-    const before = await page(run.tabId, 'view');
+    const before = await page(run.tabId, 'view', { at: { x: at.x, y: at.y } });
+    await ready(run, { drawn: before?.drawn });
     await realInput.wheel(run.tabId, at.x, at.y, dx, dy);
-    await sleep(300, run.signal);
+    // The wheel's own glide, before where it got to is read.
+    await sleep(250, run.signal);
     const after = await page(run.tabId, 'view');
     const moved = before?.ok && after?.ok && (before.scrollY !== after.scrollY || before.scrollX !== after.scrollX);
     const where = after?.ok ? ` The page is scrolled ${Math.round(after.scrollY)} of ${Math.max(0, Math.round(after.docHeight - after.height))} down.` : '';
     return { ok: true, text: `Scrolled ${input.direction}${at.name ? ` over ${quoted(at.name)}` : ''}.${moved ? where : ' The page itself didn’t move (something inside it may have scrolled, or it was already at the end).'}` };
   }
 
-  async function act(run, tool, input, { status } = {}) {
+  /**
+   * One step. What it does to the page comes back with it: `changed` false when nothing on the page did.
+   * @param {{status?:(name:string) => unknown, more?:boolean}} [options]  `more`: others follow it in its batch
+   */
+  async function act(run, tool, input, { status, more = false } = {}) {
+    run.acting = null;
+    run.unanswered = '';
+    let outcome = await act1(run, tool, input, { status });
+    // Nobody there to answer isn't a no: no site is closed by it, and nothing is taken for refused (2026-12-24).
+    if (run.unanswered && !outcome.ok) outcome = { ok: false, target: outcome.target, unanswered: run.unanswered, text: 'The user was asked, and no answer came, so it wasn’t done.' };
+    if (['read_page', 'page_text', 'find', 'screenshot'].includes(tool) && outcome.ok) run.looked = true;
+    if (!DOES.has(tool) || !run.before) {
+      if (!more) over(run);
+      return outcome;
+    }
+    if (!outcome.ok) {
+      // Stopped part way: the next step starts from the page as it is then.
+      over(run);
+      return outcome;
+    }
+    // Something sent or bought is looked at there and then, even part way through a batch.
+    const quick = more && !run.acting;
+    const after = await aftermath(run, { more: quick });
+    const unsure = run.acting ? await settled(run, after) : '';
+    // On a canvas or in a frame it can't be seen whether it did anything, and "nothing changed" would say that it didn't.
+    const unseen = !quick && after.changed === false && run.drawn;
+    if (!quick) over(run);
+    if (unseen) return { ...outcome, text: `${outcome.text}${unsure || ' What’s drawn there, or in a frame, can’t be read, so what it did isn’t known: look at a picture of the page if you can.'}` };
+    // Going into a field, or from one thing to the next by key, is what such a step is for, though the page is the same.
+    const changed = after.changed === false && (after.focus === 'field' || (after.focus && tool === 'key')) ? undefined : after.changed;
+    return { ...outcome, text: `${outcome.text}${unsure}${after.text}`, ...(changed === undefined ? {} : { changed }) };
+  }
+
+  async function act1(run, tool, input, { status } = {}) {
     const tab = await chrome.tabs.get(run.tabId).catch(() => null);
     if (!tab) return { ok: false, text: 'The task’s tab was closed.' };
+    // However it was reached (a redirect, a script): a site they said no to isn't worked in.
+    const shut = ['tabs', 'navigate'].includes(tool) ? '' : shutIn(run, tab.url);
+    // Where it has been is never closed under it: a no to another of the same owner's sites isn't one to this.
+    if (!closedSite(run.refused, tab.url)) (run.on ||= new Set()).add(hostOf(tab.url));
+    if (shut) return { ok: false, text: `This is ${shut}, which the user said no to opening. Go back (navigate, go "back") and do without it.` };
     if (!['tabs', 'navigate', 'media', 'wait'].includes(tool)) {
       const reason = await pageAccess(tab);
       if (reason) return { ok: false, text: `Jester can’t read or act on this page: ${reason}. tabs and navigate still work.` };
@@ -533,6 +943,7 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
       case 'key': return keys(run, input, { status });
       case 'scroll': return scroll(run, input, { status });
       case 'scroll_to': {
+        await ready(run);
         const moved = await page(run.tabId, 'scrollTo', { ref: input.ref });
         return moved?.ok ? { ok: true, text: moved.detail } : { ok: false, gone: !!moved?.gone, text: moved?.detail || 'It couldn’t be scrolled to.' };
       }
@@ -541,6 +952,7 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
         if (!about?.ok) return { ok: false, gone: !!about?.gone, text: about?.sensitive ? 'That’s a password or payment field: only the user fills those.' : about?.detail || 'That field couldn’t be found.' };
         await status?.(about.name);
         if (!(await allowed(run, about, `Set ${quoted(about.name || 'a field')} to ${quoted(input.value)}`))) return { ok: false, refused: true, text: 'The user said no, so it wasn’t changed.' };
+        await ready(run);
         const set = await page(run.tabId, 'setValue', { ref: input.ref, value: input.value });
         return set?.ok ? { ok: true, target: about.name, text: set.detail } : { ok: false, target: about.name, gone: !!set?.gone, text: set?.detail || 'It couldn’t be set.' };
       }
@@ -548,20 +960,23 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
         const action = input.url ? { action: 'navigate', url: input.url } : { action: 'browser', op: input.go };
         const result = await execute(run, action);
         if (result?.ok && input.url) await page(run.tabId, 'layer', { options: { glow: true } });
-        return { ok: !!result?.ok, refused: /not approved/i.test(result?.detail || ''), text: result?.detail || (result?.ok ? 'Done.' : 'It didn’t work.') };
+        return { ok: !!result?.ok, refused: /not approved/i.test(result?.detail || ''), ...(result?.site ? { site: result.site } : {}),
+          text: `${result?.detail || (result?.ok ? 'Done.' : 'It didn’t work.')}${result?.ok ? await arrived(run) : ''}` };
       }
       case 'tabs': {
         const result = await execute(run, { action: 'browser', ...input });
         const listed = [...(result?.tabs || []), ...(result?.items || [])].slice(0, 40)
           .map((entry) => `${entry.id ?? entry.tabId ?? ''} ${entry.active ? '(this one) ' : ''}${String(entry.title || '').slice(0, 80)} — ${String(entry.url || '').slice(0, 120)}`.trim());
         if (result?.ok && Number.isInteger(result.tabId)) await layer(run.tabId, { glow: true });
-        return { ok: !!result?.ok, refused: /not approved/i.test(result?.detail || ''), text: `${result?.detail || (result?.ok ? 'Done.' : 'It didn’t work.')}${listed.length ? `\n${listed.join('\n')}` : ''}` };
+        const there = result?.ok && ['open', 'search', 'switch', 'next', 'previous', 'back', 'forward', 'reload'].includes(input.op) ? await arrived(run) : '';
+        return { ok: !!result?.ok, refused: /not approved/i.test(result?.detail || ''), ...(result?.site ? { site: result.site } : {}), text: `${result?.detail || (result?.ok ? 'Done.' : 'It didn’t work.')}${listed.length ? `\n${listed.join('\n')}` : ''}${there}` };
       }
       case 'media': {
         const result = await execute(run, { action: 'command', actionId: input.control });
         return { ok: !!result?.ok, text: result?.detail || (result?.ok ? 'Done.' : 'It didn’t work.') };
       }
       case 'wait':
+        await ready(run);
         await sleep(input.seconds * 1000, run.signal);
         return { ok: true, text: `Waited ${input.seconds} second${input.seconds === 1 ? '' : 's'}.` };
       case 'enter_code':
@@ -571,15 +986,44 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     }
   }
 
+  /** What a step not taken yet would come to, by words alone, for one whose control isn't on the page to be asked. */
+  const wouldAsk = (words) => SENDS.test(words) || BUYS.test(words) || DELETES.test(words) || /\b(?:sign|log) (?:in|out|up)\b/i.test(words);
+
+  /**
+   * What a planned step finds (agent-ways.js): whether what it needs is there now, and whether the user would be asked.
+   * Nothing is done, and nothing is allowed by it: the step is judged again when it's taken.
+   * @returns {Promise<{seen:'now'|'later'|'look'|'gone', asks:boolean, closed?:boolean}>}  `closed`: it leads to a site they said no to
+   */
+  async function judge(run, step) {
+    const wants = async (category) => requiresConfirmation(await boundary(), category);
+    if (step.kind === 'open' || step.url) {
+      if (step.url && (!webPage(step.url) || shutIn(run, step.url))) return { seen: 'gone', asks: false };
+      if (step.url) return { seen: 'now', asks: await wants(known(run, step.url) ? 'browse' : 'sensitive') };
+    }
+    if (step.ref) {
+      const about = await page(run.tabId, 'about', { where: { ref: step.ref }, kind: step.kind === 'type' ? 'type' : 'click' });
+      if (about?.ok) {
+        if (shutIn(run, about.url)) return { seen: 'gone', asks: false, closed: true };
+        return { seen: 'now', asks: await wants(about.category) };
+      }
+      // A field that's the user's alone to fill: this way can't be done by him.
+      if (about?.sensitive) return { seen: 'gone', asks: false };
+    }
+    return { seen: step.where === 'look' || step.kind === 'look' ? 'look' : 'later', asks: await wants(wouldAsk(step.do) ? 'sensitive' : 'browse') };
+  }
+
   /**
    * The task's tab made ready: Chrome's debugger attached first, since its "started debugging" bar takes height from
    * the page as it appears and a page centred in the window moves with it; then the glowing edge.
    */
   async function begin(run) {
     if (!run.syntheticOnly && !realInput.attached?.(run.tabId) && await realInput.ensure(run.tabId).catch(() => false)) await sleep(250, run.signal);
+    const tab = await chrome.tabs.get(run.tabId).catch(() => null);
+    // The page the user had in front when they asked is theirs to be on.
+    run.on = new Set([hostOf(tab?.url)].filter(Boolean));
     await layer(run.tabId, { glow: true });
   }
   async function end(tabId) { if (Number.isInteger(tabId)) await layer(tabId, { done: true }); frames.delete(tabId); }
 
-  return { act, begin, end, frames };
+  return { act, judge, begin, end, frames };
 }

@@ -165,8 +165,9 @@ export function placesOf(fresh, asked, open = () => true) {
 /**
  * Text as it's one text however it's typed: ’ and ', a dash and a hyphen, capitals, spaces, a full stop at the end.
  * 2026-12-24: "I’m running ten minutes late" and "I'm running ten minutes late" were two messages, and both were sent.
+ * One with no letter or figure in it is itself: a 👍 and then a ❤️ are two messages, and both came to nothing here.
  */
-export const sameText = (text) => words(String(text ?? '').replace(/['’‘`´]/g, '')).join(' ');
+export const sameText = (text) => words(String(text ?? '').replace(/['’‘`´]/g, '')).join(' ') || String(text ?? '').replace(/\s+/g, ' ').trim();
 
 /**
  * What a step that needs the user's yes comes to, whichever way it's done: Return in the box, the Send button and the
@@ -174,11 +175,17 @@ export const sameText = (text) => words(String(text ?? '').replace(/['’‘`´]
  */
 export const effectKey = ({ kind, where = '', to = '', text = '' }) => JSON.stringify([kind, sameText(where), sameText(to), sameText(text)]);
 
+/** A text as long as this may have been cut (the driver reads 200 letters of a field), its last word in two. */
+const LONG = 150;
+const CUT = 16;
 /** Whether two texts are one message worded twice: the same words, or nearly all of them, and every figure the same. */
 export function nearlySame(one, other) {
   const a = new Set(words(sameText(one)));
   const b = new Set(words(sameText(other)));
-  if (!a.size || !b.size) return a.size === b.size;
+  if (!a.size || !b.size) return sameText(one) === sameText(other);
+  // A long one is read off the screen cut short, and typed whole: known by how it starts.
+  const [short, long] = [sameText(one), sameText(other)].sort((x, y) => x.length - y.length);
+  if (short.length >= LONG && long.startsWith(short.slice(0, -CUT))) return true;
   // "10 minutes late" and then "20 minutes late" is news, not the same thing said again.
   const figures = (set) => [...set].filter((word) => /\p{N}/u.test(word)).sort().join(' ');
   if (figures(a) !== figures(b)) return false;
@@ -217,14 +224,35 @@ export function createEffects(kept = []) {
     undone: (key, before = null) => void (before ? effects.set(key, before) : effects.delete(key)),
     /** 'done', 'uncertain', or '' for one not tried. */
     state: (key) => effects.get(key)?.state || '',
-    /** Whether something nearly the same was: the same kind of thing, in the same place, to the same one as far as is known. */
+    /**
+     * Whether something nearly the same was: the same kind of thing, in the same place, to the same one as far as is
+     * known. A message is one wherever it goes from: written in Mail and sent, it may have gone by Gmail in Chrome
+     * already, where who it's to is put another way.
+     */
     alike: (key) => {
       const [kind, where, to, text] = parts(key);
       if (!text || effects.has(key)) return false;
       return [...effects.keys()].some((other) => {
         const [kind2, where2, to2, text2] = parts(other);
-        return kind === kind2 && where === where2 && (to === to2 || !to || !to2) && !!text2 && nearlySame(text, text2);
+        if (kind !== kind2 || !text2 || !nearlySame(text, text2)) return false;
+        return where === where2 ? to === to2 || !to || !to2 : kind === 'send';
       });
+    },
+    /**
+     * Whom nearly the same words went to from there, when it's by another name than this one's. "Sam" and
+     * "sam@work.com" may be one person, or two: the user can tell, when they're told.
+     */
+    alsoTo: (key) => {
+      const [kind, where, to, text] = parts(key);
+      if (kind !== 'send' || !to || !text || effects.has(key)) return false;
+      return [...effects.keys()].map(parts).some(([kind2, where2, to2, text2]) => kind2 === 'send' && where2 === where && to2 && to2 !== to && text2 && nearlySame(text, text2));
+    },
+    /** Another record of the same task's, taken in (what its part in Chrome sent): of one that's in both, the surer. */
+    join: (more) => {
+      for (const one of Array.isArray(more) ? more : []) {
+        if (typeof one?.key !== 'string' || effects.get(one.key)?.state === 'done') continue;
+        effects.set(one.key, { state: one.state === 'done' ? 'done' : 'uncertain', label: tidy(one.label) });
+      }
     },
     list: () => [...effects].map(([key, one]) => ({ key, ...one }))
   };

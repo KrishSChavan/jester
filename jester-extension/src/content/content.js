@@ -3118,9 +3118,12 @@
             case 'about': return refs.about(message.where || {}, message.kind, message.extra || {});
             case 'setValue': return refs.setValue(message.ref, message.value);
             case 'text': return refs.text(message.options || {});
-            case 'view': return refs.view();
+            case 'view': return refs.view(message.at);
             case 'scrollTo': return refs.scrollTo(message.ref);
             case 'layer': return refs.layer(message.options || {});
+            case 'mark': return refs.mark ? refs.mark() : {ok:false};
+            case 'stand': return refs.stand ? refs.stand(message) : {ok:false};
+            case 'changes': return refs.changes ? refs.changes(message.options || {}) : {ok:false};
             case 'codeField': return refs.codeField ? refs.codeField(message.ref) : {ok:false,detail:'This page’s tools are older: read the page again.'};
             case 'codeFilled': return refs.codeFilled ? refs.codeFilled() : {ok:false};
             default: return {ok:false,detail:'Unknown page tool.'};

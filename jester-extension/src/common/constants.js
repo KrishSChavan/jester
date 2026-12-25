@@ -355,6 +355,8 @@ export const DEFAULT_SETTINGS = {
    * read images gets one.
    */
   agentScreenshots: true,
+  /** The desktop app's: the Mac's screen watched while a task runs (desktop eyes.js). In memory only. */
+  assistantWatch: true,
   /**
    * A paid model works voice tasks the way Claude in Chrome does (browser-agent.js):
    * one conversation for the task, the page as an outline of refs, screenshots,
@@ -535,6 +537,7 @@ export function mergeSettings(stored) {
   merged.voiceEnabled = merged.voiceEnabled !== false;
   merged.agentRealInput = merged.agentRealInput !== false;
   merged.agentScreenshots = merged.agentScreenshots !== false;
+  merged.assistantWatch = merged.assistantWatch !== false;
   merged.agentLikeClaude = merged.agentLikeClaude !== false;
   merged.voiceLanguage = typeof merged.voiceLanguage === 'string' && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(merged.voiceLanguage) ? merged.voiceLanguage : 'en-US';
   for (const key of ['pointerTolerance', 'pointerPinchDistance', 'pointerRangeX', 'pointerRangeY']) delete merged[key];
