@@ -2715,7 +2715,7 @@ fn await_fullscreen(window: &AXUIElement, want: bool, tries: u32) -> bool {
 /// macOS animates frame changes made through accessibility and a size set
 /// mid-animation is lost: it's off while the window moves, then back on, as
 /// Rectangle and yabai do.
-pub fn place_window(pid: i32, frame: (f64, f64, f64, f64), _maximize: bool, fullscreen: bool, title: Option<&str>) -> Result<Value> {
+pub fn place_window(pid: i32, frame: (f64, f64, f64, f64), _maximize: bool, fullscreen: bool, title: Option<&str>, raise: bool) -> Result<Value> {
     if !unsafe { AXIsProcessTrusted() } {
         return Err("Accessibility permission has not been granted".into());
     }
@@ -2731,7 +2731,7 @@ pub fn place_window(pid: i32, frame: (f64, f64, f64, f64), _maximize: bool, full
     if enhanced {
         set_attribute(&app, "AXEnhancedUserInterface", CFBoolean::new(false));
     }
-    let placed = move_window(&app, pid, frame, fullscreen, title);
+    let placed = move_window(&app, pid, frame, fullscreen, title, raise);
     if enhanced {
         set_attribute(&app, "AXEnhancedUserInterface", CFBoolean::new(true));
         // Chromium rebuilds its tree when the flag comes back: the next read waits for it.
@@ -2785,7 +2785,7 @@ pub fn move_window_to(x: f64, y: f64) -> Result<()> {
     })
 }
 
-fn move_window(app: &AXUIElement, pid: i32, (x, y, w, h): (f64, f64, f64, f64), fullscreen: bool, title: Option<&str>) -> Result<Value> {
+fn move_window(app: &AXUIElement, pid: i32, (x, y, w, h): (f64, f64, f64, f64), fullscreen: bool, title: Option<&str>, raise: bool) -> Result<Value> {
     let window = chosen_window(app, pid, title)?;
     if bool_attribute(&window, "AXMinimized") == Some(true) {
         set_attribute(&window, "AXMinimized", CFBoolean::new(false));
@@ -2821,6 +2821,10 @@ fn move_window(app: &AXUIElement, pid: i32, (x, y, w, h): (f64, f64, f64, f64), 
         }
         std::thread::sleep(Duration::from_millis(700));
         return Ok(window_state(&window));
+    }
+    if raise {
+        set_attribute(&window, "AXMain", CFBoolean::new(true));
+        perform(&window, "AXRaise");
     }
     std::thread::sleep(Duration::from_millis(100));
     let (shown, raised) = shown_after_move(&window);

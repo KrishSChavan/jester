@@ -127,7 +127,7 @@ const says = (text, ...calls) => {
 };
 const results = (request) => request.messages.at(-1).content.map((block) => ({ ok: !block.is_error, text: block.content }));
 
-function jester({ script = [], answers = [], can = AWAY, keep = true, search = null } = {}) {
+function jester({ script = [], answers = [], can = AWAY, keep = true, search = null, windows = null } = {}) {
   const entries = [];
   const said = [];
   const requests = [];
@@ -149,7 +149,8 @@ function jester({ script = [], answers = [], can = AWAY, keep = true, search = n
       knows: async () => false,
       risky: async () => false,
       run: async (text, saidWords, context, more) => (ran.push({ text, said: saidWords, more }), { outcome: { ok: true, text: 'Sent.' } }),
-      ...(search ? { search } : {})
+      ...(search ? { search } : {}),
+      ...(windows ? { windows } : {})
     },
     assistant: {
       asking: false, running: false, asked: null,
@@ -202,6 +203,17 @@ test('a text with the Mac away isn’t handed on: they’re asked whether to sen
   assert.match(results(j.requests[1])[0].text, /They said to do it when it’s back: it’s kept.*It isn’t done yet/);
   assert.equal(j.said.includes('Texting him now.'), false, 'his “now” isn’t said for what isn’t being done now');
   assert.equal(j.said.at(-1), 'Your Mac’s off right now, so I’ll text him once it’s back.');
+});
+
+test('windows with the Mac away: where they go is kept for later, but asking what’s open isn’t', async () => {
+  const windows = async () => assert.fail('no Mac is there to be asked');
+  const j = jester({ windows, script: [says('', ['arrange_windows', {}]), says('Your Mac’s away, so I can’t see what’s open.')] });
+  await j.conversation.told('put my windows in the four corners');
+  assert.deepEqual([j.inquiries.length, j.kept.length], [0, 0]);
+  assert.match(results(j.requests[1])[0].text, /isn’t connected right now.*so what’s open can’t be seen and nothing was moved/);
+  const known = jester({ windows, answers: ['Yes, when it’s back'], script: [says('', ['arrange_windows', { windows: [{ app: 'Notes', where: 'left' }] }]), says('I’ll do it when it’s back.')] });
+  await known.conversation.told('put Notes on the left');
+  assert.deepEqual(known.kept.map(({ tool }) => tool), ['arrange_windows']);
 });
 
 test('a no keeps nothing, and he’s told to leave it', async () => {

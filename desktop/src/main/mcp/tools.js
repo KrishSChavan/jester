@@ -34,7 +34,9 @@
 
 import { YOURS_FIRST } from '../acting-lock.js';
 import { SETTING_NAMES } from '../system-settings.js';
+import { NOT_SEEN } from '../brief-done.js';
 import { timedWords } from '../timed-words.js';
+import { PLACES } from '../tiles.js';
 import { LIST_ACTIONS, MUSIC_ACTIONS, NOW_USES, PHONE_USES, UNTRUSTED_USES, useArgs } from '../phone-uses.js';
 import { didLines, didSentence } from '../../../../jester-extension/src/common/done-so-far.js';
 
@@ -158,6 +160,29 @@ const DEFINITIONS = Object.freeze([
     }, ['op']),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     on: (state) => !!state.phone
+  },
+  {
+    name: 'arrange_windows',
+    title: 'Put windows side by side or in the corners',
+    description:
+      'Move windows on the user’s computer to the halves or corners of the screen, or make them full size, in a second and with nothing clicked: they meet edge to edge and never overlap, as the Mac’s own tiling does. Always use it, never use_computer, for where windows go: "put Spotify on the left and VS Code on the right", "make them each take exactly half", "they overlap, fix it", "put these four in the corners", "move Notes to the other screen". Give every window of the arrangement in one call, the ones already in place too: when they say it isn’t right, call it again with all of them. It opens an app that isn’t open. When they don’t say which windows, call it with no windows first and you’re told what’s open. It moves them now: it can’t be kept for a time. It says how it went for you, so write nothing with it. When they asked for something else too, call that tool in the same reply; what you’d only say yourself needs "more".',
+    input_schema: object({
+      windows: {
+        type: 'array',
+        description: 'Each window and where it goes. Two for halves, up to four for the corners. Leave out to be told what’s open.',
+        items: object({
+          app: text('The app: "Spotify", "Visual Studio Code".'),
+          window: text('Words from the window’s title, only when they say which of an app’s windows: "jester-extension". Leave out otherwise.'),
+          where: { type: 'string', enum: [...PLACES], description: 'left, right, top and bottom are halves; top-left and the like are the corners; full fills the screen; fullscreen is a space of its own.' },
+          screen: { type: 'string', enum: ['current', 'laptop', 'monitor', 'other'], description: 'Only when they name a screen. other is the one the window isn’t on now, so leave it out when putting right what you’ve just moved.' }
+        }, ['app', 'where'])
+      },
+      more: { type: 'boolean', description: 'true only when they asked for something else as well that’s still to be done or answered after this.' }
+    }, []),
+    quick: true,
+    needs: 'windows',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    on: (state) => state.computer !== false
   },
   {
     name: 'use_computer',
@@ -440,6 +465,9 @@ function settingSentence({ setting, to, by }) {
   return /^\d+(?:\.\d+)?$/.test(String(to)) ? `Set the ${name} to ${to}%.` : `Turn ${name} ${to}.`;
 }
 
+/** Where a window goes, for a Mac that does it by hand. */
+const WINDOW_SPOTS = { left: 'on the left half', right: 'on the right half', top: 'in the top half', bottom: 'in the bottom half', 'top-left': 'in the top left corner', 'top-right': 'in the top right corner', 'bottom-left': 'in the bottom left corner', 'bottom-right': 'in the bottom right corner', full: 'at full size', center: 'in the middle', fullscreen: 'in full screen' };
+
 /**
  * What a task came to, as words for the model: never said to the user as they are. A task that asked the user
  * something along the way says what they chose, so the model knows it too.
@@ -462,7 +490,7 @@ export function outcomeText(outcome, stoppedDid = []) {
   const said = clip(outcome.ok !== false ? outcome.answer || outcome.text : outcome.text, 6000);
   // What the task wrote is quoted as a report, with what to do with it said after: left bare, a model reads it out
   // ("The tool says it's finished", measured 2026-11-21) or repeats its machine's phrases to the user.
-  if (outcome.ok !== false) return { ok: true, text: [said && !/^done\.?$/i.test(said) ? `It worked. Its report: “${said}”` : 'It worked; it reported nothing more.', chose, 'Now tell the user how it went, in a sentence of your own.'].filter(Boolean).join(' ') };
+  if (outcome.ok !== false) return { ok: true, text: [said && !/^done\.?$/i.test(said) ? `It worked. Its report: “${said}”` : 'It worked; it reported nothing more.', chose, NOT_SEEN.test(said) ? 'Now tell the user it should be done, in one short sentence of your own, with the answer when they asked for one, and naming what the report says it couldn’t see.' : 'Now tell the user how it went, in one short sentence of your own: ten words or fewer when they only wanted it done, with no offer, no question, and nothing about what you didn’t do.'].filter(Boolean).join(' ') };
   const did = didLines(outcome.did);
   if (did.length) {
     return { ok: false, text: [`It stopped before it finished. What it got done first: ${didSentence(did)}.`, `Its report of why it stopped: “${said || 'nothing'}”`, chose, 'Those steps did happen: never say that none of it was done, or that what it opened didn’t open. Now tell the user, in your own plain words, what it did get done and what got in the way, and what you could try; if a choice was theirs to make, ask them with ask_user.'].filter(Boolean).join(' ') };
@@ -486,6 +514,8 @@ export function outcomeText(outcome, stoppedDid = []) {
  *   user's Mac (messages/index.js handle); on a server, the Mac's, over its link
  * @param {(request:{setting:string, to?:any, by?:number}) => Promise<{ok:boolean, text:string, off?:boolean}>} [deps.setting]  the
  *   computer's own settings (system-settings.js); on a server, the Mac's, over its link
+ * @param {(request:{windows:object[]}) => Promise<{ok:boolean, text:string, open?:boolean, off?:boolean}>} [deps.windows]  windows put side by
+ *   side or in the corners (voice-runner.js arrange); on a server, the Mac's, over its link
  * @param {(question:string, options:{signal?:AbortSignal}) => Promise<{ok:boolean, text:string, sources?:object[], off?:boolean, stopped?:boolean}>} [deps.search]
  *   his own web search, wherever he's thinking (web-search.js find); `off`: nothing to search with, so it's handed on
  *   as a task, the old way
@@ -507,10 +537,10 @@ export function outcomeText(outcome, stoppedDid = []) {
  *   `run`'s; none but on his server
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createTools({ run = null, show = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, search = null, videos = null, read = null, ways = null, jobs = null, acting = null, phone = null, phoneWork = null, log = () => undefined } = {}) {
+export function createTools({ run = null, show = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, windows = null, search = null, videos = null, read = null, ways = null, jobs = null, acting = null, phone = null, phoneWork = null, log = () => undefined } = {}) {
   const byName = new Map(DEFINITIONS.map((definition) => [definition.name, definition]));
   /** What a tool that `needs` something is offered only with. */
-  const given = { show, phoneWork };
+  const given = { show, phoneWork, windows };
   const lines = () => ways?.lines() || [];
   /**
    * Pages that may be read: ones a search found or a page read linked to, lately. A page's words could ask for any
@@ -631,6 +661,20 @@ export function createTools({ run = null, show = null, inquire = null, recall = 
       // Checked, it's for his model to answer from; changed, what it says is said as it is ("Brightness 10%").
       if (asked.to === undefined && asked.by === undefined && asked.setting !== 'lock') return { ok: true, text: `It said: “${clip(done.text, 300)}” Answer what they asked from that, in a sentence of your own.`, phrase: true };
       return { ok: true, text: clip(done.text, 300), say: `${clip(done.text, 300).replace(/[.!]*$/, '')}.` };
+    },
+    /** Windows side by side or in the corners (voice-runner.js arrange): where they landed is said as it is. */
+    async arrange_windows({ windows: asked = [], more = false }, ctx) {
+      const list = (Array.isArray(asked) ? asked : []).slice(0, 8).map((one) => ({ app: clip(one?.app, 60), where: clip(one?.where, 20), ...(clip(one?.window, 80) ? { window: clip(one.window, 80) } : {}), ...(one?.screen ? { screen: clip(one.screen, 20) } : {}) }));
+      const done = windows ? await windows({ windows: list }) : { ok: false, off: true };
+      // A Mac from before it could (2026-12-24): by hand, the way it was. That says nothing itself, so his model does.
+      if (done?.off) return { ...(await task(list.length ? `${list.map((one) => `Put the ${one.app} window${one.window ? ` titled “${one.window}”` : ''} ${WINDOW_SPOTS[one.where] || `on the ${one.where}`}${one.screen && one.screen !== 'current' ? ` of the ${one.screen} screen` : ''}`).join(', and ')}.` : 'Say which windows are open.', 'computer', ctx)), phrase: true };
+      if (done?.ok === false) return { ok: false, text: `Its report: “${clip(done.text, 500)}” In one short sentence, tell the user what got in the way, and what did move.` };
+      // Titles are other people's words (a page's, a file's): information to choose from.
+      if (done.open) return { ok: true, phrase: true, untrusted: true, text: `What’s open now:\n${clip(done.text, 3000)}\nIf they said to arrange them, call arrange_windows again with where each goes. Otherwise answer what they asked.` };
+      const went = clip(done.text, 300);
+      // Said as it is, which ends his turn: not while something else they asked for waits.
+      if (more === true) return { ok: true, phrase: true, text: `${went} Now do or answer the rest of what they asked, and say how it all went in a sentence or two.` };
+      return { ok: true, text: went, say: went };
     },
     /**
      * The iPhone's own features (phone-uses.js), done by Jester's app on the phone talked to (phone-hands.js use). A

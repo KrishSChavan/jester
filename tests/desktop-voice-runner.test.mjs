@@ -363,7 +363,7 @@ test('the window meant is named by its title; one that lands out of sight behind
   assert.equal(outcome.text, 'Visual Studio Code (“jester-extension”): full size on the laptop screen');
   // Both the read and the move are of that window, never just the app's front one.
   assert.deepEqual(raised.calls.filter(([cmd]) => cmd === 'window').map(([, params]) => params), [{ pid: 41, title: 'jester-extension' }]);
-  assert.deepEqual(placed(raised.calls), [{ pid: 41, x: 0, y: 25, w: 1512, h: 957, maximize: true, fullscreen: false, title: 'jester-extension' }]);
+  assert.deepEqual(placed(raised.calls), [{ pid: 41, x: 0, y: 25, w: 1512, h: 957, maximize: true, fullscreen: false, raise: true, title: 'jester-extension' }]);
   // Raised into view, its app is brought forward again: the desktop that came into view may have put another in front.
   assert.deepEqual(raised.runs, [['open', '-a', '/Applications/Visual Studio Code.app'], ['open', '-a', '/Applications/Visual Studio Code.app']]);
 

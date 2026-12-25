@@ -1542,7 +1542,7 @@ pub fn move_window_to(_x: f64, _y: f64) -> Result<()> {
     Err("carrying a window by hand isn't on Windows".into())
 }
 
-pub fn place_window(pid: i32, (x, y, w, h): (f64, f64, f64, f64), maximize: bool, fullscreen: bool, title: Option<&str>) -> Result<Value> {
+pub fn place_window(pid: i32, (x, y, w, h): (f64, f64, f64, f64), maximize: bool, fullscreen: bool, title: Option<&str>, _raise: bool) -> Result<Value> {
     let window = chosen_window(pid, title)?;
     if unsafe { IsIconic(window) }.as_bool() || unsafe { IsZoomed(window) }.as_bool() {
         let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };

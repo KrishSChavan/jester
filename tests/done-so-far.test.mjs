@@ -146,7 +146,7 @@ test('his tools: the incident’s use_computer result says chatgpt.com was opene
   assert.deepEqual(outcomeText({ ok: false, text: STOPPED }), { ok: false, text: OLD_TEXT }, 'a Mac from before 2026-12-15 sends no did');
   assert.deepEqual(outcomeText({ ok: false, text: STOPPED, did: 'Opened chatgpt.com' }), { ok: false, text: OLD_TEXT }, 'not a list: none');
   // Done, what it did is its own report's to say.
-  assert.equal(outcomeText({ ok: true, text: 'Sent.', did: ['Opened chatgpt.com'] }).text, 'It worked. Its report: “Sent.” Now tell the user how it went, in a sentence of your own.');
+  assert.equal(outcomeText({ ok: true, text: 'Sent.', did: ['Opened chatgpt.com'] }).text, 'It worked. Its report: “Sent.” Now tell the user how it went, in one short sentence of your own: ten words or fewer when they only wanted it done, with no offer, no question, and nothing about what you didn’t do.');
 
   const kit = createTools({ run: async () => ({ outcome }) });
   const came = await kit.call('use_computer', { task: TASK }, { said: GOAL });

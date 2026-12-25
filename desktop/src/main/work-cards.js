@@ -82,6 +82,7 @@ export function workLabel(name, input = {}, { scriptLabel = '', computer = 'Mac'
     case 'find_contact': return 'Looking in your contacts';
     case 'find_files': return `Looking on your ${computer || 'computer'}`;
     case 'computer_settings': return input.to === undefined && input.by === undefined ? 'Checking a setting' : `Changing ${settingLabel(input).replace(/^\w/, (letter) => letter.toLowerCase())}`;
+    case 'arrange_windows': return 'Arranging your windows';
     case 'run_scripts': return cut(`Running ${scriptLabel || 'your scripts'}`, LABEL_CHARS);
     case 'search_notes': return 'Looking through your notes';
     case 'say_code': return 'Reading out a code';
@@ -115,6 +116,7 @@ export function toolItem(name, input = {}, done = {}, { scriptLabel = '', comput
     case 'find_contact': label = 'Your contacts'; break;
     case 'find_files': label = plain(input.name, 40) ? `Files named “${plain(input.name, 40)}”` : 'Files'; break;
     case 'computer_settings': label = settingLabel(input); break;
+    case 'arrange_windows': label = 'Your windows'; break;
     case 'write_note': label = plain(input.title, 60) ? `Note: ${plain(input.title, 60)}` : 'A note'; break;
     case 'remember': label = 'Remembered'; break;
     case 'forget': label = 'Forgotten'; break;

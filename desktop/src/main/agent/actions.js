@@ -12,6 +12,7 @@ import { isRecord } from '../../../../jester-extension/src/common/agent-actions.
 import { describePlan, parseShortcut } from '../os-actions.js';
 import { ARRANGE_LAYOUTS, ARRANGE_ORDERS, ARRANGE_WHERE, arrangeWords } from './arranger.js';
 import { elementById, markBreaks, ownName, plain } from './screen.js';
+import { PLACES } from '../tiles.js';
 
 /** Letters from other alphabets drawn just like Latin ones ("Ѕеnd" in Cyrillic), as the Latin they look like. */
 const LOOKALIKES = new Map(Object.entries({ а: 'a', в: 'b', е: 'e', ё: 'e', к: 'k', м: 'm', н: 'h', о: 'o', р: 'p', с: 'c', т: 't', у: 'y', х: 'x', ѕ: 's', і: 'i', ї: 'i', ј: 'j', ԁ: 'd', һ: 'h', ӏ: 'l', ԛ: 'q', ԝ: 'w', α: 'a', β: 'b', ε: 'e', ζ: 'z', η: 'n', ι: 'i', κ: 'k', μ: 'm', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x' }));
@@ -90,7 +91,7 @@ export const ASKS_SECRET = 'asks_secret';
 const GROUPABLE = new Set(['click', 'type', 'press', 'scroll']);
 export const MAX_GROUP = 3;
 export const TYPE_MODES = Object.freeze(['replace', 'append', 'insert']);
-export const PLACES = Object.freeze(['left', 'right', 'full', 'center', 'fullscreen']);
+export { PLACES };
 export const SCREENS = Object.freeze(['current', 'laptop', 'monitor', 'other']);
 /** A place in a picture of the window, in its pixels: no picture is wider or taller than this (window-shot.js). */
 export const PICTURE_MAX = 4000;
@@ -317,7 +318,7 @@ export function taskCaption(text, max = CAPTION_CHARS) {
 export const quoted = (value) => `“${markBreaks(value).replace(/\s+/g, ' ').trim().slice(0, 50)}”`;
 
 const SCROLL_ENDS = { up: 'the top', down: 'the bottom', left: 'the far left', right: 'the far right' };
-const PLACE_WORDS = { left: 'on the left', right: 'on the right', full: 'full size', center: 'in the middle', fullscreen: 'full screen' };
+const PLACE_WORDS = { left: 'on the left', right: 'on the right', top: 'in the top half', bottom: 'in the bottom half', 'top-left': 'in the top left corner', 'top-right': 'in the top right corner', 'bottom-left': 'in the bottom left corner', 'bottom-right': 'in the bottom right corner', full: 'full size', center: 'in the middle', fullscreen: 'full screen' };
 const SCREEN_WORDS = { laptop: ' of the laptop screen', monitor: ' of the monitor', other: ' of the other screen', current: '' };
 
 /**
@@ -477,6 +478,8 @@ const NOT_THE_EDITOR = /\b(?:terminal|chat|message|comment|reply)\b/i;
  * a message. Not a search box in one.
  */
 export const writesMessage = (screen, field) => !!field && !notTheMessage(field) && (SENDING_APPS.test(screen?.app?.name || '') || messageField(field));
+/** A box things are looked for in, by its kind or any name it goes by. */
+export const searchBox = (field) => field?.role === 'searchfield' || [field?.label, field?.placeholder, field?.beside].some((name) => says(SEARCH_BOX, name));
 /** Who a message is to, what it's about, a file's name: beside a message, and never the message. */
 const ADDRESSING = /^\s*(?:(?:to|cc|bcc|cc ?[/&] ?bcc|from|reply[- ]to|subject|add (?:a )?subject)\s*:?|recipients?\b.*|(?:to|cc|bcc) recipients?|add (?:people|recipients?|members?)\b.*|(?:type|enter) (?:a |the )?(?:names?|e-?mail|phone|recipients?)\b.*|names?|file ?name|save as)\s*:?\s*$/i;
 /** A field in a mail or chat window that holds something else than the message: Return there sends nothing. */

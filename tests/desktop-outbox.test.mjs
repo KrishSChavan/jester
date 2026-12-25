@@ -483,3 +483,28 @@ test('their own playlist, played out of a search of everyone’s: whose it is, i
   assert.equal(from(mine, click('Relax / upbeat', 'Your Library'), click('Play Relax / upbeat')), false);
   assert.equal(from('play Gunna', typed('What do you want to play?'), click('Play Gunna (Top result)', 'Search')), false);
 });
+
+test('⌘F that did nothing: the name goes in the search box, never in the message box and off to whoever’s chat is open', async () => {
+  const goal = `text Sam ${LATE}`;
+  const open = [{ label: 'Open the chat', action: 'click', target: 'Sam row', outcome: 1 }, { label: 'Write and send', action: 'write', text: LATE, enter: true, outcome: 1 }];
+  const rooms = { Mom: '', Sam: '' };
+  /** As Messages does: a chat opened has the cursor in its message box. */
+  const messages = () => {
+    const app = chat({ rooms });
+    return { ...app, act: (S, action, element) => (app.act(S, action, element), action.action === 'click' && action.id >= 20 && Object.assign(S, { focus: 'box', find: '' })) };
+  };
+  // Measured 2026-12-24: "Sam Lee" was typed in "Message", then Enter. By its own words, or for coming after ⌘F.
+  for (const label of ['Search Sam', 'Type the name']) for (const enter of [true, false]) {
+    const { result, S } = await work({ goal, app: messages(), steps: [{ label: 'Search', action: 'press', keys: 'cmd+f', outcome: 1 }, { label, action: 'write', text: 'Sam', ...(enter ? { enter } : {}), outcome: 1 }, ...open] });
+    assert.deepEqual(S.sent, [['Sam', LATE]], `${label}, enter ${enter}: ${result.say}`);
+    assert.equal(result.ok, true, result.say);
+    assert.equal(S.asked.some((one) => /Send “Sam”/.test(one)), false);
+  }
+  // No search box to be seen: nothing's written, and it's done another way.
+  const app = chat({ rooms });
+  const { S } = await work({ goal, app: { ...app, elements: (at) => app.elements(at).filter(({ role }) => role !== 'searchfield') }, steps: [{ label: 'Search Sam', action: 'write', text: 'Sam', enter: true, outcome: 1 }, ...open] });
+  assert.equal(S.sent.some(([, words]) => words === 'Sam'), false);
+  // A message that only begins with such a word is still a message.
+  const asks = await work({ goal: 'text Mom find my keys please', app: chat({ rooms }), steps: [write('find my keys please', { label: 'Write the message', enter: true })] });
+  assert.deepEqual(asks.S.sent, [['Mom', 'find my keys please']]);
+});

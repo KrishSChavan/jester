@@ -98,6 +98,8 @@ const SCRIPTS_RUN_MS = 10 * 60 * 1000;
 const FIND_MS = 20000;
 /** A setting on the computer: brightness takes a fifth of a second; the volume 2.5 s on the user's Mac; dark mode may wait ~20 s on macOS asking the user. */
 const SETTING_MS = 40000;
+/** Windows arranged: an app that isn't open may have to start, and one leave full screen. */
+const WINDOWS_MS = 60000;
 /** Texts on the Mac: a read is quick, but a send waits on the user's yes (and which Trisha), as long as a question does. */
 const MESSAGES_MS = 3 * 60 * 1000;
 /**
@@ -370,6 +372,20 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
           } catch (err) {
             if (/Not something the Mac does/.test(String(err.message))) return { ok: false, off: true, text: 'My app on this Mac is older: it changes settings by working System Settings by hand.' };
             return { ok: false, text: err.code === 'no_mac' ? NO_MAC : `Your Mac couldn’t change it: ${err.message}.` };
+          }
+        },
+        /**
+         * Windows put side by side or in the corners (voice-runner.js arrange), asked like a setting. `open`: what's open,
+         * by title. `off`: a Mac from before it could (2026-12-24), which does it by hand.
+         */
+        async windows(asked) {
+          const list = Array.isArray(asked?.windows) ? asked.windows.slice(0, 8) : [];
+          try {
+            const done = await request(target(list.map((one) => String(one?.app ?? '')).join(' ').slice(0, 200)), 'windows', { request: { windows: list } }, WINDOWS_MS);
+            return done && typeof done === 'object' ? { ok: done.ok !== false, text: String(done.text || '').slice(0, 4000), ...(done.open ? { open: true } : {}) } : { ok: false, text: 'Your Mac didn’t say whether they moved.' };
+          } catch (err) {
+            if (/Not something the Mac does/.test(String(err.message))) return { ok: false, off: true, text: 'My app on this Mac is older: it moves windows by hand.' };
+            return { ok: false, text: err.code === 'no_mac' ? NO_MAC : `Your Mac couldn’t move them: ${err.message}.` };
           }
         },
         /**

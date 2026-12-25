@@ -103,7 +103,7 @@ test('a text to someone is a task for Messages by name, with who a name means wh
 });
 
 test('what a task came to is words for his model, quoted as a report: never bare for it to read out', () => {
-  assert.match(outcomeText({ ok: true, text: 'Playing Modern Family.' }).text, /^It worked\. Its report: “Playing Modern Family\.” Now tell the user how it went, in a sentence of your own\.$/);
+  assert.match(outcomeText({ ok: true, text: 'Playing Modern Family.' }).text, /^It worked\. Its report: “Playing Modern Family\.” Now tell the user how it went, in one short sentence of your own: ten words or fewer when they only wanted it done, with no offer, no question, and nothing about what you didn’t do\.$/);
   assert.match(outcomeText({ ok: true, text: 'Done.' }).text, /^It worked; it reported nothing more\./);
   const failed = outcomeText({ ok: false, text: 'I couldn’t get past the profile screen.' });
   assert.equal(failed.ok, false);

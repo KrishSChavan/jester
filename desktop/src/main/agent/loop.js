@@ -921,7 +921,7 @@ export function createRun({ goal, previous = [], host, model, confirm, inquire =
     // `did`: a task that ends not done says what it did get done (didFrom), so it's never taken for one that did nothing.
     end: (ok, say, extra = {}) => {
       const did = ok ? [] : [...didFrom(run.trace, run.platform), ...run.webDid];
-      return { ok, say, actions: run.actions, ...(run.chose.length ? { chose: run.chose } : {}), ...(did.length ? { did } : {}), ...extra };
+      return { ok, say: ok && run.windowNote ? `${String(say).trim()} ${run.windowNote}` : say, actions: run.actions, ...(run.chose.length ? { chose: run.chose } : {}), ...(did.length ? { did } : {}), ...extra };
     }
   };
   // Nothing of the task before (the app it worked on behind another, its picture) is this one's.
@@ -1246,6 +1246,8 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
     // The rest of a group was chosen for a screen that didn't happen. `missing`: an app that isn't installed.
     return { halted: true, ...(result.missing ? { missing: true } : {}) };
   }
+  // A window that wouldn't go as small as its place: said with how it went (voice-runner.js placeOne).
+  if (action.action === 'place') run.windowNote = result.note || '';
   if (toggle.length) run.toggled = toggle;
   else if (!READ_ACTIONS.has(action.action)) run.toggled = null;
   shellTyped(run.shell, action, seen.snapshot, platform);
@@ -1316,6 +1318,27 @@ export const playedFromSearch = (run) => {
   return typed?.action.action === 'type' && !/\blibrary\b/i.test(typed.target?.label || '');
 };
 
+/** Something the plan said would show that's about where a window is. */
+const WINDOW_PUT = /\b(?:left|right|top|bottom|half|halves|corners?|quarters?|side by side|overlap\w*|edges?|full[- ]?(?:screen|size)|fills?|maximi[sz]ed|cent(?:er|re)d?|middle|monitor|laptop|visible|(?:other|whole|50 ?%|same) (?:of the )?(?:screen|display))\b/i;
+/** What's said round a place, that says nothing else. */
+const WINDOW_FILLER = new Set('a about all an and are as at beside both by each every exactly fills for from has have in is it its itself moved next occupies occupying of on one only other out over own placed positioned resized s screen screens set shown side sides sit sits snapped space spans split takes taking tiled the their them they to two three four up using visible width height window windows with without no not none nor any app apps display displays laptop monitor entire area 50 100 percent'.split(' '));
+/**
+ * Whether one of the plan's checks is about a window this task put somewhere, and nothing else. Where it landed was read back from the
+ * window itself when it was moved, and the screen's text can't show it: until 2026-12-24 it was looked for there, three
+ * times over (nine seconds), and "I think it’s done, but I couldn’t see it happen" was said of windows that were there.
+ */
+function windowPut(run, item) {
+  const placed = run.trace.filter(({ action }) => action.action === 'place');
+  if (!placed.length || !WINDOW_PUT.test(item)) return false;
+  // Only of the windows it did put somewhere, and only where they are: "Relax is playing in the left window" is still
+  // looked for, and so is Notes, when it was Spotify that was moved.
+  const names = placed.map(({ action, app }) => `${action.app || app || ''} ${action.window || ''}`.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
+  const named = new Set(names.flat());
+  const short = names.map((words) => words.map((word) => word[0]).join(''));
+  const left = item.toLowerCase().replace(new RegExp(WINDOW_PUT.source, 'gi'), ' ').match(/[\p{L}\p{N}]+/gu) || [];
+  return left.every((word) => WINDOW_FILLER.has(word) || named.has(word) || (word.length > 1 && short.some((one) => one.startsWith(word))));
+}
+
 /**
  * What of the plan's list the screen doesn't show, read afresh. Each is one of the list's own, never the checker's
  * words: it reads the screen, and what it says next is done. Until its review (2026-12-24) a check that failed, or
@@ -1337,7 +1360,7 @@ export async function shortOf(run, also = [], { strict = false } = {}) {
     await run.wait(TOGGLE_WAIT_MS);
     run.next = null;
   }
-  const items = [...new Set([...(silent ? [] : run.doneWhen), ...(playedFromSearch(run) ? [FROM_LIBRARY] : []), ...also])];
+  const items = [...new Set([...(silent ? [] : run.doneWhen), ...(playedFromSearch(run) ? [FROM_LIBRARY] : []), ...also])].filter((item) => !windowPut(run, item));
   if (!items.length) return { missing: [], untold: false };
   if (!run.verify) return { missing: [], untold: true };
   const seen = run.next ? { ok: true, snapshot: run.next } : await readAgain(run, 1);

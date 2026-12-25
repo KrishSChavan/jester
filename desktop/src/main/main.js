@@ -6351,6 +6351,9 @@ async function handsAsked(frame) {
       log('settings:', String(asked.setting ?? '').slice(0, 40), done.ok ? 'done' : `not done (${done.text})`);
       return { ok: done.ok, text: done.text };
     }
+    // Windows on this Mac put side by side or in the corners, for his brain on the server (voice-runner.js arrange).
+    case 'windows':
+      return voiceRunner ? voiceRunner.arrange(frame.request && typeof frame.request === 'object' ? frame.request : {}) : { ok: false, text: 'Jester is still starting on your Mac.' };
     // What's playing in Spotify or Music here, and the phone's music card's buttons, for his server (now-playing.js).
     case 'media-now':
       return nowPlaying ? nowPlaying.now() : null;
@@ -6758,6 +6761,8 @@ async function start() {
   // Each command's clicks and keys one turn, from the first to its end: nothing else acts between its steps (acting-lock.js scope).
   const runCommand = voiceRunner.run;
   voiceRunner.run = (text, context) => actingLock.scope('a spoken command', () => runCommand(text, context));
+  const arrangeWindows = voiceRunner.arrange;
+  voiceRunner.arrange = (request) => actingLock.scope('a spoken command', () => arrangeWindows(request));
   // His tools, for other apps on this computer that speak MCP (Settings › Tools; off until the user turns it on):
   // the same hands, notes and questions his own model has. A server has no computer of its own to lend.
   if (!SERVER) {
@@ -7078,6 +7083,8 @@ async function start() {
             log('settings:', String(request?.setting ?? '').slice(0, 40), done.ok ? 'done' : `not done (${done.text})`);
             return done;
           },
+          // Windows side by side or in the corners (voice-runner.js arrange).
+          windows: (request) => voiceRunner.arrange(request),
           run: async (text, said, context, more = {}) => (checkupAsked(text) ? { outcome: await checkupOutcome() } : voiceRunner.run(text, { talking: true, said, context, ...more })),
           ...(HERMES ? { jobs: jobsFor(key) } : {})
         },

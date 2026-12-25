@@ -1648,7 +1648,7 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
         desktop = false;
         if (!place) return { ok: false, detail: 'Jester can’t move windows here.' };
         const outcome = await place({ app: action.app || null, ...(action.app ? {} : { pid: snapshot.app?.pid, name: snapshot.app?.name }), ...(action.window ? { window: action.window } : {}), where: action.where, screen: action.screen || 'current' });
-        return { ok: outcome.ok, detail: outcome.text };
+        return { ok: outcome.ok, detail: outcome.text, ...(outcome.note ? { note: outcome.note } : {}) };
       }
       case 'open_app': {
         stay = null;

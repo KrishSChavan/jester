@@ -18,7 +18,7 @@
 import { placesOf, rankPaths, sameText } from '../../../../jester-extension/src/common/paths.js';
 import { aboutTheScreen } from '../learned.js';
 import { parseShortcut } from '../os-actions.js';
-import { ASK_LIMITS, browserApp, classify, menuPath, notTheMessage, taskCaption, validateAction } from './actions.js';
+import { ASK_LIMITS, browserApp, classify, menuPath, notTheMessage, searchBox, taskCaption, validateAction, writesMessage } from './actions.js';
 import { FIND_WAIT_MS, findNamed as findIn } from './find-named.js';
 import { namedElements } from './landmarks.js';
 import { aborted, anotherGo, askUser, createRun, insteadOf, insteadOfNamed, learnt, lookStep, modelTrouble, perform, readAgain, remember, screenChars, screenOf, shortOf, showedNothing, tidy, UNREADABLE, UNSURE_DONE, unseen, unsureSay } from './loop.js';
@@ -75,9 +75,24 @@ async function holds(run, snapshot, text) {
   return !!target && !!(await run.host.peek?.(snapshot, target.id, text))?.contains;
 }
 
+/** Whether what a step writes is to look for something: it begins by saying so, or comes straight after the shortcut that finds. */
+const looking = (run, step) => {
+  const before = run.trace.at(-1)?.action;
+  return TO_FIND.test(step.label) || (before?.action === 'press' && FINDS.test(String(before.keys).replace(/\s/g, '')));
+};
+const TO_FIND = /^\s*(?:search|find|filter|look (?:up|for))\b/i;
+const FINDS = /^(?:cmd|command|ctrl|control|meta|super)\+f$/i;
+
 /** A write step as the action that does it, or why it can't be done here. */
 async function compileWrite(run, step, snapshot) {
-  const target = writeTarget(snapshot);
+  let target = writeTarget(snapshot);
+  // Something to be looked for, and the cursor still in the message box: ⌘F that did nothing had "Sam Lee" typed there,
+  // and sent, to whoever's chat was open (path-check, 2026-12-24, 1 in 9). It goes in the search box when there's one.
+  if (target && writesMessage(snapshot, target) && looking(run, step)) {
+    const boxes = (snapshot.elements || []).filter((element) => FIELD_ROLES.has(element.role) && !element.disabled && searchBox(element));
+    if (boxes.length !== 1) return failed('no_field', 'The cursor is in the message box, not a search box, so nothing was written: get to the search box first.');
+    target = boxes[0];
+  }
   if (!target) return failed('no_field', 'There’s no field to write in on screen, so nothing was written.');
   const held = await run.host.peek?.(snapshot, target.id);
   // A field that can't be read isn't known to be empty.

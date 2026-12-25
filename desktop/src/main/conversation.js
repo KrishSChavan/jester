@@ -24,6 +24,7 @@
  */
 
 import { abilitiesPart } from './abilities.js';
+import { briefly, NOT_SEEN } from './brief-done.js';
 import { brainPrompt, firstProse, MAX_ROUNDS, resultBlock } from './brain.js';
 import { createTools } from './mcp/tools.js';
 import { cardsFor, connectionById, connectionOf, directory, gistOf, insteadLine, inSentence, standing, standingLine } from './connections.js';
@@ -405,7 +406,9 @@ const TASK_CLAIM = /\b(?:i(?:['’]ll| will) remind you|reminder(?: is|['’]s| 
  * fifty percent and pink" and called nothing, and the bulbs stayed as they were. What was really run is said from the
  * script's own report; with none, he'd only have its word.
  */
-export const SCRIPTS_UNRUN = 'Nothing has been run this time: you called no tool since their last words, so their scripts have done nothing since and nothing of theirs has changed since. If their words ask for something one of their scripts does, even put oddly by the speech recognizer ("turned the lights down" for "turn the lights down"), call run_scripts now. If they only asked a question or told you something, answer it again, without saying anything was done or changed just now. What the brackets say you did earlier still stands.';
+export const SCRIPTS_UNRUN = 'Nothing has been run this time: you called no tool since their last words, so their scripts have done nothing since and nothing of theirs has changed since. If their words ask for something one of their scripts does, even put oddly by the speech recognizer ("turned the lights down" for "turn the lights down"), call run_scripts now. If they only asked a question or told you something, answer it again, without saying anything was done or changed just now, and without a word about scripts or what wasn\'t run. What the brackets say you did earlier still stands.';
+/** The same, when it did something else for them: that stands, and only their scripts didn't run. */
+export const SCRIPTS_UNRUN_HERE = 'Their scripts haven\'t been run this time: you didn\'t call run_scripts, so nothing those work has changed since their last words. What your other tools did stands. If their words ask for something a script does, call run_scripts now. If not, tell them again how it went, in one short sentence, without a word about scripts or what wasn\'t run.';
 /**
  * Told to his model when it's said it would do something and called nothing: what openUltron (ultron_brain.py) does
  * for "let me…" with no tool, since then the user waits on a search or a text that never began.
@@ -425,6 +428,10 @@ export function onItOnly(say) {
   const last = sentences.at(-1)?.trim() || '';
   return !!last && last.length <= 80 && !/\?\W*$/.test(last) && !NOT_NOW.test(last) && ON_IT.test(last);
 }
+/** His tools that do a thing they asked for, whose "done" is a few words (brief-done.js). */
+/** Those that open an app or work one, whose name one of their scripts' controls may have too (script-words.js). */
+const OPENS_APPS = new Set(['use_computer', 'use_browser', 'arrange_windows', 'work_phone', 'use_phone']);
+const DOES_IT = new Set(['use_computer', 'use_browser', 'arrange_windows', 'run_scripts', 'computer_settings', 'work_phone', 'use_phone']);
 const SUMMARY_SCHEMA = { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'], additionalProperties: false };
 
 const wordsOf = (text) => String(text).toLowerCase().match(/[a-z']+/g) || [];
@@ -1939,6 +1946,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         messages: commands.messages ? (request) => commands.messages(request) : null,
         // The computer's own settings, done directly (system-settings.js); on a server, the Mac's, over its link.
         setting: commands.setting ? (request) => commands.setting(request) : null,
+        // Windows side by side or in the corners (voice-runner.js arrange); on a server, the Mac's, over its link.
+        windows: commands.windows ? (request) => commands.windows(request) : null,
         // His own web search (web-search.js) and page reader: wherever he's thinking, his server included.
         search: commands.search ? (question, options) => commands.search(question, options) : null,
         videos: commands.videos ? (query, options) => commands.videos(query, options) : null,
@@ -2009,6 +2018,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     }
     const why = stood.why.charAt(0).toUpperCase() + stood.why.slice(1);
     if (!connections?.later || !assistant.inquire) return { ok: false, text: `${why}, so nothing was done. Tell them in a sentence that it needs ${stood.who || 'their Mac'}.` };
+    // What's open can't be asked for later: it's how he finds out what to move.
+    if (call.name === 'arrange_windows' && !call.input?.windows?.length) return { ok: false, text: `${why}, so what’s open can’t be seen and nothing was moved. Tell them so in a sentence.` };
     const gist = gistOf(call.name, call.input || {});
     log(`connections: ${card.id} is away, so they were asked whether to do it when it’s back`);
     const answer = await assistant.inquire({ question: `${stood.who || 'Your Mac'} isn’t connected right now. Want me to ${gist} when it’s back?`, options: [LATER_YES, 'No'] });
@@ -2443,6 +2454,11 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     const askedOfEarlier = ASKED_AFTER.test(String(text).trim()) && history.slice(-8).some((entry) => entry?.who === 'jester' && toolRows(entry).some((row) => row.tool === 'run_scripts' && row.ok !== false));
     const aboutScripts = !!scripts?.mentions?.(text) && !askedOfEarlier;
     let scriptsRan = false;
+    /** Another of his tools did something this turn; and one that works apps, so an app he names in how it went is that one's. */
+    let didElse = false;
+    let openedElse = false;
+    /** What came of the tools that do something for them this turn, for how he says it (briefly). */
+    const went = { ok: 0, failed: 0, unseen: false, sources: false };
     let toldUnrun = false;
     /** His model's been told it said it would and did nothing (PROMISED_UNDONE). */
     let toldIdle = false;
@@ -2487,14 +2503,17 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     try {
       for (;;) {
         if (round.calls.some((call) => call.name === 'run_scripts')) scriptsRan = true;
+        // How a task went is said in as few words as it takes (brief-done.js): before what he says of their scripts is looked at,
+        // or "your projector wasn't touched" costs a whole second go of his model's.
+        if (!round.calls.length && went.ok && !went.failed && !went.sources) round.say = briefly(round.say, { asked: said, unseen: went.unseen, scripts: scriptsRan });
         // Words about their scripts, answered with nothing run, and an answer that speaks of them: his model's told
         // nothing ran, once, before any of it's said, and asked again. The answer has to name their thing outright
         // ("the lights"): 2026-12-14 a list of late-night food on "E Beaver Ave" and "W College Ave" was taken for
         // words about the lights (the aim "College"), and the list was never said.
-        if (aboutScripts && !scriptsRan && !toldUnrun && !round.calls.length && round.say && (scripts.namesThing ? scripts.namesThing(round.say) : scripts.mentions(round.say))) {
+        if (aboutScripts && !scriptsRan && !toldUnrun && !round.calls.length && round.say && (scripts.namesThing ? scripts.namesThing(round.say, { itself: openedElse && !scripts.namesThing(text, { itself: true }) }) : scripts.mentions(round.say))) {
           toldUnrun = true;
           log('scripts: his model spoke of them with none run: told so, and asked again');
-          messages.push({ role: 'user', content: [{ type: 'text', text: SCRIPTS_UNRUN }] });
+          messages.push({ role: 'user', content: [{ type: 'text', text: didElse ? SCRIPTS_UNRUN_HERE : SCRIPTS_UNRUN }] });
           const next = await askNext();
           if (!next) break;
           if (over()) return;
@@ -2582,9 +2601,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           } else if ((stop = scriptedAgainst(call, said, stopped))) {
             // About what one of their scripts works (the projector's Hulu): theirs, not the computer's.
             results.set(call.id, stop);
-          } else if (kit.quick(call.name)) {
+          } else if (kit.quick(call.name) && !(call.name === 'arrange_windows' && slow.length)) {
+            // Windows wait for what's asked before them that opens or moves one: they'd be put right and then moved.
             // Quick, but the user's scripts and the computer's settings can take a few seconds: shown as work too.
-            const ended = ['run_scripts', 'computer_settings'].includes(call.name) ? workBegun(call.name, call.input || {}) : () => undefined;
+            const ended = ['run_scripts', 'computer_settings', 'arrange_windows'].includes(call.name) ? workBegun(call.name, call.input || {}) : () => undefined;
             let outcome;
             try {
               outcome = await quickly(call, { said, lines, lastHis, typed, keptCard });
@@ -2595,6 +2615,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
             ended(outcome);
             if (over()) return;
             results.set(call.id, outcome);
+            // What's open, by title: a page's or a file's words.
+            if (outcome.untrusted) tainted = true;
             noteRouted(call, outcome);
             if (outcome.say) told.push(outcome.say);
             card = outcome.card || card;
@@ -2659,6 +2681,16 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         await spoken;
         if (over()) return;
         rounds += 1;
+        for (const call of round.calls) {
+          const outcome = results.get(call.id);
+          if (call.name !== 'run_scripts' && outcome?.ok !== false) didElse = true;
+          if (OPENS_APPS.has(call.name) && outcome?.ok !== false) openedElse = true;
+          if (outcome?.sources?.length) went.sources = true;
+          // One of any kind that didn't work is something he may have to say more of.
+          if (outcome?.ok === false) went.failed += 1;
+          else if (DOES_IT.has(call.name)) went.ok += 1;
+          if (NOT_SEEN.test(String(outcome?.report || ''))) went.unseen = true;
+        }
         messages.push({ role: 'user', content: round.calls.map((call) => resultBlock(call.id, results.get(call.id))) });
         if (rounds >= MAX_ROUNDS) {
           lastLine = 'I’ve gone round on that a few times without getting there. How would you like me to go on?';

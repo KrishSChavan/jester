@@ -299,6 +299,10 @@ pub enum Command {
         /// Words from the title of the window meant, as for Window.
         #[serde(default)]
         title: Option<String>,
+        /// Brought in front of the windows over it too (macOS). Without it, a
+        /// window that's behind another of its app's is moved there, behind.
+        #[serde(default)]
+        raise: bool,
     },
     /// What has the keyboard focus.
     Focused,

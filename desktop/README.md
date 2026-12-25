@@ -70,6 +70,8 @@ front window fills its display.
 | `src/main/protocol.js`, `files.js` | `jester://ext/…` serves the extension folder, `jester://app/…` this app's pages. |
 | `src/main/speech.js`, `src/main/speech/` | Offline speech (sherpa-onnx) in a `utilityProcess`, fed by the engine page's stand-in `SpeechRecognition` (in the preload). |
 | `src/main/voice-commands.js`, `voice-runner.js`, `apps.js` | What a sentence means, and doing it: actions, apps, volume, keys, typing, clicks, windows, Spotify, Shortcuts. |
+| `src/main/tiles.js` | Windows in the halves and corners of a screen: one line down and one across, moved for a window that goes no smaller, so none lies over another. |
+| `src/main/brief-done.js` | What he says once a task is done, without what nobody asked: scripts he didn't run, "take a quick look", "anything else?". |
 | `src/main/learned.js` | What's taught ("when I say …") and learned (a task the assistant got done, kept to be done again without it, and words the conversation took to mean a command that worked). |
 | `src/main/vault.js`, `vault-index.js`, `vault-memory.js` | Memory, in the user's Obsidian vault: its notes read and written (only in `Jester/` and `Notes/`), searched by words and meaning, and what's kept from a conversation and recalled for one. |
 | `src/main/conversation-log.js`, `chat-archive.js`, `chat-keeper.js`, `recollections.js` | The conversation going on (`conversation.json`), each that's over word for word for a week (`chats.json`, the Chats panel), what's kept when (`chat-keeper.js`), and a sentence for each, kept a week. |
@@ -4310,6 +4312,14 @@ None tried with your Messages.
      yourself: he asks first, sends it once, and says it went. Then the same with Wi-Fi off, or a form with a part left
      out: he says it didn't go, or that he can't tell, never that it's sent. How your own model reads real pages for
      this hasn't been measured.
+290. **Side by side, exactly** (built 2026-12-24, after Spotify lay 44 points over VS Code). "Put Spotify on the left and
+     my Jester VS Code window on the right": they meet in one line with nothing overlapping, in a second or two.
+     Spotify goes no narrower than 800 points, so on the laptop it has 53% and VS Code the rest, and he says so. With
+     Notes in Spotify's place, each is exactly half.
+291. **The four corners.** "Put Notes, Safari, Mail and Calendar in the four corners": a quarter each, edge to edge.
+     Then "put my windows in the corners", naming none: he looks at what's open and does it.
+292. **A few words when it's done.** After either of those, or "play my Relax playlist": one short sentence. No scripts,
+     no lights he didn't touch, no "take a quick look", no "anything else?".
 
 
 ### Hermes, for big jobs (2026-12-10)

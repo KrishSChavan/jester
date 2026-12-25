@@ -208,16 +208,17 @@ const OPENS = /\b(?:open|launch|start|put on|bring up|switch to)\b/;
  * red" isn't what "search Amazon for a red jacket" or "look up Brown University" is about. One or many alike.
  * @param {object} manifest
  * @param {object} control
- * @param {{value?:any, aim?:{label:string, value:string}|null}} [step]
+ * @param {{value?:any, aim?:{label:string, value:string}|null, itself?:boolean}} [step]  itself: only the thing's own words,
+ *   not the apps its controls open
  * @returns {Set<string>}
  */
-export function thingWords(manifest, control, { value = '', aim = null } = {}) {
+export function thingWords(manifest, control, { value = '', aim = null, itself = false } = {}) {
   const words = new Set();
   const add = (phrase, skip = new Set()) => {
     for (const word of plainWords(phrase)) if (own(word) && !skip.has(word)) words.add(token(word));
   };
   add(manifest.name);
-  const opens = control.words.some((entry) => OPENS.test(entry.say.toLowerCase()));
+  const opens = !itself && control.words.some((entry) => OPENS.test(entry.say.toLowerCase()));
   if (opens && control.kind === 'button') add(control.label, DOINGS);
   if (opens && control.kind === 'choices') add(control.choices.find((choice) => choice.value === value)?.label || '', DOINGS);
   // The thing itself: a word in the phrases of at least half its controls, and of three at least.
@@ -249,13 +250,14 @@ export function mentions(said, vocabularies) {
 /**
  * Whether a sentence names one of these blocks' things outright ("the lights", "the projector", "Hulu"): not a word it
  * shares with everything else. For "has his model said something of their scripts?", where "the gym at State College
- * is open" mustn't count, as the aim "College" would by mentions.
+ * is open" mustn't count, as the aim "College" would by mentions. `itself`: only the lights or the projector, not an app
+ * its controls open, which the computer has too: "Spotify’s on the left" isn't about the projector (2026-12-24).
  */
-export function namesThing(said, manifests) {
+export function namesThing(said, manifests, { itself = false } = {}) {
   const words = new Set(plainWords(said).map(token));
   return manifests.some((manifest) => {
     const things = new Set();
-    for (const control of manifest.controls) for (const word of thingWords(manifest, control)) things.add(word);
+    for (const control of manifest.controls) for (const word of thingWords(manifest, control, { itself })) things.add(word);
     return [...things].some((word) => words.has(word) && !COMMON.has(word));
   });
 }

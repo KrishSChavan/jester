@@ -80,7 +80,7 @@ export const CONNECTIONS = Object.freeze([
     id: 'apps',
     name: 'Their Mac’s apps',
     place: 'mac',
-    tools: ['use_computer', 'find_files'],
+    tools: ['use_computer', 'arrange_windows', 'find_files'],
     useFor: ['anything that names an app or belongs to one: Mail, Notes, Calendar, Finder, Music or Spotify, System Settings, any installed app', 'opening, arranging and quitting apps and windows', 'finding a file by its name'],
     notFor: ['a text to someone: that’s Messages', 'a website, a streaming site, a tab or a bookmark: that’s Chrome', 'their lights, TV or projector: that’s their scripts', 'brightness, volume, dark mode or locking the screen: that’s their Mac’s settings']
   },
@@ -364,6 +364,8 @@ export function gistOf(tool, input = {}) {
       return 'read you that code';
     case 'computer_settings':
       return `${input.to !== undefined && input.to !== '' ? 'set' : 'check'} the ${String(input.setting || 'setting').replace(/_/g, ' ')}${input.to !== undefined && input.to !== '' ? ` to ${clip(input.to, 20)}` : ''}`;
+    case 'arrange_windows':
+      return 'arrange your windows';
     case 'find_files':
       return `find “${clip(input.name, 40)}”`;
     case 'run_scripts':

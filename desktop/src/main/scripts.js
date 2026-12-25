@@ -367,8 +367,8 @@ export function scriptsView({ list, scenes, now = Date.now }) {
       return mentions(said, list().map((block) => block.vocabulary)) || scenes().some((scene) => sceneAsked(said, scene.name));
     },
     /** Whether a sentence names a script's thing outright ("the lights", "the projector", "Hulu"), or a scene by name. */
-    namesThing(said) {
-      return namesThing(said, list().map((block) => block.manifest)) || scenes().some((scene) => sceneAsked(said, scene.name));
+    namesThing(said, options) {
+      return namesThing(said, list().map((block) => block.manifest), options) || scenes().some((scene) => sceneAsked(said, scene.name));
     },
     /** What's on, for his model's brackets: each script read lately, as a line. */
     stateLines() {

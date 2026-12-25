@@ -25,6 +25,7 @@ import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
 import { asksFirst, browserOnly, clearedThen, isBrowser, matchApp, parseSequence, repeatWords } from './voice-commands.js';
 import { decideOwn, keptFor, libraryOwner, libraryRows, ownedPhrase, ownQuestion, rankOwn, readAnswer, SEARCH_CHOICE, searchRows, searchWords } from './own-things.js';
 import { timedWords } from './script-words.js';
+import { arrangedLine, isTile, mostlyBehind, overlaps, PLACES, sameFrame, sharePlace, SNUG, tightLine, tileFrames } from './tiles.js';
 import { messageIntent } from './messages/intents.js';
 import { sourcesOf } from './research-sources.js';
 
@@ -155,20 +156,20 @@ const WIN_PROGRAMS = {
 const SIZE_SLACK = 24;
 
 /** Where a placed window ends up, in words. */
-const PLACED = { left: 'left half', right: 'right half', full: 'full size', center: 'centered' };
+const PLACED = { left: 'left half', right: 'right half', top: 'top half', bottom: 'bottom half', 'top-left': 'top left corner', 'top-right': 'top right corner', 'bottom-left': 'bottom left corner', 'bottom-right': 'bottom right corner', full: 'full size', center: 'centered' };
+/** The most windows arranged in one go. */
+const ARRANGE_MOST = 8;
 const SCREEN_NAMES = { laptop: 'laptop screen', monitor: 'monitor', other: 'other screen' };
 const JESTER_SAID = { calibrate: 'Calibrating', settings: 'Opening Settings', sleep: 'Going to sleep', controls: 'Opening Controls' };
 
 /**
  * Where a window goes in a display's usable area (Electron's workArea,
- * {x, y, width, height}): a half, all of it, or its own size in the middle.
+ * {x, y, width, height}): a half or a corner, all of it, or its own size in the middle.
  * @param {{w:number, h:number}|null} size  the window's, for the middle
  */
 export function frameFor(where, area, size = null) {
   const { x, y, width: w, height: h } = area;
-  const half = Math.floor(w / 2);
-  if (where === 'left') return { x, y, w: half, h };
-  if (where === 'right') return { x: x + half, y, w: w - half, h };
+  if (isTile(where)) return tileFrames(area, [{ where }])[0];
   if (where === 'center') {
     const cw = Math.round(Math.min(size?.w || w * 0.7, w));
     const ch = Math.round(Math.min(size?.h || h * 0.7, h));
@@ -766,8 +767,120 @@ export function createVoiceRunner({
    * with several (VS Code has a window per folder).
    */
   async function placeWindow(request, apps) {
+    const { outcome, hidden = [] } = await placeOne(request, apps);
+    // Told as done only when it's there to be seen.
+    return hidden.length ? bad(`${outcome.text}, but ${behindLine(hidden)}.`) : outcome;
+  }
+
+  /**
+   * The windows put in halves and corners, each where it was left: {pid, which, where, display, name, asked, frame, minW,
+   * minH}, the last one put there last. The next one is fitted beside them, and they beside it (tiles.js), for as long as
+   * they're still there to be seen.
+   */
+  let tiled = [];
+
+  /**
+   * Those on this display the next window goes beside: not one in its place, nor one moved, put away, hidden or gone
+   * since. Found by where it is, never by its title, which changes with the file or the tab it's showing. `before`: the
+   * next one is still to move. Then ones out of sight count too, as it may be what hides them, or they may be on the
+   * desktop it's about to leave full screen for. Once it's there, one that something else hides (Chrome, made full size
+   * since) has nothing to do with it, unless it's one of the same arrangement (`among`), which is brought forward after.
+   */
+  async function besides(display, where, itself, { before = false, among = null } = {}) {
+    const near = tiled.filter((tile) => tile.display === display.id && !sharePlace(tile.where, where) && !(tile.pid === itself.pid && sameFrame(tile.frame, itself.frame)));
+    if (!near.length) return near;
+    const there = [];
+    const list = await openNow();
+    for (const tile of near) {
+      const its = list.filter((one) => one.pid === tile.pid);
+      if (its.length) {
+        const same = its.find((one) => isTheOne(one, tile));
+        if (!same || same.fullscreen || ['hidden', 'minimized', 'fullscreen', ...(before ? [] : ['elsewhere'])].includes(same.state)) continue;
+        if (!before && !among?.has(tile) && hiddenBy(list, tile, (one) => one.pid === itself.pid)) continue;
+        // Moved by the title it has now, when there's another of the app's it could be taken for.
+        if (same.title && (tile.which.title || its.length > 1)) tile.which = { title: same.title };
+        there.push(tile);
+        continue;
+      }
+      // Not listed (Windows has no such list; an app busy just then): the one meant is asked for as it was placed.
+      const seen = await quietly(() => driver.call('window', { pid: tile.pid, ...tile.which })).catch(() => null);
+      if (seen?.frame && !seen.minimized && !seen.fullscreen && sameFrame(toDipFrame(seen.frame), tile.frame)) there.push(tile);
+    }
+    return there;
+  }
+
+  /** Every window there is, front to back, with where each is: none where they can't be listed (Windows). */
+  const openNow = async () => {
+    const reply = await driver.call('windows').catch(() => null);
+    return Array.isArray(reply?.windows) ? reply.windows : [];
+  };
+  const isTheOne = (one, tile) => one.pid === tile.pid && !!one.frame && sameFrame(toDipFrame(one.frame), tile.frame);
+
+  /** Whether other windows lie over most of a tile, but for those `but` leaves out, and Jester's own. */
+  function hiddenBy(list, tile, but) {
+    const at = list.findIndex((one) => isTheOne(one, tile));
+    const over = list.slice(0, Math.max(at, 0)).filter((one) => one.frame && ['front', 'visible', 'covered', 'fullscreen'].includes(one.state) && !isJester({ pid: one.pid, name: one.app }) && !but(one));
+    return over.length > 0 && mostlyBehind(tile.frame, over.map((one) => toDipFrame(one.frame)));
+  }
+
+  /**
+   * The ones put together, all to be seen: an app that comes forward brings all its windows, and a big one of those lay
+   * over the window meant, or the one beside it. Each that's hidden is brought in front, then its app with it.
+   * @returns {Promise<object[]>}  those something still hides
+   */
+  async function inSight(together) {
+    for (let round = 0; ; round++) {
+      const list = await openNow();
+      const behind = together.filter((tile) => hiddenBy(list, tile, (one) => together.some((other) => isTheOne(one, other))));
+      if (!behind.length || round === 2) return behind;
+      for (const tile of behind) {
+        if (round) await driver.call('activateApp', { pid: tile.pid }).catch(() => undefined);
+        await quietly(() => driver.call('placeWindow', { pid: tile.pid, ...toOsFrame(tile.frame), maximize: false, fullscreen: false, raise: true, ...tile.which })).catch((err) => log('windows: one behind wouldn’t come forward:', err.message));
+      }
+    }
+  }
+
+  /** Where a tile came to rest, and so how small it will go: bigger than it was asked to be is as small as it goes. */
+  function rested(tile, landed) {
+    tile.frame = landed;
+    if (landed.w > tile.asked.w + SNUG) tile.minW = landed.w;
+    if (landed.h > tile.asked.h + SNUG) tile.minH = landed.h;
+  }
+
+  /**
+   * The halves and corners of a display made to meet, none over another: a window that wouldn't go as small as its
+   * place takes what it needs, and those beside it what's left. A neighbour that won't move is left out of it.
+   */
+  async function fitted(display, tiles) {
+    let left = tiles;
+    // Making room can find another that goes no smaller; twice round settles every halves and corners there is.
+    for (let round = 0; round < 3; round++) {
+      const frames = tileFrames(display.workArea, left);
+      const off = left.filter((tile, i) => !sameFrame(tile.asked, frames[i]) && !sameFrame(tile.frame, frames[i]));
+      // There already, being as small as it goes: that's its place now.
+      left.forEach((tile, i) => { if (!off.includes(tile)) tile.asked = frames[i]; });
+      if (!off.length) break;
+      for (const [i, tile] of [...left].entries()) {
+        if (!off.includes(tile)) continue;
+        tile.asked = frames[i];
+        const placed = await quietly(() => driver.call('placeWindow', { pid: tile.pid, ...toOsFrame(frames[i]), maximize: false, fullscreen: false, ...tile.which })).catch((err) => (log('windows: a neighbour wouldn’t move:', err.message), null));
+        const landed = placed?.frame && toDipFrame(placed.frame);
+        if (landed) rested(tile, landed);
+        else left = left.filter((one) => one !== tile);
+      }
+    }
+    return left;
+  }
+
+  const behindLine = (names) => `${names.join(' and ')} ${names.length > 1 ? 'are' : 'is'} still behind another window`;
+
+  /**
+   * placeWindow, with the tile it became, for several arranged together (arrange): {outcome, tile?, area?, hidden?}.
+   * hidden: the names of any of those put together that something still lies over
+   */
+  async function placeOne(request, apps) {
     const target = await placeTarget(request, apps);
-    if (target.problem) return bad(target.problem);
+    if (target.problem) return { outcome: bad(target.problem) };
     const title = String(request.window || '').trim();
     const which = title ? { title } : {};
     const label = `${target.name || 'The window'}${title ? ` (“${title}”)` : ''}`;
@@ -775,40 +888,114 @@ export function createVoiceRunner({
     try {
       shown = await quietly(() => driver.call('window', { pid: target.pid, ...which }));
     } catch (err) {
-      return bad(`Couldn’t find ${label}’s window: ${err.message}`);
+      return { outcome: bad(`Couldn’t find ${label}’s window: ${err.message}`) };
     }
     const all = displays();
-    if (!all.length) return bad('There’s no screen to put it on.');
+    if (!all.length) return { outcome: bad('There’s no screen to put it on.') };
     const frame = toDipFrame(shown.frame);
     const current = displayAt(all, frame) || all.find((display) => display.primary) || all[0];
-    const display = pickDisplay(all, request.screen || 'current', current);
-    if (!display) return bad(request.screen === 'laptop' ? 'There’s no laptop screen here.' : 'There’s no other screen connected.');
+    // One of several put side by side goes where the first of them did, whichever screen it was on itself.
+    const shared = request.display ?? (request.beside && (request.screen || 'current') === 'current' ? tiled.at(-1)?.display : null);
+    const display = all.find(({ id }) => id === shared) || pickDisplay(all, request.screen || 'current', current);
+    if (!display) return { outcome: bad(request.screen === 'laptop' ? 'There’s no laptop screen here.' : 'There’s no other screen connected.') };
     const where = request.where || 'center';
     // A minimized window's size may be its icon's: the middle gets a sensible size instead.
-    const want = frameFor(where, display.workArea, shown.minimized ? null : frame);
+    let beside = isTile(where) ? await besides(display, where, { pid: target.pid, frame }, { before: true }) : [];
+    const want = isTile(where) ? tileFrames(display.workArea, [...beside, { where }]).at(-1) : frameFor(where, display.workArea, shown.minimized ? null : frame);
     let placed;
     try {
-      placed = await quietly(() => driver.call('placeWindow', { pid: target.pid, ...toOsFrame(want), maximize: where === 'full', fullscreen: where === 'fullscreen', ...which }));
+      placed = await quietly(() => driver.call('placeWindow', { pid: target.pid, ...toOsFrame(want), maximize: where === 'full', fullscreen: where === 'fullscreen', ...(title ? { raise: true } : {}), ...which }));
     } catch (err) {
-      return bad(`Couldn’t move ${label}: ${err.message}`);
+      return { outcome: bad(`Couldn’t move ${label}: ${err.message}`) };
     }
     const named = SCREEN_NAMES[request.screen];
     const said = `${label}: ${where === 'fullscreen' ? (mac ? 'full screen' : 'maximized') : PLACED[where]}${named ? ` on the ${named}` : ''}`;
     // The next step waits for this app in front.
-    const done = (text) => ok(text, target.names || undefined);
+    const done = (text, more = {}) => ({ outcome: { ...ok(text, target.names || undefined), ...more } });
     if (placed.events) return done(`${said} (dry run)`);
     const landed = toDipFrame(placed.frame);
-    if (!landed || !holds(display.bounds, centre(landed))) return bad(`${label} didn’t move there: it may be full screen in a space of its own.`);
-    if (where === 'fullscreen' && !(mac ? placed.fullscreen : placed.maximized)) return bad(`${label} moved, but couldn’t go full screen.`);
+    if (!landed || !holds(display.bounds, centre(landed))) return { outcome: bad(`${label} didn’t move there: it may be full screen in a space of its own.`) };
+    if (where === 'fullscreen' && !(mac ? placed.fullscreen : placed.maximized)) return { outcome: bad(`${label} moved, but couldn’t go full screen.`) };
     // Moved onto a screen that's showing another app in full screen, a window goes onto that screen's desktop, out
     // of sight; the driver raises it, which brings that desktop into view (2026-12-07). Still out of sight, it isn't
     // called done.
-    if (placed.shown === false) return bad(`${label} went to the ${named || 'screen'}, but it’s out of sight there: that screen is showing another app in full screen. Move that app off it, or take it out of full screen, first.`);
+    if (placed.shown === false) return { outcome: bad(`${label} went to the ${named || 'screen'}, but it’s out of sight there: that screen is showing another app in full screen. Move that app off it, or take it out of full screen, first.`) };
     // Brought into view that way, the desktop it's on may have put another app in front: its own is brought forward.
     if (placed.raised && mac) await perform({ kind: 'open', app: target.names?.[0] || target.name, heard: String(target.name || '').toLowerCase() }, apps).catch(() => undefined);
-    // A window with a fixed or least size keeps it: said so, not called a half.
+    // Moved, it's no longer where it was put before; nor is anything in the place it has taken.
+    tiled = tiled.filter((tile) => tile.display !== display.id || !(tile.pid === target.pid && sameFrame(tile.frame, frame)) && !(isTile(where) && sharePlace(tile.where, where)));
+    if (isTile(where)) {
+      const tile = { pid: target.pid, which, where, display: display.id, name: target.name || 'The window', asked: want };
+      rested(tile, landed);
+      // Looked at again, now it's come down from full screen or across from another desktop: who's really beside it.
+      if (beside.length) beside = (await besides(display, where, { pid: target.pid, frame }, { among: request.among })).filter((one) => beside.includes(one));
+      const together = await fitted(display, [...beside, tile]);
+      tiled = [...tiled.filter((one) => one !== tile && !together.includes(one)), ...together];
+      tile.over = together.some((one) => one !== tile && overlaps(one.frame, tile.frame));
+      const ideal = frameFor(where, display.workArea);
+      // As small as it will go is said so, not called a half; so is a place its neighbours leave less of.
+      const big = tile.minW > ideal.w + SNUG || tile.minH > ideal.h + SNUG || Math.abs(tile.frame.w - tile.asked.w) > SIZE_SLACK || Math.abs(tile.frame.h - tile.asked.h) > SIZE_SLACK;
+      const less = !sameFrame(tile.asked, ideal);
+      // Several arranged at once are looked at when the last of them is there (arrange).
+      const hidden = request.among ? [] : (await inSight(together)).map(({ name }) => name);
+      const note = tightLine(together.map((one) => ({ ...one, area: display.workArea, over: together.some((other) => other !== one && overlaps(other.frame, one.frame)) })));
+      return { ...done(`${said}${big ? ', as near as its size allows' : less ? ', edge to edge with what’s beside it' : ''}`, note ? { note } : {}), tile, area: display.workArea, hidden };
+    }
+    // A window with a fixed or least size keeps it: said so, not called its place.
     const sized = where === 'fullscreen' || (where === 'full' && !mac && placed.maximized) || (Math.abs(landed.w - want.w) <= SIZE_SLACK && Math.abs(landed.h - want.h) <= SIZE_SLACK);
     return done(sized ? said : `${said}, as near as its size allows`);
+  }
+
+  /**
+   * Several windows put where they're meant, together: the halves or the corners of a screen, meeting with none over
+   * another (tiles.js). Told by his model's own tool (mcp/tools.js arrange_windows), so nothing is planned and no
+   * screen is read: where each one landed is what says it's done.
+   * @param {{windows?:{app:string, window?:string, where:string, screen?:string}[]}} request  with none, what's open is told
+   * @returns {Promise<{ok:boolean, text:string, open?:boolean}>}  open: `text` is what's open, titles and all
+   */
+  async function arrange({ windows = [] } = {}) {
+    if (!canPost()) return bad(noInput());
+    const shut = machine ? await machine.clear().catch(() => '') : '';
+    if (shut) return bad(shut);
+    const asked = (Array.isArray(windows) ? windows : []).slice(0, ARRANGE_MOST).map((one) => ({ app: String(one?.app ?? '').trim(), window: String(one?.window ?? '').trim(), where: String(one?.where ?? ''), screen: one?.screen || 'current' }));
+    if (!asked.length) return openWindows();
+    const wrong = asked.find((one) => !one.app || !PLACES.includes(one.where));
+    if (wrong) return bad(wrong.app ? `“${wrong.where.slice(0, 40)}” isn’t a place for a window: ${PLACES.join(', ')}.` : 'Which app’s window wasn’t said.');
+    const clash = asked.findIndex((one, i) => isTile(one.where) && asked.slice(0, i).some((other) => isTile(other.where) && other.screen === one.screen && sharePlace(other.where, one.where)));
+    if (clash > 0) return bad('Two of those would be in the same part of the screen, so nothing was moved.');
+    const twice = asked.find((one, i) => !one.window && asked.some((other, at) => at !== i && other.app.toLowerCase() === one.app.toLowerCase()));
+    if (twice) return bad(`${twice.app} is there twice, with nothing to tell its windows apart: give words from each one’s title in “window”.`);
+    const apps = await readCatalog();
+    const done = [];
+    const missed = [];
+    /** The display each screen meant came to, for the rest that go beside it: on two screens, side by side is on one of them. */
+    const shared = new Map();
+    /** The ones in halves and corners so far. */
+    const among = new Set();
+    for (const one of asked) {
+      const { outcome, tile, area } = await placeOne({ among, ...(isTile(one.where) && shared.has(one.screen) ? { display: shared.get(one.screen) } : {}), app: one.app, heard: one.app.toLowerCase(), where: one.where, screen: one.screen, ...(one.window ? { window: one.window } : {}) }, apps);
+      if (tile) among.add(tile);
+      if (tile && !shared.has(one.screen)) shared.set(one.screen, tile.display);
+      if (outcome.ok) done.push({ name: one.app, where: one.where, tile, area });
+      else missed.push(outcome.text);
+    }
+    // Where each is now: a later one may have moved the line an earlier one meets.
+    const placed = done.map(({ name, where, tile, area }) => ({ name, where, ...(tile ? { frame: tile.frame, asked: tile.asked, minW: tile.minW, minH: tile.minH, area, display: tile.display } : {}) }));
+    for (const one of placed) one.over = !!one.frame && placed.some((other) => other !== one && other.frame && other.display === one.display && overlaps(other.frame, one.frame));
+    log('windows:', placed.map(({ where, frame }) => (frame ? `${where} ${Math.round(frame.x)},${Math.round(frame.y)} ${Math.round(frame.w)}×${Math.round(frame.h)}${placed.some((one) => one.over) ? ' (over)' : ''}` : where)).join(' · ') || 'none moved', missed.length ? `· ${missed.length} not moved` : '');
+    const hidden = [];
+    for (const display of new Set(shared.values())) hidden.push(...(await inSight([...among].filter((tile) => tile.display === display))).map(({ name }) => name));
+    if (hidden.length) missed.push(`${behindLine(hidden)}.`);
+    const line = placed.length ? arrangedLine(placed) : '';
+    return missed.length ? bad([line, ...missed].filter(Boolean).join(' ')) : ok(line);
+  }
+
+  /** What's open, for his model to say which goes where ("put my windows in the four corners"). */
+  async function openWindows() {
+    const reply = await driver.call('windows').catch(() => null);
+    if (!Array.isArray(reply?.windows)) return bad('I can’t tell which windows are open here: say which apps go where.');
+    const open = reply.windows.filter((one) => !['minimized', 'hidden'].includes(one.state) && one.app && !isJester({ pid: one.pid, name: one.app }));
+    return { ...ok(open.length ? open.slice(0, 20).map((one) => `${one.app}${one.title ? `: “${String(one.title).slice(0, 80)}”` : ''}`).join('\n') : 'No windows are open that I can see.'), open: true };
   }
 
   async function perform(command, apps, { ways = [], gone = () => false } = {}) {
@@ -1086,7 +1273,17 @@ export function createVoiceRunner({
   }
 
   /** Each step in turn; the next waits for an app the last one brought forward. `pick`: a search left to choose from. */
-  async function performSteps(steps, apps, { ways = [], gone = () => false } = {}) {
+  /**
+   * Halves and corners said in one breath, no screen named: they go on one, the first one's. On two screens until
+   * 2026-12-24, "Spotify on the left and Notes on the right" put each on the screen it was already on.
+   */
+  function onOneScreen(steps) {
+    const fits = (step) => step.kind === 'place' && !!step.app && isTile(step.where) && (step.screen || 'current') === 'current';
+    return steps.map((step, i) => (i > 0 && steps.slice(0, i + 1).every(fits) && steps.slice(0, i).every((other) => !sharePlace(other.where, step.where)) ? { ...step, beside: true } : step));
+  }
+
+  async function performSteps(said, apps, { ways = [], gone = () => false } = {}) {
+    const steps = onOneScreen(said);
     const done = [];
     let pick = false;
     let pickGoal = '';
@@ -1694,6 +1891,8 @@ export function createVoiceRunner({
     async place(request) {
       return placeWindow(request, await readCatalog());
     },
+    /** Several windows put side by side or in the corners (arrange). */
+    arrange,
     /** Opens an app (or brings it forward) and waits for it in front: the assistant's open_app. */
     /**
      * Whether an app is open, for show mode (agent/host.js bring): one that's running is brought forward without a

@@ -24,7 +24,7 @@
  *                                       user's own, to be found among their things, not searched (own-things.js)
  *   { kind: 'search', query, site }     site: web | youtube | spotify
  *   { kind: 'shortcut', name }          a Shortcuts shortcut (macOS)
- *   { kind: 'place', app, heard, where, screen }   a window moved: where left | right | full |
+ *   { kind: 'place', app, heard, where, screen }   a window moved: where left | right | a corner (top-left…) | top | bottom | full |
  *                                       center | fullscreen, screen current | laptop | monitor | other;
  *                                       app null: the window in front
  *   { kind: 'teach', phrase, then }     "when I say <phrase>, <then>": the user's own command
@@ -478,12 +478,19 @@ const PLACE_WORDS = [
   [/\b(?:the )?(?:other|another|second|next) (?:screen|monitor|display)\b/g, ' other '],
   [/\b(?:(?:big|bigger|large|larger|external) (?:screen|monitor|display)|external (?:monitor|display)|monitor)\b/g, ' monitor '],
   [/\b(?:laptop|macbook|built ?in)(?: (?:screen|display))?\b|\b(?:small|smaller|little) (?:screen|display)\b/g, ' laptop '],
-  [/\b(?:middle|centre)\b/g, ' center ']
+  [/\b(?:middle|centre)\b/g, ' center '],
+  // A corner, said either way round ("the top left corner", "the left bottom"), and a half that isn't a side.
+  [/\b(?:top|upper) left\b|\bleft (?:top|upper)\b/g, ' top-left '],
+  [/\b(?:top|upper) right\b|\bright (?:top|upper)\b/g, ' top-right '],
+  [/\b(?:bottom|lower) left\b|\bleft (?:bottom|lower)\b/g, ' bottom-left '],
+  [/\b(?:bottom|lower) right\b|\bright (?:bottom|lower)\b/g, ' bottom-right '],
+  [/\b(?:top|upper) half\b/g, ' top-half '],
+  [/\b(?:bottom|lower) half\b/g, ' bottom-half ']
 ];
-const WHERE = new Set(['left', 'right', 'full', 'fullscreen', 'center']);
+const WHERE = new Set(['left', 'right', 'full', 'fullscreen', 'center', 'top-left', 'top-right', 'bottom-left', 'bottom-right', 'top-half', 'bottom-half']);
 const SCREENS = new Set(['laptop', 'monitor', 'other']);
 /** Everything else a placement may say. */
-const PLACE_FILLER = new Set(['put', 'move', 'snap', 'throw', 'send', 'place', 'make', 'set', 'open', 'launch', 'drag', 'to', 'on', 'onto', 'in', 'into', 'at', 'over', 'the', 'my', 'of', 'and', 'a', 'side', 'half', 'screen', 'window', 'app', 'its']);
+const PLACE_FILLER = new Set(['put', 'move', 'snap', 'throw', 'send', 'place', 'make', 'set', 'open', 'launch', 'drag', 'to', 'on', 'onto', 'in', 'into', 'at', 'over', 'the', 'my', 'of', 'and', 'a', 'side', 'half', 'corner', 'quarter', 'screen', 'window', 'app', 'its']);
 const THE_FRONT = new Set(['it', 'this', 'that']);
 const PLACE_VERB = /^(?:put|move|snap|throw|send|place|make|maximi[sz]e|center|centre)\b/;
 /** A placement's verb and the word straight after it, where an app not running is named on Windows. */
@@ -531,8 +538,10 @@ function parsePlace(text, apps, platform, listed = false) {
   const where = words.filter((word) => WHERE.has(word));
   const screen = words.filter((word) => SCREENS.has(word));
   if (where.length > 1 || screen.length > 1 || !(where.length || screen.length)) return null;
+  // "In the corner", with no telling which: not the middle, nor a whole half.
+  if (words.some((word) => word === 'corner' || word === 'quarter') && !/-(?:left|right)$/.test(where[0] || '')) return null;
   const rest = words.filter((word) => !WHERE.has(word) && !SCREENS.has(word) && !PLACE_FILLER.has(word));
-  const place = { kind: 'place', where: where[0] || 'center', screen: screen[0] || 'current' };
+  const place = { kind: 'place', where: where[0]?.replace(/-half$/, '') || 'center', screen: screen[0] || 'current' };
   if (named) return rest.length ? null : { ...place, app: named.app, heard: named.heard };
   // Nothing named: the window in front, if the sentence plainly moves one ("snap it left", not "left").
   if (rest.every((word) => THE_FRONT.has(word))) return rest.length || PLACE_VERB.test(text) ? { ...place, app: null, heard: null } : null;
@@ -711,6 +720,10 @@ export function clearedThen(steps) {
 /** Where a sentence may be cut into steps: "…, then …", "… and then …", "… and …". */
 const JOINS = /,?\s+(?:and\s+then|then|and)\s+/gi;
 
+/** Two apps side by side, said as one thing. */
+const SIDE_BY_SIDE = /^\W*(?:(?:hey|ok|okay)\s+)?(?:jester\W+)?(?:(?:please|can you|could you|would you)\s+)*(?:put|place|snap|tile|arrange|set|have|open)\s+(.+?)\s+(?:and|next to|beside)\s+(.+?)\s+(?:(?:up|both)\s+)?side by side(?:\s+on (?:the|my) screen)?(?:\s+please)?\W*$/i;
+const SPLIT_SCREEN = /^\W*(?:(?:hey|ok|okay)\s+)?(?:jester\W+)?(?:(?:please|can you|could you|would you)\s+)*split (?:the |my )?screen (?:between|with)\s+(.+?)\s+and\s+(.+?)(?:\s+please)?\W*$/i;
+
 const known = (step) => step.kind !== 'unknown' && step.kind !== 'cancel';
 
 /**
@@ -727,6 +740,12 @@ export function parseSequence(transcript, context = {}) {
     const moves = original.split(/\s*[,;]\s*|\s+(?:and\s+then|then|and)\s+/i).filter((part) => part.trim());
     const placed = moves.map((part) => parseCommand(part, { ...context, listed: true }));
     if (placed.length > 1 && placed.every((step) => step.kind === 'place')) return placed;
+  }
+  // "Spotify and Notes side by side", "split the screen between Spotify and Notes": the first on the left.
+  const beside = original.match(SIDE_BY_SIDE) || original.match(SPLIT_SCREEN);
+  if (beside) {
+    const placed = [`put ${beside[1]} on the left`, `put ${beside[2]} on the right`].map((part) => parseCommand(part, context));
+    if (placed.every((step) => step.kind === 'place' && step.app)) return placed;
   }
   let partial = null;
   for (const join of original.matchAll(JOINS)) {

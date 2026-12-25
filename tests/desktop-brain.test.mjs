@@ -26,7 +26,7 @@ const says = (text, ...calls) => {
  * A conversation whose model takes tools: `script` is its replies in order, each a reply or a function of the request
  * it was sent. `outcomes` answers the commands handed to the computer, in order.
  */
-function jester({ script = [], outcomes = [], answers = [], risky = () => false, allow = true, ready = true, chat = async () => ({ say: 'Asked the old way.', do: '' }), knowsYou = false, vaultMemory = null, tasks = null, scripts = null, find = null, can = { computer: 'Mac', chrome: true, web: true } } = {}) {
+function jester({ script = [], outcomes = [], answers = [], risky = () => false, allow = true, ready = true, chat = async () => ({ say: 'Asked the old way.', do: '' }), knowsYou = false, vaultMemory = null, tasks = null, scripts = null, find = null, windows = null, can = { computer: 'Mac', chrome: true, web: true } } = {}) {
   const entries = [];
   /** Each line as it was kept, with what it was kept with (cards, unasked). */
   const added = [];
@@ -65,7 +65,8 @@ function jester({ script = [], outcomes = [], answers = [], risky = () => false,
         const next = outcomes.length ? outcomes.shift() : { ok: true, text: 'Done.' };
         return { outcome: typeof next === 'function' ? await next() : next };
       },
-      ...(find ? { find } : {})
+      ...(find ? { find } : {}),
+      ...(windows ? { windows } : {})
     },
     assistant,
     vaultMemory,
@@ -109,7 +110,7 @@ test('“text Dad” is Messages’ on the Mac, by name: he says he’s on it, i
   assert.deepEqual(j.requests[0].tools.map((tool) => tool.name).slice(0, 5), ['ask_user', 'send_message', 'computer_settings', 'use_computer', 'use_browser']);
   assert.equal(j.requests[1].messages.length, 2);
   assert.deepEqual(j.requests[1].messages[0].role, 'assistant');
-  assert.match(results(j.requests[1])[0].text, /^It worked\. Its report: “Typed “how are you doing\?”.*Now tell the user how it went, in a sentence of your own\.$/);
+  assert.match(results(j.requests[1])[0].text, /^It worked\. Its report: “Typed “how are you doing\?”.*Now tell the user how it went, in one short sentence of your own: ten words or fewer when they only wanted it done, with no offer, no question, and nothing about what you didn’t do\.$/);
   assert.deepEqual(j.entries.map((entry) => entry.who), ['you', 'jester', 'jester']);
 });
 
@@ -733,4 +734,92 @@ test('“add that into your memory to do that next time”: how he should work i
   assert.match(tools.find((tool) => tool.name === 'remember_choice').description, /how you should go about something for them from now on/);
   assert.match(tools.find((tool) => tool.name === 'remember').description, /How they want you to do things from now on is remember_choice’s/);
   assert.match(j.requests[0].system, /never tell them you can't remember how they like things done/);
+});
+
+test('windows on the left and right: his tool’s own words are all he says, and Spotify isn’t the projector’s (2026-12-24)', async () => {
+  const { createRemoteScripts, snapshotIn } = await import('../desktop/src/main/scripts.js');
+  const snapshot = snapshotIn({ blocks: [{ id: 'roku', manifest: { name: 'Roku', about: 'The projector.', run: 'roku', controls: [
+    { id: 'launchspotify', kind: 'button', label: 'Spotify', args: ['launch', 'spotify'], done: 'Spotify opened on the projector.', words: ['open spotify on the projector', 'put spotify on the projector'] },
+    { id: 'pause', kind: 'button', label: 'Pause', args: ['pause'], done: 'Paused.', words: ['pause the projector'] },
+    { id: 'screen', kind: 'ask', label: 'On screen', args: ['screen'], words: ['what is on the projector'] }
+  ] } }] });
+  const scripts = createRemoteScripts({ snapshot: () => snapshot, run: async () => ({ ok: true, text: 'Done.' }) });
+  const words = 'Can you put Spotify on the left side and then the VS Code window on the right?';
+  assert.equal(scripts.mentions(words), true, 'Spotify is one of the projector’s apps, which is what set this off');
+  // By hand, as an older Mac does it: said once, with nothing about scripts, and nobody asked to look.
+  const j = jester({ scripts, outcomes: [{ ok: true, text: 'Put Spotify on the left.' }], script: [
+    says('Moving those now.', ['use_computer', { task: 'Put Spotify on the left and VS Code on the right' }]),
+    says('Spotify is on the left and VS Code on the right. I couldn’t see the screen myself, so take a quick look.')
+  ] });
+  await j.conversation.told(words);
+  assert.deepEqual(j.said, ['Moving those now.', 'Spotify is on the left and VS Code on the right.']);
+  assert.equal(j.requests.length, 2, 'his model isn’t asked again');
+  // The lights said to be changed on the way, with only the windows moved: still caught, and told what did run stands.
+  const { SCRIPTS_UNRUN_HERE } = await import('../desktop/src/main/conversation.js');
+  const k = jester({ scripts, script: [says('Moving it.', ['use_computer', { task: 'Put Spotify on the left' }]), says('Spotify is on the left and the projector is paused.'), says('Spotify is on the left.')] });
+  await k.conversation.told('put Spotify on the left and pause the projector');
+  assert.equal(k.requests.length, 3);
+  assert.deepEqual(k.requests[2].messages.at(-1).content[0].text, SCRIPTS_UNRUN_HERE);
+  assert.deepEqual(k.said, ['Moving it.', 'Spotify is on the left.']);
+});
+
+/** The two windows, as his tool is told them, and what it says of them. */
+const SIDES = { windows: [{ app: 'Spotify', where: 'left' }, { app: 'Notes', where: 'right' }] };
+const SIDES_SAID = 'Spotify’s on the left and Notes’s on the right, half each.';
+
+test('windows with something else asked for: both are done, in the order asked, and his turn doesn’t end between them', async () => {
+  const order = [];
+  const windows = async () => (order.push('windows'), { ok: true, text: SIDES_SAID });
+  // By itself, it's said as it went, with no second go to his model.
+  const alone = jester({ windows, script: [says('', ['arrange_windows', SIDES])] });
+  await alone.conversation.told('put Spotify on the left and Notes on the right');
+  assert.deepEqual(alone.said, [SIDES_SAID]);
+  assert.equal(alone.requests.length, 1);
+  // With more to answer, his model goes on from it.
+  const more = jester({ windows, script: [says('', ['arrange_windows', { ...SIDES, more: true }]), says('They’re side by side. A moth is mostly nocturnal; a butterfly isn’t.')] });
+  await more.conversation.told('put Spotify and Notes side by side and tell me how a moth differs from a butterfly');
+  assert.equal(more.requests.length, 2);
+  assert.match(results(more.requests[1])[0].text, /half each\. Now do or answer the rest/);
+  assert.deepEqual(more.said, ['They’re side by side. A moth is mostly nocturnal; a butterfly isn’t.']);
+  // After a slower one that opens a window of its own, the windows wait for it.
+  order.length = 0;
+  const after = jester({ windows, outcomes: [async () => (await tick(), order.push('task'), { ok: true, text: 'Opened a new note.' })], script: [says('On it.', ['use_computer', { task: 'Make a new note' }], ['arrange_windows', SIDES]), says('There’s a new note, and they’re side by side.')] });
+  await after.conversation.told('make a new note and put Spotify and Notes side by side');
+  assert.deepEqual(order, ['task', 'windows']);
+  assert.deepEqual(results(after.requests[1]).map(({ ok }) => ok), [true, true]);
+  assert.deepEqual(after.said, ['On it.', 'There’s a new note, and they’re side by side.']);
+});
+
+test('what didn’t work is never taken out of what he says, whichever tool it was', async () => {
+  const j = jester({ find: async () => ({ ok: false, text: 'Nothing is named that.' }), script: [
+    says('Looking.', ['use_computer', { task: 'Open Notes' }], ['find_files', { name: 'budget' }]),
+    says('Notes is open. I couldn’t see the budget on your screen or find it by name.')
+  ] });
+  await j.conversation.told('open Notes and get my budget file up');
+  assert.equal(j.said.at(-1), 'Notes is open. I couldn’t see the budget on your screen or find it by name.');
+});
+
+test('an app of the projector’s, said to be open when no tool opened one, is still caught', async () => {
+  const { createRemoteScripts, snapshotIn } = await import('../desktop/src/main/scripts.js');
+  const { SCRIPTS_UNRUN_HERE } = await import('../desktop/src/main/conversation.js');
+  const snapshot = snapshotIn({ blocks: [{ id: 'roku', manifest: { name: 'Roku', about: 'The projector.', run: 'roku', controls: [
+    { id: 'launchspotify', kind: 'button', label: 'Spotify', args: ['launch', 'spotify'], done: 'Spotify opened on the projector.', words: ['open spotify on the projector', 'put spotify on the projector'] },
+    { id: 'pause', kind: 'button', label: 'Pause', args: ['pause'], done: 'Paused.', words: ['pause the projector'] },
+    { id: 'home', kind: 'button', label: 'Home', args: ['home'], done: 'Home.', words: ['projector home'] }
+  ] } }] });
+  const scripts = createRemoteScripts({ snapshot: () => snapshot, run: async () => ({ ok: true, text: 'Done.' }) });
+  const j = jester({ scripts, find: async () => ({ ok: true, text: 'setlist.txt, in Documents' }), script: [says('', ['find_files', { name: 'setlist' }]), says('Found the setlist, and Spotify is up.'), says('Found the setlist in Documents.')] });
+  await j.conversation.told('find my setlist and put Spotify on');
+  assert.equal(j.requests.length, 3, 'finding a file opens no Spotify');
+  assert.equal(j.requests[2].messages.at(-1).content[0].text, SCRIPTS_UNRUN_HERE);
+  // Asked for on the projector, an app of its opened on the computer isn't it.
+  const both = jester({ scripts, script: [says('On both.', ['use_computer', { task: 'Open Notes' }]), says('Notes is open and Spotify’s up.'), says('Notes is open. Spotify isn’t yet.')] });
+  await both.conversation.told('open Notes and put Spotify on the projector');
+  assert.equal(both.requests.length, 3);
+  assert.equal(both.said.at(-1), 'Notes is open. Spotify isn’t yet.');
+  // An aside about it, with nothing of it asked for, is left out before it costs another go.
+  const aside = jester({ scripts, script: [says('On it.', ['use_computer', { task: 'Play Relax in Spotify' }]), says('Relax is playing on Spotify. Nothing on the projector was touched.')] });
+  await aside.conversation.told('play my Relax playlist in Spotify');
+  assert.equal(aside.requests.length, 2);
+  assert.equal(aside.said.at(-1), 'Relax is playing on Spotify.');
 });
