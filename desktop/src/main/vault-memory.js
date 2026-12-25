@@ -1076,8 +1076,13 @@ export function askedToForget(said, { justKept = false } = {}) {
   if (FORGET_BARE.test(line)) return 'bare';
   return FORGET_NAMED.test(line) ? 'named' : '';
 }
+/**
+ * "I always forget to delete my old emails": somebody's own forgetting, and what it was they forgot to do. Nothing in it
+ * asks him for anything, though a model sets "forget" for it (Claude, 2026-12-25: 14 times in 20, with longer talks' prompt).
+ */
+const OWN_FORGETTING = /\b(?:i|we|he|she|they|people|everyone|everybody)\s+(?:(?:always|often|usually|sometimes|constantly|just|still|tend to|might|may|will|would|do|did|kind of|sort of)\s+)*forget\s+to\s+[\p{L}\p{N}'’-]+/giu;
 /** Whether what was said could be asking to forget at all: only then does the model's own "forget" count. */
-export const mayAskToForget = (said) => FORGET_LOOSE.test(String(said ?? '')) && !/\b(?:don['’]?t|do not|never)\s+(?:you\s+)?(?:ever\s+)?forget\b/i.test(String(said ?? ''));
+export const mayAskToForget = (said) => FORGET_LOOSE.test(String(said ?? '').replace(OWN_FORGETTING, ' ')) && !/\b(?:don['’]?t|do not|never)\s+(?:you\s+)?(?:ever\s+)?forget\b/i.test(String(said ?? ''));
 
 /** What the model gives back when asked what to forget. */
 export const FORGET_SCHEMA = Object.freeze({

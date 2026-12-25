@@ -247,6 +247,12 @@ test('asked to forget is told from their own words: what, never mind, everything
   assert.equal(mayAskToForget('what’s the weather'), false);
 });
 
+test('somebody’s own forgetting asks him to forget nothing, whatever the model makes of it', () => {
+  for (const said of ['I always forget to delete my old emails', 'i just forget to erase the whiteboard', 'they always forget to remove the bins', 'We forget to drop it off']) assert.equal(mayAskToForget(said), false, said);
+  // Asked for in the same breath, or to forget something of his, it still counts.
+  for (const said of ['I always forget to delete my emails, so forget I said that', 'I want you to forget that', 'I’d like you to forget my old address', 'I always forget to call. Delete that from your memory']) assert.equal(mayAskToForget(said), true, said);
+});
+
 test('a note he was asked to keep goes to the trash, never anything else, and a conversation’s summary comes out of its day', async () => {
   const home = lived();
   assert.deepEqual(home.vault.remembered().map((note) => [note.title, note.text]), [['Locker combination', 'my locker combination is 12-34-56'], ['Dentist', 'I have a dentist appointment on Thursday at 3']]);

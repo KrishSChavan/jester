@@ -1261,6 +1261,13 @@ story, and a quick question kept short straight after one, 9 of 9. The other cas
 before any of this: about the same, for a model that differs by as much from run to run. It still loses things in a long
 conversation: in another run it had what was said in the first of thirty lines right 3 times in 5.
 
+On Claude, three times over: Sonnet 5.5 had the new cases right 9 of 9 and the others 398 of 408, the same as before;
+Haiku 5.5 9 of 9 and 390, where it was 396. Asked ten times more, "I always forget to delete my old emails" was taken as
+asking him to forget something 14 times in 20 by the two of them, and 5 before, so somebody's own forgetting no longer
+counts as asking, whatever the model says (`mayAskToForget`, vault-memory.js); and Haiku, asked what to highlight in an
+essay, quoted it word for word 7 times in 10, and 10 before. Groq's free plan takes about one of these a minute, so there
+only the new cases were run, once: it had lost what was said in the second of thirty messages, and asked.
+
 #### Whether they've finished (2026-12-25)
 
 A turn ended on 0.6 s of quiet, whoever was thinking of the next word. Now, at the 0.3 s pause, Pipecat's Smart Turn
