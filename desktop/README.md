@@ -77,8 +77,9 @@ front window fills its display.
 | `src/main/conversation-log.js`, `chat-archive.js`, `chat-keeper.js`, `recollections.js` | The conversation going on (`conversation.json`), each that's over word for word for a week (`chats.json`, the Chats panel), what's kept when (`chat-keeper.js`), and a sentence for each, kept a week. |
 | `src/main/whereabouts.js`, `weather.js`, `calendars.js`, `situation.js`, `src/where/` | Where the user is (Location Services, or a place they name), the weather there (Open-Meteo), their calendars combined (iCal links, ical.js), and all three in lines for him each turn. |
 | `src/worklets/` | The mic for speech, captured on the audio thread; served to the engine page as `jester://ext/_desktop/worklets/…`. |
-| `src/main/assistant.js`, `src/main/agent/` | The assistant: the screen as the model reads it, and what a step changed (`screen.js`), its actions and how careful each is (`actions.js`), its prompt (`prompt.js`), the loop (`loop.js`), the messages it writes until they've gone (`outbox.js`), the hands (`host.js`), the numbers drawn on a picture of the window (`marks.js`) and learned tasks done again (`replay.js`); and the plan first: one to three ways there (`plan.js`), scored and done (`executor.js`, the extension's `common/paths.js`), from a map of the window (`landmarks.js`) and where things were before (`app-map.js`). |
+| `src/main/assistant.js`, `src/main/agent/` | The assistant: the screen as the model reads it, and what a step changed (`screen.js`), its actions and how careful each is (`actions.js`), its prompt (`prompt.js`), the loop (`loop.js`), the messages it writes until they've gone (`outbox.js`), the hands (`host.js`), the numbers drawn on a picture of the window (`marks.js`) and learned tasks done again (`replay.js`); and the plan first: one to three ways there (`plan.js`), scored and done (`executor.js`, the extension's `common/paths.js`), from a map of the window (`landmarks.js`) and where things were before (`app-map.js`); and what's asked of where windows are, settled by where they landed (`window-checks.js`). |
 | `src/main/eyes.js`, `native/jester-eyes/` | The screen watched while a task runs (Mac only): a Swift helper that keeps the picture in its own memory and sends only where something changed and when it went still. |
+| `src/main/glow.js`, `native/jester-glow/` | The thin purple border round the screen while he has the pointer and keys (Mac only): a Swift helper with a clear, click-through window over each display. It goes by who has the turn (`acting-lock.js`). |
 | `src/main/window-shot.js` | A picture of the window the assistant is working in, for a model that reads pictures. |
 | `src/main/driver.js`, `native/jester-driver/` | Rust helper for OS input and the accessibility tree, JSON lines over stdio. Also Chrome's native-messaging relay. |
 | `src/main/watch.js`, `watch-status.js`, `native/jester-watch/` | The Apple Watch: its app, the Mac's Swift Bluetooth helper, and steering the cursor with them (Mac only). |
@@ -4320,6 +4321,13 @@ None tried with your Messages.
      Then "put my windows in the corners", naming none: he looks at what's open and does it.
 292. **A few words when it's done.** After either of those, or "play my Relax playlist": one short sentence. No scripts,
      no lights he didn't touch, no "take a quick look", no "anything else?".
+293. **The purple border** (built 2026-12-24). Ask for something that takes a few steps: a thin purple glow fades in round
+     the whole screen as he starts and out as he finishes, on every display, without flickering in between. When he
+     asks you something it goes fainter until you answer. Say "stop", or take the mouse: it goes at once. Nothing
+     for a question he only answers, for "show me how to…", or for your hand gestures. It isn't in your screenshots.
+294. **The server keeps up.** After an update, Restart Jester on the Mac: within a minute or so of nobody talking to
+     him, he says he's updated himself on the server (or "the server is on" in `~/Library/Logs/Jester/dev.log` has the
+     same version as "version:").
 
 
 ### Hermes, for big jobs (2026-12-10)
@@ -4512,6 +4520,10 @@ the three that "say what's on" are told apart; a reading is all he knows; and wh
   element at a point returns the app itself, and `AXWindows` returned app
   elements for every app tried, so there is no way around it from the
   driver: Jester hides its overlays for the moment a click looks.
+- So the border he works in (`native/jester-glow`) is a program of its own: with it up over the whole display, reads
+  and hit tests answer as before (2026-12-24, macOS 26). It also reaches over the menu bar, by not letting macOS move
+  its window (`constrainFrameRect`), and `sharingType = .none` keeps it out of ScreenCaptureKit, `screencapture` and
+  Electron's `desktopCapturer` alike: his live eyes saw no change at the edge as it faded, and 16 without it.
 - Windows just shown are listed by the window server at 90% scale for a
   moment (an appearance animation): compare their bounds with care.
 - Electron treats a page asking for full screen as a permission request:

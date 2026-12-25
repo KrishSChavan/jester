@@ -12,6 +12,7 @@ import { createTools, outcomeText } from '../desktop/src/main/mcp/tools.js';
 import { createRemoteHands } from '../desktop/src/main/remote-hands.js';
 import { namesThing } from '../desktop/src/main/script-words.js';
 import { shortOf } from '../desktop/src/main/agent/loop.js';
+import { windowMoved, withoutWindows } from '../desktop/src/main/agent/window-checks.js';
 
 /** The user's own screen that evening. */
 const AREA = { x: 0, y: 34, width: 1512, height: 883 };
@@ -319,12 +320,15 @@ test('his model’s tool: said as it went with no second go to the model; an old
 
 test('where a window landed isn’t looked for again in the screen’s words', async () => {
   const looked = [];
+  /** As a task has them: each where it landed (window-checks.js). */
+  const at = { left: { x: 0, y: 34, w: 756, h: 883 }, right: { x: 756, y: 34, w: 756, h: 883 } };
   const run = (trace, doneWhen) => ({
+    put: trace.map(({ action, app }, id) => ({ app: action.app || app, name: action.app || app, window: action.window || '', id, pid: id, display: 1, frame: at[action.where] })), tiles: [], windowNote: '', windowsAs: '',
     goal: 'put Spotify on the left', model: async () => ({ json: {} }), host: {}, wait: async () => undefined, trace, doneWhen, next: { app: { name: 'Code' }, elements: [], text: '' }, platform: 'darwin', webDid: [], onStep: () => undefined,
     verify: async ({ doneWhen: items }) => (looked.push(items), { missing: items })
   });
   const placed = [{ action: { action: 'place', where: 'left' }, app: 'Spotify' }];
-  const windows = ['Spotify fills the left half', 'the two windows sit side by side without overlapping', 'each window fills half the screen'];
+  const windows = ['Spotify fills the left half', 'the two windows sit side by side', 'each window fills half the screen'];
   assert.deepEqual(await shortOf(run(placed, windows)), { missing: [], untold: false });
   assert.deepEqual(looked, [], 'no model asked');
   // What it said of anything else still is; and with no window placed, all of it.
@@ -335,6 +339,132 @@ test('where a window landed isn’t looked for again in the screen’s words', a
   const of = async (trace, item) => (looked.length = 0, await shortOf(run(trace, [item])), looked.length === 0);
   for (const item of ['Spotify is on the left half and VS Code is on the right half', 'Spotify and Visual Studio Code are side by side, not overlapping', 'Both windows are visible']) assert.equal(await of(both, item), WINDOW_ITEMS.has(item), item);
   for (const item of ['Relax is playing in the left window', 'the top email is open', 'Notes is on the right half', 'the Notes window is visible']) assert.equal(await of(both, item), false, item);
+  // As it went that evening: macOS's own name for VS Code is "Code", and the model's for its window wasn't that. Three
+  // looks and eight seconds each time, then "I think it’s done, but I couldn’t see it happen", with both in place.
+  const live = [...placed, { action: { action: 'place', where: 'right', app: 'Code', window: 'anagram-jam' }, app: 'Code' }];
+  for (const item of ['the Anagram Jam VS Code window fills the right half', 'VSCode fills the right half', 'Spotify and VS Code don’t overlap', "the windows don't overlap", 'they no longer overlap']) assert.equal(await of(live, item), true, item);
+  for (const item of ['VS Code shows the same file', 'Xcode fills the right half']) assert.equal(await of(live, item), false, item);
+});
+
+/**
+ * A task that has put these windows where its steps say, on a desk where they really move, and what one of its checks
+ * then comes to: 'settled' (not looked for on the screen), 'looked for', or how they are, when that's what is to be said.
+ */
+async function checking(windows, steps, { displays, before = null, move = null } = {}) {
+  const at = desk(windows, displays ? { displays } : {});
+  if (before) await at.runner.place(before);
+  const run = { goal: 'x', model: async () => ({ json: {} }), host: {}, wait: async () => undefined, platform: 'darwin', webDid: [], onStep: () => undefined, put: [], tiles: [], windowNote: '', windowsAs: '', trace: [], next: { app: { name: 'Code' }, elements: [], text: '' } };
+  for (const [app, where, more = {}] of steps) {
+    const action = { action: 'place', app, where, ...more };
+    const { ok, note, tiles } = await at.runner.place({ screen: 'current', ...action });
+    assert.equal(ok, true);
+    windowMoved(run, action, app, { ok, note, tiles });
+    run.trace.push({ action, app });
+  }
+  move?.(run, at);
+  return async (item) => {
+    const looked = [];
+    Object.assign(run, { windowsAs: '', doneWhen: [item], verify: async ({ doneWhen }) => (looked.push(...doneWhen), { missing: [] }) });
+    await shortOf(run);
+    return looked.length ? 'looked for' : run.windowsAs || 'settled';
+  };
+}
+const each = async (check, items, came) => {
+  for (const item of items) assert.equal(await check(item), came, item);
+};
+
+test('"the same size", "don’t overlap": settled by where the windows landed, however it’s put', async () => {
+  const NOTES = { app: 'Notes' };
+  const SAFARI = { app: 'Safari' };
+  const halves = await checking([NOTES, CODE], [['Notes', 'left'], ['Code', 'right', { window: 'jester-extension' }]]);
+  await each(halves, [
+    'VS Code and Notes take up the same space', 'Visual Studio Code is the same size as Notes', 'Both windows are the same size', 'VS Code and Notes are side by side, equal width, and don’t overlap',
+    'the two windows sit side by side without overlapping', "the windows don't overlap", 'they no longer overlap', 'no windows overlap',
+    'Notes is in the left half and VS Code is in the right half, not overlapping', 'Notes is in the left half and VS Code is in the right half with no overlap', 'each window is visible and not overlapping', 'side by side with no overlap',
+    'Notes and VS Code are side by side, not on top of each other', 'the windows are side by side and not on top of one another', 'Notes is on the left half, not full screen'
+  ], 'settled');
+  // What's in them isn't them; and anything else in the same words is still looked for.
+  await each(halves, [
+    'the code is the same size in both windows', 'the code in both windows is the same size', 'the code is the same size', 'the text in Notes and VS Code is the same size', 'VS Code and Notes are the same size and Relax is playing',
+    'Notes and VS Code are not the same size', 'both windows are the same size as before', 'Notes and VS Code show the same area of the map', 'Notes and VS Code are the same height as the screen', 'Notes is the same size as Safari',
+    'Notes is no longer visible', 'Notes isn’t visible', 'Notes is not visible', 'the windows overlap'
+  ], 'looked for');
+  // Four, in the corners.
+  const four = await checking([NOTES, SAFARI, { app: 'Mail' }, { app: 'Calendar' }], [['Notes', 'top-left'], ['Safari', 'top-right'], ['Mail', 'bottom-left'], ['Calendar', 'bottom-right']]);
+  await each(four, ['Notes, Safari, Mail and Calendar are in the four corners without overlapping', 'the four windows are in the four corners and not overlapping', 'each window is in its own corner, not overlapping', 'no two windows overlap', 'none of the four windows overlap', 'none of them overlap', 'All four windows are the same size'], 'settled');
+  assert.equal(await four('Both windows are the same size'), 'looked for', 'which two?');
+  // Known by their makers' names too.
+  const makers = await checking([{ app: 'Google Chrome' }, { app: 'Microsoft Word' }], [['Google Chrome', 'left'], ['Microsoft Word', 'right']]);
+  await each(makers, ['Chrome and Word are side by side without overlapping', 'Chrome is on the left and Word is on the right, not overlapping', 'Chrome and Word are the same size'], 'settled');
+  // Two windows of one app; and what's in those isn't them either.
+  const twice = await checking([{ app: 'Code', title: 'one' }, { app: 'Code', title: 'two' }], [['Code', 'left', { window: 'one' }], ['Code', 'right', { window: 'two' }]]);
+  assert.equal(await twice('Both Code windows are the same size'), 'settled');
+  assert.equal(await twice('the code is the same size in both windows'), 'looked for');
+  const pictures = await checking([{ app: 'Preview', title: 'logo.png' }, { app: 'Preview', title: 'banner.png' }], [['Preview', 'left', { window: 'logo.png' }], ['Preview', 'right', { window: 'banner.png' }]]);
+  assert.equal(await pictures('the logo is the same width as the banner'), 'looked for');
+});
+
+test('what one window’s own least size rules out is said as it is, and only of the windows meant', async () => {
+  const NOTES = { app: 'Notes' };
+  // As it was that evening: Spotify at 800 points, VS Code at 712. "VS Code and Spotify now take up the same space" was untrue.
+  const wide = await checking([SPOTIFY, CODE], [['Spotify', 'left'], ['Code', 'right']]);
+  assert.equal(await wide('VS Code and Spotify take up the same space'), 'Spotify won’t go narrower than 53% of the screen, so they aren’t the same size.');
+  assert.equal(await wide('Both windows are the same width'), 'Spotify won’t go narrower than 53% of the screen, so they aren’t the same width.');
+  await each(wide, ['Both windows are the same height', "the windows don't overlap", 'Spotify and VS Code are side by side, not on top of each other'], 'settled');
+  const tight = await checking([SPOTIFY, { app: 'Xcode', minW: 960 }], [['Spotify', 'left'], ['Xcode', 'right']]);
+  assert.match(await tight('Spotify and Xcode are side by side without overlapping'), /^Spotify and Xcode won’t go small enough to fit together, so they still overlap\.$/);
+  // One above the other, both widened for the one that won't shrink, are the same size; and its note is nothing to two others.
+  const stacked = await checking([{ ...SPOTIFY, minH: 0 }, NOTES], [['Spotify', 'top-left'], ['Notes', 'bottom-left']]);
+  assert.equal(await stacked('Spotify and Notes are the same size'), 'settled');
+  const beside = await checking([SPOTIFY, NOTES, { app: 'Safari' }], [['Notes', 'top-left'], ['Safari', 'bottom-left']], { before: { app: 'Spotify', where: 'right', screen: 'current' } });
+  assert.equal(await beside('Notes and Safari are the same size'), 'settled');
+  // On two screens a half isn't a half; nor is a corner.
+  const two = await checking([NOTES, { app: 'Safari', frame: { x: 1700, y: 100, w: 900, h: 700 } }], [['Notes', 'left'], ['Safari', 'right']], { displays: [SCREEN, MONITOR] });
+  assert.equal(await two('Notes and Safari are the same size'), 'looked for');
+  assert.equal(await two('the windows don’t overlap'), 'settled');
+  const corner = await checking([NOTES, { app: 'Safari' }], [['Notes', 'left'], ['Safari', 'top-right']]);
+  assert.equal(await corner('Both windows are the same size'), 'looked for');
+});
+
+test('windows moved again, beside one from before, or alone: where each is now is what counts', async () => {
+  const NOTES = { app: 'Notes' };
+  // One alone: the other may lie right across it. Beside one an earlier command left there, that's the other.
+  const alone = await checking([NOTES, CODE], [['Notes', 'left']]);
+  await each(alone, ['the windows don’t overlap', 'Both windows are the same size'], 'looked for');
+  const joined = await checking([SPOTIFY, CODE], [['Code', 'right']], { before: { app: 'Spotify', where: 'left', screen: 'current' } });
+  await each(joined, ['the windows are not overlapping', 'both windows are visible with no overlap'], 'settled');
+  assert.equal(await joined('VS Code is the same size as Spotify'), 'looked for', 'Spotify wasn’t this task’s to move');
+  // Put somewhere, then somewhere else: only where it went last. One in the middle counts by where it is, too.
+  const again = await checking([{ ...SPOTIFY, minH: 0 }, NOTES], [['Spotify', 'left'], ['Notes', 'right'], ['Spotify', 'top'], ['Notes', 'bottom']]);
+  await each(again, ['Both windows are the same size', 'they don’t overlap'], 'settled');
+  const middle = await checking([NOTES, CODE], [['Code', 'left'], ['Notes', 'center']]);
+  assert.equal(await middle('Notes and VS Code don’t overlap'), 'looked for', 'it lies over it');
+  const full = await checking([NOTES, { app: 'Safari' }], [['Notes', 'full'], ['Safari', 'full', { screen: 'monitor' }]], { displays: [SCREEN, MONITOR] });
+  assert.equal(await full('Notes and Safari are full size and not overlapping'), 'settled');
+  const across = await checking([NOTES, { app: 'Safari' }], [['Notes', 'left'], ['Notes', 'left', { screen: 'monitor' }], ['Safari', 'right', { screen: 'monitor' }]], { displays: [SCREEN, MONITOR] });
+  assert.equal(await across('Both windows are the same size'), 'settled', 'Notes is on the monitor now, and nowhere else');
+  // A move that failed, and a host that doesn't say where they went: nothing's known, and nothing breaks.
+  const failed = await checking([NOTES, CODE], [['Notes', 'left'], ['Code', 'right']], { move: (run) => windowMoved(run, { action: 'place', app: 'Notes', where: 'left' }, 'Notes', { ok: false }) });
+  assert.equal(await failed('Both windows are the same size'), 'looked for');
+  const untold = await checking([NOTES, CODE], [], { move: (run) => ['left', 'right'].forEach((where, i) => (run.trace.push({ action: { action: 'place', where }, app: ['Notes', 'Code'][i] }), windowMoved(run, { action: 'place', where }, ['Notes', 'Code'][i], { ok: true }))) });
+  await each(untold, ['Both windows are the same size', 'they don’t overlap'], 'looked for');
+  assert.equal(await untold('Notes fills the left half'), 'settled');
+});
+
+test('only what he’d say of the windows’ sizes goes, when it isn’t so: the rest of the sentence is still said', () => {
+  const run = { put: [{ app: 'Spotify', name: 'Spotify' }, { app: 'Code', name: 'Code' }] };
+  for (const [say, kept] of [
+    ['They are the same size now. Clair de Lune is playing.', 'Clair de Lune is playing.'],
+    ['Spotify and VS Code are the same size, and Clair de Lune is playing.', 'Clair de Lune is playing.'],
+    ['Spotify and VS Code are the same size and Simon and Garfunkel are playing.', 'Simon and Garfunkel are playing.'],
+    ['You’re listening to Clair de Lune, and both windows are the same size.', 'You’re listening to Clair de Lune.'],
+    ['They don’t overlap any more.', ''],
+    ['VS Code and Spotify now take up the same space.', ''],
+    ['I’ve moved Spotify and VS Code so they’re the same size.', ''],
+    ['Spotify’s on the left, VS Code’s on the right, and they’re side by side without overlapping.', ''],
+    ['Opened Resume 2026.pdf in Preview.', 'Opened Resume 2026.pdf in Preview.']
+  ]) assert.equal(withoutWindows(say, run), kept, say);
+  assert.equal(withoutWindows('Both are the same size, and it’s raining.'), 'It’s raining.');
 });
 
 test('"Spotify’s on the left" isn’t about the projector whose remote opens Spotify; the projector and the lights still are', () => {

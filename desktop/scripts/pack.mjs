@@ -62,6 +62,7 @@ if (!skipNative) {
     run(process.execPath, ['scripts/build-messages.mjs'], 'Building the Contacts and Messages module (clang)');
     run(process.execPath, ['scripts/build-ducker.mjs'], 'Building the sound-ducking helper (Swift)');
     run(process.execPath, ['scripts/build-eyes.mjs'], 'Building the screen-watching helper (Swift)');
+    run(process.execPath, ['scripts/build-glow.mjs'], 'Building the screen-border helper (Swift)');
   }
 }
 fs.rmSync(bin, { recursive: true, force: true });
@@ -74,6 +75,7 @@ if (mac) {
   collect(path.join(root, 'native/jester-messages/build/jester-messages.node'), 'jester-messages.node');
   collect(path.join(root, 'native/jester-ducker/build/jester-ducker'), 'jester-ducker', { optional: true });
   collect(path.join(root, 'native/jester-eyes/build/jester-eyes'), 'jester-eyes', { optional: true });
+  collect(path.join(root, 'native/jester-glow/build/jester-glow'), 'jester-glow', { optional: true });
 } else {
   collect(path.join(root, 'native/jester-driver/target/release/jester-driver.exe'), 'jester-driver.exe');
 }

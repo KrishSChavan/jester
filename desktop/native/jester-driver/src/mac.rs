@@ -682,7 +682,11 @@ fn on_screen_windows() -> Result<Vec<WindowInfo>> {
     server_windows(CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements)
 }
 
-/// The window server's list of windows, those `which` asks for.
+/// The border round the screen while Jester works (native/jester-glow), as the window server names its owner. It comes
+/// up as he begins, over every display, and is never what a press opened nor what's in front of anything.
+const JESTER_GLOW: &str = "jester-glow";
+
+/// The window server's list of windows, those `which` asks for, without Jester's border.
 fn server_windows(which: CGWindowListOption) -> Result<Vec<WindowInfo>> {
     let list = CGWindowListCopyWindowInfo(which, 0)
         .ok_or("the window server returned no windows")?;
@@ -696,6 +700,10 @@ fn server_windows(which: CGWindowListOption) -> Result<Vec<WindowInfo>> {
     let mut windows = Vec::new();
     for window in list.iter() {
         let Some(pid) = number(&window, pid_key) else { continue };
+        let owner = text(&window, owner_key);
+        if owner.as_deref() == Some(JESTER_GLOW) {
+            continue;
+        }
         let bounds = window.get(bounds_key).and_then(|value| value.downcast::<CFDictionary>().ok()).and_then(|bounds| {
             let bounds: CFRetained<CFDictionary<CFString, CFType>> = unsafe { CFRetained::cast_unchecked(bounds) };
             let field = |name: &'static str| number(&bounds, &CFString::from_static_str(name));
@@ -706,7 +714,7 @@ fn server_windows(which: CGWindowListOption) -> Result<Vec<WindowInfo>> {
             pid: pid as i32,
             layer: number(&window, layer_key).unwrap_or(0.0) as i64,
             bounds,
-            owner: text(&window, owner_key),
+            owner,
             title: text(&window, name_key),
             alpha: number(&window, alpha_key).unwrap_or(1.0),
         });

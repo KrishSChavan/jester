@@ -26,6 +26,7 @@ import { whoIsAsked, whoKept, whoMeant } from './fork.js';
 import { breaksSend, createOutbox, draftIn, messageIn, titleOf, whereIs, whoTo } from './outbox.js';
 import { DESKTOP_SCHEMA, GUIDE_SCHEMA, guidePrompt, systemPrompt } from './prompt.js';
 import { elementById, findTarget, hasWord, plain, SCREEN_LIMITS, screenText } from './screen.js';
+import { windowMoved, windowPut, withoutWindows } from './window-checks.js';
 
 /**
  * A step's calls and a run's were 6 and 16 until 2026-11-14, when "work out 15 percent of 80" in Calculator took
@@ -916,12 +917,22 @@ export function createRun({ goal, previous = [], host, model, confirm, inquire =
     switched: false,
     /** It ended done as far as could be told, but unseen: nothing of it is learned. */
     unconfirmed: false,
+    /** Windows it put somewhere (window-checks.js): which, where those in halves and corners are now, what one wouldn't do, and how they are when they can't be as asked. */
+    put: [],
+    tiles: [],
+    windowNote: '',
+    windowsAs: '',
     /** The last group done that changed nothing, as actsKey has it: the same again is said to be. */
     stale: '',
     // `did`: a task that ends not done says what it did get done (didFrom), so it's never taken for one that did nothing.
     end: (ok, say, extra = {}) => {
       const did = ok ? [] : [...didFrom(run.trace, run.platform), ...run.webDid];
-      return { ok, say: ok && run.windowNote ? `${String(say).trim()} ${run.windowNote}` : say, actions: run.actions, ...(run.chose.length ? { chose: run.chose } : {}), ...(did.length ? { did } : {}), ...extra };
+      // Windows that couldn't be as they were asked to be (windowPut): how they are is what's said, never the plan's own
+      // "done", which was written before anyone had tried.
+      // Whatever else he has to say (the song that's playing, something he couldn't see to be done) is still said.
+      const windows = run.windowsAs || run.windowNote;
+      const how = !ok || !windows ? say : `${run.windowsAs ? withoutWindows(say, run) : String(say).trim()} ${windows}`.trim();
+      return { ok, say: how, actions: run.actions, ...(run.chose.length ? { chose: run.chose } : {}), ...(did.length ? { did } : {}), ...extra };
     }
   };
   // Nothing of the task before (the app it worked on behind another, its picture) is this one's.
@@ -1241,13 +1252,12 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
     if (result.ok) run.stuckApps.delete(action.name);
     else if (!result.missing) run.stuckApps.add(action.name);
   }
+  if (action.action === 'place') windowMoved(run, action, seen.snapshot?.app?.name, result);
   if (!result.ok) {
     run.failures += 1;
     // The rest of a group was chosen for a screen that didn't happen. `missing`: an app that isn't installed.
     return { halted: true, ...(result.missing ? { missing: true } : {}) };
   }
-  // A window that wouldn't go as small as its place: said with how it went (voice-runner.js placeOne).
-  if (action.action === 'place') run.windowNote = result.note || '';
   if (toggle.length) run.toggled = toggle;
   else if (!READ_ACTIONS.has(action.action)) run.toggled = null;
   shellTyped(run.shell, action, seen.snapshot, platform);
@@ -1317,27 +1327,6 @@ export const playedFromSearch = (run) => {
   const typed = run.trace.slice(0, at).findLast(({ action }) => action.action !== 'wait' && action.action !== 'scroll');
   return typed?.action.action === 'type' && !/\blibrary\b/i.test(typed.target?.label || '');
 };
-
-/** Something the plan said would show that's about where a window is. */
-const WINDOW_PUT = /\b(?:left|right|top|bottom|half|halves|corners?|quarters?|side by side|overlap\w*|edges?|full[- ]?(?:screen|size)|fills?|maximi[sz]ed|cent(?:er|re)d?|middle|monitor|laptop|visible|(?:other|whole|50 ?%|same) (?:of the )?(?:screen|display))\b/i;
-/** What's said round a place, that says nothing else. */
-const WINDOW_FILLER = new Set('a about all an and are as at beside both by each every exactly fills for from has have in is it its itself moved next occupies occupying of on one only other out over own placed positioned resized s screen screens set shown side sides sit sits snapped space spans split takes taking tiled the their them they to two three four up using visible width height window windows with without no not none nor any app apps display displays laptop monitor entire area 50 100 percent'.split(' '));
-/**
- * Whether one of the plan's checks is about a window this task put somewhere, and nothing else. Where it landed was read back from the
- * window itself when it was moved, and the screen's text can't show it: until 2026-12-24 it was looked for there, three
- * times over (nine seconds), and "I think it’s done, but I couldn’t see it happen" was said of windows that were there.
- */
-function windowPut(run, item) {
-  const placed = run.trace.filter(({ action }) => action.action === 'place');
-  if (!placed.length || !WINDOW_PUT.test(item)) return false;
-  // Only of the windows it did put somewhere, and only where they are: "Relax is playing in the left window" is still
-  // looked for, and so is Notes, when it was Spotify that was moved.
-  const names = placed.map(({ action, app }) => `${action.app || app || ''} ${action.window || ''}`.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
-  const named = new Set(names.flat());
-  const short = names.map((words) => words.map((word) => word[0]).join(''));
-  const left = item.toLowerCase().replace(new RegExp(WINDOW_PUT.source, 'gi'), ' ').match(/[\p{L}\p{N}]+/gu) || [];
-  return left.every((word) => WINDOW_FILLER.has(word) || named.has(word) || (word.length > 1 && short.some((one) => one.startsWith(word))));
-}
 
 /**
  * What of the plan's list the screen doesn't show, read afresh. Each is one of the list's own, never the checker's
@@ -1638,7 +1627,7 @@ export async function lookStep(run, { what = '', done = null, maxCalls = Infinit
  * pressed on its own again. A task with a fork is worked by the model, and their choices as they are, each time.
  * Nor one that ended unseen (finishing): a way that may not have worked isn't one to do again unasked.
  */
-export const learnt = (run) => (run.forked || run.pointed || run.unconfirmed || run.switched ? {} : { trace: run.trace });
+export const learnt = (run) => (run.forked || run.pointed || run.unconfirmed || run.switched || run.windowsAs ? {} : { trace: run.trace });
 
 /** A control by its kind, for one whose name isn't kept: "a text field", "a button". */
 const KINDS = { textfield: 'text field', searchfield: 'search field', textarea: 'text box', combobox: 'box', menuitem: 'menu item', checkbox: 'checkbox', radiobutton: 'choice' };

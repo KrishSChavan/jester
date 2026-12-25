@@ -17,6 +17,10 @@
  * or key to its end (scope), so nothing else acts between its steps; Stop (stopCommands) ends its wait, and what's
  * left of it. One that had to wait checks again what it checked before it waited (actingDriver): it was said for the
  * screen as it was then.
+ *
+ * Whoever has the turn has the computer, so this is also what the border round the screen goes by (`change`, glow.js).
+ * A spoken command that's still only bringing an app to the front hasn't the turn yet, and nothing waits for it, but it
+ * is shown as at work too (begin).
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -50,21 +54,33 @@ const turnOf = (store) => (store?.scope ? store.turn : store) || null;
  * @param {(...parts:any[]) => void} [deps.log]
  * @param {(waiting:{who:string, holder:string}) => void} [deps.notify]  something began waiting, and has no line of
  *   its own to show for it (onWait): main.js's toast
+ * @param {(now:{who:string, hands:boolean, stopped:boolean}|null) => void} [deps.change]  who has the turn now, each time
+ *   that changes, and as it's stopped; null when nobody has. hands: false for a task that only shows and touches nothing
  * @param {number} [deps.holdMostMs]
  * @param {number} [deps.stoppedGraceMs]
  */
-export function createActingLock({ log = () => undefined, notify = () => undefined, holdMostMs = HOLD_MOST_MS, stoppedGraceMs = STOPPED_GRACE_MS } = {}) {
+export function createActingLock({ log = () => undefined, notify = () => undefined, change = () => undefined, holdMostMs = HOLD_MOST_MS, stoppedGraceMs = STOPPED_GRACE_MS } = {}) {
   const context = new AsyncLocalStorage();
   /** The turn being had: {id, who, since, timer}, or null. */
   let holder = null;
   /** Those waiting, first come first, the user's own ahead of the rest: {who, first, take}. */
   const queue = [];
   let turns = 0;
-  const hooks = { log, notify };
+  const hooks = { log, notify, change };
   /** The spoken commands going on (scope), for Stop to end. */
   const scopes = new Set();
   /** Stops a spoken command's clicks and keys that wait outside any scope; made anew after each Stop. */
   let loose = new AbortController();
+
+  /** Said to whoever shows it; what they make of it is never the turn's trouble. */
+  function changed(now) {
+    const begun = holder ? null : [...scopes].find((store) => store.begun && !store.controller.signal.aborted);
+    try {
+      hooks.change(now || (holder ? { who: holder.who, hands: holder.hands, stopped: holder.stopped } : begun ? { who: begun.who, hands: true, stopped: false } : null));
+    } catch (err) {
+      hooks.log('acting: couldn’t show who has the turn:', err?.message || err);
+    }
+  }
 
   function letGo(turn, why = '') {
     if (holder !== turn) return;
@@ -74,16 +90,20 @@ export function createActingLock({ log = () => undefined, notify = () => undefin
     holder = null;
     if (why) hooks.log(`acting: ${turn.who}’s turn let go of: ${why}`);
     while (!holder && queue.length) queue.shift().take();
+    // One that waited has it now: that was said as it took it.
+    if (!holder) changed();
   }
 
-  function take(who, signal, outside = false) {
-    const turn = { id: (turns += 1), who, outside, since: Date.now(), timer: null, grace: null };
+  function take(who, signal, { outside = false, hands = true } = {}) {
+    const turn = { id: (turns += 1), who, outside, hands, stopped: false, since: Date.now(), timer: null, grace: null };
     turn.timer = setTimeout(() => letGo(turn, `still held after ${Math.round(holdMostMs / 60_000)} minutes`), holdMostMs);
     turn.timer.unref?.();
     if (signal) {
       // Its task stopped: a moment to let go itself, then it's let go of.
       const ended = () => {
         if (holder !== turn || turn.grace) return;
+        turn.stopped = true;
+        changed();
         turn.grace = setTimeout(() => letGo(turn, 'its task was stopped and it didn’t let go'), stoppedGraceMs);
         turn.grace.unref?.();
       };
@@ -94,13 +114,21 @@ export function createActingLock({ log = () => undefined, notify = () => undefin
       }
     }
     holder = turn;
+    changed();
     return turn;
   }
 
+  /** A turn taken by someone whose work may be only words (`hands: false`) has touched the computer after all. */
+  function touches(turn) {
+    if (turn.hands || turn !== holder) return;
+    turn.hands = true;
+    changed();
+  }
+
   /** Waits for the turn: the turn, once it's this one's. Rejects when `signal` stops it first, or `maxWaitMs` runs out. */
-  function acquire(who, { signal, onWait, maxWaitMs, first = false, outside = false } = {}) {
+  function acquire(who, { signal, onWait, maxWaitMs, first = false, outside = false, hands = true } = {}) {
     if (signal?.aborted) return Promise.reject(stopped());
-    if (!holder && !queue.length) return Promise.resolve(take(who, signal, outside));
+    if (!holder && !queue.length) return Promise.resolve(take(who, signal, { outside, hands }));
     return new Promise((resolve, reject) => {
       let timer = null;
       const done = () => {
@@ -114,7 +142,7 @@ export function createActingLock({ log = () => undefined, notify = () => undefin
         first,
         take: () => {
           done();
-          resolve(take(who, signal, outside));
+          resolve(take(who, signal, { outside, hands }));
         }
       };
       const gaveUp = () => {
@@ -153,13 +181,31 @@ export function createActingLock({ log = () => undefined, notify = () => undefin
      * @template T
      * @param {string} who  in plain words, for the log: "your task", "Hermes"
      * @param {() => Promise<T>|T} work
-     * @param {{signal?:AbortSignal, onWait?:(waiting:{who:string, holder:string}) => void, maxWaitMs?:number, first?:boolean, outside?:boolean}} [options]
-     *   first: the user's own, waiting ahead of anyone else's; outside: another app's or Hermes's (`outside`)
+     * @param {{signal?:AbortSignal, onWait?:(waiting:{who:string, holder:string}) => void, maxWaitMs?:number, first?:boolean, outside?:boolean, hands?:boolean}} [options]
+     *   first: the user's own, waiting ahead of anyone else's; outside: another app's or Hermes's (`outside`); hands:
+     *   false when it only shows, or may turn out to be only a search or a text: `change` says it has hands once work
+     *   within it takes the turn as its own, or acts
      * @returns {Promise<T>}
      */
     async run(who, work, options = {}) {
       const mine = turnOf(context.getStore());
-      if (mine && mine === holder) return work();
+      if (mine && mine === holder) {
+        if (options.hands !== false) touches(mine);
+        // A task of his begun by another app, in its turn: Stop stops the task, and whose turn it is says so then.
+        const { signal } = options;
+        const ended = () => {
+          if (holder !== mine || mine.stopped) return;
+          mine.stopped = true;
+          changed();
+        };
+        if (signal?.aborted) ended();
+        else signal?.addEventListener('abort', ended, { once: true });
+        try {
+          return await work();
+        } finally {
+          signal?.removeEventListener('abort', ended);
+        }
+      }
       const turn = await acquire(who, options);
       try {
         return await context.run(turn, work);
@@ -178,13 +224,14 @@ export function createActingLock({ log = () => undefined, notify = () => undefin
     async scope(who, work) {
       const mine = turnOf(context.getStore());
       if (mine && mine === holder) return work();
-      const store = { scope: true, who, turn: null, controller: new AbortController() };
+      const store = { scope: true, who, turn: null, begun: false, controller: new AbortController() };
       scopes.add(store);
       try {
         return await context.run(store, work);
       } finally {
         scopes.delete(store);
-        if (store.turn) letGo(store.turn);
+        if (store.turn && store.turn === holder) letGo(store.turn);
+        else if (store.begun && !holder) changed();
       }
     },
     /**
@@ -202,14 +249,20 @@ export function createActingLock({ log = () => undefined, notify = () => undefin
       const store = context.getStore();
       if (store?.scope) {
         if (store.controller.signal.aborted) throw Object.assign(new Error('Stopped'), { name: 'AbortError' });
-        if (store.turn && store.turn === holder) return work({ waited: false });
+        if (store.turn && store.turn === holder) {
+          touches(store.turn);
+          return work({ waited: false });
+        }
         // Let go of while it went on (stuck too long): it waits again, behind whatever came since.
         const waited = !!holder || queue.length > 0;
         store.turn = await acquire(store.who || who, { signal: store.controller.signal, maxWaitMs, first: true });
         return work({ waited });
       }
       const mine = turnOf(store);
-      if (mine && mine === holder) return work({ waited: false });
+      if (mine && mine === holder) {
+        touches(mine);
+        return work({ waited: false });
+      }
       const waited = !!holder || queue.length > 0;
       const turn = await acquire(who, { signal: loose.signal, maxWaitMs, first: true });
       try {
@@ -219,16 +272,52 @@ export function createActingLock({ log = () => undefined, notify = () => undefin
       }
     },
     /**
-     * Stop, for the spoken commands: every one waiting its turn gives up, and one at work does nothing more and gives
-     * the turn up now. His tasks are stopped their own way (assistant.js cancel). @returns {number} how many it ended
+     * A spoken command starting on something it will go on to work (an app it's bringing to the front): shown as at
+     * work from now till it ends (`change`), while nothing else has the turn. Only shown: it takes no turn, so nothing
+     * waits behind an app that's slow to open. Of work inside a turn, it's nothing: that's shown as its holder has it.
      */
-    stopCommands() {
+    begin() {
+      const store = context.getStore();
+      if (!store?.scope) return;
+      if (store.turn && store.turn === holder) return touches(store.turn);
+      if (store.begun) return;
+      store.begun = true;
+      if (!holder) changed();
+    },
+    /**
+     * What's left of a spoken command only reads (the web, their texts): not shown as at work, till it acts again. Its
+     * turn stays its own: another app let in then would call off what they're waiting to hear.
+     */
+    rest() {
+      const store = context.getStore();
+      if (!store?.scope) return;
+      const { begun } = store;
+      store.begun = false;
+      if (store.turn && store.turn === holder) {
+        if (!store.turn.hands) return;
+        store.turn.hands = false;
+        changed();
+      } else if (begun && !holder) changed();
+    },
+    /**
+     * Stop, for the spoken commands: every one waiting its turn gives up, and one at work does nothing more and gives
+     * the turn up now. His tasks are stopped their own way (assistant.js cancel).
+     * @param {{butMine?:boolean}} [options]  butMine: said by a command that's taking over (voice-runner.js), which
+     *   goes on itself. Until 2026-12-24 it ended that one too, and "scroll down" over a task at work only stopped it
+     * @returns {number} how many it ended
+     */
+    stopCommands({ butMine = false } = {}) {
       let ended = 0;
+      const mine = butMine ? context.getStore() : null;
       for (const store of scopes) {
-        if (store.controller.signal.aborted) continue;
+        if (store === mine || store.controller.signal.aborted) continue;
         store.controller.abort();
         ended += 1;
         if (store.turn) letGo(store.turn, 'stopped');
+        else if (store.begun && !holder) {
+          changed({ who: store.who, hands: true, stopped: true });
+          changed();
+        }
       }
       const waiting = queue.length;
       loose.abort();
@@ -252,9 +341,10 @@ export function createActingLock({ log = () => undefined, notify = () => undefin
       return { holder: holder?.who || '', waiting: queue.length };
     },
     /** Where waits are told, once main.js has somewhere to show them. */
-    configure({ log: logTo, notify: notifyTo } = {}) {
+    configure({ log: logTo, notify: notifyTo, change: changeTo } = {}) {
       if (typeof logTo === 'function') hooks.log = logTo;
       if (typeof notifyTo === 'function') hooks.notify = notifyTo;
+      if (typeof changeTo === 'function') hooks.change = changeTo;
     }
   };
 }
@@ -301,6 +391,9 @@ async function stillSo(driver, op, params = {}) {
 export function actingDriver(driver, { lock = actingLock, who = 'a spoken command', ops = ACTING_OPS, maxWaitMs = 120_000 } = {}) {
   return {
     ...driver,
+    /** Begun on what's in front, before anything's pressed; and done with it, the rest being only reading (begin, rest). */
+    begins: () => lock.begin(),
+    rests: () => lock.rest(),
     call: (op, ...rest) => (ops.has(op)
       ? lock.act(who, async ({ waited }) => {
         const no = waited ? await stillSo(driver, op, rest[0]) : null;

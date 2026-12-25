@@ -754,6 +754,16 @@ test('windows on the left and right: his tool’s own words are all he says, and
   await j.conversation.told(words);
   assert.deepEqual(j.said, ['Moving those now.', 'Spotify is on the left and VS Code on the right.']);
   assert.equal(j.requests.length, 2, 'his model isn’t asked again');
+  // What he really said that evening, from a server still on the version before: each had him asked again over scripts.
+  for (const line of [
+    'Spotify is on the left and your Anagram Jam VS Code window should be on the right. I couldn\'t confirm the VS Code window filled the right half, and Spotify won\'t shrink below about 53% of the screen, so the split may not be exactly even.',
+    'I\'ve resized the VS Code window to match Spotify\'s size, but I couldn\'t verify it visually. Spotify won\'t go narrower than about 53% of the screen width, so if the two still look different, that\'s the reason. Want me to check the layout again?'
+  ]) {
+    const live = jester({ scripts, outcomes: [{ ok: true, text: 'Spotify won’t go narrower than 53% of the screen.' }], script: [says('Tiling them now.', ['use_computer', { task: 'Put Spotify on the left and VS Code on the right' }]), says(line)] });
+    await live.conversation.told('put Spotify on the left side and my Anagram Jam VS Code on the right side.');
+    assert.equal(live.requests.length, 2, 'not asked again');
+    assert.ok(!/script|projector|lights/i.test(live.said.join(' ')), live.said.join(' '));
+  }
   // The lights said to be changed on the way, with only the windows moved: still caught, and told what did run stands.
   const { SCRIPTS_UNRUN_HERE } = await import('../desktop/src/main/conversation.js');
   const k = jester({ scripts, script: [says('Moving it.', ['use_computer', { task: 'Put Spotify on the left' }]), says('Spotify is on the left and the projector is paused.'), says('Spotify is on the left.')] });

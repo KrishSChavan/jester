@@ -489,6 +489,9 @@ export function createVoiceRunner({
   /** The process of the app that last didn't come forward, for whyBehind. */
   let stuckAs = null;
   async function cameToFront(names, { cold = false, pid = null } = {}) {
+    // What waits here goes on to work the app: it shows from now (the border round the screen: glow.js), not from the
+    // first press in it, which an app that's slow to open puts off for seconds.
+    driver.begins?.();
     const wanted = new Set(names.map((name) => squashed(name)).filter(Boolean));
     const programs = new Set([...wanted, ...[...wanted].map((word) => WIN_PROGRAMS[word]).filter(Boolean)]);
     const spoken = names.map((name) => String(name).toLowerCase().trim()).filter(Boolean);
@@ -778,6 +781,12 @@ export function createVoiceRunner({
    * they're still there to be seen.
    */
   let tiled = [];
+  let tiles = 0;
+  /**
+   * Where the windows are, as a task is told of it (agent/window-checks.js): `own`, the one just put somewhere, in a half
+   * or a corner or not, and where it was before (`was`); and `together`, those it was fitted beside.
+   */
+  const tilesNow = (own, was, together = []) => [...(tiled.includes(own) ? [] : [own]), ...tiled].map((tile) => ({ id: tile.id, pid: tile.pid, name: tile.name, display: tile.display, frame: { ...tile.frame }, own: tile === own, ...(tile === own ? { was } : together.includes(tile) ? { beside: true } : {}) }));
 
   /**
    * Those on this display the next window goes beside: not one in its place, nor one moved, put away, hidden or gone
@@ -923,9 +932,9 @@ export function createVoiceRunner({
     // Brought into view that way, the desktop it's on may have put another app in front: its own is brought forward.
     if (placed.raised && mac) await perform({ kind: 'open', app: target.names?.[0] || target.name, heard: String(target.name || '').toLowerCase() }, apps).catch(() => undefined);
     // Moved, it's no longer where it was put before; nor is anything in the place it has taken.
-    tiled = tiled.filter((tile) => tile.display !== display.id || !(tile.pid === target.pid && sameFrame(tile.frame, frame)) && !(isTile(where) && sharePlace(tile.where, where)));
+    tiled = tiled.filter((tile) => !(tile.pid === target.pid && sameFrame(tile.frame, frame)) && (tile.display !== display.id || !(isTile(where) && sharePlace(tile.where, where))));
     if (isTile(where)) {
-      const tile = { pid: target.pid, which, where, display: display.id, name: target.name || 'The window', asked: want };
+      const tile = { id: (tiles += 1), pid: target.pid, which, where, display: display.id, name: target.name || 'The window', asked: want };
       rested(tile, landed);
       // Looked at again, now it's come down from full screen or across from another desktop: who's really beside it.
       if (beside.length) beside = (await besides(display, where, { pid: target.pid, frame }, { among: request.among })).filter((one) => beside.includes(one));
@@ -939,11 +948,11 @@ export function createVoiceRunner({
       // Several arranged at once are looked at when the last of them is there (arrange).
       const hidden = request.among ? [] : (await inSight(together)).map(({ name }) => name);
       const note = tightLine(together.map((one) => ({ ...one, area: display.workArea, over: together.some((other) => other !== one && overlaps(other.frame, one.frame)) })));
-      return { ...done(`${said}${big ? ', as near as its size allows' : less ? ', edge to edge with what’s beside it' : ''}`, note ? { note } : {}), tile, area: display.workArea, hidden };
+      return { ...done(`${said}${big ? ', as near as its size allows' : less ? ', edge to edge with what’s beside it' : ''}`, { ...(note ? { note } : {}), tiles: tilesNow(tile, frame, together) }), tile, area: display.workArea, hidden };
     }
     // A window with a fixed or least size keeps it: said so, not called its place.
     const sized = where === 'fullscreen' || (where === 'full' && !mac && placed.maximized) || (Math.abs(landed.w - want.w) <= SIZE_SLACK && Math.abs(landed.h - want.h) <= SIZE_SLACK);
-    return done(sized ? said : `${said}, as near as its size allows`);
+    return done(sized ? said : `${said}, as near as its size allows`, { tiles: tilesNow({ id: (tiles += 1), pid: target.pid, name: target.name || 'The window', display: display.id, frame: landed }, frame) });
   }
 
   /**
@@ -1397,7 +1406,7 @@ export function createVoiceRunner({
     const quickBefore = depth === 0 && !context.outside && quickFresh() ? quick : null;
     // A new command ends a task still running (the assistant hears "stop" and its answers first).
     const working = depth === 0 && !!assistant?.running;
-    if (working) await assistant.cancel();
+    if (working) await assistant.cancel(null, { butMine: true });
     if (superseded()) return cancelled();
     // "Keep going": what just failed, again, as it was asked. In Chrome the words go along, so a task it paused a
     // moment ago picks up where it stopped; one it's let go of is begun again from what was meant. Before a scroll
@@ -1427,6 +1436,7 @@ export function createVoiceRunner({
     const texting = messages?.ready?.() ? messageIntent(text) : null;
     if (texting) {
       log('voice: texts:', texting.op);
+      driver.rests?.();
       const done = await messages.run(texting, { said }).catch((err) => ({ ok: false, text: err.message, said: 'Messages didn’t answer just then.' }));
       if (superseded()) return cancelled();
       if (done && !done.off) {
@@ -1439,6 +1449,8 @@ export function createVoiceRunner({
     let researched = false;
     const researchGoal = said && assistant?.canResearch?.(said) ? said : assistant?.canResearch?.(text) ? text : '';
     if (researchGoal) {
+      // Windows put away first ("minimize everything and find…") were worked; reading the web isn't.
+      driver.rests?.();
       const result = await assistant.research(researchGoal, { context: context.context || '' });
       if (superseded()) return cancelled();
       const steps = [{ kind: 'research', text: researchGoal }];

@@ -26,6 +26,12 @@
  *     as soon as nothing's going on (`busy`, and a short quiet): new files under the old Jester are worse than a
  *     restart, so it doesn't wait for minutes more. Once he's back he says what he did.
  *
+ * The server, once a Mac of theirs comes back on something newer, doesn't wait for the minutes of quiet (`soon`): only
+ * for nothing going on, and nobody having said or typed anything to him for a few seconds. On 2026-12-24 the Mac was
+ * restarted for a fix and the server, which does his talking, stayed on the old version all through the user trying it
+ * out: they were at the keyboard, and people were talking in the room, so three quiet minutes never came. What they saw
+ * was the old talk, and the old slowness.
+ *
  * An update that changes how two pieces talk (a link's number in build-stamp.js) can be held back (`linkHold`): the
  * server doesn't take one its Mac isn't on yet. The Mac goes first, and the server follows.
  *
@@ -57,6 +63,8 @@ export const IDLE_MIN_S = 3 * 60;
 export const RESTART_IDLE_S = 20;
 /** A linked piece on something newer brings a look forward, but not more often than this. */
 const PEER_CHECK_MS = 10 * 60 * 1000;
+/** Following a Mac that's ahead: how often the moment is looked for. */
+const SOON_POLL_MS = 5 * 1000;
 /** An update that failed isn't tried again for the same commit before this. */
 const RETRY_FAILED_MS = 12 * 60 * 60 * 1000;
 const KEEP_HISTORY = 40;
@@ -72,7 +80,8 @@ export const HELPERS = Object.freeze([
   { name: 'ducker', dir: 'desktop/native/jester-ducker/', script: 'build-ducker.mjs', out: 'build/jester-ducker', does: 'turns other apps’ sound down' },
   { name: 'location', dir: 'desktop/native/jester-location/', script: 'build-location.mjs', out: 'build/jester-location.node', does: 'asks where this Mac is' },
   { name: 'messages', dir: 'desktop/native/jester-messages/', script: 'build-messages.mjs', out: 'build/jester-messages.node', does: 'reads names from Contacts' },
-  { name: 'eyes', dir: 'desktop/native/jester-eyes/', script: 'build-eyes.mjs', out: 'build/jester-eyes', does: 'watches the screen while I work' }
+  { name: 'eyes', dir: 'desktop/native/jester-eyes/', script: 'build-eyes.mjs', out: 'build/jester-eyes', does: 'watches the screen while I work' },
+  { name: 'glow', dir: 'desktop/native/jester-glow/', script: 'build-glow.mjs', out: 'build/jester-glow', does: 'draws the border round the screen while I work' }
 ]);
 /** Swift, for two kinds of processor: about ten seconds each on an M-series Mac. */
 const HELPER_BUILD_MS = 5 * 60_000;
@@ -146,6 +155,8 @@ const tail = (text, lines = 6) => String(text || '').trim().split('\n').slice(-l
  * @param {() => number} [deps.idleSeconds]  how long since anyone touched anything
  * @param {() => number} [deps.activeAt]  when someone last talked to him or he last spoke (ms; 0: not yet): a
  *   conversation by voice touches nothing, and is as much someone using him
+ * @param {() => number} [deps.usedAt]  when he himself was last used, by voice or on a page of his (ms): what counts
+ *   while the server follows a Mac that's ahead, when keys on the Mac and talk in the room don't
  * @param {(links:string[], to:{to:string, toTime:number}) => string} [deps.linkHold]  an update that changes these
  *   links' numbers: why not to take it yet, in words for the user ('' to take it)
  * @param {() => void} deps.restart  start him again on the new files
@@ -161,6 +172,7 @@ export function createSelfUpdate({
   busy = () => '',
   idleSeconds = () => Infinity,
   activeAt = () => 0,
+  usedAt = activeAt,
   linkHold = () => '',
   restart,
   tell = () => undefined,
@@ -178,7 +190,8 @@ export function createSelfUpdate({
   restartIdleS = RESTART_IDLE_S,
   checkEveryMs = CHECK_EVERY_MS,
   firstCheckMs = FIRST_CHECK_MS,
-  pollMs = POLL_MS
+  pollMs = POLL_MS,
+  soonPollMs = SOON_POLL_MS
 }) {
   const desktop = path.join(root, 'desktop');
   const place = role === 'server' ? 'the server' : 'this Mac';
@@ -196,6 +209,12 @@ export function createSelfUpdate({
   let restartWaiting = false;
   let working = false;
   let lastCheck = 0;
+  /** Following a Mac that's ahead: no waiting for minutes of quiet. The commit it was on, and the timer looking for the moment. */
+  let soon = false;
+  let peerOn = '';
+  let soonTimer = null;
+  /** The look being had, or null. */
+  let looking = null;
   /** Commits whose update failed, and when: kept in the history, so a restart doesn't try the same one straight away. */
   const failed = new Map();
   for (const entry of kept.history) if (entry?.outcome === 'failed' && typeof entry.to === 'string' && Number.isFinite(entry.at)) failed.set(entry.to, Math.max(failed.get(entry.to) || 0, entry.at));
@@ -236,12 +255,15 @@ export function createSelfUpdate({
   };
   const words = (commit, time) => stampWords({ commit, time });
 
-  /** How long since anyone touched anything or talked to him (s). */
+  /**
+   * How long since anyone touched anything or talked to him (s). Following a Mac that's ahead, only since they said or
+   * typed something to him: their keys on that Mac, and talk in the room, are nothing his starting again gets in the way of.
+   */
   function quietFor() {
-    let idle = Number(idleSeconds());
+    let idle = soon ? Infinity : Number(idleSeconds());
     let talked = 0;
     try {
-      talked = Number(activeAt()) || 0;
+      talked = Number(soon ? usedAt() : activeAt()) || 0;
     } catch {
       talked = 0;
     }
@@ -250,7 +272,7 @@ export function createSelfUpdate({
   }
 
   /** Why now isn't the moment ('' when it is): `minS`, how long it's to have been quiet. */
-  function notCalm(minS = idleMinS) {
+  function notCalm(minS = soon ? restartIdleS : idleMinS) {
     let why = '';
     try {
       why = String(busy() || '');
@@ -267,7 +289,15 @@ export function createSelfUpdate({
    * Looks at origin: {state, why?}. state: current | pending | held (told why not) | failed (the look itself) |
    * packaged | busy (already at it).
    */
-  async function check({ reason = 'now and then' } = {}) {
+  function check(options) {
+    if (looking) return Promise.resolve({ state: 'busy' });
+    const look = lookAt(options).finally(() => {
+      if (looking === look) looking = null;
+    });
+    looking = look;
+    return look;
+  }
+  async function lookAt({ reason = 'now and then' } = {}) {
     if (stamp?.packaged) return { state: 'packaged' };
     if (working) return { state: 'busy' };
     if (restartWaiting) return { state: 'pending', why: 'updated; starting again at a calm moment' };
@@ -540,7 +570,7 @@ export function createSelfUpdate({
   /** What an update waiting needs, if now's a calm moment: the update, or the restart after it. */
   async function poll() {
     if (!pending && !restartWaiting) return 'nothing';
-    const why = notCalm(restartWaiting ? restartIdleS : idleMinS);
+    const why = restartWaiting ? notCalm(restartIdleS) : notCalm();
     if (why) return `waiting: ${why}`;
     if (pending && !(await apply())) return 'not applied';
     if (!restartWaiting) return 'not applied';
@@ -575,6 +605,29 @@ export function createSelfUpdate({
     if (changed) save();
   }
 
+  /** A Mac of theirs is ahead: the update's looked for now, and its moment every few seconds till it's in. */
+  async function follow(who) {
+    // One being had already may be the one that finds it.
+    if (looking) await looking;
+    else await check({ reason: `${who} is newer` });
+    if (role !== 'server' || !(pending || restartWaiting)) return void (await poll());
+    soon = true;
+    await poll();
+    if (soonTimer) return;
+    // In already, or it failed and is left for later: the next one waits for its quiet as any does.
+    if (!(pending || restartWaiting)) return void (soon = false);
+    soonTimer = setInterval(() => {
+      void poll().then(() => {
+        if (pending || restartWaiting) return;
+        clearInterval(soonTimer);
+        soonTimer = null;
+        soon = false;
+      });
+    }, soonPollMs);
+    soonTimer.unref?.();
+    timers.push(soonTimer);
+  }
+
   return {
     /** Says what was done before a restart, and looks now and then from here on. */
     start({ auto = true } = {}) {
@@ -607,8 +660,9 @@ export function createSelfUpdate({
     /** Why now isn't a calm moment ('' when it is): for anything else that waits for one (the extension's reload). */
     quietNow: () => notCalm(),
     /**
-     * A linked piece said what it's on (its hello or welcome): newer than this one brings a look forward. A
-     * downloaded Jester can't take it itself, and the user is told where the new one is, once.
+     * A linked piece said what it's on (its hello or welcome): newer than this one brings a look forward, and the
+     * server follows it without waiting for minutes of quiet (follow). A downloaded Jester can't take it itself, and
+     * the user is told where the new one is, once.
      */
     peer(raw, who = 'a linked Jester') {
       const build = cleanBuild(raw);
@@ -618,8 +672,10 @@ export function createSelfUpdate({
         tellOnce(`release:${build.commit}`, `There’s a newer Jester (${stampWords(build)}) than this downloaded copy. It can’t update itself: the new one is at ${RELEASES_URL}`);
         return true;
       }
-      if (now() - lastCheck < PEER_CHECK_MS) return false;
-      void check({ reason: `${who} is newer` }).then(() => poll());
+      // Not again and again for the same one (it may not be on GitHub at all), but another commit is news.
+      if (build.commit === peerOn && now() - lastCheck < PEER_CHECK_MS) return false;
+      peerOn = build.commit;
+      void follow(who);
       return true;
     },
     get state() {

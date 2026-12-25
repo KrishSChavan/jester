@@ -97,7 +97,7 @@ export function createHermesKit({ hands, memory = {}, job, tell, ways = null, bu
       ways,
       // Its computer use takes the turn at the pointer and keys, and waits for it behind anything else at work there
       // (in this process: on the Mac itself; a server's Mac takes it again by `by`, above).
-      acting: (work, options) => lock.run('Hermes', work, { ...options, maxWaitMs: busyMs }),
+      acting: (work, options) => lock.run('Hermes', work, { ...options, hands: false, maxWaitMs: busyMs }),
       log
     });
     kits.set(chat, kit);

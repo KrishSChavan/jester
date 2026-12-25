@@ -174,6 +174,7 @@ import { createVaultMemory, secretIn } from './vault-memory.js';
 import { createVoicePage } from './voice-page.js';
 import { createDucker, DUCK_LEVELS, duckerPath } from './ducker.js';
 import { createEyes, eyesPath } from './eyes.js';
+import { createGlow, glowPath } from './glow.js';
 import { createPhoneHelperMac } from './phone-helper-mac.js';
 import { kokoroThreads, VOICES, voiceNamed } from './voice/voices.js';
 import { averageVoice, TEACHING_LINES, TEACHING_SECONDS, withLearned } from './voiceprint.js';
@@ -330,6 +331,8 @@ let nowPlaying = null;
 let ducker = null;
 /** The screen watched while a task runs (eyes.js): this Mac's own, never a server's. */
 let eyes = null;
+/** The border round the screen while he has the pointer and keys (glow.js): this Mac's own, never a server's. */
+let glow = null;
 /** What the running driver can do beyond the first of them (its hello): one built before a thing is never asked for it. */
 let driverFeatures = [];
 /** The iPhone helper's Developer Disk Image, mounted from this Mac whenever it can reach the phone (phone-helper-mac.js). */
@@ -665,6 +668,7 @@ function askingPrompt(window_) {
   return {
     show(question, more = {}, asked = {}) {
       window_.show(question, more, asked);
+      glow?.asking(true);
       macAnswered = null;
       const options = Array.isArray(more?.options) && more.options.length ? more.options : more?.open === true ? [] : ['Yes', 'No'];
       // An email waiting on this question (compose.js): its draft's id goes with it, for the card to show its box. A
@@ -674,6 +678,7 @@ function askingPrompt(window_) {
     /** `answer`: what the user answered (Allow, Don't, 👍, an option, their words), undefined when no one did. */
     hide(answer) {
       window_.hide();
+      glow?.asking(false);
       macAnswered = answer === true || answer === false || (typeof answer === 'string' && answer) ? answer : null;
       askingAnswered('local', answer);
       showAsking('local', null);
@@ -1077,7 +1082,7 @@ function heardAloud(text, heard) {
   const across = conversation.speaking || conversation.overlapped(heard?.startedAt);
   const turned = conversation.heard(text, { unsure: !!heard?.unsure, lag: heard?.afterMs, startedAt: heard?.startedAt });
   // Talked to: someone's using him, keys or no keys (a calm moment to update waits: self-update.js).
-  if (turned) noteVoice();
+  if (turned) noteTurn();
   // Their voice, or words he took as said to him: they're there, wherever in the room.
   if (turned || (voiceprint && !heard?.unsure)) presence?.seen('voice');
   if (turned && !across && heard?.learn && heard.voice && voiceprint) learnVoice(heard.voice);
@@ -4176,6 +4181,12 @@ let voiceActiveAt = 0;
 function noteVoice() {
   voiceActiveAt = Date.now();
 }
+/** When something was last said to him, or by him: not just talk in the room, as the one above counts. */
+let turnAt = 0;
+function noteTurn() {
+  turnAt = Date.now();
+  noteVoice();
+}
 /** The latest of those, and on a Mac linked to his server, when the server last used his voice here. */
 const lastTalkedAt = () => Math.max(voiceActiveAt, cloudLink?.voiceAt || 0);
 
@@ -4191,9 +4202,14 @@ function updateBusy() {
   const acting = actingLock.state;
   if (acting.holder || acting.waiting) return 'something is using the computer';
   for (const session of sessions?.list() || []) {
-    if (session.conversation?.busy || session.conversation?.speaking) return (noteVoice(), 'he’s in a conversation');
+    if (session.conversation?.busy || session.conversation?.speaking) return (noteTurn(), 'he’s in a conversation');
   }
-  if (speech?.utterance != null) return (noteVoice(), 'someone is talking');
+  // Till its words are in, not only while it's said: they may be for him.
+  if (speech?.hearing || speech?.utterance != null) return (noteVoice(), 'someone is talking');
+  // Both are kept only in memory, and go on for longer than a short quiet with nothing sent to him; each ends by itself.
+  if (teaching) return 'he’s learning your voice';
+  if (mailBusy) return 'a Google sign-in is open';
+  if (chatLearner?.status().running) return 'he’s reading your imported chats';
   for (const mac of remoteHands?.list() || []) if (mac.running || mac.asking) return `${mac.name} is doing a task`;
   return '';
 }
@@ -4249,6 +4265,8 @@ function startSelfUpdate() {
     busy: updateBusy,
     // Talked to by voice (here, or through a Mac or phone linked to the server), as much as a key pressed.
     activeAt: lastTalkedAt,
+    // Said to him, or typed or clicked on a page of his: all that holds the server back from following a Mac that's ahead.
+    usedAt: () => Math.max(turnAt, webActiveAt),
     linkHold,
     // How long since anyone touched anything: on the server, its website or a linked Mac (as presence counts it).
     idleSeconds: () => (SERVER ? Math.min((Date.now() - webActiveAt) / 1000, remoteHands?.idleSeconds() ?? Infinity) : powerMonitor.getSystemIdleTime()),
@@ -6272,11 +6290,12 @@ async function handsAsked(frame) {
       const doing = () => voiceRunner.run(text, { talking: true, said: frame.said, context: frame.context || {}, ...(frame.by === 'Hermes' ? { outside: true } : {}),
         ...(frame.where === 'computer' || frame.where === 'browser' ? { where: frame.where } : {}),
         ...(Array.isArray(frame.ways) ? { ways: frame.ways.slice(0, 12).map((line) => String(line).slice(0, 120)) } : {}) });
+      // (hands: false: it may be only a search, a text or a script; what does work the Mac says so itself.)
       // Hermes's, from the server: it takes this Mac's turn at the pointer and keys as another app's would, behind any
       // task of the user's and never stopping one (acting-lock.js, assistant.js begin).
       let ran;
       try {
-        ran = frame.by === 'Hermes' ? await actingLock.run('Hermes', doing, { outside: true, maxWaitMs: 4 * 60_000 }) : await doing();
+        ran = frame.by === 'Hermes' ? await actingLock.run('Hermes', doing, { outside: true, hands: false, maxWaitMs: 4 * 60_000 }) : await doing();
       } catch (err) {
         if (err?.code !== 'busy') throw err;
         return { outcome: { ok: false, text: 'The computer was busy with another task the whole time, so nothing was done. Try once more later.' } };
@@ -6725,7 +6744,11 @@ async function start() {
   }
   // Something waiting its turn at the pointer and keys with no pill line of its own (another app's use_computer, a
   // spoken command's click): said on a toast. A task of his says it on the pill (assistant.js acting).
-  actingLock.configure({ log, notify: ({ who }) => overlays?.toast(WAITING_LINE, { detail: `${who.charAt(0).toUpperCase()}${who.slice(1)} goes next.` }) });
+  // And whoever has it now is what the border round the screen goes by (glow.js). Not in a dry run, which touches nothing.
+  if (!SERVER && process.platform === 'darwin' && !env.JESTER_DRIVER_DRY && !env.JESTER_NO_OVERLAY) {
+    glow = createGlow({ binary: () => glowPath({ resourcesPath: BIN }), spawnImpl: spawnChild, log });
+  }
+  actingLock.configure({ log, notify: ({ who }) => overlays?.toast(WAITING_LINE, { detail: `${who.charAt(0).toUpperCase()}${who.slice(1)} goes next.` }), change: (now) => glow?.turn(now) });
   voiceRunner = createVoiceRunner({
     // A spoken command's own clicks and keys wait their turn behind any task at work (acting-lock.js).
     driver: actingDriver(input),
@@ -6774,7 +6797,7 @@ async function start() {
       },
       inquire: (asked) => assistant.inquire(asked),
       // Another app's computer use waits its turn behind whatever's at work, and has it while it works (acting-lock.js).
-      acting: (work, options) => actingLock.run('an app using Jester’s tools', work, { ...options, maxWaitMs: 4 * 60_000 }),
+      acting: (work, options) => actingLock.run('an app using Jester’s tools', work, { ...options, hands: false, maxWaitMs: 4 * 60_000 }),
       recall: (query) => vaultMemory.recall(query, { history: [] }),
       find: async (name) => {
         const { ok, text } = await findFiles(name);
@@ -7550,6 +7573,7 @@ if (!app.requestSingleInstanceLock()) {
     // Other apps' sound given back, and its helper ended (it gives it back by itself too, once Jester's gone).
     void ducker?.stop();
     eyes?.quit();
+    glow?.stop();
     phoneHelperMac?.stop();
     calendars?.stop();
     presence?.stop();

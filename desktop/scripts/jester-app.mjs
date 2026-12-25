@@ -33,6 +33,7 @@ import { buildLocation } from './build-location.mjs';
 import { buildMessages } from './build-messages.mjs';
 import { buildDucker } from './build-ducker.mjs';
 import { buildEyes } from './build-eyes.mjs';
+import { buildGlow } from './build-glow.mjs';
 
 const here = fileURLToPath(import.meta.url);
 const desktop = path.resolve(path.dirname(here), '..');
@@ -212,6 +213,12 @@ export function jesterApp({ log = (line) => console.log(line) } = {}) {
     buildEyes({ log });
   } catch (err) {
     log(`${err.message}\nUntil it's built, he reads the window again after each step instead of watching it.`);
+  }
+  // The border round the screen while he has it (glow.js): built the same way.
+  try {
+    buildGlow({ log });
+  } catch (err) {
+    log(`${err.message}\nUntil it's built, there's no border round the screen while he works.`);
   }
   const wanted = recipe();
   const have = fs.existsSync(JESTER_APP) ? madeFrom(JESTER_APP) : null;

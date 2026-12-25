@@ -10,6 +10,8 @@ native/jester-messages/build/
 native/jester-ducker/build/
 # His live eyes' helper (scripts/build-eyes.mjs builds it).
 native/jester-eyes/build/
+# The screen border's helper (scripts/build-glow.mjs builds it).
+native/jester-glow/build/
 # Rust build output.
 native/jester-driver/target/
 # The watch's Bluetooth helper (npm run watch), and Xcode's per-user files.

@@ -51,7 +51,7 @@ function repos(t) {
  * An updater on `mine`: git is real, npm, sudo and the driver's build are faked and counted (`calls`).
  * `fail`: what a faked command answers instead of success, by its name.
  */
-function updater(r, { role = 'mac', busy = () => '', idle = () => Infinity, activeAt, linkHold, fail = {}, stamp, tools, platform = 'darwin', file } = {}) {
+function updater(r, { role = 'mac', busy = () => '', idle = () => Infinity, activeAt, usedAt, soonPollMs, linkHold, fail = {}, stamp, tools, platform = 'darwin', file } = {}) {
   const calls = [];
   const told = [];
   const restarts = [];
@@ -72,6 +72,8 @@ function updater(r, { role = 'mac', busy = () => '', idle = () => Infinity, acti
     busy,
     idleSeconds: idle,
     ...(activeAt ? { activeAt } : {}),
+    ...(usedAt ? { usedAt } : {}),
+    ...(soonPollMs ? { soonPollMs } : {}),
     ...(linkHold ? { linkHold } : {}),
     restart: () => restarts.push(r.head()),
     tell: (text) => told.push(text),
@@ -250,7 +252,7 @@ test('no command line tools: no helper is tried (macOS would put its own window 
   const back = updater(r, { stamp: { commit: after, time: 2 } });
   back.self.start({ auto: false });
   back.self.stop();
-  assert.match(back.told[0], /couldn’t build my helpers \(ducker, location, messages and eyes\), so I’m on what I had: .*npm run ducker && npm run location/);
+  assert.match(back.told[0], /couldn’t build my helpers \(ducker, location, messages, eyes and glow\), so I’m on what I had: .*npm run ducker && npm run location/);
 });
 
 test('the server (Linux) has no Mac helpers: none is built, updated or missing', async (t) => {
@@ -554,7 +556,8 @@ test('a linked piece on something newer brings the look forward; a downloaded Je
   assert.equal(self.peer({ commit: 'b'.repeat(40), time: 5000 }, 'the server'), true);
   for (let i = 0; i < 100 && !restarts.length; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
   assert.deepEqual(restarts, [after], 'looked, found it, and took it, all being calm');
-  assert.equal(self.peer({ commit: 'e'.repeat(40), time: 6000 }, 'the server'), false, 'not looked at again so soon');
+  assert.equal(self.peer({ commit: 'b'.repeat(40), time: 5000 }, 'the server'), false, 'not looked at again so soon for the same one');
+  assert.equal(self.peer({ commit: 'e'.repeat(40), time: 6000 }, 'the server'), true, 'another is news');
 
   const packaged = updater(r, { stamp: { commit: 'c'.repeat(40), time: 1000, packaged: true } });
   assert.equal(packaged.self.peer({ commit: 'd'.repeat(40), time: 5000 }), true);
@@ -562,4 +565,68 @@ test('a linked piece on something newer brings the look forward; a downloaded Je
   assert.equal(packaged.told.length, 1, 'once');
   assert.ok(packaged.told[0].includes(RELEASES_URL));
   assert.equal((await packaged.self.check()).state, 'packaged');
+});
+
+test('the server follows a Mac that’s ahead with no minutes of quiet: only nothing going on, and nobody just talking to him', async (t) => {
+  const r = repos(t);
+  const after = r.push({ 'desktop/src/main/a.js': 'export const a = 2;\n' });
+  const until = async (done) => {
+    for (let i = 0; i < 100 && !done(); i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  // As on 2026-12-24: they're at the Mac's keyboard, and people are talking in the room.
+  const here = { idle: () => 0, activeAt: () => Date.now() };
+  let used = Date.now();
+  let busy = '';
+  const { self, restarts } = updater(r, { ...here, role: 'server', platform: 'linux', busy: () => busy, usedAt: () => used, soonPollMs: 20, stamp: { commit: r.head(), time: 1000 } });
+  await self.check();
+  assert.match(await self.poll(), /^waiting: in use/, 'by itself it still waits for quiet');
+  assert.equal(self.peer({ commit: after, time: 5000 }, 'the Mac'), true);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(restarts, [], 'they had just said something to him');
+  used = Date.now() - 25_000;
+  busy = 'a task is running';
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.deepEqual(restarts, [], 'nor in the middle of a task');
+  busy = '';
+  await until(() => restarts.length);
+  assert.deepEqual(restarts, [after]);
+  self.stop();
+});
+
+test('a Mac behind the server still waits for its own quiet: starting again there takes his window from under them', async (t) => {
+  const r = repos(t);
+  r.push({ 'desktop/src/main/a.js': 'export const a = 2;\n' });
+  const { self, restarts } = updater(r, { idle: () => 0, usedAt: () => 0, soonPollMs: 20, stamp: { commit: r.head(), time: 1000 } });
+  assert.equal(self.peer({ commit: 'b'.repeat(40), time: 5000 }, 'the server'), true);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual(restarts, []);
+  assert.ok(self.state.pending);
+});
+
+test('following a Mac is over once it’s in or has failed: the next update waits for its quiet as any does', async (t) => {
+  const r = repos(t);
+  r.push({ 'desktop/package-lock.json': '{"lockfileVersion":3,"p":2}\n' });
+  const { self, restarts, told } = updater(r, { role: 'server', platform: 'linux', idle: () => 0, activeAt: () => Date.now(), usedAt: () => Date.now() - 25_000, soonPollMs: 20, fail: { 'npm ci': 'no network' }, stamp: { commit: r.head(), time: 1000 } });
+  assert.match(self.quietNow(), /^in use/);
+  assert.equal(self.peer({ commit: 'b'.repeat(40), time: 5000 }, 'the Mac'), true);
+  for (let i = 0; i < 100 && !told.length; i += 1) await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.match(told[0], /npm ci failed/);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.match(self.quietNow(), /^in use/, 'no longer in a hurry');
+  r.push({ 'desktop/src/main/a.js': 'export const a = 9;\n' });
+  assert.equal((await self.check()).state, 'pending');
+  assert.match(await self.poll(), /^waiting: in use/);
+  assert.deepEqual(restarts, []);
+});
+
+test('a Mac that comes back while the server is already looking is followed all the same', async (t) => {
+  const r = repos(t);
+  const after = r.push({ 'desktop/src/main/a.js': 'export const a = 2;\n' });
+  const { self, restarts } = updater(r, { role: 'server', platform: 'linux', idle: () => 0, usedAt: () => Date.now() - 25_000, soonPollMs: 20, stamp: { commit: r.head(), time: 1000 } });
+  const look = self.check();
+  assert.equal(self.peer({ commit: after, time: 5000 }, 'the Mac'), true);
+  assert.equal((await look).state, 'pending');
+  for (let i = 0; i < 100 && !restarts.length; i += 1) await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(restarts, [after]);
+  self.stop();
 });

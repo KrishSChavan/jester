@@ -126,7 +126,7 @@ export function tightLine(tiles) {
 }
 
 /** How much smaller than its place a window may be, and still be said to fill it: a terminal goes by whole letters. */
-const SLACK = 24;
+export const SLACK = 24;
 
 /**
  * What was arranged, in as few words as will do: "Spotify’s on the left and VS Code’s on the right, half each."

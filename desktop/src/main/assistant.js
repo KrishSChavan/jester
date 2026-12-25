@@ -237,10 +237,12 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
    * (another app's use_computer, Hermes, a spoken command's clicks), with the pill saying so meanwhile. UNTURNED
    * when it was stopped before its turn came. The turn's given up as the work ends, however it ends.
    */
-  async function acting(task, who, work) {
+  async function acting(task, who, work, { hands = true } = {}) {
     try {
       return await lock.run(who, work, {
         signal: task.controller.signal,
+        // Only pointing things out ("how do I…?"): the computer is still theirs, and no border says otherwise (glow.js).
+        hands,
         // The user's own: ahead of another app's or Hermes's waiting (acting-lock.js).
         first: task.byUser === true,
         onWait: () => {
@@ -630,7 +632,7 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
             else if (step.phase === 'invalid') log(`assistant reply unusable${step.code ? ` (${step.code})` : ''}:`, `${step.detail}${thoughtLine()}`);
             else if (step.phase === 'unseen') log('assistant couldn’t read the screen:', step.detail);
           }
-        }));
+        }), { hands: !show });
         // Stopped while it waited its turn: nothing was done.
         if (result === UNTURNED) return null;
         log('assistant:', JSON.stringify(goal), '→', result.cancelled ? 'cancelled' : result.ok ? 'done' : 'not done', JSON.stringify(result.say), `· ${result.actions} steps · ${result.calls} model calls${result.pictures ? ` · ${result.pictures} picture${result.pictures > 1 ? 's' : ''}` : ''} · ${clock.summary()}`);
@@ -728,10 +730,11 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
     /**
      * `only`: stop that task, if it's still the one at work (a search's Stop, clicked as it ended). `commands`: the
      * spoken commands' clicks and keys waiting their turn (or at work) are stopped too (acting-lock.js stopCommands):
-     * Stop is for everything, but not when another app calls off its own task (main.js).
+     * Stop is for everything, but not when another app calls off its own task (main.js). `butMine`: called by a spoken
+     * command taking over from the task, which isn't stopped itself.
      */
-    async cancel(only = null, { commands = !only } = {}) {
-      if (commands) lock.stopCommands?.();
+    async cancel(only = null, { commands = !only, butMine = false } = {}) {
+      if (commands) lock.stopCommands?.({ butMine });
       const task = current;
       if (!task || (only && task !== only)) return;
       task.controller.abort();
