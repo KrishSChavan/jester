@@ -9,6 +9,7 @@
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
+import { fromPhrase } from './voice/phrase.js';
 
 /** Enough for three sentences or so. */
 export const SPOKEN_CHARS = 400;
@@ -522,14 +523,21 @@ export const runsOn = (piece) => !PAUSES.test(piece);
 
 /**
  * @param {object} deps
- * @param {{sound:(text:string, options:{signal?:AbortSignal, tight?:boolean}) => Promise<{bytes:Uint8Array|null, type:string, seconds?:number, tookMs?:number, made?:number}|null>, where?:string}|null} [deps.voice]  his own voice: null from `sound` when it isn't there; `tight` for a piece that runs on into the next; how long a sound lasts and took to make, when it says, is how quickly it's measured to be; `made`, a sound made and kept where it's played (web-gateway.js createRemoteVoice), and `where`, which place it's being made in now
- * @param {(bytes:Uint8Array|null, type:string, options?:{queued?:boolean, made?:number}) => Promise<void>} deps.play  `queued`: started as what's playing ends, not in its place; `made`: the sound kept where it's played
+ * @param {{sound:(text:string, options:{signal?:AbortSignal, tight?:boolean}) => Promise<{bytes:Uint8Array|null, type:string, seconds?:number, tookMs?:number, made?:number}|null>, where?:string, keeps?:(made:number) => boolean}|null} [deps.voice]  his own voice: null from `sound` when it isn't there; `tight` for a piece that runs on into the next; how long a sound lasts and took to make, when it says, is how quickly it's measured to be; `made`, a sound made and kept where it's played (web-gateway.js createRemoteVoice), and `where`, which place it's being made in now; `keeps`, whether it's still there to play again
+ * @param {(bytes:Uint8Array|null, type:string, options?:{queued?:boolean, made?:number, near?:number}) => Promise<void>} deps.play  `queued`: started as what's playing ends, not in its place; `made`: the sound kept where it's played; `near`: from the start of the phrase that many seconds into it
  * @param {() => void} deps.stopPlaying
  * @param {{say:Function, stop:Function}} deps.system
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createSpeaker({ voice = null, play, stopPlaying, system, log = () => undefined }) {
+export function createSpeaker({ voice = null, play, stopPlaying, system, log = () => undefined, now = () => performance.now() }) {
   let controller = null;
+  /**
+   * The line being said, for pause, resume and heard: `at`, the piece playing ({index, since, from, seconds}: when it
+   * began, how far in that was, how long it lasts); `held`, while it's paused ({over, let}: resolved when it isn't any
+   * more); `back`, it's been paused, and what was playing has to be said again; `again`, from where ({index, into});
+   * `most`, how much of it was heard, 0 to 1, as he was last paused; `byComputer`, its voice has taken over.
+   */
+  let saying = null;
   /** A piece's sound, being made ahead of its turn (prepare): the piece, and the sound or null. */
   let ahead = null;
   /**
@@ -562,6 +570,15 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
         if (!signal?.aborted) log('Jester’s voice:', err.message);
         return null;
       });
+  };
+
+  /** How much of the line's been heard, 0 to 1, by its characters: the pieces before this one, and this one's share. */
+  const share = (line) => {
+    const { at, pieces } = line;
+    if (!at) return line.most;
+    const sum = (list) => list.reduce((total, piece) => total + piece.length, 0);
+    const part = at.seconds > 0 ? Math.min(1, (at.from + (now() - at.since) / 1000) / at.seconds) : 0;
+    return Math.min(1, Math.max(line.most, (sum(pieces.slice(0, at.index)) + part * pieces[at.index].length) / Math.max(1, sum(pieces))));
   };
 
   return {
@@ -599,45 +616,117 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
       });
       /** The piece playing, handed over: its place in the line, and its end (an error, or null when it played). */
       let current = null;
+      const line = { pieces, at: null, held: null, back: false, again: null, most: 0, byComputer: false };
+      saying = line;
+      signal.addEventListener('abort', () => {
+        line.held?.let();
+        if (saying === line) saying = null;
+      }, { once: true });
+      /** What's just been handed over has begun, or will the moment the piece before it ends. */
+      const playing = (index, sound, from = 0) => (line.at = { index, since: now(), from, seconds: Number(sound.seconds) || 0 });
+      /** Paused, or he was a moment ago (`back`): waited out, and he goes on from where he was (`again`). */
+      const waited = async () => {
+        while (line.held) await line.held.over;
+        line.back = false;
+      };
       /** What's left of the line, in the computer's voice, from piece `from` on: after the piece playing ends. */
       const rest = async (from) => {
         stopPlaying();
         begin();
+        line.byComputer = true;
         await system.say(pieces.slice(from).join(' '));
       };
-      for (let index = 0; index < pieces.length; index++) {
-        const sound = await sounds[index];
-        if (index === 0) signal.removeEventListener('abort', dropEarly);
-        if (signal.aborted) return;
-        if (!sound) {
-          // His own voice isn't there, or failed part-way: the computer's says what's left, once his has.
-          const failed = current && (await current.ended);
-          if (signal.aborted) return;
-          if (failed) log('Jester’s voice:', failed.message);
-          return void (await rest(failed ? current.index : index));
-        }
-        begin();
-        // Queued behind the piece playing, it starts as that one ends, with no gap: a sentence never waits to hear
-        // that the one before it is over (2026-11-19, a pause at the end of every sentence).
-        const ended = play(sound.bytes, sound.type, { queued: !!current, ...(sound.made !== undefined ? { made: sound.made } : {}) }).then(
-          () => null,
-          (err) => err
-        );
-        if (current) {
-          const failed = await current.ended;
-          if (signal.aborted) return;
-          if (failed) {
+      try {
+        for (let index = 0; index <= pieces.length; index++) {
+          if (index === pieces.length) {
+            // All of it's been handed over: the last piece is waited for, and a pause in it as in any other.
+            const failed = current && (await current.ended);
+            if (signal.aborted) return;
+            if (line.back && line.again) {
+              await waited();
+              if (signal.aborted) return;
+              current = null;
+              index = line.again.index - 1;
+              continue;
+            }
+            if (!failed || signal.aborted) return;
             log('Jester’s voice:', failed.message);
             return void (await rest(current.index));
           }
+          let sound = await sounds[index];
+          if (index === 0) signal.removeEventListener('abort', dropEarly);
+          if (signal.aborted) return;
+          if (line.back) {
+            await waited();
+            if (signal.aborted) return;
+            current = null;
+            if (line.again) {
+              index = line.again.index - 1;
+              continue;
+            }
+          }
+          // Said again after a pause: from the start of the phrase he was on, where its sound is here; and one that was
+          // made where it's played is made again if it isn't kept there (an older page, or another device by now).
+          let from = 0;
+          if (line.again && sound) {
+            if (sound.made !== undefined && !voice.keeps?.(sound.made)) {
+              sounds[index] = made(pieces[index], signal, pace);
+              sound = await sounds[index];
+              if (signal.aborted) return;
+              // Paused again meanwhile: from the same place.
+              if (line.back) {
+                index -= 1;
+                continue;
+              }
+            }
+            if (index === line.again.index && sound?.bytes) {
+              const phrase = fromPhrase(sound.bytes, line.again.into);
+              sound = { ...sound, bytes: phrase.bytes };
+              from = phrase.from;
+            } else if (index === line.again.index && sound?.made !== undefined) sound = { ...sound, near: line.again.into };
+          }
+          if (!sound) {
+            // His own voice isn't there, or failed part-way: the computer's says what's left, once his has.
+            const failed = current && (await current.ended);
+            if (signal.aborted) return;
+            if (line.back && line.again) {
+              await waited();
+              if (signal.aborted) return;
+              current = null;
+              index = line.again.index - 1;
+              continue;
+            }
+            if (failed) log('Jester’s voice:', failed.message);
+            return void (await rest(failed ? current.index : index));
+          }
+          begin();
+          // Queued behind the piece playing, it starts as that one ends, with no gap: a sentence never waits to hear
+          // that the one before it is over (2026-11-19, a pause at the end of every sentence).
+          const ended = play(sound.bytes, sound.type, { queued: !!current, ...(sound.made !== undefined ? { made: sound.made, ...(sound.near ? { near: sound.near } : {}) } : {}) }).then(
+            () => null,
+            (err) => err
+          );
+          if (current) {
+            const failed = await current.ended;
+            if (signal.aborted) return;
+            if (line.back) {
+              await waited();
+              if (signal.aborted) return;
+              current = null;
+              index = line.again.index - 1;
+              continue;
+            }
+            if (failed) {
+              log('Jester’s voice:', failed.message);
+              return void (await rest(current.index));
+            }
+          }
+          current = { index, ended };
+          playing(index, sound, from);
         }
-        current = { index, ended };
+      } finally {
+        if (saying === line) saying = null;
       }
-      if (!current) return;
-      const failed = await current.ended;
-      if (signal.aborted || !failed) return;
-      log('Jester’s voice:', failed.message);
-      await rest(current.index);
     },
     /** A line that's about to be said, after the one being said now: its start is made meanwhile, so no gap. */
     prepare(text, { pace = 1 } = {}) {
@@ -649,6 +738,38 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
       const preparing = new AbortController();
       ahead = first ? { text: first, pace, timing, where: where(), controller: preparing, made: made(first, preparing.signal, pace) } : null;
     },
+    /**
+     * Quiet now, with everything kept: his place, the sound made and being made, and what's still to say. The player
+     * is only told to stop, as it always could be, so every page and app can be paused, however old.
+     * @returns {boolean} false when he can't be: the computer's own voice has no place to go on from
+     */
+    pause() {
+      const line = saying;
+      if (!line) return true;
+      if (line.byComputer) return false;
+      if (line.held) return true;
+      line.most = share(line);
+      const { at } = line;
+      line.again = at ? { index: at.index, into: at.from + (now() - at.since) / 1000 } : line.again;
+      line.at = null;
+      const held = {};
+      held.over = new Promise((resolve) => {
+        held.let = () => {
+          line.held = null;
+          resolve();
+        };
+      });
+      line.held = held;
+      line.back = true;
+      stopPlaying();
+      return true;
+    },
+    /** On from the start of the phrase he was on. */
+    resume() {
+      saying?.held?.let();
+    },
+    /** How much of the line being said has been heard, 0 to 1; null with none being said. */
+    heard: () => (saying ? share(saying) : null),
     stop() {
       ahead?.controller.abort();
       ahead = null;

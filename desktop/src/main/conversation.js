@@ -25,7 +25,7 @@
 
 import { abilitiesPart } from './abilities.js';
 import { briefly, NOT_SEEN } from './brief-done.js';
-import { askedLast, brainPrompt, CHAT, FIRST_LEAST, LENGTH, MAX_ROUNDS, resultBlock, sentencesSoFar } from './brain.js';
+import { askedLast, brainPrompt, cutLast, CHAT, FIRST_LEAST, LENGTH, MAX_ROUNDS, resultBlock, sentencesSoFar } from './brain.js';
 import { toolKeep } from '../../../jester-extension/src/common/allowed.js';
 import { createTools } from './mcp/tools.js';
 import { cardsFor, connectionById, connectionOf, directory, gistOf, insteadLine, inSentence, standing, standingLine } from './connections.js';
@@ -36,6 +36,7 @@ import { asMessages, dueToFold, fitTo, LONG_REPLY, marksOf, notesEntry, notesIn,
 import { ago, askedToForget, mayAskToForget, verbatim } from './vault-memory.js';
 import { PATHS } from './vault.js';
 import { ringStopAsked } from './ring.js';
+import { bargeIn } from './barge-in.js';
 import { FINISHED } from './turn.js';
 import { addressed, nameAt, named } from './wake.js';
 import { sourcesOf } from './research-sources.js';
@@ -154,6 +155,13 @@ const REPLY_TOKENS = LONG_REPLY;
 const TOOL_TOKENS = LONG_REPLY + 100;
 /** A reply that's being said as it's written may go on being written this long: a cloud model still has ten seconds to begin. */
 const WRITING_MS = 60000;
+/**
+ * Paused for a voice over his, he waits this long after the last of it for its words. They come about a second after it
+ * ends; none by then, and he stays quiet and listens, as for any interruption.
+ */
+const HELD_MS = 2500;
+/** How much of what he hadn't got to is told to his model, when he's talked over. */
+const UNSAID_CHARS = 400;
 /** He's been quiet this long, and nobody's talking, before what no longer fits is folded into notes (fold). */
 const FOLD_AFTER_MS = 2500;
 /** Earlier conversations given in one conversation, before they're started over with only what bears on it now. */
@@ -1018,7 +1026,7 @@ const cutShort = (said) => ({ say: sentencesSoFar(`${said} `) || String(said).tr
  */
 export async function askModel({ request, text, history, earlier = [], context = '', situation = '', live = {}, can = {}, notes = true, tasks = false, scripts = null, mood = '', unnamed = false, aside = '', signal, date = new Date(), onFirst = null, onMore = null, fit = null, reading = false }) {
   // `aside`: how these words reached him, when it isn't plainly: overheard, his name only within them, what was said before.
-  const recalled = quoted(situation, context, lookedUpLine(history), moodLine(mood), askedLast(history), aside || (unnamed ? UNNAMED_LINE : ''));
+  const recalled = quoted(situation, context, lookedUpLine(history), moodLine(mood), askedLast(history), cutLast(history), aside || (unnamed ? UNNAMED_LINE : ''));
   const quiet = !unnamed ? null : /^\s*(?:```(?:json)?\s*)?\{\s*"forYou"\s*:\s*false/;
   const { json: whole, text: part } = await request({
     // The prompt spells the reply out, and it's waited on: Claude isn't held to the schema (model-client.js `plain`).
@@ -1200,6 +1208,13 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   let hushes = 0;
   let talking = 0;
   let currentSpeech = null;
+  /**
+   * He's paused, while what came over his voice is read (pauseFor): {startedAt, speech, timer}. Everything of his is
+   * kept meanwhile, the reply still being written too: it's only let go once it's an interruption (listenInstead).
+   */
+  let onHold = null;
+  /** The last line he was stopped in the middle of, and what of it was never said, for his model: {heard, rest}. */
+  let cutOffAt = null;
   /** One utterance can interrupt before its final transcript is ready. */
   let interruption = null;
   const overlaps = new Set();
@@ -1403,36 +1418,47 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * next of it that's written, or '' when that was all. `whole`: said in one go, whatever its length (a briefing).
    * `hush`: the count of hushes it was asked under. `clock`: the turn's stopwatch, told when sound begins.
    */
+  /** The last line he said, whole or not. */
+  let spokeLast = null;
   /** How fast he's speaking this turn, against his usual 1: by how they seem (mood.js). */
   let pace = 1;
 
-  async function speakNow(line, { more = null, hush = hushes, clock = null, shown = '', whole = false } = {}) {
-    const speech = { hush, startedAt: now(), overlapGeneration, words: wordsOf(line), interrupted: false };
+  async function speakNow(line, { more = null, hush = hushes, clock = null, shown = '', whole = false, record = null } = {}) {
+    // `record`: how it's kept in the conversation, for when he's cut off in it (cutShort).
+    const speech = { hush, startedAt: now(), overlapGeneration, words: wordsOf(line), interrupted: false, record, said: [], saying: false, shown: '' };
     currentSpeech = speech;
     talking += 1;
-    const said = [];
+    const { said } = speech;
     try {
       for (let next = line; next; next = more ? await more() : '') {
         if (said.length && hush !== hushes) return;
         const parts = whole ? [next] : spokenParts(next);
         for (const [index, part] of parts.entries()) {
+          // Paused between two parts of it: the next waits as well.
+          if (onHold?.speech === speech) await onHold.over;
+          if (said.length && hush !== hushes) return;
           const first = !said.length;
           said.push(part);
           speech.words = wordsOf(said.join(' '));
           // `shown`: what the pill shows in its place, for a line whose words aren't for the screen (a code's figures).
           // A long answer's shown a part at a time, as it's said.
           const all = said.join(' ');
-          show({ phase: 'speaking', text: shown || (all.length > SPOKEN_CHARS ? part : all) });
+          speech.shown = shown || (all.length > SPOKEN_CHARS ? part : all);
+          speech.saying = true;
+          show({ phase: 'speaking', text: speech.shown });
           const saying = speaker.say(part, { ...(first ? { onSound: () => clock?.sound() } : {}), pace });
           // The start of what follows is made meanwhile, so there's no gap.
           if (parts[index + 1]) speaker.prepare?.(parts[index + 1], { pace });
           await saying;
+          speech.saying = false;
           if (hush !== hushes) return;
         }
       }
     } finally {
       talking -= 1;
+      if (onHold?.speech === speech) letHeldGo();
       if (currentSpeech === speech) currentSpeech = null;
+      spokeLast = speech;
       quietUntil = speech.interrupted ? 0 : now() + QUIET_MS;
       lately.push({ at: now(), startedAt: speech.startedAt, overlapGeneration: speech.overlapGeneration, words: wordsOf(said.join(' ')) });
       if (!talking && !speech.interrupted) {
@@ -1559,9 +1585,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     const line = spokenLine(text, full ? { limit: 16000 } : long ? { limit: SPOKEN_LONG } : undefined);
     if (!line) return Promise.resolve();
     // Research stays complete in chat even when its spoken version is shorter.
-    memory.add('jester', keepLine ? writtenLine(keepLine) : sourceCards.length ? writtenLine(text) : line, ...more);
+    const keptAs = keepLine ? writtenLine(keepLine) : sourceCards.length ? writtenLine(text) : line;
+    memory.add('jester', keptAs, ...more);
     const hush = hushes;
-    const spoken = queue.then(() => (hush === hushes ? speakNow(line, { hush, clock, whole: full }) : undefined));
+    const spoken = queue.then(() => (hush === hushes ? speakNow(line, { hush, clock, whole: full, record: { text: keptAs, asSaid: keptAs === line } }) : undefined));
     queue = spoken.catch((err) => log('couldn’t say it:', err.message));
     return full ? spoken : queue;
   }
@@ -1597,7 +1624,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       if (part) handed = `${handed} ${part}`;
       return part;
     };
-    const spoken = queue.then(() => (hush === hushes ? speakNow(first, { more, hush, clock }) : undefined));
+    /** Not in the conversation until it's all written (finish): cut off before that, what was heard of it goes in then. */
+    const record = { text: '', asSaid: true, ahead: () => next, close: () => ((settled = true), (next = ''), wake()) };
+    const spoken = queue.then(() => (hush === hushes ? speakNow(first, { more, hush, clock, record }) : undefined));
     queue = spoken.catch((err) => log('couldn’t say it:', err.message));
     return {
       add(sofar) {
@@ -1615,7 +1644,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         const rest = carried ? line.slice(handed.length).trim() : line;
         const kept = takeHeld();
         const extra = [...(Array.isArray(cards) ? cards.filter(Boolean) : []), ...kept];
-        memory.add('jester', carried ? line : `${handed} ${line}`.trim(), ...(card || extra.length ? [{ ...(card ? { card } : {}), ...(extra.length ? { cards: extra } : {}), ...(kept.untrusted ? { untrusted: true } : {}) }] : []));
+        record.text = carried ? line : `${handed} ${line}`.trim();
+        memory.add('jester', record.text, ...(card || extra.length ? [{ ...(card ? { card } : {}), ...(extra.length ? { cards: extra } : {}), ...(kept.untrusted ? { untrusted: true } : {}) }] : []));
         ready(rest);
         return queue;
       },
@@ -1669,11 +1699,133 @@ export function createConversation({ chat, speaker, memory, recollections, comma
 
   function hush() {
     hushes += 1;
+    letHeldGo();
     speaker.stop();
+  }
+
+  /** Whether anything he's asked is waiting for its answer: "yeah" is one then, and never only a nod. */
+  function awaitsAnswer() {
+    const at = now();
+    return !!assistant.asking || at < expectUntil || (!!question && at < question.until)
+      || [workOffer, briefingOffer, searchClarification].some((offer) => !!offer && !(offer.expiresAt <= at));
+  }
+
+  /** What of a line's been heard, as it was written: whole words, and never more than he'd got to. Null when his voice can't say. */
+  function heardOf(speech) {
+    if (typeof speaker.heard !== 'function') return null;
+    const part = speech.said.at(-1) || '';
+    const share = speech.saying ? speaker.heard() ?? 0 : 1;
+    let heard = part;
+    if (share < 1) {
+      const upTo = Math.floor(part.length * share);
+      heard = part.slice(0, upTo);
+      if (/\S/.test(part[upTo] || '')) heard = heard.slice(0, heard.search(/\S*$/));
+    }
+    return [...speech.said.slice(0, -1), heard.trim()].filter(Boolean).join(' ');
+  }
+
+  /**
+   * Whether he's asking something about now: in the sentence he's on, the one before it (an answer comes a moment
+   * after its question) or the next (a page far away may be a little further on than he's been told).
+   */
+  function asksNow(speech) {
+    const line = [...speech.said, speech.record?.ahead?.() || ''].filter(Boolean).join(' ');
+    const at = (heardOf(speech) ?? '').length;
+    const sentences = [...line.matchAll(/[^.!?…]+[.!?…]*["'”’)]*/g)].map((match) => ({ from: match.index, text: match[0] }));
+    const on = Math.max(0, sentences.findLastIndex(({ from }) => from <= at));
+    return sentences.slice(Math.max(0, on - 1), on + 2).some(({ text }) => text.includes('?') || asksYou(text));
+  }
+
+  /**
+   * Whether what came over his voice could be only a nod ("mm-hmm"), so he may go on after it. Only where a voiceprint
+   * says it's theirs and his voice can be paused; never while he's asking them anything, or waiting on an answer, nor
+   * with a timer ringing, which a word turns off.
+   */
+  function mayNod(speech) {
+    return !!speech && !speech.interrupted && knowsYou() && typeof speaker.pause === 'function' && !awaitsAnswer() && !ring?.ringing() && !asksNow(speech);
+  }
+
+  /** Their voice, over his: he stops where he is and listens, with everything kept. False when he can't. */
+  function pauseFor(startedAt) {
+    const speech = currentSpeech;
+    if (onHold || !talking || !Number.isFinite(startedAt) || !mayNod(speech) || !speaker.pause()) return false;
+    onHold = { startedAt, speech, timer: null };
+    onHold.over = new Promise((resolve) => (onHold.let = resolve));
+    stillHeld();
+    show({ active: true, start: true, hold: WOKEN_MS });
+    log('talked over: paused, to hear what it is');
+    return true;
+  }
+
+  /** They're still talking: their words are waited for from now. */
+  function stillHeld() {
+    const mine = onHold;
+    clearTimeout(mine.timer);
+    mine.timer = setTimeout(() => {
+      if (onHold !== mine) return;
+      log('no words came of it: he stays quiet');
+      listenInstead({ startedAt: mine.startedAt, verified: true });
+    }, HELD_MS);
+    mine.timer.unref?.();
+  }
+
+  function letHeldGo() {
+    const mine = onHold;
+    onHold = null;
+    clearTimeout(mine?.timer);
+    mine?.let();
+  }
+
+  /** It was nothing to stop for: on from the start of the phrase he was on, and nothing of it's kept. */
+  function goOn(why) {
+    const { speech } = onHold;
+    log(`${why}: he goes on`);
+    show({ phase: 'speaking', text: speech.shown });
+    speaker.resume();
+    letHeldGo();
+  }
+
+  /**
+   * The words of what he's paused for, or none (''). True when he's gone on: they were only a nod. Otherwise he's been
+   * interrupted, as he'd have been at once without the pause, and they're taken as any words over him are. `sofar`:
+   * read at a short pause, so a nod may have more to come ("yeah… but what about Friday?") and is waited on.
+   */
+  function heldWords(text, startedAt, { sofar = false } = {}) {
+    if (!onHold || onHold.startedAt !== startedAt) return false;
+    if (bargeIn(text) === 'acknowledgment') {
+      if (!sofar) goOn(text ? 'only an acknowledgment' : 'no words in it');
+      return !sofar;
+    }
+    listenInstead({ startedAt, verified: true });
+    return false;
+  }
+
+  /** The same, at a short pause; he's stopped speaking by the time it's done, so what's more than a nod is a turn as any other. */
+  async function heldSoFar(text, startedAt) {
+    heldWords(text, startedAt, { sofar: true });
+    if (!onHold) await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  /** He was stopped in the middle of a line: only what was heard of it is what he said, marked as cut off. */
+  function cutShort(speech) {
+    cutOffAt = null;
+    const heard = speech?.record ? heardOf(speech) : null;
+    if (heard === null) return;
+    const { text, asSaid, ahead, close } = speech.record;
+    const whole = text || [...speech.said, ahead?.() || ''].filter(Boolean).join(' ');
+    close?.();
+    // What's kept isn't what's said (a text's words that stay here, research written out whole): only that he was cut off.
+    if (!asSaid) return void memory.cut?.('jester', text, null);
+    if (text && heard.length >= text.length) return;
+    const kept = heard && `${heard.replace(/[\s,;:–—-]+$/, '')}—`;
+    if (text) memory.cut?.('jester', text, kept);
+    else if (kept) memory.add('jester', kept, { cut: true });
+    cutOffAt = { heard: kept, rest: whole.startsWith(heard) ? whole.slice(heard.length).trim() : '' };
   }
 
   /** Stop output immediately, but leave the user's ongoing audio untouched. */
   function listenInstead({ startedAt, verified = false } = {}) {
+    if (currentSpeech && !currentSpeech.interrupted) cutShort(currentSpeech);
     if (currentSpeech) currentSpeech.interrupted = true;
     const began = Number.isFinite(startedAt) ? startedAt : now();
     interruption = { startedAt: began, verified };
@@ -2581,7 +2733,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // What he's learned of where things like this belong (lessons.js): before their words, and checked before a call.
     lessonsNow = connections?.recall ? connections.recall(text) || [] : [];
     const learnedLine = lessonsNow.length ? connections.lessonLine?.(lessonsNow) || '' : '';
-    const recalled = quoted(known, how.length ? `How they like things done, as they've told you (go by these without asking again): ${how.join('; ')}` : '', stands ? standingLine(stands, extras) : '', learnedLine, context, lookedUpLine(history), moodLine(mood), askedLast(history), aside || (unnamed ? UNNAMED_LINE : ''));
+    const recalled = quoted(known, how.length ? `How they like things done, as they've told you (go by these without asking again): ${how.join('; ')}` : '', stands ? standingLine(stands, extras) : '', learnedLine, context, lookedUpLine(history), moodLine(mood), askedLast(history), cutLast(history), aside || (unnamed ? UNNAMED_LINE : ''));
     const prompt = recalled ? `${recalled}\n${stamped(text, date)}` : stamped(text, date);
     const turnsSoFar = asMessages(history);
     try {
@@ -2959,7 +3111,11 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     const lines = memory.current(Infinity);
     const notes = memory.notes?.() || null;
     const entry = notesEntry(notes);
-    return fitTo(entry ? [entry, ...lines.slice(notes.covers)] : lines, PAID_ROOM);
+    const fitted = fitTo(entry ? [entry, ...lines.slice(notes.covers)] : lines, PAID_ROOM);
+    // Cut off in his last line: what he hadn't got to is told once, as what's said next is answered (cutLast).
+    const last = fitted.at(-1);
+    if (last?.cut && cutOffAt?.rest && cutOffAt.heard === last.text) return [...fitted.slice(0, -1), { ...last, unsaid: cutOffAt.rest.slice(0, UNSAID_CHARS) }];
+    return fitted;
   }
 
   /**
@@ -3218,6 +3374,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * @returns {Promise<boolean>}
    */
   async function ordinary(said, { startedAt } = {}) {
+    if (onHold) await heldSoFar(said, startedAt);
     if (assistant.asking || talking || ring?.ringing() || actedEarly?.startedAt === startedAt) return false;
     if ([workOffer, briefingOffer, searchClarification].some((offer) => offer && !(offer.expiresAt <= now()))) return false;
     const { woken, rest } = addressed(said);
@@ -3752,6 +3909,11 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     return null;
   }
 
+  /** "Mm-hmm", begun over his voice and too short to have paused him, or as he said his last word: nothing to answer. */
+  function nodded(text, startedAt, { unsure, woken }) {
+    return !unsure && !woken && overlappedSpeech(startedAt) && bargeIn(text) === 'acknowledgment' && mayNod(currentSpeech || spokeLast);
+  }
+
   /** What they said in the half minute before, that wasn't to him, oldest first; '' with none, or once it's stale. */
   function saidBefore() {
     passedBy = passedBy.filter((line) => now() - line.at < PASSED_MS);
@@ -3875,6 +4037,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         if (answers) {
           // He needn't finish asking what's been answered.
           if (talking) hush();
+        } else if (nodded(text, startedAt, { unsure, woken })) {
+          return passed('', 'only an acknowledgment, over what he was saying');
         } else if (cutsIn(meant, unsure)) {
           listenInstead({ startedAt, verified: sure });
           cutIn = interruption;
@@ -3882,6 +4046,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       }
     }
     // A short interruption can finish after playback's quiet guard expires.
+    if (!cutIn && overlapped && nodded(text, startedAt, { unsure, woken })) return passed('', 'only an acknowledgment, over what he was saying');
     if (!cutIn && overlapped && cutsIn(meant, unsure)) {
       listenInstead({ startedAt, verified: sure });
       cutIn = interruption;
@@ -4039,6 +4204,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         log('heard and let pass — being said as the pill was hidden');
         return undefined;
       }
+      if (heldWords(text, startedAt)) return undefined;
       if (!acted) return receive(text, { unsure, lag, startedAt });
       // Taken at the short pause already (actEarly): the same words aren't done twice.
       actedEarly = null;
@@ -4068,7 +4234,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       leaveNotes();
       if (begunBeforeHidden(timing.startedAt)) return Promise.resolve();
       const read = (earlyReads += 1);
-      return actEarly(text, timing, read)
+      const taken = onHold ? heldSoFar(text, timing.startedAt).then(() => actEarly(text, timing, read)) : actEarly(text, timing, read);
+      return taken
         .then((acted) => (acted || read !== earlyReads ? undefined : ponder(text, timing)))
         .catch((err) => log('couldn’t think ahead:', err.message));
     },
@@ -4085,7 +4252,12 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         const yours = verified && knowsYou();
         // Without a voiceprint, only a "stop" so far (cutsIn).
         const stopped = !knowsYou() && STOP.test(text) && !playbackEcho(text);
-        if (yours || stopped) listenInstead({ startedAt, verified: yours });
+        if (!onHold && yours && pauseFor(startedAt)) return;
+        if ((yours && !onHold) || stopped) listenInstead({ startedAt, verified: yours });
+      }
+      if (onHold) {
+        if (onHold.startedAt === startedAt) stillHeld();
+        return;
       }
       if (Number.isFinite(startedAt) && interruption?.startedAt === startedAt) {
         wokenAt = now();
@@ -4105,8 +4277,15 @@ export function createConversation({ chat, speaker, memory, recollections, comma
      * often). If the pill was listening on for it, it goes back to what it was: listening for as long as his window
      * is still open, or gone.
      */
-    notYours({ startedAt } = {}) {
+    notYours({ startedAt, type = 'ended' } = {}) {
       tendNotes();
+      // A cough or a laugh, with no words in it. A voice that turned out not to be theirs after all isn't sure enough
+      // to go on over: he stays quiet and listens.
+      if (onHold && onHold.startedAt === startedAt) {
+        if (type === 'ended') goOn('no words in it');
+        else listenInstead({ startedAt, verified: false });
+        return;
+      }
       if (Number.isFinite(startedAt) && startedAt === cutFor) cutUntil = 0;
       if (!Number.isFinite(startedAt) || startedAt !== heldFor) return;
       heldFor = undefined;

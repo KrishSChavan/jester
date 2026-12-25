@@ -176,7 +176,7 @@ export function startSpeech({ log = () => undefined } = {}) {
         return void pauser?.(null);
       }
       // Over with nothing in it for him: whoever was listening on for it is told.
-      if (message?.type === 'stranger' || message?.type === 'ended') nobody?.({ startedAt: message.startedAt });
+      if (message?.type === 'stranger' || message?.type === 'ended') nobody?.({ startedAt: message.startedAt, type: message.type });
       if (message?.type === 'stranger') {
         if (message.voice) stranger?.(message);
         return log(`speech: not your voice (${message.score.toFixed(2)}, ${message.seconds.toFixed(1)} s)`);

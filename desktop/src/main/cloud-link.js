@@ -17,6 +17,7 @@
  */
 
 import WebSocket from 'ws';
+import { fromPhrase } from './voice/phrase.js';
 
 /** The zone this Mac keeps time in: his server tells the time by it while the Mac's the one talked to (device-zone.js). */
 const zoneName = () => {
@@ -41,6 +42,7 @@ const SERVER_QUIET_MS = 70_000;
 /** A piece of his voice made here and never played (a line cut short) is let go after this long, or past this many. */
 const KEEP_MS = 2 * 60 * 1000;
 const KEEP_MOST = 32;
+const PLAYED_MOST = 3;
 /** A task's steps go up at most this often (the phone's card of it shows the newest): the last one's never dropped. */
 const STEP_MS = 500;
 
@@ -142,6 +144,8 @@ export function createCloudLink({ link: given, device = null, build = null, onWe
   const making = new Map();
   /** Made, and kept until the server says to play them: id → {bytes, type, at}. */
   const kept = new Map();
+  /** The last few played, for one he was stopped in the middle of: the server may ask for it again (speaker.js). */
+  const played = new Map();
   /** A step of the assistant's task waiting to go up (`step`), when one went less than STEP_MS ago. */
   let stepWaiting = null;
   let stepTimer = null;
@@ -212,6 +216,7 @@ export function createCloudLink({ link: given, device = null, build = null, onWe
     for (const controller of making.values()) controller.abort();
     making.clear();
     kept.clear();
+    played.clear();
   }
 
   function connect() {
@@ -230,7 +235,7 @@ export function createCloudLink({ link: given, device = null, build = null, onWe
       tries = 0;
       lastState = '';
       log('cloud: connected to', link.origin);
-      send({ t: 'hello', role: 'mac', device, zone: zoneName(), ...(makesVoice() ? { makesVoice: true } : {}), ...(build ? { build } : {}) });
+      send({ t: 'hello', role: 'mac', device, zone: zoneName(), ...(makesVoice() ? { makesVoice: true } : {}), keepsPlayed: true, ...(build ? { build } : {}) });
       // The one being talked to, when it's this Mac's to say so (`claims`: they're at it). Not on every line opened:
       // until 2026-12-10 a Mac that came back after the server restarted, or after a blip in its Wi-Fi, took him
       // from the phone they were talking through, which went deaf until its page was tapped. Back at the Mac, it's
@@ -264,13 +269,16 @@ export function createCloudLink({ link: given, device = null, build = null, onWe
       if (frame.t === 'voice') onVoice(frame.op === 'open' ? 'open' : 'close');
       else if (frame.t === 'play' && frame.made !== undefined) {
         // A piece made here: played from what's kept.
-        const piece = kept.get(frame.made);
+        const piece = kept.get(frame.made) || played.get(frame.made);
         kept.delete(frame.made);
+        played.delete(frame.made);
         if (!piece) {
           log('cloud: asked to play a piece of his voice that isn’t here');
           return send({ t: 'voice-status', report: { ended: frame.id } });
         }
-        onPlay({ id: frame.id, type: piece.type, bytes: piece.bytes, queued: frame.queued === true });
+        played.set(frame.made, piece);
+        if (played.size > PLAYED_MOST) played.delete(played.keys().next().value);
+        onPlay({ id: frame.id, type: piece.type, bytes: frame.near > 0 ? fromPhrase(piece.bytes, Number(frame.near)).bytes : piece.bytes, queued: frame.queued === true });
       } else if (frame.t === 'play') onPlay(frame.stop ? { stop: true } : { id: frame.id, type: String(frame.type || 'audio/wav'), bytes: Buffer.from(String(frame.bytes || ''), 'base64'), queued: frame.queued === true });
       else if (frame.t === 'make') makesVoice() ? make(frame) : send({ t: 'made', id: frame.id, ok: false, missing: true });
       else if (frame.t === 'unmake') unmake(frame.id);

@@ -7289,7 +7289,10 @@ async function start() {
       speaking += 1;
       return Promise.resolve(speaker.say(...args)).finally(() => (speaking -= 1));
     },
-    stop: () => (speaking > 0 ? speaker.stop() : undefined)
+    stop: () => (speaking > 0 ? speaker.stop() : undefined),
+    pause: () => (speaking > 0 ? speaker.pause() : true),
+    resume: () => (speaking > 0 ? speaker.resume() : undefined),
+    heard: () => (speaking > 0 ? speaker.heard() : null)
   };
   // A conversation is over once it's gone quiet: kept then, rather than when the hour comes round.
   const memory = createConversationLog({

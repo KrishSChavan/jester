@@ -34,6 +34,17 @@ export const askedLast = (history) => {
   return last?.who === 'jester' && /\?["'”’)]*\s*$/.test(String(last.text || '')) ? ASKED_LAST : '';
 };
 
+/**
+ * Said beside their words when they talked over his last line (conversation.js cutShort): where he'd got to, and what
+ * he hadn't, so he can go back to it, or not.
+ */
+export const cutLast = (history) => {
+  const last = history?.at?.(-1);
+  if (last?.who !== 'jester' || !last.cut) return '';
+  const unsaid = String(last.unsaid || '').trim();
+  return `They talked over you, and you stopped: they heard your last line no further than where it ends.${unsaid ? ` You hadn’t yet said: “${unsaid}”.` : ''} Answer what they say now. Go back to the rest only if it still matters to them, or they ask you to go on.`;
+};
+
 /** How many times in one turn his model may be told what its tools did and asked what next: a question, an answer, a try, another. */
 export const MAX_ROUNDS = 6;
 /** A first sentence shorter than this waits for the next: "Sure." alone is no head start. */

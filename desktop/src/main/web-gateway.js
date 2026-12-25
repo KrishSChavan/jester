@@ -44,6 +44,8 @@ const BEAT_MS = 25_000;
  * M4 Pro makes one in well under half a second, and loading Kokoro there first is about half a second more.
  */
 const MAKE_MS = 4000;
+/** How many pieces it's played a client keeps, for one he was stopped in the middle of: the one playing and the one queued. */
+const PLAYED_MOST = 3;
 /** The extension's page policy, with the socket allowed: `'self'` covers wss:// to the same host. */
 const CSP = "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; worker-src 'self'; connect-src 'self'; frame-ancestors 'none'";
 const TYPES = {
@@ -301,6 +303,8 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
   const making = new Map();
   /** Ones it's made and keeps until told to play them: id → the client keeping it. */
   const kept = new Map();
+  /** The last few of those played, by a client that keeps them a moment longer (keepsPlayed): one may be played again. */
+  const played = new Map();
   let makes = 0;
 
   function refuse(response, status, text) {
@@ -642,6 +646,8 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
             // A Mac with his voice on it makes it there, when it's the one being talked to (createRemoteVoice), and so
             // does his iPhone app once it has his voice and makes it faster than here (native/jester-phone VoiceMaker).
             client.makesVoice = frame.makesVoice === true;
+            // What it's played of those it keeps a moment longer, for one he was stopped in the middle of (keepsMade).
+            client.keepsPlayed = frame.keepsPlayed === true;
             client.zone = String(frame.zone ?? '').slice(0, 64);
             client.build = cleanBuild(frame.build) || phoneAppBuild(client.agent);
             // Which Jester this server is, for a piece that's behind to notice (self-update.js).
@@ -708,6 +714,7 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
       log('web: gone', `#${client.id}`);
       for (const asked of [...making.values()]) if (asked.client === client) asked.finish(null);
       for (const [id, keeper] of [...kept]) if (keeper === client) kept.delete(id);
+      for (const [id, keeper] of [...played]) if (keeper === client) played.delete(id);
       onClose(client);
       if (client === voiceClient) {
         // The newest one left that has talked is talked through instead; until one claims it, nobody.
@@ -784,20 +791,28 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
     },
     /**
      * His voice, to the client being talked to. False when there's nobody to play it. `made`: a piece that client
-     * made and kept (make), played from there; false when it's another's, or gone.
+     * made and kept (make), played from there; false when it's another's, or gone. `near`: said again after a pause,
+     * from the start of the phrase that was this many seconds in (voice/phrase.js), where the client can tell.
      */
-    play(id, bytes, type, queued = false, made = undefined) {
+    play(id, bytes, type, queued = false, made = undefined, near = 0) {
       if (!voiceClient) return false;
       if (made !== undefined) {
-        const keeper = kept.get(made);
+        const keeper = kept.get(made) || played.get(made);
         kept.delete(made);
+        played.delete(made);
         if (keeper !== voiceClient) return false;
-        send(voiceClient, { t: 'play', id, made, ...(queued ? { queued: true } : {}) });
+        if (keeper.keepsPlayed) {
+          played.set(made, keeper);
+          if (played.size > PLAYED_MOST) played.delete(played.keys().next().value);
+        }
+        send(voiceClient, { t: 'play', id, made, ...(queued ? { queued: true } : {}), ...(near > 0 ? { near } : {}) });
         return true;
       }
       send(voiceClient, { t: 'play', id, type, bytes: Buffer.from(bytes).toString('base64'), ...(queued ? { queued: true } : {}) });
       return true;
     },
+    /** Whether a piece made where it's played can be played (again) from there: by the one being talked to now. */
+    keepsMade: (made) => !!voiceClient && (kept.get(made) || played.get(made)) === voiceClient,
     /** Whether the client being talked to makes his voice itself: a Mac with Kokoro on it, or his iPhone app. */
     get voiceMadeThere() {
       return !!voiceClient?.makesVoice;
@@ -899,7 +914,7 @@ export function createRemoteVoicePage(gateway, { log = () => undefined } = {}) {
      * `queued`: played as what's playing there ends, with no gap and no round trip between. `made`: a piece the
      * client made and kept (createRemoteVoice), played from there.
      */
-    play(bytes, type, { queued = false, made } = {}) {
+    play(bytes, type, { queued = false, made, near = 0 } = {}) {
       if (!queued) finish();
       plays += 1;
       const id = plays;
@@ -914,7 +929,7 @@ export function createRemoteVoicePage(gateway, { log = () => undefined } = {}) {
       // `make` behind that waited too: the server gave up on it and made the piece itself.
       setImmediate(() => {
         if (!playing.has(id)) return;
-        if (gateway.play(id, bytes, type, queued, made)) return;
+        if (gateway.play(id, bytes, type, queued, made, near)) return;
         clearTimeout(playing.get(id).limit);
         playing.delete(id);
         refused(new Error('Nobody’s browser is open to play his voice'));
@@ -963,6 +978,8 @@ export function createRemoteVoice(gateway, local, { voice = () => undefined, now
       if (made) return { made: made.made, bytes: null, type: 'audio/wav', seconds: made.seconds, tookMs: now() - started };
       return local.sound(text, options);
     },
+    /** Whether what was made there is still there to play again (speaker.js, after a pause). */
+    keeps: (made) => !!gateway.keepsMade?.(made),
     warm() {
       local.warm?.();
       gateway.warmVoice(voice());

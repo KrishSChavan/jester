@@ -66,7 +66,7 @@
       open = true;
       tries = 0;
       // The Mac's own window (his website in Electron) says so: the Mac says where it is for it (device-location.js).
-      socket.send(JSON.stringify({ t: 'hello', role: 'page', device: { id: deviceId(), app: standalone() }, zone: zoneName(), visible: document.visibilityState !== 'hidden', ...(/\bElectron\//.test(navigator.userAgent) ? { macWindow: true } : {}), ...(makesVoiceHere() ? { makesVoice: true } : {}) }));
+      socket.send(JSON.stringify({ t: 'hello', role: 'page', device: { id: deviceId(), app: standalone() }, zone: zoneName(), visible: document.visibilityState !== 'hidden', ...(/\bElectron\//.test(navigator.userAgent) ? { macWindow: true } : {}), ...(makesVoiceHere() ? { makesVoice: true } : {}), keepsPlayed: true }));
       if (claimed) socket.send(JSON.stringify({ t: 'voice-claim', again: true, ...(claimedAt ? { ago: Math.max(0, Date.now() - claimedAt) } : {}) }));
       for (const frame of queue) socket.send(frame);
       queue = [];
@@ -634,6 +634,9 @@
   /** Pieces made and waiting to be played: id → {bytes, type, at}. And the ids being made, and whether still wanted. */
   const madeHere = new Map();
   const makingHere = new Map();
+  /** The last few played, for one he was stopped in the middle of: his server may ask for it again. */
+  const playedHere = new Map();
+  const PLAYED_MOST = 3;
   const KEEP_MOST = 24;
   const KEEP_MS = 2 * 60 * 1000;
 
@@ -665,12 +668,16 @@
   function forgetMadeHere() {
     for (const id of makingHere.keys()) makingHere.set(id, false);
     madeHere.clear();
+    playedHere.clear();
   }
 
   /** A piece made here, to play: as if its sound had come with the frame. Gone (too old): an empty piece, over at once. */
   function madeFor(frame) {
-    const piece = madeHere.get(frame.made);
+    const piece = madeHere.get(frame.made) || playedHere.get(frame.made);
     madeHere.delete(frame.made);
+    playedHere.delete(frame.made);
+    if (piece) playedHere.set(frame.made, piece);
+    if (playedHere.size > PLAYED_MOST) playedHere.delete(playedHere.keys().next().value);
     if (!piece) status({ voice: 'asked to play a piece of his voice made here that isn’t here' });
     return { id: frame.id, bytes: piece?.bytes || '', type: piece?.type || 'audio/wav', queued: frame.queued === true, ...(piece ? {} : { gone: true }) };
   }

@@ -241,3 +241,30 @@ test('his iPhone app makes his voice itself once it says so, and the next piece 
   await speaker.say('Good night.');
   assert.deepEqual(madeHere, ['Good evening.', 'Good night.']);
 });
+
+test('stopped for an “mm-hmm”, he goes on with what the Mac has already made: none of it’s made again', async (t) => {
+  const { gateway, speaker, played, asked, madeHere } = await rig(t, { mac: macVoice, playMs: 150 });
+  assert.equal(gateway.voiceClient.keepsPlayed, true);
+  const saying = speaker.say('Good evening. Your wrap-up is ready. Want me to read it?');
+  await until(() => played.length === 2 && asked.length === 3);
+  speaker.pause();
+  await wait(60);
+  assert.equal(played.length, 2);
+  speaker.resume();
+  await saying;
+  assert.deepEqual(played.slice(2), ['mac:Good evening.', 'mac:Your wrap-up is ready.', 'mac:Want me to read it?']);
+  assert.equal(asked.length, 3);
+  assert.deepEqual(madeHere, []);
+});
+
+test('a page from before it kept what it had played is asked to make the piece again', async (t) => {
+  const { gateway, speaker, played, asked } = await rig(t, { mac: macVoice, playMs: 150 });
+  gateway.voiceClient.keepsPlayed = false;
+  const saying = speaker.say('Good evening. Your wrap-up is ready. Want me to read it?');
+  await until(() => played.length === 2 && asked.length === 3);
+  speaker.pause();
+  speaker.resume();
+  await saying;
+  assert.deepEqual(played.slice(2), ['mac:Good evening.', 'mac:Your wrap-up is ready.', 'mac:Want me to read it?']);
+  assert.deepEqual(asked.map(({ text }) => text).slice(3), ['Good evening.', 'Your wrap-up is ready.']);
+});
