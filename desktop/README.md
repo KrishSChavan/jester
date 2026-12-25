@@ -4279,7 +4279,7 @@ None tried with your Messages.
      said by a TV or someone else while a question is up on the Mac (not said on the phone) is never taken.
 277. **Swiping across a list row asks first.** "On my phone, swipe left on the first email in Mail": he asks before
      the swipe (it can delete or archive), and the phone counts down before it too.
-278. **Your playlist, in the app** (built 2026-12-24, with everything to 288: measured with your own Claude model on a
+278. **Your playlist, in the app** (built 2026-12-24, with everything to 289: measured with your own Claude model on a
      pretend Mac, never on your real apps). With Spotify minimized, "open Spotify and start my relax and chill
      playlist": Spotify comes forward and "Relax / upbeat" plays. If it won't come forward he says why ("its window is
      minimized", "Chrome is in full screen in front"), and doesn't go to the website instead.
@@ -4306,6 +4306,10 @@ None tried with your Messages.
      many he knows. Clear empties it.
 288. **Chrome pages** (needs extension 0.5.0). "Add the cheapest desk lamp on this page to my cart": the cheapest one,
      once. A page that didn't do what he pressed is tried another way before he gives up.
+289. **Sent, on a web page** (needs extension 0.5.0). On a site you can post or message on, have him send something to
+     yourself: he asks first, sends it once, and says it went. Then the same with Wi-Fi off, or a form with a part left
+     out: he says it didn't go, or that he can't tell, never that it's sent. How your own model reads real pages for
+     this hasn't been measured.
 
 
 ### Hermes, for big jobs (2026-12-10)
