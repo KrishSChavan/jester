@@ -42,10 +42,10 @@ export const PERMISSIONS = {
   },
   screen: {
     label: 'Screen Recording',
-    why: 'Lets the voice assistant send a model that reads pictures one of the window it’s working in, when the window’s words aren’t enough. Up to three a task, with password and card fields blacked out, and none while a password is being typed.',
+    why: 'Lets Jester watch the screen while he’s working on it for you, so he sees at once what each step did. That stays in this Mac’s memory, only while a task runs, and is never saved. When the window’s words aren’t enough, it also lets him send a model that reads pictures one of the window he’s working in: up to three a task, with password and card fields blacked out, and none while a password is being typed. “Watch the screen while working” in Settings turns the watching off.',
     tier: 'optional',
     platforms: ['darwin'],
-    cant: 'look at a picture of the window'
+    cant: 'watch the screen during a task or look at a picture of the window'
   },
   location: {
     label: 'Location',

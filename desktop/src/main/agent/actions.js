@@ -11,7 +11,7 @@
 import { isRecord } from '../../../../jester-extension/src/common/agent-actions.js';
 import { describePlan, parseShortcut } from '../os-actions.js';
 import { ARRANGE_LAYOUTS, ARRANGE_ORDERS, ARRANGE_WHERE, arrangeWords } from './arranger.js';
-import { elementById, markBreaks, plain } from './screen.js';
+import { elementById, markBreaks, ownName, plain } from './screen.js';
 
 /** Letters from other alphabets drawn just like Latin ones ("Ѕеnd" in Cyrillic), as the Latin they look like. */
 const LOOKALIKES = new Map(Object.entries({ а: 'a', в: 'b', е: 'e', ё: 'e', к: 'k', м: 'm', н: 'h', о: 'o', р: 'p', с: 'c', т: 't', у: 'y', х: 'x', ѕ: 's', і: 'i', ї: 'i', ј: 'j', ԁ: 'd', һ: 'h', ӏ: 'l', ԛ: 'q', ԝ: 'w', α: 'a', β: 'b', ε: 'e', ζ: 'z', η: 'n', ι: 'i', κ: 'k', μ: 'm', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x' }));
@@ -339,6 +339,7 @@ export function describeAction(action, screen = null, platform = 'darwin') {
       return `${action.count === 2 ? 'Double-click' : action.button === 'right' ? 'Right-click' : 'Click'} ${target || 'it'}`;
     case 'type':
       if (action.after !== undefined) return `Type ${quoted(action.text)} after ${quoted(action.after)}${target ? ` in ${target}` : ''}${action.enter ? ', then Enter' : ''}`;
+      if (['slider', 'stepper'].includes(elementById(screen, action.id)?.role)) return `Set ${target} to ${String(action.text).trim()}`;
       return `${action.mode === 'append' ? 'Add' : 'Type'} ${quoted(action.text)}${target ? ` ${action.mode === 'append' ? 'to the end of' : 'in'} ${target}` : ''}${action.enter ? ', then Enter' : ''}`;
     case 'press':
       return `Press ${describePlan(parseShortcut(action.keys), platform)}${action.times > 1 ? ` ${action.times} times` : ''}`;
@@ -471,7 +472,24 @@ const BROWSER_NAMES = String.raw`(?:google chrome|chromium|microsoft\s*edge|brav
 const BROWSER_EDITOR = new RegExp(String.raw`[-–—]\s*(?:google (?:docs|sheets|slides)|microsoft word(?: online)?|word)(?:\s*[-–—]\s*(?:[^-–—]+\s*[-–—]\s*)?${BROWSER_NAMES}(?:\s*[-–—]\s*[^-–—]+)?)?\s*$`, 'i');
 /** A part of a code editor that isn't its editor. */
 const NOT_THE_EDITOR = /\b(?:terminal|chat|message|comment|reply)\b/i;
-const fieldWords = (field) => `${field?.label || ''} ${field?.placeholder || ''} ${field?.in || ''} ${field?.description || ''}`;
+/**
+ * Whether what's typed in this field is a message, there until it's sent: a chat's or a mail's box, or any field called
+ * a message. Not a search box in one.
+ */
+export const writesMessage = (screen, field) => !!field && !notTheMessage(field) && (SENDING_APPS.test(screen?.app?.name || '') || messageField(field));
+/** Who a message is to, what it's about, a file's name: beside a message, and never the message. */
+const ADDRESSING = /^\s*(?:(?:to|cc|bcc|cc ?[/&] ?bcc|from|reply[- ]to|subject|add (?:a )?subject)\s*:?|recipients?\b.*|(?:to|cc|bcc) recipients?|add (?:people|recipients?|members?)\b.*|(?:type|enter) (?:a |the )?(?:names?|e-?mail|phone|recipients?)\b.*|names?|file ?name|save as)\s*:?\s*$/i;
+/** A field in a mail or chat window that holds something else than the message: Return there sends nothing. */
+export const notTheMessage = (field) => field?.role === 'searchfield' || field?.role === 'password' || [field?.label, field?.placeholder, field?.beside].some((name) => says(SEARCH_BOX, name) || says(ADDRESSING, name));
+/** Buttons that post what's written, when something is: with nothing written yet, "Reply" only opens the box for it. */
+const POSTS_IT = /^\s*(?:reply|comment|respond|add (?:a )?(?:reply|comment))\s*$/i;
+/** Whether a message is written on this screen, in a box of its own: not the hint some boxes give as their text. */
+const messageHeld = (screen) => (screen?.elements || []).some((item) => ENTRY_ROLES.has(item.role) && writesMessage(screen, item) && typeof item.value === 'string' && !!item.value.trim() && ![item.placeholder, item.label].some((hint) => plain(hint) === plain(item.value)));
+/** Mail, where a line break in what's typed is one: in a chat it's Return, and sends. */
+export const mailApp = (name) => /^(?:mail|outlook|microsoft outlook)$/i.test(String(name || ''));
+const fieldWords = (field) => `${field?.label || ''} ${field?.placeholder || ''} ${field?.beside || ''} ${field?.in || ''} ${field?.description || ''}`;
+/** Whether a field is one a message is written in, by any name it goes by. */
+export const messageField = (field) => says(MESSAGE_FIELD, `${field?.label || ''} ${field?.placeholder || ''} ${field?.beside || ''}`);
 
 /** Whether keys and text go to a terminal: a terminal app, or a code editor's terminal panel. */
 export function inTerminal(screen, field) {
@@ -491,14 +509,20 @@ function writingPlace(screen, field) {
 
 /** Fields that take a line of text a form may be sent with. */
 const ENTRY_ROLES = new Set(['textfield', 'textarea', 'combobox']);
-const SEARCH_OR_ADDRESS = /\b(?:search|find|filter|address|url|location|website)\b/i;
+/**
+ * A search box, or a browser's address bar ("Smart Search Field", "Address and search bar", "Search or enter address").
+ * Not "Street address", "Email address" or "Website": until 2026-12-24 those were address bars too, and Enter in one
+ * beside a "Place your order" button went unasked.
+ */
+const SEARCH_BOX = /\b(?:search|find|filter)\b|^\s*address (?:field|bar)\b/i;
 /**
  * The button Enter in a field may press: one that sends or buys, there to be pressed in the same window (a shop's
  * "Place your order" beside its promo code field, a chat's Send beside an "Aa" box). Not from a search or an address
  * bar, whose Enter only looks something up.
  */
 function enterMayPress(screen, field) {
-  if (!ENTRY_ROLES.has(field?.role) || says(SEARCH_OR_ADDRESS, `${field.label || ''} ${field.placeholder || ''}`)) return null;
+  // By the name the app gives it: the words beside a field can't let its Enter go unasked.
+  if (!ENTRY_ROLES.has(field?.role) || says(SEARCH_BOX, ownName(field)) || says(SEARCH_BOX, field.placeholder)) return null;
   return (screen?.elements || []).find((item) => item.role === 'button' && !item.disabled && says(SENDS_OR_BUYS, item.label)) || null;
 }
 export const ENTER_PRESSES = 'Enter may press a button that sends or buys';
@@ -754,7 +778,7 @@ function findsItsWay(action, element, focused, screen = null) {
   if (screen?.panel) return false;
   if (action.action === 'click') {
     if (!element || action.button === 'right' || (action.count ?? 1) > 1) return false;
-    return WAYFINDING_ROLES.has(element.role) || (element.role === 'button' && WAYFINDING_BUTTONS.test(String(element.label || '').trim()));
+    return WAYFINDING_ROLES.has(element.role) || (element.role === 'button' && WAYFINDING_BUTTONS.test(String(ownName(element) || '').trim()));
   }
   // Searching the settings: Enter there only searches.
   if (action.action === 'type') return (element || focused)?.role === 'searchfield';
@@ -815,7 +839,7 @@ const DIALOG_REACH = 3;
  * until 2026-12-17 only a window of 15 controls or fewer was taken for a dialog, so Enter on "Delete 3 items? This
  * can't be undone" over a full Finder or Mail window was never asked about (after Freefall's dialog text).
  */
-function dialogOf(screen, control) {
+export function dialogOf(screen, control) {
   if (!control) return '';
   if (typeof control.dialog === 'string' && control.dialog.trim()) return control.dialog.slice(0, 200);
   if (control.role !== 'button') return '';
@@ -824,6 +848,15 @@ function dialogOf(screen, control) {
   if (at < 0) return '';
   const near = elements.slice(Math.max(0, at - DIALOG_REACH), at + DIALOG_REACH + 1).filter((item) => item !== control && item.role === 'button' && String(item.in ?? '') === String(control.in ?? ''));
   return near.some((item) => DIALOG_NO.test(item.label || '')) ? textBefore(screen, control) : '';
+}
+
+/**
+ * Whether what's on screen now asks before it sends ("This message has no subject. Send it anyway?"): a button that
+ * sends, in a dialog, that wasn't there before Send was pressed.
+ */
+export function asksToSend(screen, before = null) {
+  const was = new Set((before?.elements || []).filter((item) => item.role === 'button').map((item) => plain(item.label)));
+  return (screen?.elements || []).some((item) => item.role === 'button' && /^\s*(?:send|post|reply|publish)\b/i.test(item.label || '') && !was.has(plain(item.label)) && !!dialogOf(screen, item));
 }
 
 /** A button that does what its dialog asks, when the dialog's own words say that sends, buys, deletes or replaces. */
@@ -881,6 +914,8 @@ export function classify(action, { screen = null, goal = '', platform = globalTh
   const deletes = { category: 'sensitive', reason: 'it may delete something' };
   /** Whether pressing this control sends, buys or deletes: by its name, or as the "OK" to a dialog asking to. */
   const pressSends = (control) => says(SENSITIVE_LABEL, control?.label) || (says(GENERIC_YES, control?.label) && says(SENSITIVE_LABEL, dialogWords(screen, control))) || dialogSays(screen, control);
+  // Posted with no word for it on the button but "Reply" (X, LinkedIn's "Comment"): until 2026-12-24 it went with no yes.
+  if (action.action === 'click' && element && says(POSTS_IT, element.label) && !['row', 'cell', 'text'].includes(element.role) && messageHeld(screen)) return { category: 'sensitive', reason: 'it may send something' };
   if (action.action === 'click' && (pressSends(element) || (element?.role === 'menuitem' && says(DELETE_DROP, element.label)))) return sends;
   // A spot in a picture, with no control to go by: judged by the name read under it, and by what the model called
   // it (which can only make it more careful, never less). One nothing could be read of is asked about: what it
@@ -939,7 +974,7 @@ export function classify(action, { screen = null, goal = '', platform = globalTh
     // ⌘/Ctrl+Enter sends almost everywhere; plain Enter does in chat and mail, and in a form with a Send or Buy
     // button to press. In writing (Notes, Pages, Word, a document in a browser, a code editor) it's a new line.
     if (plan?.modifiers.some((modifier) => modifier === 'cmd' || modifier === 'ctrl')) return { category: 'sensitive', reason: 'it may send something' };
-    if (SENDING_APPS.test(app) || says(MESSAGE_FIELD, `${field?.label || ''} ${field?.placeholder || ''}`)) return { category: 'sensitive', reason: 'Enter may send it' };
+    if (SENDING_APPS.test(app) || messageField(field)) return { category: 'sensitive', reason: 'Enter may send it' };
     const button = enterMayPress(screen, field);
     if (button) return { category: 'sensitive', reason: ENTER_PRESSES, presses: button.label };
   }
@@ -988,10 +1023,11 @@ export function askLabel(action, screen = null, { reason = '', platform = 'darwi
     case 'type':
       // Typed where Enter sends: the message is what's asked about, not the keys.
       if (pressing) return `${said.replace(/, then Enter$/, '')} and press Enter${where}${pressing}`;
-      return reason === 'Enter may send it' ? `Send ${quoted(action.text)}${where}` : said.replace(/, then Enter$/, ' and press Enter');
+      // Return in the To field picks a name: "Send “Sam”?" was asked of it.
+      return reason === 'Enter may send it' && !notTheMessage(action.id === undefined ? focused : elementById(screen, action.id)) ? `Send ${quoted(action.text)}${where}` : said.replace(/, then Enter$/, ' and press Enter');
     case 'press': {
       const plan = parseShortcut(action.keys);
-      if (reason === 'Enter may send it') return `Send this${where}`;
+      if (reason === 'Enter may send it') return focused && notTheMessage(focused) ? `Press Enter in ${named(focused)}${where}` : `Send this${where}`;
       if (pressing) return `Press Enter${where}${pressing}`;
       if (reason === 'it may delete something' && !TEXT_ROLES.has(focused?.role)) return `Delete what’s selected${where}`;
       // A shortcut that stands for a command that sends or deletes: the command is what's asked about, by its name.
@@ -1033,6 +1069,8 @@ const nameKey = (text) => plain(text).replace(/\d+/g, '#');
 const samePlace = (a, b) => !!a && !!b && ['x', 'y', 'w', 'h'].every((key) => Math.abs((a[key] ?? 0) - (b[key] ?? 0)) <= 3);
 /** Which control this is, as a person would tell: its kind, its name and the section it's in. */
 const controlKey = (element) => (element ? [element.role, nameKey(element.label), nameKey(element.in)].join('|') : '');
+/** Whether it's one control on two reads: one of them cut short may lack a name lent by the words beside it (host.js byName). */
+const sameControl = (one, other) => controlKey(one) === controlKey(other) || (!!one && !!other && !ownName(one) && !ownName(other) && (!one.label || !other.label) && samePlace(one.frame, other.frame) && one.role === other.role);
 
 /**
  * A control of one read, found again on a later one: the one of its kind with its name (its section, then its place,
@@ -1044,7 +1082,17 @@ function foundAgain(element, before, after) {
   const kind = (after?.elements || []).filter((item) => item.role === element.role);
   const named = kind.filter((item) => nameKey(item.label) === nameKey(element.label));
   const one = (list) => (list.length === 1 ? list[0] : null);
-  if (element.label) return one(named) || one(named.filter((item) => nameKey(item.in) === nameKey(element.in))) || one(named.filter((item) => samePlace(item.frame, element.frame)));
+  // A name only lent it by the words beside it, and a read too short to lend them all: two buttons called "Remove" may
+  // be one by now, and the wrong one (2026-12-24, its review). It's the one in its place; else the only one there was.
+  if (!ownName(element) && (before?.partial || after?.partial)) {
+    const placed = one(kind.filter((item) => !ownName(item) && (!item.label || !element.label || nameKey(item.label) === nameKey(element.label)) && samePlace(item.frame, element.frame)));
+    if (placed) return placed;
+    const was = (before?.elements || []).filter((item) => item.role === element.role && nameKey(item.label) === nameKey(element.label));
+    return element.label && !before?.partial && was.length === 1 ? one(named) : null;
+  }
+  if (element.label) {
+    return one(named) || one(named.filter((item) => nameKey(item.in) === nameKey(element.in))) || one(named.filter((item) => samePlace(item.frame, element.frame)));
+  }
   const placed = one(named.filter((item) => samePlace(item.frame, element.frame)));
   if (placed) return placed;
   const was = (before?.elements || []).filter((item) => item.role === element.role && !item.label);
@@ -1085,13 +1133,15 @@ export function stillMeant(action, before, after, asked = before) {
     const was = elementById(before, action[key]);
     const now = foundAgain(was, before, after);
     if (!now) return { action: null, same: false, window };
+    // Nameless when it was asked about, and now it has the words beside it: asked again, by those.
+    if (was.role === 'button' && !was.label && now.label) changed = true;
     moved[key] = now.id;
   }
   // Keys and text with no control named go where the focus is: it should be on the same control it was asked about on.
   if (action.id === undefined && ['press', 'type'].includes(action.action)) {
     const focusBefore = (asked?.elements || []).find((item) => item.focused);
     const focusNow = (after?.elements || []).find((item) => item.focused);
-    if (controlKey(focusBefore) !== controlKey(focusNow)) changed = true;
+    if (focusBefore || focusNow ? !sameControl(focusBefore, focusNow) : false) changed = true;
   }
   const pickedBefore = picked(asked);
   const pickedNow = picked(after);

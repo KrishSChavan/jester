@@ -8,6 +8,8 @@ native/jester-location/build/
 native/jester-messages/build/
 # His sound-ducking helper (scripts/build-ducker.mjs builds it).
 native/jester-ducker/build/
+# His live eyes' helper (scripts/build-eyes.mjs builds it).
+native/jester-eyes/build/
 # Rust build output.
 native/jester-driver/target/
 # The watch's Bluetooth helper (npm run watch), and Xcode's per-user files.

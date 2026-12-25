@@ -62,7 +62,7 @@ says so and tells you where to allow it.
 | Accessibility (Mac) | He first has to click, type or read a window | Working apps for you. |
 | Camera | You turn on Gestures or the eye/head pointer | Seeing your hand and face. Frames never leave your computer. |
 | Location | You set Location to this computer | The weather, and what's near you. |
-| Screen Recording (Mac) | A model that reads pictures first needs one | A picture of the window he's working in. Optional. |
+| Screen Recording (Mac) | He first starts a task, or a model that reads pictures needs one | Watching the screen while he works, in memory only and never saved, and a picture of the window when its words aren't enough. Optional. |
 | Bluetooth (Mac) | You turn on the Apple Watch | Steering the pointer with your watch. |
 
 More in [Permissions](docs/permissions.md).

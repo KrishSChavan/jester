@@ -128,6 +128,10 @@ pub fn watch_keys() -> i32 {
     0
 }
 
+/// What this driver does beyond what every one always has (mac.rs FEATURES): none of it on Windows yet, where a caller
+/// that asks anyway is refused.
+pub const FEATURES: &[&str] = &[];
+
 pub fn init_query_thread() {
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
 }

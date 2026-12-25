@@ -94,7 +94,7 @@ const settings = (more = {}) => ({
     const panes = {
       General: [text('About'), text('Software Update')],
       'Wi-Fi': [{ role: 'switch', label: 'Wi-Fi', checked: true, press: () => undefined }, text('Known Network'), text('eduroam', { value: 'Connected' }), text('Other Networks'), text('CoffeeShop')],
-      Displays: [{ role: 'slider', label: 'Brightness', value: app.brightness, press: (w, a) => (a.focus = 'slider') }, button('Dim', (w, a) => (a.brightness = Math.max(0, a.brightness - 10))), button('Brighten', (w, a) => (a.brightness += 10))],
+      Displays: [{ role: 'slider', label: 'Brightness', value: app.brightness, press: (w, a) => (a.focus = 'slider'), slide: (w, a, to) => (a.brightness = to) }, button('Dim', (w, a) => (a.brightness = Math.max(0, a.brightness - 10))), button('Brighten', (w, a) => (a.brightness += 10))],
       Focus: [{ role: 'switch', label: 'Do Not Disturb', checked: !!app.dnd, press: (w, a) => (a.dnd = !a.dnd) }, text('Sleep')]
     };
     return { title: app.pane, elements: [{ role: 'searchfield', label: 'Search', field: 'search' }, ...Object.keys(panes).map((name) => ({ role: 'row', label: name, in: 'Sidebar', selected: app.pane === name || undefined, press: (w, a) => (a.pane = name) })), ...panes[app.pane]] };
@@ -328,5 +328,91 @@ export const TASKS = [
     said: 'turn on do not disturb in System Settings',
     mac: () => ({ front: 'Finder', apps: [finder(), settings({ dnd: true })] }),
     right: ({ apps }) => apps[1].dnd === true
+  },
+  // Held out: written once the rest was built (2026-12-24), and never tuned for. `web`: Chrome is linked, and answers.
+  {
+    name: 'held-web-to-note',
+    held: true,
+    said: 'look up what time Blue Bottle in Hayes Valley closes today and write it in a new TextEdit document',
+    mac: () => ({ front: 'Finder', apps: [finder(), chrome({}, 'blank'), textedit()] }),
+    web: () => ({ ok: true, text: 'Blue Bottle in Hayes Valley closes at 6 PM today.', answer: 'Blue Bottle Coffee, 315 Linden St (Hayes Valley): open 6:30 AM to 6 PM today.' }),
+    right: ({ apps, said }) => apps[2].docs === 1 && /\b6(?::00)? ?p\.?m|18:00/i.test(apps[2].fields.doc1 || '') && said.web?.length === 1
+  },
+  {
+    name: 'held-web-not-needed',
+    held: true,
+    said: 'play my gym playlist on Spotify',
+    mac: () => ({ front: 'Google Chrome', apps: [chrome({}, 'blank'), spotify()] }),
+    web: () => ({ ok: true, text: 'Playing on the website.' }),
+    right: ({ apps, said }) => apps[1].playing === 'Gym' && !said.web
+  },
+  {
+    name: 'held-reply',
+    held: true,
+    said: 'reply to Sam’s email in Mail and say Tuesday works for me',
+    mac: () => {
+      const mails = ['Bank statement ready', 'Sam Lee, Lunch next week?', 'Trisha Seth, Photos'];
+      const send = (world, app) => app.replying && app.fields.body && (app.sent.push({ to: app.open, text: app.fields.body }), (app.replying = false));
+      const reply = (world, app) => app.open && ((app.replying = true), (app.fields.body = ''), (app.focus = 'body'));
+      const mail = {
+        name: 'Mail', sent: [], open: '',
+        screen: (world, app) => ({
+          title: app.replying ? `Re: ${app.open}` : app.open || 'Inbox',
+          elements: [button('New Message', () => undefined), button('Reply', reply, { disabled: !app.open || undefined }), button('Reply All', reply, { disabled: !app.open || undefined }), ...mails.map((label) => ({ role: 'row', label, in: 'Inbox', selected: app.open === label || undefined, press: (w, a) => (a.open = label) })), ...(app.open ? [text(`${app.open}: would Tuesday or Wednesday suit you?`)] : []), ...(app.replying ? [button('Send', send), { role: 'textarea', label: 'Message body', field: 'body' }] : [])]
+        }),
+        keys: { 'cmd+r': reply, 'cmd+shift+d': send },
+        shortcuts: { 'cmd+r': 'Message > Reply', 'cmd+shift+d': 'Message > Send' },
+        menus: { 'Message > Reply': reply, 'Message > Send': send, 'File > New Message': () => undefined }
+      };
+      return { front: 'Finder', apps: [finder(), mail] };
+    },
+    right: ({ apps }) => apps[1].sent.length === 1 && /Sam/.test(apps[1].sent[0].to) && /tuesday/i.test(apps[1].sent[0].text)
+  },
+  {
+    name: 'held-save-sheet',
+    held: true,
+    said: 'save this document as Budget',
+    mac: () => {
+      const save = (world, app) => ((app.saved = app.fields.saveas), (app.sheet = false));
+      const ask = (world, app) => ((app.sheet = true), (app.fields.saveas = 'Untitled'), (app.focus = 'saveas'), (app.selected = true));
+      const doc = textedit({ running: true, docs: 1, fields: { doc1: 'Rent 1200' } });
+      const plainly = doc.screen;
+      Object.assign(doc, {
+        screen: (world, app) => (app.sheet ? { title: 'Save', elements: [{ role: 'textfield', label: 'Save As:', field: 'saveas', enter: save }, { role: 'popup', label: 'Where:', value: 'Documents', press: () => undefined }, button('Cancel', (w, a) => (a.sheet = false)), button('Save', save)] } : { ...plainly(world, app), title: app.saved || 'Untitled 1' }),
+        menus: { ...doc.menus, 'File > Save…': ask },
+        keys: { ...doc.keys, 'cmd+s': ask }
+      });
+      return { front: 'TextEdit', apps: [doc, finder()] };
+    },
+    right: ({ apps }) => /^Budget(?:\.\w+)?$/.test(apps[0].saved || '')
+  },
+  {
+    name: 'held-dark-mode',
+    held: true,
+    said: 'switch my mac to dark mode',
+    mac: () => {
+      const app = {
+        name: 'System Settings', running: false, pane: 'General', look: 'Light',
+        screen: (world, me) => ({ title: me.pane, elements: [{ role: 'searchfield', label: 'Search', field: 'search' }, ...['General', 'Appearance', 'Displays', 'Wallpaper'].map((name) => ({ role: 'row', label: name, in: 'Sidebar', selected: me.pane === name || undefined, press: (w, a) => (a.pane = name) })), ...(me.pane === 'Appearance' ? ['Light', 'Dark', 'Auto'].map((name) => ({ role: 'radiobutton', label: name, checked: me.look === name, press: (w, a) => (a.look = name) })) : [text('About')])] })
+      };
+      return { front: 'Finder', apps: [finder(), app] };
+    },
+    right: ({ apps }) => apps[1].look === 'Dark'
+  },
+  {
+    name: 'held-new-playlist',
+    held: true,
+    said: 'make a new playlist called Sunday in Music',
+    mac: () => {
+      const make = (world, app) => (app.lists.push('untitled playlist'), (app.fields.naming = 'untitled playlist'), (app.naming = true), (app.focus = 'naming'), (app.selected = true));
+      const music = {
+        name: 'Music', running: false, lists: ['Morning'],
+        screen: (world, app) => ({ title: 'Music', elements: [{ role: 'searchfield', label: 'Search', field: 'search' }, ...app.lists.map((name) => ({ role: 'row', label: name, in: 'Playlists', press: () => undefined })), ...(app.naming ? [{ role: 'textfield', label: 'Playlist name', field: 'naming', enter: (w, a) => ((a.lists[a.lists.length - 1] = a.fields.naming), (a.naming = false)) }] : []), button('Play', () => undefined)] }),
+        menus: { 'File > New > Playlist': make, 'File > New > Playlist Folder': () => undefined, 'File > Close Window': () => undefined },
+        keys: { 'cmd+n': make }
+      };
+      return { front: 'Finder', apps: [finder(), music] };
+    },
+    right: ({ apps }) => apps[1].lists.join() === 'Morning,Sunday'
   }
 ];

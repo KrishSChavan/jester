@@ -32,6 +32,14 @@ test('Screen Recording is asked for once, which puts Jester in its list; after t
   assert.equal(screen('denied').listedAs, undefined);
 });
 
+test('Screen Recording says what it’s for now: watching while he works, and a picture when words aren’t enough', () => {
+  const why = permissionItems('darwin', { screen: 'denied' }).find((item) => item.id === 'screen').why;
+  assert.match(why, /watch the screen while he’s working on it for you/);
+  assert.match(why, /stays in this Mac’s memory, only while a task runs, and is never saved/);
+  assert.match(why, /password and card fields blacked out/);
+  assert.match(why, /“Watch the screen while working” in Settings turns the watching off/);
+});
+
 test('Windows has only the camera and microphone switches', () => {
   const items = permissionItems('win32', { camera: 'granted', microphone: 'denied' });
   assert.deepEqual(pick(items), [

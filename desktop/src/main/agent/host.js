@@ -40,6 +40,7 @@
 import { parseShortcut } from '../os-actions.js';
 import { MEDIA_KEYS, browserApp, menuPath } from './actions.js';
 import { runArrangement } from './arranger.js';
+import { macNow, maskPieces, namedElements, scrubbedLandmarks, withoutCode } from './landmarks.js';
 import { pictureRefusal } from './marks.js';
 import { createReadAhead } from './read-ahead.js';
 import { elementById, findElements, findTarget, lookFor, plain, screenChanges, screenShape } from './screen.js';
@@ -141,6 +142,15 @@ export const RIPPLE_LEAD_MS = 220;
 /** Screen Recording refused: not looked for again for this long. */
 const GLANCE_RETRY_MS = 60_000;
 const PIXELS_CHANGED = 'The screen changed where it was clicked, though no control reads differently.';
+const PIXELS_ELSEWHERE = 'Something in the window changed to look at, though no control reads differently: look for whether it’s what was wanted.';
+/** A window that won't come to rest (a video just begun) is waited on by eye this much longer, then read as ever: two reads alike do. */
+const RESTLESS_MS = 500;
+/** Controls whose value is an amount: set to a number, never typed at. */
+const AMOUNTS = new Set(['slider', 'stepper']);
+/** This much of the window changing at once, away from the control pressed, is something happening; less is a caret or a dot. */
+const SEEN_SHARE = 0.004;
+/** Round a pressed control, whose own highlight and shadow are its own. */
+const OWN_FLASH_PT = 24;
 /** How far the pointer may be from where a task left it before that's the user's hand (a pointer's rounding, a nudge). */
 const POINTER_SLACK_PX = 3;
 /** A task stopped because the user took the pointer back (handsOff): what's said. */
@@ -245,6 +255,9 @@ export function glanceChanged(before, after, least = GLANCE_CHANGE) {
  * @param {() => number} [deps.now]
  * @param {() => boolean} [deps.behind]  whether an app that isn't in front may be clicked and typed into where it
  *   is (Settings › Assistant, "Work behind your windows"); off, it's brought to the front first, as before
+ * @param {() => string[]} [deps.features]  what the running driver can do beyond the first of them (its hello)
+ * @param {object|null} [deps.eyes]  the screen watched while a task runs (eyes.js); without it each step's screen is read again and again, as before
+ * @param {(frame:object|undefined) => number|null} [deps.displayOf]  Electron's id for the display a window is on
  * @param {{ripple:(point:{x:number, y:number}) => void, mark:(frame:{x:number, y:number, w:number, h:number}, options:{label?:string, step?:number, tone?:string, ms?:number}) => (string|null), unmark:(id:string) => void, clear:() => void}} [deps.marks]
  *   what the user sees of where he acts, drawn on the overlay in the driver's own coordinates (overlay.js marks): a
  *   ripple where each click lands, an outline held on the control a question of his is about, and show mode's points
@@ -255,30 +268,16 @@ export function glanceChanged(before, after, least = GLANCE_CHANGE) {
  */
 export function scrubbedSnapshot(snapshot, scrub) {
   if (!snapshot || typeof scrub !== 'function') return snapshot;
-  const clean = (value) => (typeof value === 'string' ? scrub(value) : value);
+  // A box for a code may be a number field, whose value is a number and not words.
+  const clean = (value) => withoutCode(value, scrub);
   const elements = (snapshot.elements || []).map((element) => ({ ...element, label: clean(element.label), value: clean(element.value), placeholder: clean(element.placeholder), in: clean(element.in), ...(element.description !== undefined ? { description: clean(element.description) } : {}) }));
-  // A code a figure to a box, or drawn a figure at a time: each holds one character, so none is the code alone.
-  // Runs of one-character fields or texts, side by side, are read together, and masked when they make one.
-  const token = (element) => (LINE_INPUTS.has(element.role) ? element.value : element.role === 'text' ? element.label : null);
-  const single = (element) => typeof token(element) === 'string' && /^[A-Za-z0-9]$/.test(token(element));
-  for (let start = 0; start < elements.length; ) {
-    if (!single(elements[start])) {
-      start += 1;
-      continue;
-    }
-    let end = start;
-    while (end + 1 < elements.length && single(elements[end + 1])) end += 1;
-    const run = elements.slice(start, end + 1);
-    const joined = run.map(token).join('');
-    if (run.length >= 3 && scrub(joined) !== joined) {
-      for (const element of run) {
-        if (LINE_INPUTS.has(element.role)) element.value = '•';
-        else element.label = '•';
-      }
-    }
-    start = end + 1;
-  }
-  return { ...snapshot, ...(snapshot.window ? { window: { ...snapshot.window, title: clean(snapshot.window.title) } } : {}), elements };
+  // A code a figure to a box, or drawn in halves: none holds the code alone, and it's found by reading them together.
+  maskPieces(elements, scrub);
+  const landmarks = Array.isArray(snapshot.landmarks) ? scrubbedLandmarks(snapshot.landmarks, elements, scrub) : null;
+  // The landmarks have pictures and cells the elements don't: half of a code beside one of those is found only there.
+  const marked = new Map((landmarks || []).filter((mark) => mark.id !== undefined).map((mark) => [mark.id, mark]));
+  for (const element of elements) for (const key of ['label', 'value']) if (element[key] !== undefined && typeof marked.get(element.id)?.[key] === 'string') element[key] = marked.get(element.id)[key];
+  return { ...snapshot, ...(snapshot.window ? { window: { ...snapshot.window, title: clean(snapshot.window.title) } } : {}), elements, ...(landmarks ? { landmarks } : {}) };
 }
 
 /**
@@ -329,7 +328,24 @@ export function pageHost(snapshot) {
   }
 }
 
-export function createDesktopHost({ driver, openApp, appState = null, activate, openUrl, dispatch, place = null, picture = null, codes = null, marks = null, wait = pause, quietly = (task) => task(), exclude, pid, platform = process.platform, now = Date.now, behind = () => true }) {
+export function createDesktopHost({ driver, openApp, appState = null, activate, openUrl, dispatch, place = null, picture = null, codes = null, marks = null, wait = pause, quietly = (task) => task(), exclude, pid, platform = process.platform, now = Date.now, behind = () => true, features = () => [], eyes = null, displayOf = () => null }) {
+  /** Whether the driver that's running can do this (its hello): one built before it is never asked. */
+  const can = (what) => {
+    try {
+      return (features() || []).includes(what);
+    } catch {
+      return false;
+    }
+  };
+  /** A task is at work, so the screen may be watched (eyes.js): never before one, nor after. */
+  let working = false;
+  /** Watches where the task is: its window when it's worked on behind the user's, else the display it's on. */
+  function keepWatch(snapshot) {
+    if (!eyes || !working) return;
+    const window = stay && Number.isFinite(snapshot?.window?.id) ? snapshot.window.id : null;
+    const display = window ? null : drawn(() => displayOf(snapshot?.window?.frame));
+    if (window || display) Promise.resolve(eyes.start(window ? { window } : { display })).catch(() => undefined);
+  }
   const primary = platform === 'darwin' ? 'cmd' : 'ctrl';
   /** Something drawn on the overlay (marks): never a reason for a step to fail. */
   const drawn = (draw) => {
@@ -365,6 +381,8 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
   let desktopKeyed = false;
   /** The app a task is working on behind another (its process): read by that, not by what's in front. */
   let stay = null;
+  /** How the controls of the latest read looked, and the read. */
+  let looked = { snapshot: null, looks: null };
   /** Apps (their processes) that, in this task, took a click where they were and showed nothing, or couldn't be sent one: brought forward from then on. */
   const frontOnly = new Set();
   /** The app whose keyboard focus the last step put in a field it chose, and when: a key that follows goes there. */
@@ -772,6 +790,23 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
   }
 
   /**
+   * A slider or a stepper set to a number, or a percent of its range: by the driver, which sets it or steps it there and
+   * reads back where it ended. Never with keys: until 2026-12-24 "10%" was typed at the brightness slider, and nothing moved.
+   */
+  async function setAmount(snapshot, element, text) {
+    if (!can('setNumber')) return { ok: false, detail: 'This control can’t be set to a number here: use its buttons, or the arrow keys once it has the focus.' };
+    let set;
+    try {
+      set = await act(snapshot, element, 'setValue', String(text).trim());
+    } catch (err) {
+      return { ok: false, detail: `It wasn’t set: ${tidy(err?.message || err)}` };
+    }
+    if (!Number.isFinite(set?.value)) return { ok: false, detail: 'It didn’t say where it is now: look at it again.' };
+    const at = `${Math.round(set.value * 100) / 100}${Number.isFinite(set.percent) && !(set.min === 0 && set.max === 100) ? ` (${Math.round(set.percent)}%)` : ''}`;
+    return set.landed ? { ok: true, landed: true, detail: `it’s at ${at} now` } : { ok: false, detail: `It only got to ${at}.` };
+  }
+
+  /**
    * Text into a field: replacing a one-line field's text, added to the end of
    * a longer one's, or at the cursor (no field named, or one that isn't a
    * text field). A native field's value is set outright; a web page's, which
@@ -784,6 +819,7 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
    */
   async function type(snapshot, element, action) {
     if (element?.role === 'password') return { ok: false, detail: NO_PASSWORDS };
+    if (AMOUNTS.has(element?.role)) return setAmount(snapshot, element, action.text);
     // A tab typed is a Tab pressed: what follows it would go into the next field, which may be a password's.
     if (action.text.includes('\t')) return { ok: false, detail: 'Typed text can’t hold a tab (it moves to the next field): type each field on its own.' };
     if (action.after !== undefined) return typeAfter(snapshot, element, action);
@@ -1186,18 +1222,40 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
     return { ...snapshot, elements: snapshot.elements.map((element) => (lined.has(element.id) ? { ...element, value: lined.get(element.id) } : element)) };
   }
 
+  /**
+   * A control the app gives no name, by the one the words beside it give it (its landmark's): the name the model reads
+   * is the one a step is judged, asked about and written down by. Without it, a nameless button shown as “Send” was a
+   * button with no name to the guards, and no yes was asked for (2026-12-24, caught before it shipped).
+   *
+   * It's marked as borrowed: `own` is what the app calls it, for what must not go by a borrowed name (two reads of one
+   * screen, one of them cut short, screen.js; what lets Enter go unasked, actions.js). A field with a hint in it goes by
+   * that, and has the name in `beside`, which can only make a step more careful.
+   */
+  function byName(snapshot) {
+    if (!snapshot?.landmarks?.length) return snapshot;
+    const names = namedElements(snapshot);
+    return {
+      ...snapshot,
+      elements: snapshot.elements.map((element, at) => {
+        if (names[at] === element) return element;
+        return element.placeholder ? { ...element, beside: names[at].label } : { ...names[at], own: '' };
+      })
+    };
+  }
+
   /** One read of a window (or of what a menu-bar icon opened), its text areas' line breaks back. */
   // A code that came by text lately is taken out of every read, so no model is told it (messages/codes.js).
   /** `quiet: false`: with Jester's overlays up, which only watch()'s looks between are taken so (see look). */
   const read = (target, { quiet = true } = {}) => (quiet ? quietly : (task) => task())(async () => {
-    const seen = await withLineBreaks(await driver.call('snapshot', { limit: 300, ...target }));
+    const seen = await withLineBreaks(await driver.call('snapshot', { limit: 300, ...(can('landmarks') ? { landmarks: true } : {}), ...target }));
+    keepWatch(seen);
     // When it was read, for a step chosen from it (readsNow).
     if (Number.isFinite(seen?.snapshot)) {
       readAt.delete(seen.snapshot);
       readAt.set(seen.snapshot, now());
       if (readAt.size > READS_KEPT) readAt.delete(readAt.keys().next().value);
     }
-    return codes?.hiding ? scrubbedSnapshot(seen, (text) => codes.scrub(text)) : seen;
+    return byName(codes?.hiding ? scrubbedSnapshot(seen, (text) => codes.scrub(text)) : seen);
   });
 
   /**
@@ -1237,13 +1295,21 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
    * still comes to its limits.
    * @returns {Promise<{snapshot:object|null, looks:number}>}  the last look, null when none could be had
    */
-  async function watch(before, how, { signal, first = null } = {}) {
+  async function watch(before, how, { signal, first = null, since = now() } = {}) {
     const from = now();
     let counted = 0;
     const spent = () => Math.max(now() - from, counted);
     await wait(how.soonest);
     counted += how.soonest;
     if (first) await first();
+    // Seen, not read over and over: the eyes say when it has come to rest, and it's read once then. Where they can't
+    // see (null), or it hasn't settled, it's looked at as ever, which has the last word on what the controls say.
+    const rest = eyes?.watching ? await eyes.settled({ quietMs: how.still, nothing: how.nothing, within: Math.min(how.settle, how.nothing + RESTLESS_MS), since, signal }).catch(() => null) : null;
+    if (rest?.settled && !signal?.aborted) {
+      const seen = await look();
+      // Something showed and the controls don't say so yet: an app's own list of them can come a moment behind its picture.
+      if (seen && (!rest.changed || screenChanges(before, seen).changed)) return { snapshot: seen, looks: 1 };
+    }
     let last = null;
     let shape = '';
     let moved = false;
@@ -1272,6 +1338,19 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
     return { snapshot: last, looks };
   }
 
+  /** Whether the eyes saw something in this window change since then, away from the control the step pressed. */
+  function sawElsewhere(since, snapshot, action) {
+    const box = snapshot?.window?.frame;
+    const seen = box && eyes?.watching ? eyes.changedSince(since, { rect: box }) : null;
+    const enough = SEEN_SHARE * (box?.w || 0) * (box?.h || 0);
+    const large = (seen?.rects || []).filter((rect) => rect.w * rect.h >= enough);
+    if (!large.length) return false;
+    const own = action.id === undefined ? null : elementById(snapshot, action.id)?.frame;
+    if (!own) return true;
+    const near = { x: own.x - OWN_FLASH_PT, y: own.y - OWN_FLASH_PT, w: own.w + 2 * OWN_FLASH_PT, h: own.h + 2 * OWN_FLASH_PT };
+    return large.some((rect) => rect.x < near.x || rect.y < near.y || rect.x + rect.w > near.x + near.w || rect.y + rect.h > near.y + near.h);
+  }
+
   /**
    * The screen looked at until `wanted(snapshot)` says what it's waiting for is there (a control a plan named, not
    * drawn yet), for at most `within` ms: watched as a step's screen is (look, never back to back), not slept on.
@@ -1283,11 +1362,21 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
     const spent = () => Math.max(now() - from, counted);
     let last = null;
     let looks = 0;
+    let lookedAt = 0;
+    let skipped = 0;
     while (!signal?.aborted && spent() < within) {
       const gap = Math.min(SEEK_GAP_MS, Math.max(1, within - spent()));
       await wait(gap);
       counted += gap;
       const at = now();
+      // Nothing has moved since the last look: it would read the same. (Every third is taken all the same.)
+      const moved = lookedAt && eyes?.watching ? eyes.changedSince(lookedAt) : null;
+      if (moved && moved.sure && !moved.changed && skipped < 2) {
+        skipped += 1;
+        continue;
+      }
+      skipped = 0;
+      lookedAt = at;
       const seen = await look();
       counted += Math.max(0, now() - at);
       looks += 1;
@@ -1636,6 +1725,7 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
      * the screen. What the last one drew is taken down: a show's points, kept up a while after it, go once anything begins.
      */
     begin() {
+      working = true;
       stay = null;
       desktop = false;
       shot = null;
@@ -1644,6 +1734,45 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
       frontOnly.clear();
       points = [];
       drawn(() => marks?.clear());
+    },
+
+    /**
+     * A part of the task was done elsewhere (in Chrome, by its own agent), and the pointer was the user's meanwhile:
+     * where it is now is no sign that they took the task over, and what was read before is of a screen gone by.
+     */
+    apart() {
+      placed = null;
+      shot = null;
+      fieldFocus = null;
+    },
+
+    /** The task is over: nothing is watched after it. */
+    rest() {
+      working = false;
+      eyes?.stop();
+    },
+
+    /**
+     * The Mac round the window being read, in a few lines (landmarks.js macNow): which apps have windows open, where,
+     * and whether they're minimized or behind; '' when the driver can't say.
+     */
+    async around(snapshot) {
+      if (!can('windows')) return '';
+      const reply = await driver.call('windows', exclude ? { exclude: [exclude] } : {}).catch(() => null);
+      if (!reply?.windows) return '';
+      const clean = (title) => (codes?.hiding && typeof title === 'string' ? codes.scrub(title) : title);
+      const app = snapshot?.app;
+      return macNow({ windows: { ...reply, windows: reply.windows.map((window) => ({ ...window, title: clean(window.title) })) }, front: app?.name ? { pid: app.pid, name: app.name } : null });
+    },
+
+    /** How the controls on this read look (eyes.js looks): their colour, contrast and size; null when it can't be seen. Read once a screen. */
+    async looks(snapshot) {
+      if (!eyes?.watching || !Number.isFinite(snapshot?.snapshot) || snapshot.panel || snapshot.desktop) return null;
+      if (looked.snapshot === snapshot.snapshot) return looked.looks;
+      const boxes = (snapshot.elements || []).filter((element) => element.label && element.role !== 'password' && element.frame?.w > 0 && element.frame?.h > 0).slice(0, 120).map((element) => ({ id: element.id, rect: element.frame }));
+      const looks = await eyes.looks(boxes).catch(() => null);
+      looked = { snapshot: snapshot.snapshot, looks };
+      return looks;
     },
 
     /**
@@ -1804,6 +1933,9 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
       if (await handsOff()) return { ok: false, takeover: true, detail: TOOK_OVER };
       // Whose turn the screen was before the step: a task's app behind another is checked where it is, not brought forward to be read.
       const frontBefore = verify && VISIBLE.has(action.action) && !snapshot?.panel && !snapshot?.desktop && snapshot?.app?.pid ? await frontPid() : undefined;
+      const began = now();
+      // What it changes is its own doing, and isn't taken for a film however often it's done.
+      eyes?.acted?.(began);
       const { front, glanced, behind: behind_, ...result } = await perform(action, snapshot, signal, goal, verify, ask);
       const behind = behind_ === true;
       // The app wouldn't come to the front, and macOS's own dialog is what's there: that's why, and it ends the
@@ -1822,6 +1954,7 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
       const how = { ...WATCH.step, soonest, nothing: (result.busy ? BUSY_MS : SETTLE_MS) + (patient ? BUSY_MS : 0) + 70 };
       const watched = await watch(snapshot, how, {
         signal,
+        since: began,
         // Done to an app that was behind another, and still is (the step brought nothing forward): it's the one read,
         // now and for the steps after. Anything else in front since is the step's own doing, and is read as it is.
         first: async () => {
@@ -1840,6 +1973,15 @@ export function createDesktopHost({ driver, openApp, appState = null, activate, 
       }
       // A click sent to an app behind others that showed nothing, read or seen: some apps take none that way. Said,
       // and from here on in this task its clicks are a hand's, with the app in front.
+      // Or somewhere else in the window (a canvas, a picture swapped, a player's bar), which the eyes saw: away from
+      // the control itself, whose own flash as it's pressed says only that it was pressed.
+      if (!changed && !signal?.aborted && sawElsewhere(began, snapshot, action)) {
+        // It may be the step's doing or a page's own moving picture: worth a look, and no proof. With only what always
+        // moves moving (a film), a click behind has shown nothing all the same: the next is a hand's. Without this every
+        // click in an app that takes none behind was lost beside a film (2026-12-24, its review).
+        if (behind && action.action === 'click' && snapshot?.app?.pid && eyes.changedSince(began, { rect: snapshot.window.frame })?.changed === false) frontOnly.add(snapshot.app.pid);
+        return { ...result, unseen: true, changes: PIXELS_ELSEWHERE, snapshot: seen.snapshot };
+      }
       if (!changed && behind && action.action === 'click' && snapshot?.app?.pid) {
         frontOnly.add(snapshot.app.pid);
         return { ...result, changed: false, changes: NOTHING_BEHIND, snapshot: seen.snapshot };

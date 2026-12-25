@@ -75,7 +75,8 @@ front window fills its display.
 | `src/main/conversation-log.js`, `chat-archive.js`, `chat-keeper.js`, `recollections.js` | The conversation going on (`conversation.json`), each that's over word for word for a week (`chats.json`, the Chats panel), what's kept when (`chat-keeper.js`), and a sentence for each, kept a week. |
 | `src/main/whereabouts.js`, `weather.js`, `calendars.js`, `situation.js`, `src/where/` | Where the user is (Location Services, or a place they name), the weather there (Open-Meteo), their calendars combined (iCal links, ical.js), and all three in lines for him each turn. |
 | `src/worklets/` | The mic for speech, captured on the audio thread; served to the engine page as `jester://ext/_desktop/worklets/…`. |
-| `src/main/assistant.js`, `src/main/agent/` | The assistant: the screen as the model reads it, and what a step changed (`screen.js`), its actions and how careful each is (`actions.js`), its prompt (`prompt.js`), the loop (`loop.js`), the hands (`host.js`), the numbers drawn on a picture of the window (`marks.js`) and learned tasks done again (`replay.js`). |
+| `src/main/assistant.js`, `src/main/agent/` | The assistant: the screen as the model reads it, and what a step changed (`screen.js`), its actions and how careful each is (`actions.js`), its prompt (`prompt.js`), the loop (`loop.js`), the messages it writes until they've gone (`outbox.js`), the hands (`host.js`), the numbers drawn on a picture of the window (`marks.js`) and learned tasks done again (`replay.js`); and the plan first: one to three ways there (`plan.js`), scored and done (`executor.js`, the extension's `common/paths.js`), from a map of the window (`landmarks.js`) and where things were before (`app-map.js`). |
+| `src/main/eyes.js`, `native/jester-eyes/` | The screen watched while a task runs (Mac only): a Swift helper that keeps the picture in its own memory and sends only where something changed and when it went still. |
 | `src/main/window-shot.js` | A picture of the window the assistant is working in, for a model that reads pictures. |
 | `src/main/driver.js`, `native/jester-driver/` | Rust helper for OS input and the accessibility tree, JSON lines over stdio. Also Chrome's native-messaging relay. |
 | `src/main/watch.js`, `watch-status.js`, `native/jester-watch/` | The Apple Watch: its app, the Mac's Swift Bluetooth helper, and steering the cursor with them (Mac only). |
@@ -1443,35 +1444,59 @@ words.
 
 ### Planning and doing a command
 
-Before anything is done, one model call plans the command (`agent/plan.js`):
-up to eight steps — open an app or a link, a menu command, a key, a media key,
-place a window, write some text, or look, for anything that needs eyes. The
-planner never sees the screen: it gets what was said, the platform, the name of
-the app in front and how the last few commands ended, so nothing a window says
-can reach the plan. There's no field in a plan for approving anything.
+Before anything is done, one model call plans the command (`agent/plan.js`). Until 2026-12-24 the planner never saw
+the screen and made one way; it now gets a map of the window in front (`agent/landmarks.js`), the other windows and
+where they are (`macNow`), and where things led in these apps before (`agent/app-map.js`), all marked as data. It
+gives back:
 
-`agent/executor.js` then does the steps with no model, each one checked — a key
-or menu command by what it changed on screen (one read again after a moment for
-a slow app), written text by reading it back — and the run ends the moment the
-last one passes, with no call to ask whether it's finished. A write goes only
-into the field with the focus, or the only text area on screen, and only if it's
-empty (unless the plan says to add to the end): when ⌘N fails, the list isn't
-added to whatever document was open. After an app is opened, keys wait for it
-to be in front. Every action, planned or not, goes through the same checks as
-the model's, on the user's words and the screen as it is then.
+- `outcomes`: each separate thing asked for, and `doneWhen`: what the screen shows once it's done. Any that isn't of
+  the user's own words is dropped (`common/paths.js` `theirs`), so a page can't add to what's to be done.
+- `paths`: one to three different ways, each up to eight steps: open an app or a link, a menu command, a key, a media
+  key, place a window, write some text, click a control by name, `look` for anything that needs eyes, or, with Chrome
+  linked, `web` for a part on websites, done by the extension's agent and handed back as data.
 
-A `look` step, and a step that failed, go to the model as below, told which
-step it's on and what failed: at most six calls, and a step that's looking for
-a control that appears (`until`, like Pause) or text that lands ends the moment
-it does. Still stuck, the rest is planned again, at most twice and never the
-same way, told why in words with anything quoted from the screen taken out;
-then the run stops and says how far it got ("I did 2 of 3 steps (Open TextEdit,
-New document), then stopped: …"). There's no replan after a no, a cancel or a
-model that says it can't.
+There's no field for approving anything. An address, a text or a web part that carries something off the screen the
+user never said is asked about first (`borrowed`).
 
-A command about what's on screen ("this", a question, "click…"), a saved way
-that stopped part way, and pressing Play on a search's results skip the planner
-and go straight to the model; so does a plan that comes back unusable. A task takes at most 30 actions and 16 model calls. A run that's
+Each way is scored on what can be checked before it's tried (`checkPath`): the weakest step (on screen now 0.95, comes
+later 0.75, to be worked out by eye 0.5) × 0.95 for each step × 0.85 for each step that would need a yes × the
+planner's confidence to the power 0.25. A look or a web part counts as three steps. An app that isn't there, or a way
+that failed already, is out; a way that leaves out something asked for comes last. The score only orders them: every
+step is judged again as it's done, by the same rules, on the user's own words.
+
+`agent/executor.js` does the best way with no model, each step checked: a key or menu command by what it changed,
+written text by reading it back. A write goes only into the field with the focus, or the only text area, and only if
+it's empty (unless the plan says to add to the end). A `look`, and a step that failed, go to the model as below; one
+that did more than its own part has the plan's next steps struck off, as far as they were seen done (`aheadOf`). A web
+part ends as it ended in Chrome: a no, a question nobody answered or a Stop there ends the task, a question Chrome asks
+back is put to the user, and what it sent is in the one record of what was sent. Stuck, that way is struck, the others
+are scored again on the screen as it is now, then new ones are asked for, and after two rounds with nothing more done
+the user is asked the one question that would let it go on.
+
+Last, what `doneWhen` says is looked for on a fresh read, and a message written for sending is one that has gone:
+what's missing is the next step, not a "Done". Two looks at the same screen that disagree, with nothing done between,
+end on what he can't be sure of. The same look, stricter, comes after a step done by eye that went further than its
+part: when all of it can be seen already, the rest of the plan is left, but only steps that find or open something in
+the same app, never one that writes, sends or saves (`onlyWays`).
+
+Written isn't sent, nor is pressed (`agent/outbox.js`): each message a task writes is kept in mind with the box it's in,
+and has gone when it's seen to have left it. Return in the To field, a search or a file picker sends nothing; Mail's
+Send that only asks about a subject hasn't sent; a button called "Reply", or an arrow with no name, may be what sends,
+so with a message written it's asked about. One still in its box at the end is said not to have been sent, and "keep
+going" sends it. Who a message is to comes from its To field, else the window's title, never a mail's subject, a web
+page's title or a chat app's own name: the same words to someone who can't be told apart are asked about, not taken for
+the one that went (`whoTo`). "Draft…", "don't hit send" and "I'll send it myself" leave it for the user. A message typed
+in a search box by mistake is gone back to once, and never called sent unless one is seen to go; a search is a search.
+
+Anything sent, bought or deleted is written down before it's tried, by what it does and not how, and never done twice
+without asking (`createEffects`). A task that stops, or that nobody answers, is kept in memory for half an hour: "keep
+going" and "try again, it didn't work" go on from there.
+
+`npm run path-check` works 22 spoken tasks on a pretend Mac with the saved model and judges each by what was really
+done: the eight that failed in December, eight ordinary ones, and six held out.
+
+A saved way that stopped part way is planned afresh, told so; pressing Play on a search's results and moving desktop
+icons skip the planner. A task takes at most 100 actions, 60 model calls and 15 minutes, not counting the wait for an answer. A run that's
 stuck can't hide it: the same actions on the same screen stop at the third
 time, and text that's read back isn't typed again. The pill shows `Planning…`,
 the plan, then `2 of 3 · New document`; the log has each plan's step labels
@@ -4254,6 +4279,33 @@ None tried with your Messages.
      said by a TV or someone else while a question is up on the Mac (not said on the phone) is never taken.
 277. **Swiping across a list row asks first.** "On my phone, swipe left on the first email in Mail": he asks before
      the swipe (it can delete or archive), and the phone counts down before it too.
+278. **Your playlist, in the app** (built 2026-12-24, with everything to 288: measured with your own Claude model on a
+     pretend Mac, never on your real apps). With Spotify minimized, "open Spotify and start my relax and chill
+     playlist": Spotify comes forward and "Relax / upbeat" plays. If it won't come forward he says why ("its window is
+     minimized", "Chrome is in full screen in front"), and doesn't go to the website instead.
+279. **Two windows to two screens.** "Move my VS Code window to the laptop screen and put Chrome on the monitor": both
+     end where you said. Try it again with one of them in full screen.
+280. **A no part way.** Give him a job that asks ("text Trisha on my way, then open Notes"), and say "no": the whole
+     job stops there. Say no to opening a website you didn't name, and he looks for a way without it instead.
+281. **Keep going.** Leave a question of his unanswered for a minute, then say "keep going": he asks it again, and
+     nothing he'd done or sent is done again. Then take the mouse part way through a job, and say "keep going".
+282. **It didn't work.** After a job he calls done, say "try again, it didn't work": he looks at how things are first,
+     goes another way, and asks before sending anything he may have sent already.
+283. **The recording mark.** The first job after the update may bring macOS's Screen Recording question once. While he
+     works, macOS's recording mark is in the menu bar; seconds after he's done it's gone. Settings › Assistant and
+     voice › "Watch the screen while working" off: no mark, and he still works.
+284. **A slider.** "Set the brightness to 40 percent in System Settings": it goes there in one step, and he says where
+     it ended.
+285. **A part on the web.** With Chrome linked, "look up what time Blue Bottle in Hayes Valley closes today and write
+     it in a new TextEdit document": Chrome finds it, and the answer is in the document. Try one that asks you something
+     in Chrome, and say no, or leave it a minute: he stops there, and doesn't ask it all over again by himself.
+286. **A reply is sent.** "Reply to Sam's email in Mail and say Tuesday works for me": one reply, and he asks before
+     it goes. "Draft a reply…": it's left for you to send. "Text Trisha I'm home and text Sam I'm home": each gets it.
+     An email with no subject: when Mail asks about that, he doesn't say it's sent, and asks you before "Send Anyway".
+287. **Where things are.** After a few jobs, Settings › Assistant and voice › "Where things are in your apps" says how
+     many he knows. Clear empties it.
+288. **Chrome pages** (needs extension 0.5.0). "Add the cheapest desk lamp on this page to my cart": the cheapest one,
+     once. A page that didn't do what he pressed is tried another way before he gives up.
 
 
 ### Hermes, for big jobs (2026-12-10)

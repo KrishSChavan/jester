@@ -10,6 +10,8 @@
  * the front first (a window minimized, or on another Space); `missing`: it isn't installed.
  */
 
+import { kindOf } from '../src/main/agent/landmarks.js';
+
 const same = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
 const squash = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
 const AX = { textfield: 'AXTextField', searchfield: 'AXTextField', textarea: 'AXTextArea', combobox: 'AXComboBox' };
@@ -41,7 +43,7 @@ export function pretendMac({ apps, front }) {
       })
     };
   }
-  const shown = ({ press, field, enter, ...element }) => element;
+  const shown = ({ press, field, enter, slide, ...element }) => element;
   const focusedOf = (app) => view(app).elements.find((element) => element.field && element.field === app.focus);
 
   function pressed(app, element) {
@@ -84,13 +86,15 @@ export function pretendMac({ apps, front }) {
     return undefined;
   }
 
+  /** As jester-driver gives a landmark, for a window that's all one part. */
+  const marked = ({ id, role, label, value, frame, focused, selected, checked }) => ({ kind: role === 'text' ? 'text' : kindOf(role), role, region: 'main', id, frame, ...(label ? { label } : {}), ...(value !== undefined ? { value } : {}), ...(focused ? { focused } : {}), ...(selected ? { selected } : {}), ...(checked !== undefined ? { checked } : {}) });
   const info = (app) => ({ pid: app.pid, name: app.name });
   const calls = {
-    snapshot({ pid, peek }) {
+    snapshot({ pid, peek, landmarks }) {
       const app = world.apps.find((one) => one.pid === pid) || world.front;
       const { title, elements } = view(app);
       if (!peek) last = { number: (number += 1), elements, app };
-      return { snapshot: peek ? null : number, app: info(app), window: { title, id: app.pid, frame: { x: 100, y: 50, w: 900, h: 700 } }, elements: elements.map(shown), truncated: false };
+      return { snapshot: peek ? null : number, app: info(app), window: { title, id: app.pid, frame: { x: 100, y: 50, w: 900, h: 700 } }, elements: elements.map(shown), truncated: false, ...(landmarks ? { landmarks: elements.map(shown).map(marked) } : {}) };
     },
     frontmost: () => ({ app: info(world.front), active: info(world.front), top: info(world.front), window: { title: view(world.front).title } }),
     focused() {
@@ -107,6 +111,14 @@ export function pretendMac({ apps, front }) {
       if (action === 'open' && element.open) return element.open(world, app), world.log.push(`open ${element.label}`), {};
       if (['press', 'open'].includes(action)) return pressed(app, element), {};
       if (action === 'focus') return element.field && (app.focus = element.field), {};
+      if (element.slide && action === 'setValue') {
+        // As jester-driver sets one: a number on its scale (0 to 100 here), or a percent of it.
+        const asked = Number(String(value).replace(/\s*(?:%|percent)$/i, ''));
+        if (!Number.isFinite(asked) || asked < 0 || asked > 100) throw new Error(`“${value}” isn’t a number from 0 to 100`);
+        element.slide(world, app, asked);
+        world.log.push(`slide ${element.label} ${asked}`);
+        return { value: asked, landed: true, asked, min: 0, max: 100, percent: asked, via: 'value', steps: 0 };
+      }
       if (!element.field) throw new Error('it holds no text');
       const text = String(app.fields[element.field] || '');
       if (action === 'read') return { value: text.slice(0, 2000), tail: text.slice(-2000), length: text.length, ...(value !== undefined ? { contains: squash(text).toLowerCase().includes(squash(value).toLowerCase()) } : {}) };
@@ -126,7 +138,12 @@ export function pretendMac({ apps, front }) {
       }
       return { path: found.split(' > '), enabled: true };
     },
-    shortcut: () => ({ found: false }),
+    /** The menu command a shortcut stands for, as the real driver finds it: `shortcuts`, a chord to its menu titles. */
+    shortcut({ pid, key: name, modifiers = [] }) {
+      const app = world.apps.find((one) => one.pid === pid) || world.front;
+      const path = app.shortcuts?.[[...['cmd', 'ctrl', 'alt', 'shift'].filter((one) => modifiers.includes(one)), name].join('+')];
+      return path ? { found: true, path: path.split(' > ') } : { found: false };
+    },
     key: ({ key: name, modifiers }) => (key(world.front, name, modifiers), {}),
     text: ({ text }) => (type(world.front, text), {}),
     cursor: () => ({ ...world.pointer }),
@@ -146,7 +163,8 @@ export function pretendMac({ apps, front }) {
     windows: () => ({
       windows: world.apps
         .filter((app) => app.running)
-        .map((app) => ({ pid: app.pid, app: app.name, title: view(app).title, screen: world.places[app.name]?.screen || app.on || 'monitor', state: app === world.front ? 'front' : app.fails > app.failed ? app.state || 'minimized' : 'covered' }))
+        .map((app) => ({ pid: app.pid, app: app.name, title: view(app).title, screen: { index: (world.places[app.name]?.screen || app.on) === 'laptop' ? 0 : 1, name: world.places[app.name]?.screen || app.on || 'monitor' }, state: app === world.front ? 'front' : app.fails > app.failed ? (/space/i.test(app.state || '') ? 'elsewhere' : 'minimized') : 'covered' })),
+      screens: [{ index: 0, name: 'laptop' }, { index: 1, name: 'monitor' }]
     })
   };
 
@@ -213,6 +231,7 @@ export function pretendMac({ apps, front }) {
         return { ok: true, text: `${app.name}: ${where} on the ${screen}` };
       },
       platform: 'darwin',
+      features: () => ['landmarks', 'windows', 'setNumber'],
       behind: () => false,
       now,
       wait

@@ -31,7 +31,8 @@ test('the release driver is used while it is up to date, even with a newer debug
 
 let binary = null;
 try {
-  binary = driverPath();
+  // JESTER_DRIVER_BINARY: another build than the one Jester runs (one under test, in a target folder of its own).
+  binary = process.env.JESTER_DRIVER_BINARY || driverPath();
 } catch {
   binary = null;
 }
@@ -134,6 +135,33 @@ test('choosing a menu command, placing a window and acting are described in a dr
     await assert.rejects(driver.call('menu', { pid: 1, path: ['File', ' '] }), /1 to 6 titles/);
     await assert.rejects(driver.call('placeWindow', { pid: 1, x: 0, y: 0, w: 0, h: 500 }), /width and height/);
     assert.equal((await driver.call('hello')).ok, true);
+  }));
+
+test('a driver says what it can do, and does it', { skip }, (t) =>
+  withDriver(async (driver) => {
+    const { features, platform } = await driver.call('hello');
+    if (!features) return t.skip('the built jester-driver is older than its features (npm run driver in desktop/)');
+    if (platform !== 'macos') {
+      // Refused, not passed over: a caller is never told an old answer is a new one.
+      assert.deepEqual(features, []);
+      await assert.rejects(driver.call('windows'), /Windows yet/);
+      await assert.rejects(driver.call('snapshot', { landmarks: true }), /Windows yet/);
+      return undefined;
+    }
+    assert.deepEqual(features, ['landmarks', 'windows', 'setNumber']);
+    // A slider's number, given as one or as words, in a dry run described and not set.
+    for (const value of [7, '10%']) assert.equal((await driver.call('act', { snapshot: 1, element: 2, action: 'setValue', value })).events[0].value, String(value));
+    await assert.rejects(driver.call('act', { snapshot: 1, element: 2, action: 'setValue', value: [1] }), /bad request/);
+    // This process has no windows; the screens are there all the same. Without Accessibility it says why it can't.
+    const mine = await driver.call('windows', { pid: process.pid }).catch((err) => err.message);
+    if (typeof mine === 'string') assert.match(mine, /Accessibility/);
+    else {
+      assert.deepEqual(mine.windows, []);
+      assert.ok(Array.isArray(mine.screens));
+      // An app that doesn't answer is named as one, so "no windows" is a fact.
+      assert.deepEqual([mine.unanswered, mine.unasked, mine.partial], [[], [], false]);
+    }
+    return undefined;
   }));
 
 test('Electron DIPs become physical pixels only on Windows', () => {

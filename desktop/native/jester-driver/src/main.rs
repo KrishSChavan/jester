@@ -13,6 +13,11 @@
 //!              each (Esc twice stops a task): a listen-only keyboard tap,
 //!              in a process of its own so input never waits on it
 
+// What only macOS reads and sets, so far.
+#[cfg(target_os = "macos")]
+mod amounts;
+#[cfg(target_os = "macos")]
+mod landmarks;
 mod protocol;
 mod relay;
 
@@ -69,6 +74,7 @@ fn run_input(input: &mut platform::Input, poster: &mut Poster, command: Command)
             "platform": std::env::consts::OS,
             "dryRun": poster.dry_run,
             "permissions": platform::permissions(false),
+            "features": platform::FEATURES,
         }))),
         Command::Trust { prompt } => Ok(object(json!({ "permissions": platform::permissions(prompt) }))),
         Command::SecureInput => Ok(object(json!({ "secureInput": platform::secure_input() }))),
@@ -175,6 +181,7 @@ fn run_input(input: &mut platform::Input, poster: &mut Poster, command: Command)
         | Command::DesktopAt { .. }
         | Command::MoveWindow { .. }
         | Command::MinimizeWindows { .. }
+        | Command::Windows { .. }
         | Command::Quit => unreachable!(),
     };
     result.map(|mut body| {
@@ -203,9 +210,22 @@ fn run_query(command: Command, dry_run: bool) -> Result<Map<String, Value>> {
         Command::Frontmost => platform::frontmost().map(object),
         Command::Wake { pid } => platform::wake(pid).map(object),
         Command::Apps => platform::apps().map(|apps| object(json!({ "apps": apps }))),
-        Command::Snapshot { pid, exclude, limit, debug, panel, peek, desktop } => {
+        #[cfg(target_os = "macos")]
+        Command::Snapshot { pid, exclude, limit, debug, panel, peek, desktop, landmarks, budget } => {
+            let landmarks = landmarks.then(|| std::time::Duration::from_millis(budget.unwrap_or(landmarks::LANDMARKS_MS).clamp(1, 3000)));
+            platform::snapshot(pid, exclude, limit.clamp(1, if peek { 3000 } else { 1000 }), debug, panel, peek, desktop, landmarks).map(object)
+        }
+        #[cfg(not(target_os = "macos"))]
+        Command::Snapshot { landmarks: true, .. } => Err("landmarks aren't read on Windows yet".into()),
+        #[cfg(not(target_os = "macos"))]
+        Command::Snapshot { pid, exclude, limit, debug, panel, peek, desktop, .. } => {
             platform::snapshot(pid, exclude, limit.clamp(1, if peek { 3000 } else { 1000 }), debug, panel, peek, desktop).map(object)
         }
+        // Read only, so a dry run reads them too.
+        #[cfg(target_os = "macos")]
+        Command::Windows { pid, exclude } => platform::windows(pid, &exclude).map(object),
+        #[cfg(not(target_os = "macos"))]
+        Command::Windows { .. } => Err("every app's windows can't be listed on Windows yet".into()),
         Command::SelectMany { snapshot, elements } => {
             let elements = protocol::selection_ids(&elements)?;
             if dry_run {
@@ -393,6 +413,13 @@ mod tests {
         assert_eq!(events, ["move:", "keydown:meta", "down:left", "up:left", "keyup:meta"]);
         let refused = run_input(&mut input, &mut poster, Command::Click { x: Some(1.0), y: Some(1.0), button: protocol::Button::Left, count: 1, modifiers: vec!["hyper".into()] });
         assert!(refused.unwrap_err().contains("unknown modifier"));
+    }
+
+    #[test]
+    fn hello_says_what_this_driver_can_do() {
+        let body = run_input(&mut platform::Input::new(), &mut Poster { dry_run: true, log: Vec::new() }, Command::Hello).unwrap();
+        let features: Vec<&str> = body["features"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(features, if cfg!(target_os = "macos") { vec!["landmarks", "windows", "setNumber"] } else { vec![] });
     }
 
     // ---- minimizeWindows: begin ----

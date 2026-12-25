@@ -19,7 +19,7 @@ there as **Jester**.
 | **Accessibility** | He first has to click, type, press a key, use a menu or read a window | He can still open and quit apps, open sites and change the volume. Nothing else. | Accessibility |
 | **Camera** | You turn on Gestures or the eye/head pointer | No gestures and no pointer. Voice is unaffected. | Camera |
 | **Location Services** | You set Location to “This Mac's location” (Settings › Weather and calendars), or ask about the weather with it set | He doesn't know where you are. You can name a town instead. | Location Services |
-| **Screen Recording** | A model that reads pictures is about to work an app for the first time | He works from the window's text instead, which is nearly always enough. | Screen & System Audio Recording (Screen Recording before macOS 15) |
+| **Screen Recording** | He starts his first task, or a model that reads pictures is about to work an app for the first time | He reads the window again after each step instead of seeing it change, and works from its text. A little slower; nothing else is lost. | Screen & System Audio Recording (Screen Recording before macOS 15) |
 | **Bluetooth** | You turn on the Apple Watch | The watch can't steer the pointer. | Bluetooth |
 | **Files and Folders** | You choose an Obsidian vault in Documents, Desktop or Downloads | He can't read or keep notes there. | Files and Folders |
 | **Automation** | A script you added to Controls tells another app what to do | That script fails; he says why. | Automation |

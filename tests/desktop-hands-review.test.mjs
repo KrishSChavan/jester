@@ -105,7 +105,7 @@ test('a task that’s been stopped asks nothing, and a second question ends the 
   // Two questions from the task, the first never answered: until 2026-12-11 the first never came back at all.
   const one = assistant.question('Use the work account');
   const two = assistant.question('Send it');
-  assert.equal(await one, false);
+  assert.equal(await one, null, 'nobody answered it');
   assert.equal(assistant.asked.label, 'Send it');
   assistant.answer(true);
   assert.equal(await two, true);
@@ -113,7 +113,7 @@ test('a task that’s been stopped asks nothing, and a second question ends the 
   // the question went up after the Stop, and took the next thing said for its answer.
   const stopping = assistant.cancel();
   assert.equal(chrome.signal.aborted, true);
-  assert.equal(await assistant.question('Delete the draft'), false);
+  assert.equal(await assistant.question('Delete the draft'), null, 'no yes, and no “no” of theirs');
   assert.equal(assistant.asking, false, 'nothing is asked after Stop');
   assert.equal(await assistant.question('Which account?', { options: ['Work', 'Home'] }), null);
   chrome.resolve(null);

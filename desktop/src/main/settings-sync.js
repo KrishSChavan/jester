@@ -34,7 +34,9 @@ export const DEVICE_SETTINGS = Object.freeze([
   // Training mode watches with its camera; the speech model is the one it has; its vault is a folder there.
   'voiceTraining', 'speechModel', 'vaultPath', 'vault', 'memoryVault',
   // Its other apps' sound, turned down while he talks (ducker.js).
-  'duckMedia'
+  'duckMedia',
+  // Its screen, watched while he works on it (eyes.js).
+  'assistantWatch'
 ]);
 
 const DEVICE = new Set(DEVICE_SETTINGS);

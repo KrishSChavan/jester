@@ -142,8 +142,8 @@ export function chosen(answer, options = []) {
  * @param {number} [deps.armMs]  how long a question is up before a yes to it counts (answer-timing.js)
  * @param {() => number} [deps.now]
  */
-export function createAssistant({ driver, openApp, appState = null, activate, openUrl, dispatch, place, listen, prompt, exclude, quietly, picture = null, codes = null, marks = null, behind = () => true, onChose = () => undefined, onBusy = () => undefined, log = () => undefined, logScreens = false, platform = process.platform, localModel = async () => ({ model: '', uses: [] }), modelHooks = {}, web = null, webReady = () => !!web, onVoice = null, onResearch = () => undefined, lock = actingLock, armMs = ARM_MS, now = Date.now }) {
-  const host = createDesktopHost({ driver, openApp, appState, activate, openUrl, dispatch, place, picture, codes, marks, quietly, exclude, platform, behind });
+export function createAssistant({ driver, openApp, appState = null, activate, openUrl, dispatch, place, listen, prompt, exclude, quietly, picture = null, codes = null, marks = null, behind = () => true, features = () => [], eyes = null, displayOf = () => null, onChose = () => undefined, onBusy = () => undefined, log = () => undefined, logScreens = false, platform = process.platform, localModel = async () => ({ model: '', uses: [] }), modelHooks = {}, web = null, webReady = () => !!web, chrome = null, appMap = null, onVoice = null, onResearch = () => undefined, lock = actingLock, armMs = ARM_MS, now = Date.now }) {
+  const host = createDesktopHost({ driver, openApp, appState, activate, openUrl, dispatch, place, picture, codes, marks, quietly, exclude, platform, behind, features, eyes, displayOf });
   /** The models set for actions in Settings, and this computer's for when they can't. */
   const model = createModelJob({
     job: 'act',
@@ -216,6 +216,8 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
     task.finish();
     if (current !== task) return;
     current = null;
+    host.rest();
+    Promise.resolve(appMap?.save()).catch((err) => log('app map: not saved:', err?.message));
     onBusy(false, { kind: task.kind, ok: task.ok === true, stopped: task.controller.signal.aborted });
   };
 
@@ -573,6 +575,10 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
           see,
           // A code that comes by text can be typed for a sign-in (enter_code): told to the model only then.
           codes: !!codes?.ready,
+          // A part of it on websites is the linked Chrome extension's, stopped with this task: its questions and steps come to this pill.
+          // Where things were in the apps he's worked in, for the plan (agent/app-map.js).
+          ...(appMap && !show ? { map: appMap } : {}),
+          ...(chrome?.linked() && !show ? { web: (text, options) => chrome.run(text, options) } : {}),
           signal: task.controller.signal,
           // Nobody there isn't a no: null, and the task says what it's waiting for (voice-runner.js "keep going").
           confirm: ({ label }) => ask(label, task.controller.signal, { silence: null }),
@@ -605,6 +611,8 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
               if (current === task) toPill(line());
             } else if (step.phase === 'paths') {
               log('assistant ways:', step.paths.join(' · '));
+            } else if (step.phase === 'ahead') {
+              log('assistant ahead of its plan:', JSON.stringify(step.labels));
             } else if (step.phase === 'switching') {
               log('assistant switches way:', step.why);
               if (current === task) {
@@ -700,12 +708,12 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
     /**
      * That task's question for the user: 👍, Allow or a spoken yes, as for the assistant's own. With `options`, or
      * `open`, it's one they answer in their own words, and what comes back is their answer or null. `kind` 'text': a
-     * text's (ask).
+     * text's (ask). A yes or no nobody gave is null, as it is to the assistant's own: no yes, and no "no" either.
      */
     question(label, more = {}) {
       const which = more?.open === true || (Array.isArray(more?.options) && more.options.length > 0);
       const kind = more?.kind === 'text' ? { kind: 'text' } : {};
-      return current ? ask(String(label).replace(/[.?!]+$/, ''), current.controller.signal, which ? { options: more.options, open: true, ...kind } : kind) : Promise.resolve(which ? null : false);
+      return current ? ask(String(label).replace(/[.?!]+$/, ''), current.controller.signal, which ? { options: more.options, open: true, ...kind } : { ...kind, silence: null }) : Promise.resolve(which ? null : false);
     },
 
     get running() {

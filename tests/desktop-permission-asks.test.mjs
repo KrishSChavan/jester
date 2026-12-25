@@ -61,6 +61,7 @@ test('never answered, macOS is asking: he says so, for the ones it asks with All
   // his to know, so he says where the switch is either way.
   assert.equal(asking('accessibility').say, refusal('accessibility', { platform: 'darwin' }).say);
   assert.equal(asking('screen').say, refusal('screen', { platform: 'darwin' }).say);
+  assert.match(refusal('screen', { platform: 'darwin', macMajor: 26 }).note, /^Jester can’t watch the screen during a task or look at a picture of the window: switch Jester on in /);
 });
 
 test('what he says aloud reads a path through Settings as a person would say it', () => {

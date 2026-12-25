@@ -21,6 +21,26 @@ This is for **Jester Desktop**. The Chrome extension's policy is
   unread.
 - **The camera.** Frames are read on your computer for gestures and the
   pointer, and never kept or sent.
+- **Where things are in your apps.** So he can plan past the window in front,
+  Jester remembers which button led to which others and which menu commands
+  worked, by the names of the controls only, and only names made of the common
+  words apps use for their own ("New Playlist", File > Export). A name with
+  any other word in it is left out, as it may be a person's or a document's.
+  Never a message, a row, a window's title or anything typed; and nothing from
+  browsers, chat apps, password managers or terminals. It's encrypted on your Mac, forgotten
+  after 60 days unused, and the part about the app a command is for goes to
+  the model that plans it. **Clear** in Settings empties it.
+- **The screen, while he works.** If you allow Screen Recording, Jester
+  watches the display (or the window) he's doing a task on, so he knows at
+  once when a step changed something. It starts and ends with the task, and
+  macOS shows its recording mark in the menu bar while it's on. The watching
+  is a small, low-detail copy of the screen compared with itself in your
+  Mac's memory: it's never saved and never sent, and all that comes of it is
+  where something changed and when the screen went still. Jester's own
+  windows are left out, and it stops by itself while a password is being
+  typed. A picture is a separate thing, sent only as it says below. **Watch
+  the screen while working** in Settings turns the watching off; so does
+  Stop in macOS's own recording menu.
 - **Your face and training mode.** Scanning your face keeps the shape of it
   as 120 numbers (distances between points on it), sealed on your computer:
   never a picture, and never sent anywhere, your server included. While
@@ -42,7 +62,10 @@ This is for **Jester Desktop**. The Chrome extension's policy is
 - **Your words, as text, go to the model you chose**, so it can answer. With
   them goes what he needs to answer well or do what you asked: the names and
   text of the buttons and fields in the app he's working in (and, if you
-  allow Screen Recording, a picture of its window), the parts of your notes
+  allow Screen Recording, a picture of its window when its words aren't
+  enough, with password and card fields blacked out; or, for an app that
+  hides its controls, the words your Mac reads off its window, with card
+  numbers and codes taken out), the parts of your notes
   that bear on what you said, today's calendar, the town you're in, and how
   you've told him you like things done ("Hulu profile: Krish"). When you say
   his name, what you said in the half minute before goes too, as context:

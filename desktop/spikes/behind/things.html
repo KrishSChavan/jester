@@ -1,0 +1,25 @@
+<!doctype html><meta charset="utf-8"><title>things page</title>
+<body style="font:13px system-ui;margin:0">
+<nav aria-label="Site" style="height:28px"><a href="https://shop.example/lamps?session=abc123">Lamps</a> <a href="https://shop.example/chairs#top">Chairs</a></nav>
+<main>
+<div><input id="copies" type="number" aria-label="Copies" min="1" max="99" value="1" style="width:45px"> <input id="blank" type="number" aria-label="Year" style="width:55px"> <input id="price" type="number" aria-label="Price" step="0.01" value="100" style="width:65px"> <input id="fixed" type="number" aria-label="Total" value="4" readonly style="width:45px"> <input id="picky" type="number" aria-label="Guests" value="4" style="width:45px"> <span id="turns" role="spinbutton" tabindex="0" aria-label="Nights" aria-valuemin="1" aria-valuemax="9" aria-valuenow="2">2</span></div>
+<p style="margin:2px"><span>481</span> <span>220</span> <button aria-label="Copy code"><span>481</span>–<span>220</span></button></p>
+<h1>Desk lamp</h1>
+<button id="buy" aria-label="Buy">Buy <span>$5</span></button> <button aria-haspopup="menu" aria-expanded="false">Options</button>
+<img alt="A brass lamp" width="60" height="40" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E">
+<div><input id="bright" type="range" aria-label="Brightness" min="0" max="100" value="60"> <input id="coarse" type="range" aria-label="Volume" min="0" max="30" step="7" value="0"> <input id="slow" type="range" aria-label="Fade" min="0" max="100" value="0"></div>
+<div><input aria-label="Postcode" value="nowhere" aria-invalid="true"> <input id="hidden" type="password" aria-label="Password"> <progress aria-label="Loading" max="100" value="30"></progress></div>
+<select aria-label="Size"><option>Small</option><option selected>Medium</option></select>
+<table aria-label="Orders" border="1"><tr><th>Order</th><th>State</th></tr><tr><td>1</td><td>Paid</td></tr><tr><td>2</td><td>Sent</td></tr></table>
+</main>
+<footer>Shop, 2026</footer>
+<script>
+const heard = { input: 0, change: 0 };
+// A page that draws, or seeks, on every step takes its time to answer one.
+slow.addEventListener('input', () => { const from = performance.now(); while (performance.now() - from < 40); });
+// One that empties itself of what it won't have. (Nights is no field at all, and Chromium passes nothing on to one of those.)
+picky.addEventListener('input', () => { if (Number(picky.value) > 10) picky.value = ''; });
+const show = () => { document.title = `things page bright=${bright.value} coarse=${coarse.value} fade=${slow.value} input=${heard.input} change=${heard.change} copies=${copies.value} year=${blank.value} price=${price.value} guests=${picky.value} total=${fixed.value} nights=${turns.ariaValueNow}`; };
+for (const kind of ['input', 'change']) addEventListener(kind, () => { heard[kind]++; show(); });
+show();
+</script>

@@ -20,7 +20,7 @@ import { createVoiceRunner } from '../desktop/src/main/voice-runner.js';
  * A Mac with Spotify (running, as pid 77, unless `cold`) and Chrome in front. `open -a` brings it only when
  * `openBrings`; the driver's activateApp only when `driverBrings`.
  */
-function macWithSpotify({ openBrings = false, driverBrings = true, cold = false, startsAfterOpen = true } = {}) {
+function macWithSpotify({ openBrings = false, driverBrings = true, cold = false, startsAfterOpen = true, windows = null } = {}) {
   const running = [{ name: 'Google Chrome', pid: 5, path: '/Applications/Google Chrome.app' }];
   if (!cold) running.push({ name: 'Spotify', pid: 77, path: '/Applications/Spotify.app' });
   const seen = { front: 'Google Chrome', looks: 0, activated: [], opened: 0, logs: [] };
@@ -35,6 +35,10 @@ function macWithSpotify({ openBrings = false, driverBrings = true, cold = false,
           seen.activated.push(args.pid);
           if (driverBrings) seen.front = 'Spotify';
           return {};
+        }
+        if (cmd === 'windows' && windows) {
+          if (windows.quits) running.pop();
+          return windows;
         }
         return cmd === 'apps' ? { apps: running } : {};
       }
@@ -82,6 +86,26 @@ test('one that won’t come forward at all is brought twice, then said so, with 
   assert.deepEqual(mac.seen.activated, [77, 77]);
   assert.equal(mac.seen.looks, 33, 'the same five seconds as before');
   assert.ok(mac.seen.logs.includes('open: Spotify didn’t come to the front; in front: Google Chrome, Google Chrome over it'), mac.seen.logs.join('\n'));
+});
+
+test('one that won’t come forward says why, from what its windows are, for the plan to go by', async () => {
+  const spotify = (state, more = {}) => ({ app: 'Spotify', pid: 77, title: 'Spotify', state, ...more });
+  const chrome = (more = {}) => ({ app: 'Google Chrome', pid: 5, title: 'Home', state: 'front', ...more });
+  const said = async (windows) => (await macWithSpotify({ driverBrings: false, windows }).runner.openApp('Spotify')).text;
+  assert.equal(await said({ windows: [chrome(), spotify('minimized')] }), 'Spotify didn’t come to the front: its window is minimized.');
+  assert.equal(await said({ windows: [chrome(), spotify('hidden')] }), 'Spotify didn’t come to the front: it’s hidden.');
+  assert.equal(await said({ windows: [chrome(), spotify('elsewhere')] }), 'Spotify didn’t come to the front: its window is on another desktop.');
+  assert.equal(await said({ windows: [chrome({ fullscreen: true }), spotify('elsewhere', { fullscreen: true })] }), 'Spotify didn’t come to the front: its window is in full screen on another desktop, and Google Chrome is in full screen in front.');
+  assert.equal(await said({ windows: [chrome()] }), 'Spotify didn’t come to the front: it’s running with no window open.');
+  assert.equal(await said({ windows: [chrome()], quits: true }), 'Spotify didn’t come to the front: it quit.');
+  assert.equal(await said({ windows: [chrome()], unanswered: [77] }), 'Spotify didn’t come to the front: it isn’t answering.');
+});
+
+test('a cause that isn’t known is never made up', async () => {
+  const said = async (windows) => (await macWithSpotify({ driverBrings: false, windows }).runner.openApp('Spotify')).text;
+  assert.equal(await said(null), 'Spotify didn’t come to the front.', 'a driver with no such list');
+  assert.equal(await said({ windows: [], partial: true }), 'Spotify didn’t come to the front.', 'a list cut short says nothing of what it left out');
+  assert.equal(await said({ windows: [{ app: 'Spotify', pid: 77, state: 'visible' }, { app: 'Spotify', pid: 77, state: 'minimized' }] }), 'Spotify didn’t come to the front.');
 });
 
 test('an app that had to start is brought too, once it runs, when it doesn’t come forward by itself', async () => {
@@ -142,4 +166,22 @@ test('“my” settles which of the user’s own, and a kept answer is named for
   }
   const tools = fs.readFileSync(new URL('../desktop/src/main/mcp/tools.js', import.meta.url), 'utf8');
   assert.match(tools, /whose it is kept \("my playlist" is theirs\), and no guesses of your own added \("or the closest match"\)/, 'use_computer keeps "my" and adds no guesses');
+});
+
+test('stopped from Chrome’s side, “keep going” is about that one, never the task before it', async () => {
+  for (const stopped of [{ ok: false, text: '', cancelled: true }, null]) {
+    const ran = [];
+    let reply = { ok: false, text: 'I couldn’t find Dad.' };
+    const runner = createVoiceRunner({
+      driver: { call: async (command) => (command === 'apps' ? { apps: [{ name: 'Google Chrome', pid: 5 }] } : command === 'frontmost' ? { app: { name: 'Google Chrome', pid: 5 } } : {}) },
+      dispatch: async () => ({ ok: true }), canPost: () => true, onJester: () => {}, log: () => {}, run: async () => '', installed: () => [], platform: 'darwin', wait: async () => {},
+      browser: { linked: async () => true, claims: async () => true, run: async (words, meant) => (ran.push(meant || words), reply) }
+    });
+    await runner.run('message Dad on LinkedIn that dinner is off');
+    reply = stopped;
+    assert.equal((await runner.run('order the usual groceries on Instacart in Chrome')).outcome, null);
+    reply = { ok: true, text: 'Ordered.' };
+    await runner.run('keep going');
+    assert.equal(ran.at(-1), 'order the usual groceries on Instacart in Chrome');
+  }
 });

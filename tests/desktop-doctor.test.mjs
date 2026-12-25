@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { checkupAsked, createDoctor, findingIn, groqHearingFindings, micFindings, modelFindings, permissionFindings, phoneFindings, PING_TOKENS, reportOf, startLine, TOLD_AGAIN_MS, wrong, fine } from '../desktop/src/main/doctor.js';
+import { checkupAsked, createDoctor, eyesFindings, findingIn, groqHearingFindings, micFindings, modelFindings, permissionFindings, phoneFindings, PING_TOKENS, reportOf, startLine, TOLD_AGAIN_MS, wrong, fine } from '../desktop/src/main/doctor.js';
 import { BACK_MS, createMicWatch, NO_AUDIO_MS, OPEN_GRACE_MS, REALERT_MS, SILENT_MS } from '../desktop/src/main/mic-watch.js';
 import { requestModel } from '../jester-extension/src/background/model-client.js';
 import { parseCommand } from '../desktop/src/main/voice-commands.js';
@@ -38,6 +38,28 @@ test('permissions: what macOS hasn’t allowed, with the exact pane to open', ()
   assert.equal(allowed[0].ok, true);
   // Run as npm's Electron, System Settings lists it so: the fix names that.
   assert.match(permissionFindings(items, {}, { platform: 'darwin', listedAs: 'Electron' })[0].fix, /switch “Electron” on/);
+});
+
+test('his live eyes: missing, not allowed or stopped by you is worth knowing, never something broken', async () => {
+  const [missing] = eyesFindings({ state: 'missing' }, { area: 'mac' });
+  assert.deepEqual([missing.area, missing.ok, missing.minor], ['mac', false, true]);
+  assert.match(missing.text, /helper I watch the screen with while I work is missing/);
+  assert.match(missing.fix, /run “npm run eyes” in desktop/);
+  assert.match(eyesFindings({ state: 'missing', packaged: true })[0].fix, /Install Jester again/);
+  assert.match(eyesFindings({ state: 'not-allowed' })[0].fix, /System Settings › Privacy & Security › Screen & System Audio Recording/);
+  assert.match(eyesFindings({ state: 'not-allowed' })[0].fix, /switch “Jester” on/);
+  assert.match(eyesFindings({ state: 'stopped-by-you' })[0].fix, /“Watch the screen while working” off and on again/);
+  assert.equal(eyesFindings({ state: 'idle' })[0].ok, true);
+  assert.deepEqual(eyesFindings({ state: 'off' }), [], 'switched off: not something to be told of');
+  assert.deepEqual(eyesFindings(null), []);
+  const doctor = createDoctor({ platform: 'darwin', eyes: () => ({ state: 'missing' }) });
+  const report = await doctor.run();
+  assert.deepEqual(report.minor.map((finding) => finding.id), ['eyes']);
+  assert.equal((await doctor.quiet()).line, '', 'not told at the start');
+  // Run as npm's Electron, System Settings lists it so, as for the other permissions.
+  const electron = await createDoctor({ platform: 'darwin', listedAs: 'Electron', eyes: () => ({ state: 'not-allowed' }) }).run();
+  assert.match(electron.minor[0].fix, /switch “Electron” on/);
+  assert.deepEqual((await createDoctor({ platform: 'win32', eyes: () => ({ state: 'missing' }) }).run()).findings, [], 'a Mac’s only');
 });
 
 test('the silent checkup asks no model anything: only that a key is there and its provider’s door opens', async () => {

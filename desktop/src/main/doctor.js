@@ -19,7 +19,7 @@
  */
 
 import { parseCommand } from './voice-commands.js';
-import { missingFor, PERMISSIONS } from './permission-list.js';
+import { allowedIn, missingFor, PERMISSIONS } from './permission-list.js';
 import { normalizeModelConfig, preconnect, requestModel } from '../../../jester-extension/src/background/model-client.js';
 
 /** A model's tiny question is given this long. */
@@ -99,6 +99,20 @@ export function driverFindings({ present = true, answered = null, error = '', pa
   if (!present) return [wrong(area, 'driver', 'Input helper', 'My input helper is missing, so I can’t click or type for you.', rebuild)];
   if (!answered) return [wrong(area, 'driver', 'Input helper', `My input helper isn’t answering${error ? ` (${line(error, 80)})` : ''}, so I can’t click or type for you.`, `Restart Jester (Settings › General › Restart). If it happens again: ${rebuild}`)];
   return [fine(area, 'driver', 'Input helper', `My input helper is answering${answered.version ? ` (${line(answered.version, 30)})` : ''}.`)];
+}
+
+/**
+ * His live eyes (eyes.js): the helper that watches the screen while he works. Never more than minor: without it he
+ * reads the window again after each step, as he always could. Nothing's said of it with its switch off.
+ * @param {{state:string, packaged?:boolean}|null} eyes  state: eyes.js's own
+ * @param {{area?:string, listedAs?:string}} [options]  listedAs: as in permissionFindings
+ */
+export function eyesFindings(eyes, { area = 'here', listedAs = '' } = {}) {
+  if (!eyes?.state || eyes.state === 'off') return [];
+  if (eyes.state === 'missing') return [wrong(area, 'eyes', 'Live eyes', 'The helper I watch the screen with while I work is missing, so I read the window again after each step, which is slower.', eyes.packaged ? 'Install Jester again from its download.' : 'In Terminal, from Jester’s folder, run “npm run eyes” in desktop.', { minor: true })];
+  if (eyes.state === 'not-allowed') return [wrong(area, 'eyes', 'Live eyes', 'macOS hasn’t allowed me to see the screen, so I can’t watch it while I work.', `Open ${allowedIn('screen', 'darwin')} and switch “${listedAs || 'Jester'}” on, then restart me. Or turn off “Watch the screen while working” in Settings.`, { minor: true })];
+  if (eyes.state === 'stopped-by-you') return [wrong(area, 'eyes', 'Live eyes', 'You stopped me watching the screen from the menu bar, so I’ve left it off.', 'To have it back, turn “Watch the screen while working” off and on again in Settings.', { minor: true })];
+  return [fine(area, 'eyes', 'Live eyes', 'I can watch the screen while I work on it.')];
 }
 
 /**
@@ -333,6 +347,7 @@ export const logLine = (report) => `checkup${report.pinged ? ' (models asked)' :
  * @param {() => object} [deps.settings]
  * @param {string} [deps.listedAs]
  * @param {() => Promise<{present:boolean, answered:object|null, error?:string, packaged?:boolean}>} [deps.driver]
+ * @param {() => {state:string, packaged?:boolean}|null} [deps.eyes]  eyes.js state: a Mac's own
  * @param {() => object|null} [deps.mic]  mic-watch.js state
  * @param {() => boolean} [deps.voiceOn]
  * @param {() => string} [deps.speechState]
@@ -351,7 +366,7 @@ export const logLine = (report) => `checkup${report.pinged ? ' (models asked)' :
  * @param {{load:() => Promise<object|null>, save:(told:object) => Promise<void>}} [deps.keep]  where what the silent
  *   checkups told is kept (id → when), so a restart (a self-update's, several a day) doesn't tell it all again
  */
-export function createDoctor({ server = false, platform = process.platform, permissions = null, settings = () => ({}), listedAs = '', driver = null, mic = null, voiceOn = () => true, speechState = null, kokoroState = null, voiceElsewhere = () => false, connections = null, localUses = () => [], ollama = null, hearing = null, chrome = null, serverLink = null, macs = null, askMacs = null, phones = null, more = null, keep = null, request = requestModel, connect = preconnect, fetchImpl = globalThis.fetch, onUsed = () => undefined, log = () => undefined, now = Date.now } = {}) {
+export function createDoctor({ server = false, platform = process.platform, permissions = null, settings = () => ({}), listedAs = '', driver = null, eyes = null, mic = null, voiceOn = () => true, speechState = null, kokoroState = null, voiceElsewhere = () => false, connections = null, localUses = () => [], ollama = null, hearing = null, chrome = null, serverLink = null, macs = null, askMacs = null, phones = null, more = null, keep = null, request = requestModel, connect = preconnect, fetchImpl = globalThis.fetch, onUsed = () => undefined, log = () => undefined, now = Date.now } = {}) {
   let running = null;
   let last = null;
   /** What the silent checkups have told, by finding: not told again for a while. */
@@ -392,6 +407,7 @@ export function createDoctor({ server = false, platform = process.platform, perm
     const on = voiceOn();
     if (permissions) found.push(...permissionFindings(permissions(), settings(), { area: as, platform, listedAs }));
     if (driver) found.push(...driverFindings(await driver().catch((err) => ({ present: true, answered: null, error: err.message })), { area: as }));
+    if (eyes && platform === 'darwin') found.push(...eyesFindings(eyes(), { area: as, listedAs }));
     if (mic) found.push(...micFindings(mic(), { voiceOn: on, area: as }));
     if (chrome) found.push(...chromeFindings(chrome() || {}));
     return found;

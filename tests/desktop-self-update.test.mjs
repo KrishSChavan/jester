@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ASIDE_DIR, createSelfUpdate, createUpdateTeller, linksIn, runCommand, STAGE_DIR } from '../desktop/src/main/self-update.js';
+import { ASIDE_DIR, createSelfUpdate, createUpdateTeller, HELPERS, linksIn, runCommand, STAGE_DIR } from '../desktop/src/main/self-update.js';
 import { RELEASES_URL } from '../desktop/src/main/build-stamp.js';
 
 /** Git as the tests run it: none of this computer's own settings (signing, hooks) in the way. */
@@ -59,7 +59,7 @@ function updater(r, { role = 'mac', busy = () => '', idle = () => Infinity, acti
     if (cmd === 'git') return runCommand(cmd, args, { ...options, env: { ...GIT_ENV, ...(options.env || {}), GIT_CONFIG_GLOBAL: '/dev/null' } });
     const name = path.basename(cmd);
     calls.push({ name, args, cwd: options.cwd, env: options.env });
-    const key = name === 'electron' ? 'driver' : name === 'sudo' ? `sudo ${args[1]}` : `${name} ${args[0]}`;
+    const key = name === 'electron' ? path.basename(args[0]).replace(/^build-|\.mjs$/g, '') : name === 'sudo' ? `sudo ${args[1]}` : `${name} ${args[0]}`;
     const failing = typeof fail[key] === 'function' ? fail[key]() : fail[key];
     // npm ci, as npm does it: packages in node_modules where it's run, whole, or half there when it fails.
     if (key === 'npm ci') write(options.cwd, failing ? 'node_modules/half' : 'node_modules/made', options.cwd);
@@ -196,6 +196,94 @@ test('the driver’s sources changed: it’s built again when cargo is there, an
   const back = updater(r2, { stamp: { commit: r2.head(), time: 2 } });
   back.self.start({ auto: false });
   assert.match(back.told[0], /Rust isn’t installed here: run npm run driver/);
+});
+
+/** The scripts his Mac helpers are built with, there in the copy as they are in the real one. */
+const helperScripts = Object.fromEntries(HELPERS.map((helper) => [`desktop/scripts/${helper.script}`, '// builds\n']));
+
+test('his Mac helpers: the ones whose source or build script changed are built again, the others left', async (t) => {
+  const r = repos(t);
+  r.push({ ...helperScripts, 'desktop/native/jester-ducker/ducker.swift': 'let old = 1\n', 'desktop/native/jester-eyes/eyes.swift': 'let old = 1\n' });
+  git(r.mine, 'pull', '-q');
+  // Built before: the stamp each build script leaves.
+  write(r.mine, 'desktop/native/jester-eyes/build/jester-eyes.source', 'as it was\n');
+  const after = r.push({ 'desktop/native/jester-ducker/ducker.swift': 'let new = 2\n', 'desktop/scripts/build-eyes.mjs': '// builds for another macOS\n' });
+  const { self, calls, restarts } = updater(r);
+  await self.check();
+  assert.equal(await self.poll(), 'restarted');
+  assert.deepEqual(restarts, [after]);
+  assert.deepEqual(calls.map((call) => [call.name, path.basename(call.args[0])]), [['xcode-select', '-p'], ['electron', 'build-ducker.mjs'], ['electron', 'build-eyes.mjs']]);
+  assert.equal(calls[1].env.ELECTRON_RUN_AS_NODE, '1');
+  assert.equal(calls[1].cwd, path.join(r.mine, 'desktop'));
+  assert.equal(fs.existsSync(path.join(r.mine, 'desktop/native/jester-eyes/build/jester-eyes.source')), false, 'its source hadn’t changed: without its stamp it’s built all the same');
+  const back = updater(r, { stamp: { commit: after, time: 2 } });
+  back.self.start({ auto: false });
+  back.self.stop();
+  assert.match(back.told[0], /, and built my Mac helpers again\.$/);
+});
+
+test('a helper that can’t be built never stops an update: the one there was stays, and it’s said', async (t) => {
+  const r = repos(t);
+  const after = r.push({ ...helperScripts, 'desktop/native/jester-eyes/eyes.swift': 'let broken =\n', 'desktop/native/jester-location/location.m': 'int x;\n' });
+  write(r.mine, 'desktop/native/jester-eyes/build/jester-eyes', 'the old one');
+  const { self, calls, told, restarts } = updater(r, { fail: { eyes: 'eyes.swift:1:13: error: expected expression' } });
+  await self.check();
+  assert.equal(await self.poll(), 'restarted');
+  assert.equal(r.head(), after, 'the new files stay');
+  assert.deepEqual(restarts, [after]);
+  assert.deepEqual(told, []);
+  assert.ok(calls.some((call) => call.args[0]?.endsWith('build-location.mjs')), 'the others are built still');
+  assert.equal(fs.readFileSync(path.join(r.mine, 'desktop/native/jester-eyes/build/jester-eyes'), 'utf8'), 'the old one');
+  const back = updater(r, { stamp: { commit: after, time: 2 } });
+  back.self.start({ auto: false });
+  back.self.stop();
+  assert.match(back.told[0], /I couldn’t build my helper that watches the screen while I work, so I’m on what I had: in the desktop folder, run npm run eyes\.$/);
+});
+
+test('no command line tools: no helper is tried (macOS would put its own window up), and the update goes on', async (t) => {
+  const r = repos(t);
+  const after = r.push({ ...helperScripts, 'desktop/native/jester-eyes/eyes.swift': 'let new = 2\n', 'desktop/native/jester-ducker/ducker.swift': 'let new = 2\n' });
+  const { self, calls } = updater(r, { fail: { 'xcode-select -p': 'xcode-select: error: unable to get active developer directory' } });
+  await self.check();
+  assert.equal(await self.poll(), 'restarted');
+  assert.deepEqual(calls.map((call) => call.name), ['xcode-select']);
+  const back = updater(r, { stamp: { commit: after, time: 2 } });
+  back.self.start({ auto: false });
+  back.self.stop();
+  assert.match(back.told[0], /couldn’t build my helpers \(ducker, location, messages and eyes\), so I’m on what I had: .*npm run ducker && npm run location/);
+});
+
+test('the server (Linux) has no Mac helpers: none is built, updated or missing', async (t) => {
+  const r = repos(t);
+  const after = r.push({ ...helperScripts, 'desktop/native/jester-eyes/eyes.swift': 'let new = 2\n' });
+  const { self, calls, restarts } = updater(r, { role: 'server', platform: 'linux' });
+  await self.check();
+  assert.equal(await self.poll(), 'restarted');
+  assert.deepEqual(restarts, [after]);
+  assert.deepEqual(await self.buildMissing(), []);
+  assert.deepEqual(calls, []);
+});
+
+test('the driver failing puts the files back, and no helper was built for files that aren’t there any more', async (t) => {
+  const r = repos(t);
+  const before = r.head();
+  r.push({ ...helperScripts, 'desktop/native/jester-eyes/eyes.swift': 'let new = 2\n', 'desktop/native/jester-driver/src/main.rs': 'fn main() { broken }\n' });
+  const { self, calls } = updater(r, { fail: { driver: 'error[E0425]' } });
+  await self.check();
+  assert.equal(await self.poll(), 'not applied');
+  assert.equal(r.head(), before);
+  assert.deepEqual(calls.map((call) => path.basename(call.args[0])), ['build-driver.mjs']);
+});
+
+test('a helper an older updater brought and couldn’t build is built after the start; one that’s there isn’t', async (t) => {
+  const r = repos(t);
+  r.push({ ...helperScripts, 'desktop/native/jester-ducker/ducker.swift': 'let a = 1\n', 'desktop/native/jester-eyes/eyes.swift': 'let a = 1\n' });
+  git(r.mine, 'pull', '-q');
+  write(r.mine, 'desktop/native/jester-ducker/build/jester-ducker', 'built');
+  const { self, calls, told } = updater(r);
+  assert.deepEqual(await self.buildMissing(), ['eyes helper built']);
+  assert.deepEqual(calls.map((call) => path.basename(call.args[0])), ['-p', 'build-eyes.mjs']);
+  assert.deepEqual(told, [], 'nothing said: he works without it');
 });
 
 test('only at a calm moment: not while busy, not while someone’s using it, then the update and the restart', async (t) => {

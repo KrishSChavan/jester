@@ -312,8 +312,11 @@ send();
   /** Runs in his window's page, as its own script would. */
   const inPage = (code) => home.webContents.executeJavaScript(`(async () => { ${code} })()`, true);
   /** Types to him, and gives what he wrote back. */
+  const ANSWERS = /^(?:yes|no|the first one)\b/i;
   async function type(text, { timeoutMs = 15000 } = {}) {
     const before = said().filter((entry) => entry.who === 'jester').length;
+    // An answer comes a moment after its question, as a person's does: one that's quicker isn't taken (answer-timing.js).
+    if (ANSWERS.test(text)) await new Promise((resolve) => setTimeout(resolve, 650));
     await inPage(`await chrome.runtime.sendMessage({ type: 'jester/talk-type', text: ${JSON.stringify(text)} });`);
     const lines = await until(`his answer to "${text}"`, () => {
       const his = said().filter((entry) => entry.who === 'jester');
@@ -1938,6 +1941,7 @@ if (process.argv[2] === 'serve') {
         world.fake.push(run, 'approval.request', { command: 'rm -rf ./old-notes', description: 'recursive delete', choices: ['once', 'deny'] });
         await until('his question about the risky step', () => his().length > asking && /Let the job go ahead with this: recursive delete \(rm -rf \.\/old-notes\)\?/.test(his().at(-1)));
         check('Hermes pausing before a risky step is asked of the user, in his own words', true);
+        await new Promise((resolve) => setTimeout(resolve, 650));
         await inPage(`await chrome.runtime.sendMessage({ type: 'jester/talk-type', text: 'yes' });`);
         await until('their yes reaching Hermes', () => world.fake.seen.approvals.length === 1);
         check('their yes lets that one step go ahead, once', world.fake.seen.approvals[0].body.choice === 'once', JSON.stringify(world.fake.seen.approvals[0].body));

@@ -5,6 +5,7 @@
 //! & Security › Accessibility; so does reading other apps' elements. Without
 //! it, CGEventPost drops events silently, so `permissions()` is checked first.
 
+use crate::landmarks::{region_of, Marks, More, Noted};
 use crate::protocol::{Button, MediaKey, Modifier, ScrollUnit, OWN_EVENT_STAMP};
 use crate::{Poster, Result};
 use objc2::rc::Retained;
@@ -19,7 +20,7 @@ use objc2_core_graphics::{
     CGWindowListCopyWindowInfo, CGWindowListOption,
 };
 use objc2_foundation::NSPoint;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ptr::NonNull;
@@ -48,6 +49,10 @@ pub fn permissions(prompt: bool) -> Value {
 }
 
 pub fn init_query_thread() {}
+
+/// What this driver does that one of the same version a month older didn't, for a caller to check before it asks: an
+/// option an older driver doesn't know is passed over in silence, not refused.
+pub const FEATURES: &[&str] = &["landmarks", "windows", "setNumber"];
 
 pub struct Input {
     source: Option<CFRetained<CGEventSource>>,
@@ -667,19 +672,26 @@ struct WindowInfo {
     bounds: Option<(f64, f64, f64, f64)>,
     owner: Option<String>,
     title: Option<String>,
+    /// How solid it is, 0 to 1: a window at 0 is there and seen by nobody.
+    alpha: f64,
 }
 
 /// Every on-screen window, front to back. No permission needed for owners and
 /// bounds; titles need Screen Recording and are None without it.
 fn on_screen_windows() -> Result<Vec<WindowInfo>> {
-    let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements, 0)
+    server_windows(CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements)
+}
+
+/// The window server's list of windows, those `which` asks for.
+fn server_windows(which: CGWindowListOption) -> Result<Vec<WindowInfo>> {
+    let list = CGWindowListCopyWindowInfo(which, 0)
         .ok_or("the window server returned no windows")?;
     let list: CFRetained<CFArray<CFDictionary<CFString, CFType>>> = unsafe { CFRetained::cast_unchecked(list) };
     let number = |dict: &CFDictionary<CFString, CFType>, key: &CFString| dict.get(key)?.downcast::<CFNumber>().ok()?.as_f64();
     let text = |dict: &CFDictionary<CFString, CFType>, key: &CFString| dict.get(key)?.downcast::<CFString>().ok().map(|s| s.to_string());
-    let (layer_key, pid_key, owner_key, name_key, bounds_key, number_key) = unsafe {
-        use objc2_core_graphics::{kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID};
-        (kCGWindowLayer, kCGWindowOwnerPID, kCGWindowOwnerName, kCGWindowName, kCGWindowBounds, kCGWindowNumber)
+    let (layer_key, pid_key, owner_key, name_key, bounds_key, number_key, alpha_key) = unsafe {
+        use objc2_core_graphics::{kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID};
+        (kCGWindowLayer, kCGWindowOwnerPID, kCGWindowOwnerName, kCGWindowName, kCGWindowBounds, kCGWindowNumber, kCGWindowAlpha)
     };
     let mut windows = Vec::new();
     for window in list.iter() {
@@ -696,6 +708,7 @@ fn on_screen_windows() -> Result<Vec<WindowInfo>> {
             bounds,
             owner: text(&window, owner_key),
             title: text(&window, name_key),
+            alpha: number(&window, alpha_key).unwrap_or(1.0),
         });
     }
     Ok(windows)
@@ -774,6 +787,9 @@ const SNAPSHOT_ATTRIBUTES: [&str; 13] = [
     "AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXPlaceholderValue", "AXHelp", "AXEnabled", "AXFocused",
     "AXSelected", "AXPosition", "AXSize", "AXChildren",
 ];
+/// What a snapshot with landmarks asks for besides, in the same round trip. Never asked for without them: a plain
+/// snapshot is read as often as twice a step, and stays as quick as it was.
+const LANDMARK_ATTRIBUTES: [&str; 8] = ["AXExpanded", "AXHasPopup", "AXElementBusy", "AXInvalid", "AXURL", "AXMinValue", "AXMaxValue", "AXTitleUIElement"];
 /// How many elements a snapshot looks at, at most: a mail app's message list
 /// alone can hold thousands.
 const SNAPSHOT_VISITS: usize = 3000;
@@ -817,8 +833,9 @@ const TEXT_INPUTS: &[&str] = &["textfield", "searchfield", "textarea", "combobox
 /// Containers whose name tells the controls inside apart: a result's "Play" from the player's.
 const CONTAINERS: &[&str] = &["AXGroup", "AXRow", "AXCell", "AXList", "AXTable", "AXOutline", "AXTabGroup", "AXToolbar", "AXSheet", "AXScrollArea"];
 
-/// One element's attributes, from a single round trip to its app.
-struct Read {
+/// One element's attributes, from a single round trip to its app. `E` is a handle to an element: AXUIElement's, or in
+/// the tests a number.
+struct Read<E> {
     role: Option<String>,
     subrole: Option<String>,
     title: Option<String>,
@@ -830,10 +847,13 @@ struct Read {
     focused: Option<bool>,
     selected: Option<bool>,
     frame: Option<(f64, f64, f64, f64)>,
-    children: Vec<CFRetained<AXUIElement>>,
+    children: Vec<E>,
+    /// With landmarks only.
+    more: Option<Box<More>>,
 }
 
-fn read_all(element: &AXUIElement, names: &CFArray<CFString>) -> Option<Read> {
+/// `more`: the landmarks' attributes are among `names`, after the snapshot's own.
+fn read_all(element: &AXUIElement, names: &CFArray<CFString>, more: bool) -> Option<Read<CFRetained<AXUIElement>>> {
     let mut values: *const CFArray = std::ptr::null();
     let error = unsafe {
         element.copy_multiple_attribute_values(names.as_opaque(), AXCopyMultipleAttributeOptions::empty(), NonNull::from(&mut values))
@@ -861,6 +881,24 @@ fn read_all(element: &AXUIElement, names: &CFArray<CFString>) -> Option<Read> {
             (0..array.len()).filter_map(|i| array.get(i)).collect()
         })
         .unwrap_or_default();
+    let first = SNAPSHOT_ATTRIBUTES.len();
+    let number = |i: usize| at(i).and_then(|value| number_value(&value));
+    // The words the app says are a control's name (AXTitleUIElement), for one with none of its own: another call or two.
+    let nameless = text(2).is_none() && text(3).is_none();
+    let more = more.then(|| {
+        Box::new(More {
+            expanded: flag(first),
+            popup: flag(first + 1) == Some(true),
+            busy: flag(first + 2) == Some(true),
+            // "true", or what's wrong ("spelling", "grammar"), which is no mistake in a form.
+            invalid: text(first + 3).as_deref() == Some("true"),
+            url: at(first + 4).and_then(|value| value.downcast::<objc2_core_foundation::CFURL>().ok()).map(|url| url.string().to_string()),
+            min: number(first + 5),
+            max: number(first + 6),
+            titled: at(first + 7).filter(|_| nameless).and_then(|value| value.downcast::<AXUIElement>().ok()).and_then(|words| string_attribute(&words, "AXValue").or_else(|| string_attribute(&words, "AXTitle"))),
+            ..More::default()
+        })
+    });
     Some(Read {
         role: text(0),
         subrole: text(1),
@@ -874,7 +912,42 @@ fn read_all(element: &AXUIElement, names: &CFArray<CFString>) -> Option<Read> {
         selected: flag(9),
         frame: point.zip(size).map(|(point, size)| (point.x, point.y, size.width, size.height)),
         children,
+        more,
     })
+}
+
+/// How many of something an element lists (its rows), counted without fetching them.
+fn count_of(element: &AXUIElement, name: &str) -> Option<usize> {
+    let mut count: isize = 0;
+    let error = unsafe { element.attribute_value_count(&CFString::from_str(name), NonNull::from(&mut count)) };
+    (error == AXError::Success).then_some(count.max(0) as usize)
+}
+
+/// Reads elements for walk(): plainly, or (`more`) with what landmarks are made of.
+struct Reader {
+    plain: CFRetained<CFArray<CFString>>,
+    more: CFRetained<CFArray<CFString>>,
+}
+
+impl Reader {
+    fn new() -> Self {
+        let plain = SNAPSHOT_ATTRIBUTES.map(CFString::from_static_str);
+        let more: Vec<_> = SNAPSHOT_ATTRIBUTES.iter().chain(&LANDMARK_ATTRIBUTES).map(|name| CFString::from_static_str(name)).collect();
+        Reader { plain: CFArray::from_retained_objects(&plain), more: CFArray::from_retained_objects(&more) }
+    }
+
+    /// An app that won't answer for the landmarks' attributes is asked again as it always was: what a snapshot lists
+    /// is never less for having asked for more.
+    fn read(&self, element: &AXUIElement, more: bool) -> Option<Read<CFRetained<AXUIElement>>> {
+        let Some(mut node) = more.then(|| read_all(element, &self.more, true)).flatten() else { return read_all(element, &self.plain, false) };
+        if matches!(node.role.as_deref(), Some("AXTable" | "AXOutline" | "AXBrowser")) {
+            if let Some(more) = node.more.as_mut() {
+                more.rows = count_of(element, "AXRows");
+                more.columns = count_of(element, "AXColumns");
+            }
+        }
+        Some(node)
+    }
 }
 
 fn text_value(value: &CFType) -> Option<String> {
@@ -892,7 +965,7 @@ fn clip(text: &str, chars: usize) -> String {
 }
 
 /// One listed element, as the assistant reads it.
-fn entry(id: usize, role: &str, label: Option<String>, node: &Read, depth: usize) -> Value {
+fn entry<E>(id: usize, role: &str, label: Option<String>, node: &Read<E>, depth: usize) -> Value {
     let mut entry = json!({ "id": id, "role": role, "depth": depth });
     if let Some(label) = label {
         entry["label"] = json!(clip(&label, 120));
@@ -942,9 +1015,9 @@ fn section(entry: &mut Value, context: &Option<String>) {
     }
 }
 
-struct Walked {
+struct Walked<E> {
     elements: Vec<Value>,
-    handles: Vec<CFRetained<AXUIElement>>,
+    handles: Vec<E>,
     truncated: bool,
     /// A Chromium page whose tree isn't built yet: an empty web area.
     unbuilt: bool,
@@ -953,6 +1026,25 @@ struct Walked {
     visits: usize,
     /// With `debug`: (depth, role, children) for every element looked at.
     visited: Option<Vec<Value>>,
+    /// With landmarks asked for: them, and whether time ran out (`partial`).
+    landmarks: Option<(Vec<Value>, bool)>,
+}
+
+/// Where the walk is: the listed control it's inside, the named section it's in and, for landmarks, the region and
+/// whether that's a password field, of which nothing within is noted.
+#[derive(Clone, Default)]
+struct Spot {
+    inside: Option<usize>,
+    context: Option<String>,
+    region: Option<&'static str>,
+    secret: bool,
+}
+
+/// What landmarks are read with.
+struct MarksWanted {
+    budget: Duration,
+    /// The button Return presses (AXDefaultButton), by its identity.
+    main_button: Option<u64>,
 }
 
 /// Whether an accessibility frame and a window-server frame are the same
@@ -1008,8 +1100,11 @@ fn identity(element: &AXUIElement) -> u64 {
     hasher.finish()
 }
 
-/// The window's elements in reading order, depth first.
-fn walk(window: &CFRetained<AXUIElement>, names: &CFArray<CFString>, limit: usize, debug: bool) -> Walked {
+/// The window's elements in reading order, depth first. With `wanted`, its landmarks beside them: a list of their own,
+/// so `elements` is the same, to the letter, with and without (the approval guards count in it and measure distance by
+/// it), whatever was read for them and whenever their time ran out. A tree of any handle, with `key` its identity and
+/// `read` what's read of it (`more`: with the landmarks' attributes).
+fn walk<E: Clone>(root: &E, bounds: Option<(f64, f64, f64, f64)>, key: impl Fn(&E) -> u64, read: impl Fn(&E, bool) -> Option<Read<E>>, limit: usize, debug: bool, wanted: Option<&MarksWanted>) -> Walked<E> {
     let mut walked = Walked {
         elements: Vec::new(),
         handles: Vec::new(),
@@ -1018,22 +1113,25 @@ fn walk(window: &CFRetained<AXUIElement>, names: &CFArray<CFString>, limit: usiz
         web_content: false,
         visits: 0,
         visited: debug.then(Vec::new),
+        landmarks: None,
     };
-    let bounds = frame_rect(window);
-    // (element, depth, the listed control it's inside, the named section it's in)
-    let mut stack = vec![(window.clone(), 0usize, None::<usize>, None::<String>)];
+    let mut marks = wanted.map(|wanted| Marks::new(bounds, wanted.budget));
+    let mut stack = vec![(root.clone(), 0usize, Spot::default())];
     // Some apps' trees list an element under two parents; each is read once.
     let mut seen = HashSet::new();
-    while let Some((element, depth, inside, context)) = stack.pop() {
+    while let Some((element, depth, spot)) = stack.pop() {
+        let Spot { inside, context, region, secret } = spot;
         if walked.visits >= SNAPSHOT_VISITS || walked.elements.len() >= limit {
             walked.truncated = true;
             break;
         }
-        if !seen.insert(identity(&element)) {
+        let itself = key(&element);
+        if !seen.insert(itself) {
             continue;
         }
         walked.visits += 1;
-        let Some(node) = read_all(&element, names) else { continue };
+        let marking = marks.as_mut().is_some_and(Marks::open);
+        let Some(mut node) = read(&element, marking) else { continue };
         // Scrolled out of view, or on a hidden tab: neither it nor what's in it.
         if let (Some((x, y, w, h)), Some((bx, by, bw, bh))) = (node.frame, bounds) {
             if w > 0.0 && h > 0.0 && (x + w < bx || y + h < by || x > bx + bw || y > by + bh) {
@@ -1055,9 +1153,11 @@ fn walk(window: &CFRetained<AXUIElement>, names: &CFArray<CFString>, limit: usiz
         let label = node.title.clone().or_else(|| node.description.clone());
         // A named container names the section for everything inside it.
         let inner = if CONTAINERS.contains(&role) && label.is_some() { label.clone() } else { context.clone() };
-        if let Some(name) = role_name(role, node.subrole.as_deref()) {
+        let name = role_name(role, node.subrole.as_deref());
+        let listed_before = walked.elements.len();
+        if let Some(name) = name {
             if name == "text" {
-                let text = label.or_else(|| node.value.as_deref().and_then(text_value));
+                let text = label.clone().or_else(|| node.value.as_deref().and_then(text_value));
                 match (text, inside) {
                     // Text inside a control is its name, if it has none of its own.
                     (Some(text), Some(index)) => {
@@ -1075,7 +1175,7 @@ fn walk(window: &CFRetained<AXUIElement>, names: &CFArray<CFString>, limit: usiz
                 if NAMED_BY_CONTENT.contains(&name) {
                     owner = Some(walked.elements.len());
                 }
-                let mut listed = entry(walked.elements.len(), name, label.or_else(|| node.help.clone()), &node, depth);
+                let mut listed = entry(walked.elements.len(), name, label.clone().or_else(|| node.help.clone()), &node, depth);
                 // A row is a section itself; anything else may sit in one.
                 if role != "AXRow" {
                     section(&mut listed, &context);
@@ -1084,12 +1184,66 @@ fn walk(window: &CFRetained<AXUIElement>, names: &CFArray<CFString>, limit: usiz
                 walked.handles.push(element.clone());
             }
         }
+        let mut region_inside = region;
+        let mut secret_inside = secret;
+        if let Some(marks) = marks.as_mut().filter(|_| marking) {
+            // The root's own subrole counts (a dialog is a window of its own), but no place: it is the window.
+            let place = if depth == 0 { None } else { node.frame };
+            region_inside = region_of(role, node.subrole.as_deref(), label.as_deref(), place, bounds, region);
+            secret_inside = secret || name == Some("password");
+            if !secret {
+                let value = node.value.as_deref();
+                marks.note(Noted {
+                    role,
+                    subrole: node.subrole.as_deref(),
+                    named: name,
+                    id: (walked.elements.len() > listed_before).then_some(listed_before),
+                    inside,
+                    label: label.or_else(|| node.help.clone()),
+                    // Read, as it always was, with the rest: a password's goes no further than here.
+                    words: value.filter(|_| name != Some("password")).and_then(text_value),
+                    number: value.filter(|_| name != Some("password")).and_then(number_value),
+                    placeholder: node.placeholder.clone(),
+                    enabled: node.enabled,
+                    focused: node.focused,
+                    selected: node.selected,
+                    frame: node.frame,
+                    region: region_inside,
+                    section: context.clone(),
+                    children: node.children.len(),
+                    main_button: wanted.and_then(|wanted| wanted.main_button) == Some(itself),
+                    more: node.more.as_deref(),
+                });
+            }
+        }
         // Reversed, so the stack hands them back in order.
-        for child in node.children.into_iter().rev() {
-            stack.push((child, depth + 1, owner, inner.clone()));
+        for child in std::mem::take(&mut node.children).into_iter().rev() {
+            stack.push((child, depth + 1, Spot { inside: owner, context: inner.clone(), region: region_inside, secret: secret_inside }));
         }
     }
+    walked.landmarks = marks.map(|marks| marks.finish(&walked.elements));
     walked
+}
+
+/// A window walked (walk), as accessibility has it.
+fn walk_window(window: &CFRetained<AXUIElement>, reader: &Reader, limit: usize, debug: bool, landmarks: Option<Duration>) -> Walked<CFRetained<AXUIElement>> {
+    let wanted = landmarks.map(|budget| MarksWanted {
+        budget,
+        main_button: attribute(window, "AXDefaultButton").and_then(|button| button.downcast::<AXUIElement>().ok()).map(|button| identity(&button)),
+    });
+    walk(window, frame_rect(window), |element| identity(element), |element, more| reader.read(element, more), limit, debug, wanted.as_ref())
+}
+
+/// The reply with the landmarks put in, when they were asked for: `landmarks`, and `partial` when time ran out before
+/// the end of the window. Asked for or not, nothing else in it changes.
+fn with_landmarks(mut reply: Value, landmarks: Option<(Vec<Value>, bool)>) -> Value {
+    if let Some((list, partial)) = landmarks {
+        reply["landmarks"] = Value::Array(list);
+        if partial {
+            reply["partial"] = json!(true);
+        }
+    }
+    reply
 }
 
 /// The controls in the front window (or `pid`'s), numbered for `act`. With
@@ -1098,15 +1252,17 @@ fn walk(window: &CFRetained<AXUIElement>, names: &CFArray<CFString>, limit: usiz
 /// the desktop is what's in front: no ordinary window is on screen (every app hidden or minimized), or Finder is
 /// active with no window of its own showing (the desktop was clicked). Until 2026-12-17 both failed ("no ordinary
 /// window is on screen", "the app has no window to read"), or read some other app's window in its place.
-pub fn snapshot(pid: Option<i32>, exclude: Option<i32>, limit: usize, debug: bool, panel: bool, peek: bool, desktop: bool) -> Result<Value> {
+/// With `landmarks` (how long they may take), what else is there comes beside the controls: landmarks.rs.
+#[allow(clippy::too_many_arguments)]
+pub fn snapshot(pid: Option<i32>, exclude: Option<i32>, limit: usize, debug: bool, panel: bool, peek: bool, desktop: bool, landmarks: Option<Duration>) -> Result<Value> {
     if !unsafe { AXIsProcessTrusted() } {
         return Err("Accessibility permission has not been granted".into());
     }
     if panel {
-        return panel_snapshot(limit, debug, peek);
+        return panel_snapshot(limit, debug, peek, landmarks);
     }
     if desktop {
-        return desktop_snapshot(limit, peek);
+        return desktop_snapshot(limit, peek, landmarks.is_some());
     }
     let started = Instant::now();
     let pid = match pid {
@@ -1116,9 +1272,9 @@ pub fn snapshot(pid: Option<i32>, exclude: Option<i32>, limit: usize, debug: boo
             let active = active_pid();
             let bare_finder = active.filter(|&active| Some(active) != exclude && is_finder(active)).is_some_and(|finder| !windows.iter().any(|window| window.pid == finder && ordinary(window)));
             match front_of(&windows, active, exclude) {
-                Some(_) if bare_finder => return desktop_snapshot(limit, peek),
+                Some(_) if bare_finder => return desktop_snapshot(limit, peek, landmarks.is_some()),
                 Some(window) => window.pid,
-                None => return desktop_snapshot(limit, peek).map_err(|_| "no ordinary window is on screen".to_string()),
+                None => return desktop_snapshot(limit, peek, landmarks.is_some()).map_err(|_| "no ordinary window is on screen".to_string()),
             }
         }
     };
@@ -1129,22 +1285,22 @@ pub fn snapshot(pid: Option<i32>, exclude: Option<i32>, limit: usize, debug: boo
     let window = match visible_window(&app, pid) {
         Ok(window) => window,
         // Finder with no window of its own to read: what it shows is the desktop.
-        Err(err) if is_finder(pid) => return desktop_snapshot(limit, peek).map_err(|_| err),
+        Err(err) if is_finder(pid) => return desktop_snapshot(limit, peek, landmarks.is_some()).map_err(|_| err),
         Err(err) => return Err(err),
     };
-    let names = CFArray::from_retained_objects(&SNAPSHOT_ATTRIBUTES.map(CFString::from_static_str));
+    let reader = Reader::new();
     let chromium = chromium_based(pid);
-    let mut walked = walk(&window, &names, limit, debug);
+    let mut walked = walk_window(&window, &reader, limit, debug, landmarks);
     // A Chromium app builds its tree a moment after first being asked: until
     // then its page is missing from the window, or an empty web area.
     while (walked.unbuilt || (chromium && !walked.web_content)) && asked.elapsed() < WAKE_TIME {
         std::thread::sleep(WAKE_POLL);
-        walked = walk(&window, &names, limit, debug);
+        walked = walk_window(&window, &reader, limit, debug, landmarks);
     }
     // Still not built: what's drawn of the page isn't in the read (a picture can't black out its fields).
     let unbuilt = walked.unbuilt || (chromium && !walked.web_content);
     let number = (!peek).then(|| list(walked.handles, window.clone()));
-    Ok(json!({
+    let reply = json!({
         "snapshot": number,
         "app": app_info(pid),
         "window": { "title": string_attribute(&window, "AXTitle"), "frame": frame(&window), "id": window_number(&window) },
@@ -1154,7 +1310,8 @@ pub fn snapshot(pid: Option<i32>, exclude: Option<i32>, limit: usize, debug: boo
         "visits": walked.visits,
         "visited": walked.visited,
         "ms": started.elapsed().as_millis() as u64,
-    }))
+    });
+    Ok(with_landmarks(reply, walked.landmarks))
 }
 
 // ---------------------------------------------------------------------------
@@ -1365,7 +1522,7 @@ fn on_desktop(element: &AXUIElement) -> bool {
 
 /// The desktop's icons, numbered for `act` and `selectMany` as a window's controls are: Finder's, wherever windows
 /// lie over them. Its "window" is the main screen, titled "Desktop".
-fn desktop_snapshot(limit: usize, peek: bool) -> Result<Value> {
+fn desktop_snapshot(limit: usize, peek: bool, landmarks: bool) -> Result<Value> {
     let started = Instant::now();
     let pid = finder_pid().ok_or("Finder isn't running, so the desktop can't be read")?;
     unsafe { AXUIElement::new_system_wide().set_messaging_timeout(AX_TIMEOUT_S) };
@@ -1392,7 +1549,20 @@ fn desktop_snapshot(limit: usize, peek: bool) -> Result<Value> {
     let (x, y, w, h) = screen;
     // Where icons can go on the main screen: less the menu bar and the Dock (the arranger's).
     let (vx, vy, vw, vh) = visible_screen(screen);
-    Ok(json!({
+    // An icon is all its landmark is: its kind besides, and that it's in the middle of things.
+    let marks = landmarks.then(|| {
+        let mark = |item: &Value| {
+            let mut mark = item.clone();
+            mark["kind"] = json!("file");
+            mark["region"] = json!("main");
+            if let Some(mark) = mark.as_object_mut() {
+                mark.remove("depth");
+            }
+            mark
+        };
+        (elements.iter().map(mark).collect::<Vec<_>>(), false)
+    });
+    let reply = json!({
         "snapshot": number,
         "desktop": true,
         "app": app_info(pid),
@@ -1403,7 +1573,8 @@ fn desktop_snapshot(limit: usize, peek: bool) -> Result<Value> {
         "unbuilt": false,
         "visits": visits,
         "ms": started.elapsed().as_millis() as u64,
-    }))
+    });
+    Ok(with_landmarks(reply, marks))
 }
 
 /// A read numbered for `act`: its elements are the ones acted on from now.
@@ -1503,8 +1674,95 @@ fn written(element: &AXUIElement, error: AXError, want: impl Fn(&str) -> bool) -
     }
 }
 
-/// A field's whole value replaced, and read back.
+/// Controls that hold a number and go up and down.
+const NUMBER_ROLES: &[&str] = &["AXSlider", "AXIncrementor"];
+
+fn number_attribute(element: &AXUIElement, name: &str) -> Option<f64> {
+    let value = attribute(element, name)?;
+    // A stepper may say its number as words.
+    number_value(&value).or_else(|| text_value(&value)?.parse().ok())
+}
+
+/// A slider or a stepper set to a number or a percent of its range ("7", "10%"), and read back: {value, landed}.
+/// Until 2026-12-24 nothing could set one ("turn the brightness to 10%" always failed): the value was written as words,
+/// which no slider takes, and no action used its steps. Told its number where it takes one; else, and where that left
+/// it off, stepped towards it (amounts.rs), a bounded number of times. `nearest` says it's as near as its own steps
+/// go, which counts as landed; a slider that stopped short says where it is. A page's number field is written as words
+/// (amounts.rs write_number). Where one was changed and won't say what it's at now, `value` and `landed` are null.
+fn set_number(element: &AXUIElement, text: &str) -> Result<Value> {
+    use crate::amounts::{amount, bring, said, target, whole_part, write_number, Control, Unsaid, Words};
+    /// `words`: a page's number field, which a number told to it would empty.
+    struct Real<'a> {
+        element: &'a AXUIElement,
+        since: Instant,
+        words: bool,
+    }
+    impl Control for Real<'_> {
+        fn read(&self) -> Option<f64> {
+            number_attribute(self.element, "AXValue")
+        }
+        fn tell(&self, number: f64) -> bool {
+            !self.words && settable(self.element, "AXValue") && matches!(set_attribute(self.element, "AXValue", &CFNumber::new_f64(number)), AXError::Success | AXError::CannotComplete)
+        }
+        fn step(&self, up: bool) -> bool {
+            matches!(perform(self.element, if up { "AXIncrement" } else { "AXDecrement" }), AXError::Success)
+        }
+        fn rest(&self, time: Duration) {
+            std::thread::sleep(time);
+        }
+        fn clock(&self) -> Duration {
+            self.since.elapsed()
+        }
+    }
+    impl Words for Real<'_> {
+        fn words(&self) -> Option<String> {
+            full_value(self.element)
+        }
+        fn write(&self, words: &str) -> bool {
+            settable(self.element, "AXValue") && matches!(set_attribute(self.element, "AXValue", &CFString::from_str(words)), AXError::Success | AXError::CannotComplete)
+        }
+        fn rest(&self, time: Duration) {
+            std::thread::sleep(time);
+        }
+    }
+    let wanted = amount(text).ok_or("this takes a number, or a percent like 10%")?;
+    if bool_attribute(element, "AXEnabled") == Some(false) {
+        return Err("it's greyed out, so it can't be changed now".into());
+    }
+    let slider = string_attribute(element, "AXRole").as_deref() == Some("AXSlider");
+    let (low, high) = (number_attribute(element, "AXMinValue"), number_attribute(element, "AXMaxValue"));
+    let mut goal = target(wanted, low, high)?;
+    let real = Real { element, since: Instant::now(), words: !slider && in_web_page(element) };
+    let mut wrote = None;
+    // Its steps would still change a field the page keeps from being written in, which nobody at the keys can.
+    if real.words && !settable(element, "AXValue") {
+        return Err("it's read-only, so it can't be changed".into());
+    }
+    if real.words {
+        goal = whole_part(wanted, goal, low, high);
+        wrote = write_number(&real, goal)?;
+    }
+    let came = match wrote.map_or_else(|| bring(&real, goal, low, high, slider), Ok) {
+        Ok(came) => came,
+        Err(Unsaid::Unread) => return Err("it doesn't say what it's set to, so whether it changed can't be told".into()),
+        Err(Unsaid::PutBack(before)) => return Err(format!("it stopped saying what it's at when it was told {}, so it was put back to {}", said(goal), said(before))),
+        Err(Unsaid::Lost) => return Ok(json!({ "value": null, "landed": null, "asked": goal })),
+    };
+    let (now, via, steps) = (came.value, came.via, came.steps);
+    if !came.landed && via.is_none() {
+        return Err(format!("it wouldn't be set: it's still at {}", said(now)));
+    }
+    // A page's field with no limits gives both as 0.
+    let ends = low.zip(high).filter(|(low, high)| high > low);
+    let percent = ends.map(|(low, high)| ((now - low) / (high - low) * 100.0).round());
+    Ok(json!({ "value": now, "landed": came.landed, "asked": goal, "min": ends.map(|ends| ends.0), "max": ends.map(|ends| ends.1), "percent": percent, "via": via, "steps": steps }))
+}
+
+/// A field's whole value replaced, and read back; a slider's number set.
 fn write_value(element: &AXUIElement, text: &str) -> Result<Value> {
+    if string_attribute(element, "AXRole").is_some_and(|role| NUMBER_ROLES.contains(&role.as_str())) {
+        return set_number(element, text);
+    }
     if in_web_page(element) {
         return Err("web pages don't take text set this way; type it instead".into());
     }
@@ -2904,7 +3162,7 @@ fn panel_root(panel: &Panel, bounds: (f64, f64, f64, f64)) -> Option<CFRetained<
 
 /// The controls in what the menu-bar icon last pressed opened, numbered for
 /// `act` as a window's are. An error once it has closed.
-fn panel_snapshot(limit: usize, debug: bool, peek: bool) -> Result<Value> {
+fn panel_snapshot(limit: usize, debug: bool, peek: bool, landmarks: Option<Duration>) -> Result<Value> {
     let started = Instant::now();
     PANEL.with(|kept| {
         let kept = kept.borrow();
@@ -2912,11 +3170,10 @@ fn panel_snapshot(limit: usize, debug: bool, peek: bool) -> Result<Value> {
         let bounds = on_screen_windows()?.into_iter().find(|window| window.id == panel.window).and_then(|window| window.bounds).ok_or("what the menu-bar icon opened has closed")?;
         unsafe { AXUIElement::new_system_wide().set_messaging_timeout(AX_TIMEOUT_S) };
         let root = panel_root(panel, bounds).ok_or("what the menu-bar icon opened can't be read")?;
-        let names = CFArray::from_retained_objects(&SNAPSHOT_ATTRIBUTES.map(CFString::from_static_str));
-        let walked = walk(&root, &names, limit, debug);
+        let walked = walk_window(&root, &Reader::new(), limit, debug, landmarks);
         let number = (!peek).then(|| list(walked.handles, root.clone()));
         let (x, y, w, h) = bounds;
-        Ok(json!({
+        let reply = json!({
             "snapshot": number,
             "panel": true,
             "app": app_info(panel.pid),
@@ -2926,7 +3183,8 @@ fn panel_snapshot(limit: usize, debug: bool, peek: bool) -> Result<Value> {
             "visits": walked.visits,
             "visited": walked.visited,
             "ms": started.elapsed().as_millis() as u64,
-        }))
+        });
+        Ok(with_landmarks(reply, walked.landmarks))
     })
 }
 
@@ -3347,6 +3605,264 @@ fn listed_windows(app: &AXUIElement) -> std::result::Result<Vec<CFRetained<AXUIE
     Ok((0..listed.len()).filter_map(|i| listed.get(i)).collect())
 }
 
+// ---- windows (where every window is): begin ----
+
+/// How long an app may take to say what windows it has, for `windows`: one that isn't answering is told by the window
+/// server's list alone.
+const WINDOWS_TIMEOUT_S: f32 = 0.2;
+/// How long asking all of them may take, once it's known which is in front. The rest are told by the window server's list, and the reply says so.
+const WINDOWS_BUDGET: Duration = Duration::from_millis(900);
+
+/// The window server's own notes of which Spaces a window is on (private calls yabai and AltTab use): how one on
+/// another Space is told from one an app has made and not shown, which no public list does.
+struct Spaces {
+    connection: i32,
+    of_windows: unsafe extern "C" fn(i32, i32, Raw) -> *const CFArray,
+    kind: Option<unsafe extern "C" fn(i32, u64) -> i32>,
+}
+
+/// A Space's kind when it's one full-screen window's own.
+const SPACE_FULLSCREEN: i32 = 4;
+
+fn spaces() -> Option<Spaces> {
+    unsafe {
+        let sky = dlopen(c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight".as_ptr(), 1);
+        if sky.is_null() {
+            return None;
+        }
+        let find = |name: &std::ffi::CStr| {
+            let found = dlsym(sky, name.as_ptr());
+            (!found.is_null()).then_some(found)
+        };
+        let connection = std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn() -> i32>(find(c"SLSMainConnectionID")?);
+        Some(Spaces {
+            connection: connection(),
+            of_windows: std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn(i32, i32, Raw) -> *const CFArray>(find(c"SLSCopySpacesForWindows")?),
+            kind: find(c"SLSSpaceGetType").map(|found| std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn(i32, u64) -> i32>(found)),
+        })
+    }
+}
+
+impl Spaces {
+    /// The Spaces any of these windows is on.
+    fn of(&self, windows: &[u32]) -> Vec<u64> {
+        let ids: Vec<_> = windows.iter().map(|&id| CFNumber::new_i32(id as i32)).collect();
+        let ids = CFArray::from_retained_objects(&ids);
+        // 7: every kind of Space, showing or not.
+        let found = unsafe { (self.of_windows)(self.connection, 7, (&*ids as *const CFArray<CFNumber>).cast()) };
+        let Some(found) = NonNull::new(found as *mut CFArray<CFNumber>) else { return Vec::new() };
+        let found: CFRetained<CFArray<CFNumber>> = unsafe { CFRetained::from_raw(found) };
+        found.iter().filter_map(|space| space.as_i64()).map(|space| space as u64).collect()
+    }
+
+    fn fullscreen(&self, space: u64) -> bool {
+        self.kind.is_some_and(|kind| unsafe { kind(self.connection, space) } == SPACE_FULLSCREEN)
+    }
+}
+
+/// The screens, the main one first: each one's frame, and whether it's the laptop's own.
+fn displays() -> Vec<((f64, f64, f64, f64), bool)> {
+    use objc2_core_graphics::{CGDisplayBounds, CGDisplayIsBuiltin, CGGetActiveDisplayList};
+    let mut ids = [0u32; 16];
+    let mut count = 0u32;
+    unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
+    ids[..(count as usize).min(ids.len())]
+        .iter()
+        .map(|&id| {
+            let bounds = CGDisplayBounds(id);
+            ((bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height), CGDisplayIsBuiltin(id))
+        })
+        .collect()
+}
+
+/// One window as `windows` tells it.
+struct Told {
+    pid: i32,
+    id: Option<u32>,
+    title: Option<String>,
+    frame: Option<(f64, f64, f64, f64)>,
+    minimized: bool,
+    fullscreen: bool,
+    hidden: bool,
+}
+
+/// The Mac's own shell: the Dock, which draws Mission Control and Launchpad, and Stage Manager's strip.
+const SHELL: &[&str] = &["com.apple.dock", "com.apple.WindowManager"];
+/// The layer the Dock's own strip is on (kCGDockWindowLevel).
+const DOCK_LAYER: i64 = 20;
+
+/// The window server's list without the shell's windows, and whether one of them lies over everything: Mission Control
+/// is a window of the Dock's, as big as the screen and on the layer of ordinary ones. Until 2026-12-24 it was listed as
+/// a window someone could work in, and every other as covered by it. (Its window for the Dock's own strip is as big,
+/// and always there, on the Dock's layer.)
+fn without_shell(windows: Vec<WindowInfo>, screens: &[(f64, f64, f64, f64)], shell: impl Fn(i32) -> bool) -> (Vec<WindowInfo>, bool) {
+    let mut known: std::collections::HashMap<i32, bool> = std::collections::HashMap::new();
+    let (theirs, rest): (Vec<_>, Vec<_>) = windows.into_iter().partition(|window| *known.entry(window.pid).or_insert_with(|| shell(window.pid)));
+    let over = theirs.iter().any(|window| (0..DOCK_LAYER).contains(&window.layer) && window.alpha > 0.05 && window.bounds.is_some_and(|(_, _, w, h)| screens.iter().any(|screen| w >= screen.2 && h >= screen.3)));
+    (rest, over)
+}
+
+/// Every ordinary window of every running app, and where each is (landmarks.rs standing): in front, showing, covered,
+/// in the Dock, full screen, on another Space, or its app hidden. Those on screen come first, front to back.
+///
+/// What an app says of itself (AXWindows) gives the titles, with Accessibility alone, and which are minimized or full
+/// screen; the window server's list says what's drawn and in what order. An app doesn't list its windows on other
+/// Spaces, so those are taken from the window server, which also lists windows an app has made and never shown: only
+/// one that is on a Space that isn't showing counts. Its title needs Screen Recording and is null without.
+///
+/// An app that isn't answering can't say what it has in the Dock, and one there was no time to ask wasn't asked: their
+/// pids are in `unanswered` and `unasked` (their names in `names`), as "no window" would be a guess, and `partial` is
+/// true. `overview`: Mission Control lies over it all, so what shows, and where, is how it draws them.
+/// `only`: one app's. `exclude`: apps left out (Jester's own); what their windows cover is still covered.
+pub fn windows(only: Option<i32>, exclude: &[i32]) -> Result<Value> {
+    use crate::landmarks::{screen_of, shown_part, standing, Standing};
+    if !unsafe { AXIsProcessTrusted() } {
+        return Err("Accessibility permission has not been granted".into());
+    }
+    /// How long anything asked of the Mac as a whole may wait, which is one setting for the whole driver: put back after.
+    struct Hurry;
+    impl Hurry {
+        fn set(seconds: f32) {
+            unsafe { AXUIElement::new_system_wide().set_messaging_timeout(seconds) };
+        }
+    }
+    impl Drop for Hurry {
+        fn drop(&mut self) {
+            Hurry::set(AX_TIMEOUT_S);
+        }
+    }
+    let started = Instant::now();
+    // Which app is active is asked of the Mac, and an app stuck while opening holds that answer up. Until 2026-12-24 that
+    // was waited on for a second and a half, out of the time there is to ask the apps: so none was asked, and the stuck
+    // one, the one thing worth saying, was among those there had been no time for.
+    let _hurry = Hurry;
+    Hurry::set(WINDOWS_TIMEOUT_S);
+    let screens = displays();
+    let frames: Vec<_> = screens.iter().map(|(frame, _)| *frame).collect();
+    let shell = |pid: i32| NSRunningApplication::runningApplicationWithProcessIdentifier(pid).and_then(|app| app.bundleIdentifier()).is_some_and(|id| SHELL.contains(&id.to_string().as_str()));
+    let (drawn, overview) = without_shell(on_screen_windows()?, &frames, shell);
+    let (all, _) = without_shell(server_windows(CGWindowListOption::ExcludeDesktopElements).unwrap_or_default(), &frames, shell);
+    let active = active_pid();
+    let seen = |window: &WindowInfo| ordinary(window) && window.alpha > 0.05;
+    let wanted = |pid: i32| only.is_none_or(|only| only == pid) && !exclude.contains(&pid);
+    // The apps in the Dock, and any other with a window of its own on screen (a menu-bar app's settings).
+    let mut apps: Vec<(i32, Option<String>)> = Vec::new();
+    for pid in all_pids()?.into_iter().filter(|&pid| wanted(pid)) {
+        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { continue };
+        let regular = app.activationPolicy() == NSApplicationActivationPolicy::Regular;
+        if !app.isTerminated() && (regular || only.is_some() || all.iter().any(|window| window.pid == pid && seen(window))) {
+            apps.push((pid, app.localizedName().map(|name| name.to_string())));
+        }
+    }
+    // The app in front is asked first, then those with windows showing: what runs out of time is the least missed.
+    apps.sort_by_key(|(pid, _)| if Some(*pid) == active { 0 } else { 1 + drawn.iter().position(|window| window.pid == *pid && seen(window)).unwrap_or(usize::MAX - 1) });
+    let names = CFArray::from_retained_objects(&["AXTitle", "AXSubrole", "AXMinimized", "AXFullScreen"].map(CFString::from_static_str));
+    let spaces = spaces();
+    let showing = spaces.as_ref().map(|spaces| spaces.of(&drawn.iter().filter(|window| window.layer == 0 && window.id != 0).map(|window| window.id).collect::<Vec<_>>())).unwrap_or_default();
+    let mut told: Vec<Told> = Vec::new();
+    let (mut unanswered, mut unasked): (Vec<i32>, Vec<i32>) = Default::default();
+    let asking = Instant::now();
+    for (pid, _) in &apps {
+        let pid = *pid;
+        let app = unsafe { AXUIElement::new_application(pid) };
+        unsafe { app.set_messaging_timeout(WINDOWS_TIMEOUT_S) };
+        let late = asking.elapsed() > WINDOWS_BUDGET;
+        let listed = if late { Err(AXError::CannotComplete) } else { listed_windows(&app) };
+        let silent = matches!(listed, Err(AXError::CannotComplete));
+        if silent {
+            if late { &mut unasked } else { &mut unanswered }.push(pid);
+        }
+        let hidden = !silent && bool_attribute(&app, "AXHidden") == Some(true);
+        let answered = listed.is_ok();
+        let from = told.len();
+        for window in listed.unwrap_or_default() {
+            unsafe { window.set_messaging_timeout(WINDOWS_TIMEOUT_S) };
+            let Some(values) = read_values(&window, &names) else {
+                // Closed since it was listed, or its app has stopped answering: then the rest of them would each be waited for.
+                if matches!(listed_windows(&app), Err(AXError::CannotComplete)) {
+                    unanswered.push(pid);
+                    break;
+                }
+                continue;
+            };
+            let text = |i: usize| values[i].as_deref().and_then(text_value);
+            let flag = |i: usize| values[i].as_deref().and_then(number_value).is_some_and(|flag| flag != 0.0);
+            let id = window_number(&window);
+            let minimized = flag(2);
+            let subrole = text(1);
+            let is_drawn = id.is_some_and(|id| drawn.iter().any(|window| window.id == id && window.layer == 0));
+            let frame = frame_rect(&window);
+            // A window someone works in: a document's or a dialog's, or one its app describes no better, seen and big
+            // enough. Palettes, tooltips and panels that float over everything aren't.
+            let own = matches!(subrole.as_deref(), Some("AXStandardWindow" | "AXDialog")) || minimized || (is_drawn && !matches!(subrole.as_deref(), Some("AXFloatingWindow" | "AXSystemFloatingWindow")));
+            if !own || frame.is_some_and(|(_, _, w, h)| w < MIN_WINDOW.0 || h < MIN_WINDOW.1) {
+                continue;
+            }
+            told.push(Told { pid, id, title: text(0), frame, minimized, fullscreen: flag(3), hidden });
+        }
+        let known: Vec<u32> = told[from..].iter().filter_map(|window| window.id).collect();
+        // Drawn, and not among those the app listed: the window server's word for an app that didn't answer. One that
+        // did has its own reasons (Chrome in full screen draws its toolbar as windows of their own).
+        let shown = known.iter().any(|id| drawn.iter().any(|window| window.id == *id));
+        for window in drawn.iter().filter(|window| window.pid == pid && seen(window) && !known.contains(&window.id)) {
+            if !(answered && shown) {
+                told.push(Told { pid, id: Some(window.id), title: window.title.clone(), frame: window.bounds, minimized: false, fullscreen: false, hidden: false });
+            }
+        }
+        let Some(spaces) = &spaces else { continue };
+        for window in all.iter().filter(|window| window.pid == pid && seen(window) && !known.contains(&window.id) && !drawn.iter().any(|drawn| drawn.id == window.id)) {
+            let on = spaces.of(&[window.id]);
+            if on.is_empty() || on.iter().any(|space| showing.contains(space)) {
+                continue;
+            }
+            told.push(Told { pid, id: Some(window.id), title: window.title.clone(), frame: window.bounds, minimized: false, fullscreen: on.iter().any(|&space| spaces.fullscreen(space)), hidden });
+        }
+    }
+    let place = |window: &Told| window.id.and_then(|id| drawn.iter().position(|drawn| drawn.id == id && drawn.layer == 0));
+    told.sort_by_key(|window| place(window).unwrap_or(usize::MAX));
+    let named = |at: usize| if screens[at].1 { "laptop" } else { "monitor" };
+    let rect = |(x, y, w, h): (f64, f64, f64, f64)| json!({ "x": x.round(), "y": y.round(), "w": w.round(), "h": h.round() });
+    // As front_of: macOS won't always say which app is active (nothing has the keyboard), and then it's the first drawn's,
+    // of all there are and not only those asked for.
+    let owner = active.or_else(|| drawn.iter().find(|window| seen(window)).map(|window| window.pid));
+    let front = told.iter().position(|window| place(window).is_some() && owner == Some(window.pid));
+    let list: Vec<Value> = told
+        .iter()
+        .enumerate()
+        .map(|(i, window)| {
+            let at = place(window);
+            let above: Vec<_> = at.map(|at| drawn[..at].iter().filter(|window| window.layer == 0 && window.alpha > 0.05).filter_map(|window| window.bounds).collect()).unwrap_or_default();
+            let shown = if at.is_some() { window.frame.map_or(1.0, |frame| shown_part(frame, &above, &frames)) } else { 0.0 };
+            let state = standing(Standing { hidden: window.hidden, minimized: window.minimized, drawn: at.is_some(), front: front == Some(i), fullscreen: window.fullscreen, shown });
+            let mut entry = json!({
+                "pid": window.pid,
+                "app": apps.iter().find(|(pid, _)| *pid == window.pid).and_then(|(_, name)| name.clone()).or_else(|| drawn.iter().find(|drawn| drawn.pid == window.pid).and_then(|drawn| drawn.owner.clone())),
+                "title": window.title,
+                "id": window.id,
+                "screen": window.frame.and_then(|frame| screen_of(frame, &frames)).map(|at| json!({ "index": at, "name": named(at) })),
+                "frame": window.frame.map(rect),
+                "state": state,
+            });
+            if window.fullscreen {
+                entry["fullscreen"] = json!(true);
+            }
+            if at.is_some() {
+                entry["shown"] = json!((shown * 100.0).round());
+            }
+            entry
+        })
+        .collect();
+    let screens: Vec<Value> = screens.iter().enumerate().map(|(i, (frame, _))| json!({ "index": i, "name": named(i), "main": i == 0, "frame": rect(*frame) })).collect();
+    let partial = !unanswered.is_empty() || !unasked.is_empty();
+    let names: Map<String, Value> = apps.iter().filter(|(pid, _)| unanswered.contains(pid) || unasked.contains(pid)).map(|(pid, name)| (pid.to_string(), json!(name))).collect();
+    let mut reply = json!({ "windows": list, "screens": screens, "active": active, "partial": partial, "unanswered": unanswered, "unasked": unasked, "names": names, "ms": started.elapsed().as_millis() as u64 });
+    if overview {
+        reply["overview"] = json!(true);
+    }
+    Ok(reply)
+}
+// ---- windows: end ----
+
 /// Whether a window's minimize button works: its yellow button there and enabled, or, with no button to read (a
 /// window drawing its own title bar), AXMinimized settable.
 fn minimizable(window: &AXUIElement) -> bool {
@@ -3473,6 +3989,12 @@ fn make_key(calls: &Behind, process: &[u32; 2], window: u32) {
     }
 }
 
+/// The first of an app's windows that's in the Dock, an ordinary one before a panel or a dialog.
+fn docked_window(app: &AXUIElement) -> Option<CFRetained<AXUIElement>> {
+    let docked: Vec<_> = listed_windows(app).ok()?.into_iter().filter(|window| bool_attribute(window, "AXMinimized") == Some(true)).collect();
+    docked.iter().find(|window| string_attribute(window, "AXSubrole").as_deref() == Some("AXStandardWindow")).or(docked.first()).cloned()
+}
+
 /// A running app brought to the front, its main window with it. `open -a` is
 /// asked first (voice-runner.js): it starts an app, and gives one with no
 /// window a new one. But since macOS 14 an app can't simply hand the front to
@@ -3491,7 +4013,16 @@ pub fn activate_app(pid: i32) -> Result<()> {
     }
     // The window it counts as its main one, brought back first if it's in the Dock; else its front-most on screen.
     let app = with_timeout(unsafe { AXUIElement::new_application(pid) });
-    let main = ["AXMainWindow", "AXFocusedWindow"].iter().find_map(|name| attribute(&app, name).and_then(|window| window.downcast::<AXUIElement>().ok()));
+    // A hidden app comes forward with nothing to see: it's shown first.
+    if bool_attribute(&app, "AXHidden") == Some(true) {
+        set_attribute(&app, "AXHidden", CFBoolean::new(false));
+    }
+    let main = ["AXMainWindow", "AXFocusedWindow"]
+        .iter()
+        .find_map(|name| attribute(&app, name).and_then(|window| window.downcast::<AXUIElement>().ok()))
+        // With every window in the Dock there may be no main one, and it came forward with nothing on screen, which
+        // counts as not coming at all (2026-12-24): one is taken out, the first that's a window of its own kind.
+        .or_else(|| if top_window(pid).is_none() { docked_window(&app) } else { None });
     if let Some(main) = &main {
         if bool_attribute(main, "AXMinimized") == Some(true) {
             set_attribute(main, "AXMinimized", CFBoolean::new(false));
@@ -3579,8 +4110,164 @@ mod tests {
         assert_eq!(CGEvent::integer_value_field(Some(&event), CGEventField::EventSourceUserData), OWN_EVENT_STAMP);
     }
 
+    #[test]
+    fn mission_control_is_no_window_and_covers_none() {
+        const SCREEN: (f64, f64, f64, f64) = (0.0, 0.0, 1512.0, 982.0);
+        let window = |id: u32, pid: i32, layer: i64, bounds| WindowInfo { id, pid, layer, bounds: Some(bounds), owner: None, title: None, alpha: 1.0 };
+        let ids = |windows: &[WindowInfo]| windows.iter().map(|window| window.id).collect::<Vec<_>>();
+        let dock = |pid: i32| pid == 7;
+        // Closed: the Dock's strip is a window as big as the screen, and says nothing.
+        let (rest, over) = without_shell(vec![window(1, 7, DOCK_LAYER, SCREEN), window(2, 3, 0, SCREEN)], &[SCREEN], dock);
+        assert_eq!((ids(&rest), over), (vec![2], false));
+        let (rest, over) = without_shell(vec![window(1, 7, DOCK_LAYER, SCREEN), window(4, 7, 0, SCREEN), window(2, 3, 0, (90.0, 90.0, 677.0, 391.0))], &[SCREEN], dock);
+        assert_eq!((ids(&rest), over), (vec![2], true));
+        // Someone else's window over everything is only a window.
+        assert!(!without_shell(vec![window(2, 3, 0, SCREEN)], &[SCREEN], dock).1);
+    }
+
+    // ---- landmarks: begin ----
+    fn words(text: &str) -> Option<CFRetained<CFType>> {
+        let text: CFRetained<CFString> = CFString::from_str(text);
+        Some(unsafe { CFRetained::cast_unchecked(text) })
+    }
+
+    fn figure(number: f64) -> Option<CFRetained<CFType>> {
+        Some(unsafe { CFRetained::cast_unchecked(CFNumber::new_f64(number)) })
+    }
+
+    fn node(role: &str, title: Option<&str>, children: &[usize]) -> Read<usize> {
+        Read {
+            role: Some(role.into()),
+            subrole: None,
+            title: title.map(String::from),
+            description: None,
+            value: None,
+            placeholder: None,
+            help: None,
+            enabled: Some(true),
+            focused: None,
+            selected: None,
+            frame: Some((100.0, 200.0, 80.0, 20.0)),
+            children: children.to_vec(),
+            more: None,
+        }
+    }
+
+    /// A shop's window: a toolbar, a sidebar, a page with a priced button, a picture, a password, a table, a sheet.
+    fn shop(at: usize) -> Option<Read<usize>> {
+        let read = |mut node: Read<usize>, change: &dyn Fn(&mut Read<usize>)| {
+            change(&mut node);
+            node
+        };
+        Some(match at {
+            0 => read(node("AXWindow", Some("Shop"), &[1, 4, 7, 24]), &|n| n.frame = Some((0.0, 0.0, 1000.0, 800.0))),
+            1 => read(node("AXToolbar", None, &[2, 3]), &|n| n.frame = Some((0.0, 0.0, 1000.0, 50.0))),
+            2 => read(node("AXButton", None, &[]), &|n| n.subrole = Some("AXCloseButton".into())),
+            3 => read(node("AXPopUpButton", Some("Size"), &[]), &|n| n.value = words("Medium")),
+            4 => read(node("AXScrollArea", None, &[5]), &|n| n.frame = Some((0.0, 50.0, 200.0, 750.0))),
+            5 => node("AXRow", Some("Lamps"), &[6]),
+            6 => read(node("AXStaticText", None, &[]), &|n| n.value = words("Lamps")),
+            7 => read(node("AXWebArea", Some("Desk lamp"), &[8, 10, 12, 13, 14, 15, 17, 20, 23]), &|n| {
+                n.frame = Some((200.0, 50.0, 800.0, 750.0));
+                n.more = Some(Box::new(More { url: Some("https://shop.example/lamp?session=secret".into()), ..More::default() }));
+            }),
+            8 => read(node("AXHeading", None, &[9]), &|n| n.value = figure(2.0)),
+            9 => read(node("AXStaticText", None, &[]), &|n| n.value = words("Desk lamp")),
+            10 => node("AXButton", Some("Buy"), &[11]),
+            11 => read(node("AXStaticText", None, &[]), &|n| n.value = words("$5")),
+            12 => read(node("AXImage", None, &[]), &|n| n.description = Some("A brass lamp".into())),
+            13 => read(node("AXTextField", Some("Password"), &[22]), &|n| {
+                n.subrole = Some("AXSecureTextField".into());
+                n.value = words("hunter2");
+            }),
+            14 => read(node("AXSlider", Some("Brightness"), &[]), &|n| {
+                n.value = figure(40.0);
+                n.more = Some(Box::new(More { min: Some(0.0), max: Some(100.0), ..More::default() }));
+            }),
+            15 => read(node("AXTable", Some("Orders"), &[16]), &|n| n.more = Some(Box::new(More { rows: Some(12), columns: Some(3), ..More::default() }))),
+            16 => read(node("AXCell", None, &[]), &|n| n.value = words("Paid")),
+            17 => node("AXHeading", None, &[18]),
+            18 => read(node("AXLink", None, &[19]), &|n| n.more = Some(Box::new(More { url: Some("https://shop.example/help?u=1".into()), ..More::default() }))),
+            19 => read(node("AXStaticText", None, &[]), &|n| n.value = words("Help")),
+            20 => read(node("AXProgressIndicator", Some("Loading"), &[]), &|n| n.value = figure(0.5)),
+            // No app is known to put a password's text in its tree; the landmarks wouldn't pass it on if one did.
+            22 => read(node("AXStaticText", None, &[]), &|n| n.value = words("hunter2")),
+            23 => node("AXImage", None, &[]),
+            24 => read(node("AXSheet", Some("Save changes?"), &[25, 26]), &|n| n.frame = Some((300.0, 100.0, 400.0, 200.0))),
+            25 => node("AXButton", Some("Save"), &[]),
+            26 => read(node("AXCheckBox", Some("Remember"), &[]), &|n| n.value = figure(1.0)),
+            _ => return None,
+        })
+    }
+
+    fn walked(limit: usize, budget: Option<Duration>) -> Walked<usize> {
+        // What the landmarks alone are read with is there only when it was asked for, as an app's own would be.
+        let read = |at: &usize, more: bool| shop(*at).map(|mut node| { node.more = node.more.filter(|_| more); node });
+        let wanted = budget.map(|budget| MarksWanted { budget, main_button: Some(25) });
+        walk(&0, Some((0.0, 0.0, 1000.0, 800.0)), |at| *at as u64, read, limit, false, wanted.as_ref())
+    }
+
+    #[test]
+    fn landmarks_never_change_the_elements() {
+        // To the letter: ids, order, fields, where a limit cuts them, and what each number is acted on as. The
+        // approval guards count elements and measure distance in this list.
+        for limit in [1, 4, 300] {
+            let plain = walked(limit, None);
+            assert!(plain.landmarks.is_none());
+            for budget in [Duration::ZERO, Duration::from_secs(30)] {
+                let with = walked(limit, Some(budget));
+                assert_eq!(serde_json::to_string(&with.elements).unwrap(), serde_json::to_string(&plain.elements).unwrap());
+                assert_eq!((with.handles, with.truncated, with.visits), (plain.handles.clone(), plain.truncated, plain.visits));
+                let (list, partial) = with.landmarks.unwrap();
+                assert_eq!(partial, budget.is_zero(), "out of time is said");
+                assert_eq!(list.is_empty(), budget.is_zero());
+            }
+        }
+    }
+
+    #[test]
+    fn the_elements_are_the_ones_a_snapshot_always_listed() {
+        let plain = walked(300, None);
+        let lines: Vec<String> = plain.elements.iter().map(|e| format!("{} {} {}", e["id"], e["role"].as_str().unwrap(), e["label"].as_str().unwrap_or("-"))).collect();
+        assert_eq!(lines, [
+            "0 button -", "1 popup Size", "2 row Lamps", "3 text Lamps", "4 heading Desk lamp", "5 button Buy", "6 password Password", "7 text hunter2",
+            "8 slider Brightness", "9 heading -", "10 link Help", "11 button Save", "12 checkbox Remember",
+        ]);
+        assert_eq!(plain.elements[5], json!({ "id": 5, "role": "button", "label": "Buy", "depth": 2, "frame": { "x": 100.0, "y": 200.0, "w": 80.0, "h": 20.0 } }));
+        assert_eq!(plain.elements[11]["in"], "Save changes?");
+    }
+
+    #[test]
+    fn landmarks_say_what_the_elements_leave_out() {
+        let (list, _) = walked(300, Some(Duration::from_secs(30))).landmarks.unwrap();
+        let of = |kind: &str| list.iter().filter(|mark| mark["kind"] == kind).collect::<Vec<_>>();
+        let named = |label: &str| list.iter().find(|mark| mark["label"] == label).unwrap_or_else(|| panic!("{label}"));
+        assert_eq!(named("Close window")["region"], "toolbar");
+        assert_eq!((&named("Size")["kind"], &named("Size")["value"]), (&json!("menu"), &json!("Medium")));
+        assert_eq!(named("Lamps")["region"], "sidebar");
+        assert_eq!((&named("Buy")["text"], &named("Buy")["id"]), (&json!("$5"), &json!(5)));
+        assert_eq!(named("Desk lamp")["kind"], "page");
+        assert_eq!(named("Desk lamp")["url"], "shop.example/lamp");
+        assert_eq!(of("heading")[0]["level"], 2);
+        assert_eq!(of("heading")[0]["label"], "Desk lamp");
+        assert_eq!(of("heading")[1]["label"], "Help", "named by the link it wraps");
+        assert_eq!(of("link")[0]["url"], "shop.example/help");
+        assert_eq!(of("image").len(), 1, "a small picture with no name says nothing");
+        assert_eq!(of("image")[0].get("id"), None);
+        assert_eq!((&named("Brightness")["min"], &named("Brightness")["max"], &named("Brightness")["value"]), (&json!(0.0), &json!(100.0), &json!(40.0)));
+        assert_eq!((&named("Orders")["rows"], &named("Orders")["columns"]), (&json!(12), &json!(3)));
+        assert_eq!(of("cell")[0]["value"], "Paid");
+        assert_eq!(named("Loading")["value"], 0.5);
+        assert_eq!((&named("Save")["region"], &named("Save")["main"]), (&json!("dialog"), &json!(true)));
+        assert_eq!((&named("Remember")["kind"], &named("Remember")["checked"]), (&json!("toggle"), &json!(true)));
+        let said = serde_json::to_string(&list).unwrap();
+        assert!(!said.contains("hunter2"), "nothing of a password field, nor of what's inside it");
+        assert!(!said.contains("secret"), "nor what a link carries after its path");
+    }
+    // ---- landmarks: end ----
+
     fn window(pid: i32, layer: i64, bounds: (f64, f64, f64, f64)) -> WindowInfo {
-        WindowInfo { id: 0, pid, layer, bounds: Some(bounds), owner: None, title: None }
+        WindowInfo { id: 0, pid, layer, bounds: Some(bounds), owner: None, title: None, alpha: 1.0 }
     }
 
     #[test]

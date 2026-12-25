@@ -485,6 +485,8 @@ export function createVoiceRunner({
    * that isn't in front a moment later is brought by the driver (mac.rs activate_app, the window server's own call),
    * and what was in front when it still isn't is logged. `pid`: the process it runs as, when it was running already.
    */
+  /** The process of the app that last didn't come forward, for whyBehind. */
+  let stuckAs = null;
   async function cameToFront(names, { cold = false, pid = null } = {}) {
     const wanted = new Set(names.map((name) => squashed(name)).filter(Boolean));
     const programs = new Set([...wanted, ...[...wanted].map((word) => WIN_PROGRAMS[word]).filter(Boolean)]);
@@ -520,7 +522,35 @@ export function createVoiceRunner({
       await wait(FRONT_POLL_MS);
     }
     if (mac) log(`open: ${names[0]} didn’t come to the front; in front: ${frontLine(front)}`);
+    stuckAs = runningAs;
     return false;
+  }
+
+  /**
+   * Why an app that didn't come forward (cameToFront) is still behind, as the end of a sentence, or '': what its
+   * windows are (the driver's `windows`), so a planner can take its window out of the Dock or the app in the way out of
+   * full screen, and not open it five times over (2026-12-15).
+   */
+  async function whyBehind() {
+    if (!mac || !stuckAs) return '';
+    const reply = await driver.call('windows').catch(() => null);
+    if (!Array.isArray(reply?.windows)) return '';
+    const its = reply.windows.filter((window) => window.pid === stuckAs);
+    const all = (state) => its.length > 0 && its.every((window) => window.state === state);
+    const why = [];
+    if (reply.unanswered?.includes(stuckAs)) why.push('it isn’t answering');
+    // Left out for want of time isn't none, and one that has quit meanwhile isn't running.
+    else if (!its.length) {
+      const running = reply.partial ? null : await driver.call('apps').then((said) => said?.apps, () => null);
+      if (Array.isArray(running)) why.push(running.some((app) => app.pid === stuckAs) ? 'it’s running with no window open' : 'it quit');
+    }
+    else if (all('minimized')) why.push(its.length > 1 ? 'its windows are minimized' : 'its window is minimized');
+    else if (all('hidden')) why.push('it’s hidden');
+    else if (all('elsewhere')) why.push(its.some((window) => window.fullscreen) ? 'its window is in full screen on another desktop' : 'its window is on another desktop');
+    const over = reply.windows.find((window) => window.state === 'front' && window.fullscreen && window.pid !== stuckAs);
+    if (over?.app) why.push(`${over.app} is in full screen in front`);
+    if (why.length) log('open: still behind:', why.join('; '));
+    return why.length ? `: ${why.join(', and ')}` : '';
   }
 
   /**
@@ -592,7 +622,7 @@ export function createVoiceRunner({
   async function playOwnOnSpotify(own, apps, ways, gone = () => false) {
     const opened = await perform({ kind: 'open', app: 'Spotify', heard: 'spotify' }, apps);
     if (!opened.ok) return opened;
-    if (!(await cameToFront(opened.front || ['Spotify'], opened))) return bad('Spotify didn’t come to the front, so I stopped.');
+    if (!(await cameToFront(opened.front || ['Spotify'], opened))) return bad(`Spotify didn’t come to the front${await whyBehind()}, so I stopped.`);
     if (gone()) return STALE;
     const pid = (await driver.call('frontmost').catch(() => null))?.app?.pid;
     if (!pid) return null;
@@ -848,7 +878,7 @@ export function createVoiceRunner({
         const home = NEW_IN[platform]?.[command.item];
         if (!home) return bad(`I can’t make a ${command.item} here yet.`);
         const opened = await perform({ kind: 'open', app: home, heard: home.toLowerCase() }, apps);
-        if (!(await cameToFront(opened.front, opened))) return bad(`${home} didn’t come to the front, so I stopped.`);
+        if (!(await cameToFront(opened.front, opened))) return bad(`${home} didn’t come to the front${await whyBehind()}, so I stopped.`);
         await wait(SETTLE_MS);
         await key('n', primary);
         await wait(SETTLE_MS);
@@ -1080,7 +1110,7 @@ export function createVoiceRunner({
       // Their own thing, for the assistant to find: what's said after it is the assistant's too, done in order.
       if (outcome.own) break;
       if (outcome.front && i < steps.length - 1) {
-        if (!(await cameToFront(outcome.front, outcome))) return bad([...done, `${outcome.front[0]} didn’t come to the front, so I stopped`].join(' · '));
+        if (!(await cameToFront(outcome.front, outcome))) return bad([...done, `${outcome.front[0]} didn’t come to the front${await whyBehind()}, so I stopped`].join(' · '));
         await wait(SETTLE_MS);
       }
     }
@@ -1370,7 +1400,11 @@ export function createVoiceRunner({
       const meant = goOn ? text : said && gist(said) !== gist(text) ? text : '';
       const words = goOn || said || text;
       log('voice: Chrome’s to do:', JSON.stringify(words), meant ? `(meaning ${JSON.stringify(meant)})` : '');
-      const done = await browser.run(words, meant, { skipResearch: researched, ...(how.length ? { ways: how } : {}) });
+      const reply = await browser.run(words, meant, { skipResearch: researched, ...(how.length ? { ways: how } : {}) });
+      // Stopped from Chrome's side is stopped, as a Stop here is.
+      const done = reply?.cancelled ? null : reply;
+      // Noted as this one stopped, for "keep going": until 2026-12-24 that took up the task before it (its review).
+      if (!done && !context.resume) ended({ ok: false, text: '', cancelled: true }, text, said, told, { outside: context.outside });
       const did = !!done?.ok && !CAME_TO_NOTHING.test(done.text || '');
       log('voice: Chrome', done ? `${did ? 'did it' : 'didn’t'}: ${JSON.stringify(done.text)}` : 'stopped');
       const sources = did ? sourcesOf(done.sources) : [];
@@ -1680,7 +1714,7 @@ export function createVoiceRunner({
       if (!match && mac) return { ...bad(`No app called “${name}” is installed.`), missing: true };
       try {
         const opened = await perform({ kind: 'open', app: match || name, heard: String(name).toLowerCase() }, apps);
-        if (!(await cameToFront(opened.front, opened))) return bad(`${opened.front[0]} didn’t come to the front.`);
+        if (!(await cameToFront(opened.front, opened))) return bad(`${opened.front[0]} didn’t come to the front${await whyBehind()}.`);
         await wait(SETTLE_MS);
         return ok(opened.text);
       } catch (err) {

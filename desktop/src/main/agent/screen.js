@@ -16,6 +16,8 @@
 
 export const SCREEN_LIMITS = Object.freeze({ chars: 3200, found: 40 });
 
+/** A page says a number in 32 bits: 19.99 comes as 19.989999771118164, which is no price anybody wrote. */
+export const numberSaid = (number) => (Number.isInteger(number) || Math.fround(number) !== number ? number : Number(number.toPrecision(7)));
 const quote = (text) => `"${String(text).replace(/\s+/g, ' ').replace(/"/g, "'")}"`;
 /** Line breaks as the model reads them, which squashing whitespace would lose: "Milk ⏎ Eggs". */
 export const markBreaks = (text) => String(text).replace(/\r\n?|\n|\u2028|\u2029/g, ' ⏎ ');
@@ -47,7 +49,7 @@ export function elementLine(element) {
 function describeElement(element) {
   const parts = [element.role];
   if (element.label) parts.push(quote(element.label));
-  if (typeof element.value === 'number') parts.push(`value: ${element.value}`);
+  if (typeof element.value === 'number') parts.push(`value: ${numberSaid(element.value)}`);
   else if (element.value) parts.push(`value: ${quote(markBreaks(element.value))}`);
   if (element.placeholder && element.placeholder !== element.label) parts.push(`placeholder: ${quote(element.placeholder)}`);
   // A short label ("Play") says where it is: the top result's, not the player's.
@@ -156,6 +158,10 @@ export function elementById(snapshot, id) {
 }
 
 export const plain = (text) => String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+/** A control's name as its app gives it: without one lent it by the words beside it, which a read cut short may miss (host.js byName). */
+export const ownName = (element) => (element?.own === undefined ? element?.label : element.own);
+/** The screen with only the names its apps give. */
+const bare = (snapshot) => ({ ...snapshot, elements: (snapshot?.elements || []).map((element) => (element.own === undefined ? element : { ...element, label: element.own })) });
 /** Which element this is, across reads: its kind, name and section, digits aside (a clock's "10:41" is still the clock). */
 const identity = (element) => [element.role, plain(element.label).replace(/\d+/g, '#'), plain(element.in)].join('|');
 /** A time of day, or a time gone by ("10:41", "0:41 / 3:20", "1:02:33.5"): it changes by itself, and is no change a step made. */
@@ -175,8 +181,9 @@ const state = (element) => JSON.stringify([typeof element.value === 'string' ? e
  * progress bar or a field's caret goes on: those are values, and would never let a watch end.
  */
 export function screenShape(snapshot) {
-  const focused = (snapshot?.elements || []).find((element) => element.focused);
-  const controls = (snapshot?.elements || []).map(identity).sort();
+  const { elements } = bare(snapshot);
+  const focused = elements.find((element) => element.focused);
+  const controls = elements.map(identity).sort();
   return JSON.stringify([snapshot?.app?.pid ?? null, plain(snapshot?.window?.title).replace(/\d+/g, '#'), focused ? identity(focused) : '', controls]);
 }
 
@@ -220,6 +227,9 @@ function movedAbout(before, after) {
  * @param {object} after   one read just after it
  */
 export function screenChanges(before, after, { max = 6, chars = 600 } = {}) {
+  // Read in a hurry, names lent by the words beside a control are missing from one read and not the other: that's no
+  // change. Until its review (2026-12-24) a click that did nothing was "2 gone", and done.
+  if (before?.partial || after?.partial) [before, after] = [bare(before), bare(after)];
   const parts = [];
   const elsewhere = before?.app?.pid !== after?.app?.pid || plain(before?.window?.title) !== plain(after?.window?.title);
   if (elsewhere) parts.push(`Now in ${after?.app?.name || 'another app'}${after?.window?.title ? ` — ${quote(after.window.title)}` : ''}.`);

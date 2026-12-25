@@ -84,6 +84,7 @@ import { checkupAsked, createDoctor, START_AFTER_MS } from './doctor.js';
 import { createMicWatch } from './mic-watch.js';
 import { driverPath, startDriver, toDipFrame, toOsFrame } from './driver.js';
 import { desktopSettings, loadSettings, startEngineHost } from './engine-host.js';
+import { createAppMap } from './agent/app-map.js';
 import { createLearned } from './learned.js';
 import { createWays } from './ways.js';
 import { createMcpServer } from './mcp/server.js';
@@ -172,6 +173,7 @@ import { createVaultIndex } from './vault-index.js';
 import { createVaultMemory, secretIn } from './vault-memory.js';
 import { createVoicePage } from './voice-page.js';
 import { createDucker, DUCK_LEVELS, duckerPath } from './ducker.js';
+import { createEyes, eyesPath } from './eyes.js';
 import { createPhoneHelperMac } from './phone-helper-mac.js';
 import { kokoroThreads, VOICES, voiceNamed } from './voice/voices.js';
 import { averageVoice, TEACHING_LINES, TEACHING_SECONDS, withLearned } from './voiceprint.js';
@@ -326,6 +328,10 @@ let machine = null;
 let nowPlaying = null;
 /** Other apps turned down while he talks and while he's hearing you (ducker.js): this Mac's own, never a server's. */
 let ducker = null;
+/** The screen watched while a task runs (eyes.js): this Mac's own, never a server's. */
+let eyes = null;
+/** What the running driver can do beyond the first of them (its hello): one built before a thing is never asked for it. */
+let driverFeatures = [];
 /** The iPhone helper's Developer Disk Image, mounted from this Mac whenever it can reach the phone (phone-helper-mac.js). */
 let phoneHelperMac = null;
 /** Music's album pictures, looked up once each where the phone's card is made (now-playing.js). */
@@ -356,6 +362,8 @@ let chatSync = null;
 let spend = null;
 /** Taught phrases, learned tasks and shortcuts (learned.js). */
 let learned = null;
+/** Where things are in the apps he's worked in (agent/app-map.js). */
+let appMap = null;
 /** How the user likes things done, as they've told him (ways.js): their answers at a fork, kept. */
 let ways = null;
 /** His tools, open to other apps on this computer that speak MCP, while the user's said they may be (mcp/socket.js). */
@@ -801,6 +809,8 @@ function desktopState() {
     face: faceState(),
     // Other apps turned down while he talks: whether macOS lets him (ducker.js). A Mac's own; none on a server.
     ducking: ducker ? { permission: ducker.permission, on: settings?.duckMedia !== false } : null,
+    places: appMap ? { apps: appMap.size } : null,
+    watching: eyes ? { state: eyes.state, on: settings?.assistantWatch !== false } : null,
     chrome: {
       linked: !!chromeLink?.linked,
       version: chromeLink?.version || '',
@@ -892,6 +902,7 @@ async function refresh() {
   syncTraining();
   // Other apps turned down while he talks and hears you, unless they've turned that off (Settings › Assistant and voice).
   ducker?.setEnabled(settings.duckMedia !== false);
+  eyes?.setEnabled(settings.assistantWatch !== false);
   // Voices he wasn't sure of, kept for tuning only when the user's said to (Settings › Assistant and voice).
   speech?.setKeeping(settings.keepUnsureSpeech === true ? path.join(app.getPath('userData'), 'heard') : '');
   syncCloudHearing();
@@ -2770,6 +2781,7 @@ function startInput() {
       dryRun: !!env.JESTER_DRIVER_DRY,
       onExit: (code, signal) => {
         driver = null;
+        driverFeatures = [];
         if (quitting) return;
         log('jester-driver exited', signal || code, '— restarting');
         setTimeout(startInput, 1000);
@@ -2778,7 +2790,10 @@ function startInput() {
     // For the log: that the helper this copy came with runs here at all.
     const started = driver;
     started.call('hello').then(
-      (hello) => log(`driver: ${hello.version} on ${hello.platform}${hello.dryRun ? ', describing input rather than sending it' : ''}`),
+      (hello) => {
+        if (started === driver) driverFeatures = Array.isArray(hello.features) ? hello.features : [];
+        log(`driver: ${hello.version} on ${hello.platform}${hello.dryRun ? ', describing input rather than sending it' : ''}`);
+      },
       (err) => started === driver && log('driver: no answer:', err.message)
     );
   } catch (err) {
@@ -3650,9 +3665,12 @@ function askForWhatsOn(before) {
  * Refused, the task goes on from the window's words, as it always could.
  */
 async function askForPictures() {
-  if (process.platform !== 'darwin' || settings?.agentScreenshots === false || readStatuses().screen === 'granted') return;
+  if (process.platform !== 'darwin' || readStatuses().screen === 'granted') return;
+  const watches = !!eyes && settings?.assistantWatch !== false;
+  if (settings?.agentScreenshots === false && !watches) return;
   if (askedOs.has('screen') || (await storage.local.get('askedScreen')).askedScreen) return;
-  if (!(await assistant?.sees?.().catch(() => false))) return;
+  // Watching the screen while he works needs no model that reads pictures; a picture for one does.
+  if (!watches && !(await assistant?.sees?.().catch(() => false))) return;
   await storage.local.set({ askedScreen: Date.now() });
   askOs('screen');
 }
@@ -3701,6 +3719,7 @@ function startDoctor() {
   const built = builtExtension();
   const saved = async () => (await loadConnections().catch(() => [])) || [];
   doctor = createDoctor({
+    eyes: SERVER ? null : () => (eyes ? { state: eyes.state, packaged: PACKAGED } : null),
     server: SERVER,
     platform: process.platform,
     listedAs: listedAsFor(process.execPath, process.platform),
@@ -4506,6 +4525,10 @@ function listenToPages() {
       // Settings' models: what Ollama has, and which one is this computer's.
       case 'jester/desktop-ollama':
         return { ...(await ollamaModels()), chosen: await chatModel() };
+      case 'jester/desktop-app-map':
+        if (message.op === 'clear') await appMap?.clear();
+        await refresh();
+        return { ok: true };
       case 'jester/desktop-voiceprint':
         if (message.op === 'teach') return { ok: !teachVoice(), error: voiceProblem() };
         if (message.op === 'cancel') await stopTeaching();
@@ -6524,6 +6547,22 @@ async function start() {
   const runTool = env.JESTER_DRIVER_DRY ? async (file, args) => (log('dry run: would run', file, JSON.stringify(args)), '') : runFile;
   stopButton = createStopButton({ onStop: stopAutomation, onHide: hidePill, onOrb: pillTapped, onAim: pillAimed });
   spend = createSpend({ storage: storage.local, log });
+  // A dry run describes what it would do, and watches nobody's screen.
+  if (!SERVER && process.platform === 'darwin' && !env.JESTER_DRIVER_DRY) {
+    eyes = createEyes({
+      binary: () => eyesPath({ resourcesPath: BIN }),
+      spawnImpl: spawnChild,
+      allowed: () => readStatuses().screen === 'granted',
+      pids: () => app.getAppMetrics().map((metric) => metric.pid),
+      onChange: () => post(desktopState()),
+      log
+    });
+    eyes.setEnabled(settings?.assistantWatch !== false);
+  }
+  if (!SERVER) {
+    appMap = createAppMap({ storage: storage.local });
+    appMap.load().then(refresh, (err) => log('app map: couldn’t be read:', err.message));
+  }
   assistant = createAssistant({
     driver: input,
     // What they answer when a task asks which one they mean is kept as they answer (ways.js), not when the task
@@ -6557,6 +6596,13 @@ async function start() {
     codes: codesForAgents,
     // An app that isn't in front is clicked and typed into where it is, unless that's turned off in Settings.
     behind: () => settings?.assistantBehind !== false,
+    // What the driver that's running can do, and the screen watched while a task runs, on the display it's on.
+    features: () => driverFeatures,
+    eyes,
+    displayOf: (frame) => {
+      const at = frame && toDipFrame(screen, frame);
+      return at ? screen.getDisplayMatching({ x: Math.round(at.x), y: Math.round(at.y), width: Math.max(1, Math.round(at.w)), height: Math.max(1, Math.round(at.h)) })?.id ?? null : null;
+    },
     onBusy: (busy, task) => {
       // A task's beginning: the moment a picture of the window may first be wanted.
       if (busy) void askForPictures().catch(() => undefined);
@@ -6578,6 +6624,9 @@ async function start() {
     localModel,
     modelHooks,
     web: readWeb,
+    // A part of a task on websites, done by the linked extension's agent (agent/executor.js webStep).
+    appMap,
+    chrome: { linked: () => !!chromeLink?.linked, run: (text, options) => chromeLink.task(text, options) },
     webReady
   });
   // Esc twice stops every running task: a listen-only keyboard tap (Input Monitoring, asked when it's first needed).
@@ -7493,6 +7542,7 @@ if (!app.requestSingleInstanceLock()) {
     kokoro?.stop();
     // Other apps' sound given back, and its helper ended (it gives it back by itself too, once Jester's gone).
     void ducker?.stop();
+    eyes?.quit();
     phoneHelperMac?.stop();
     calendars?.stop();
     presence?.stop();

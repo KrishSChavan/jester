@@ -18,6 +18,10 @@
  *       failure puts the old ones back without the network;
  *       the driver built again (scripts/build-driver.mjs, what `npm run driver` runs) when its sources changed and
  *       cargo is there;
+ *       and his Mac helpers (HELPERS) built again, each when its own source or build script changed. Until 2026-12-24
+ *       only the driver was: an update that changed one of these left him on the old one until `npm run app`. He works
+ *       without any of them (each has its fallback), so one that can't be built keeps the one he had, is said, and
+ *       never stops the update;
  *   - then he starts again (`restart`: on the server systemd starts him again; on the Mac, as his menu's Restart does)
  *     as soon as nothing's going on (`busy`, and a short quiet): new files under the old Jester are worse than a
  *     restart, so it doesn't wait for minutes more. Once he's back he says what he did.
@@ -60,6 +64,20 @@ const KEEP_TOLD = 100;
 
 const LOCK_FILE = 'desktop/package-lock.json';
 const DRIVER_DIR = 'desktop/native/jester-driver/';
+/**
+ * His Mac helpers, built by swiftc or clang on the Mac they're for: where each comes from, what it's built by and
+ * into, and what it does for him, in his words for when it couldn't be.
+ */
+export const HELPERS = Object.freeze([
+  { name: 'ducker', dir: 'desktop/native/jester-ducker/', script: 'build-ducker.mjs', out: 'build/jester-ducker', does: 'turns other apps’ sound down' },
+  { name: 'location', dir: 'desktop/native/jester-location/', script: 'build-location.mjs', out: 'build/jester-location.node', does: 'asks where this Mac is' },
+  { name: 'messages', dir: 'desktop/native/jester-messages/', script: 'build-messages.mjs', out: 'build/jester-messages.node', does: 'reads names from Contacts' },
+  { name: 'eyes', dir: 'desktop/native/jester-eyes/', script: 'build-eyes.mjs', out: 'build/jester-eyes', does: 'watches the screen while I work' }
+]);
+/** Swift, for two kinds of processor: about ten seconds each on an M-series Mac. */
+const HELPER_BUILD_MS = 5 * 60_000;
+/** Helpers never built here are built this long after a start, once he's settled. */
+const MISSING_HELPERS_MS = 45_000;
 const STAMP_SOURCE = 'desktop/src/main/build-stamp.js';
 /** Where new packages are installed (in desktop/), and where the old ones wait until he's started again. */
 export const STAGE_DIR = '.update-packages';
@@ -112,6 +130,9 @@ export function findTools({ env = process.env, home = os.homedir() } = {}) {
   const cargo = [env.CARGO, ...dirs.map((dir) => path.join(dir, 'cargo')), path.join(home, '.cargo', 'bin', 'cargo')].filter(Boolean).find(executable) || null;
   return { node, cargo };
 }
+
+/** "a", "a and b", "a, b and c". */
+const listOf = (words) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`);
 
 /** The end of what a command said, for the log: a few lines, never a wall. */
 const tail = (text, lines = 6) => String(text || '').trim().split('\n').slice(-lines).join(' | ').slice(0, 600);
@@ -170,7 +191,7 @@ export function createSelfUpdate({
       /* the first time */
     }
   }
-  /** Waiting for a calm moment: {from, to, toTime, lock, driver}, or the restart once it's done ({restart:true}). */
+  /** Waiting for a calm moment: {from, to, toTime, lock, driver, helpers}, or the restart once it's done ({restart:true}). */
   let pending = null;
   let restartWaiting = false;
   let working = false;
@@ -300,8 +321,8 @@ export function createSelfUpdate({
         }
         if (why) return held('link', why);
       }
-      pending = { from: head, to, toTime, lock: changed.includes(LOCK_FILE), driver: changed.some((name) => name.startsWith(DRIVER_DIR)), files: changed.length };
-      log(`update: ${newer} is there, ${behind} commit(s) on (${changed.length} files${pending.lock ? ', packages changed' : ''}${pending.driver ? ', the driver changed' : ''}); taken at a calm moment`);
+      pending = { from: head, to, toTime, lock: changed.includes(LOCK_FILE), driver: changed.some((name) => name.startsWith(DRIVER_DIR)), helpers: helpersIn(changed), files: changed.length };
+      log(`update: ${newer} is there, ${behind} commit(s) on (${changed.length} files${pending.lock ? ', packages changed' : ''}${pending.driver ? ', the driver changed' : ''}${pending.helpers.length ? `, helpers changed: ${pending.helpers.map((helper) => helper.name).join(', ')}` : ''}); taken at a calm moment`);
       return { state: 'pending' };
     } catch (err) {
       log('update: couldn’t look for one:', err.message);
@@ -371,6 +392,60 @@ export function createSelfUpdate({
     }
   }
 
+  /** The helpers whose source or build script is among these files. */
+  function helpersIn(changed) {
+    return HELPERS.filter((helper) => changed.some((name) => name.startsWith(helper.dir) || name === `desktop/scripts/${helper.script}`));
+  }
+
+  /**
+   * These helpers built, on a Mac with the command line tools. Never throws, and never undoes anything: a build that
+   * fails leaves the helper there was (each script swaps its own in whole). `again`: their stamp goes first, so one
+   * whose build script alone changed is built too.
+   */
+  async function buildHelpers(helpers, { steps = [], notes = [], again = false } = {}) {
+    if (platform !== 'darwin') return;
+    try {
+      // xcrun on a Mac without the tools puts up macOS's own window offering them: not at a quiet moment by itself.
+      const tooled = await run('xcode-select', ['-p'], { cwd: desktop, env, timeoutMs: 15_000 });
+      for (const helper of helpers) {
+        if (!fs.existsSync(path.join(desktop, 'scripts', helper.script))) continue;
+        if (tooled.code !== 0) {
+          notes.push(`helper not built: ${helper.name}`);
+          log(`update: ${helper.name}’s helper wasn’t built: this Mac has no command line tools (xcode-select --install)`);
+          continue;
+        }
+        if (again) await fs.promises.rm(path.join(root, helper.dir, `${helper.out}.source`), { force: true }).catch(() => undefined);
+        const built = await run(execPath, [path.join(desktop, 'scripts', helper.script)], { cwd: desktop, env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, timeoutMs: HELPER_BUILD_MS });
+        steps.push(`${helper.name} helper built${built.code ? ' failed' : ''}`);
+        if (built.code === 0) continue;
+        notes.push(`helper not built: ${helper.name}`);
+        log(`update: ${helper.name}’s helper couldn’t be built, so the old one stays:`, tail(built.stderr) || `exit ${built.code}`);
+      }
+    } catch (err) {
+      log('update: a helper couldn’t be built:', err.message);
+    }
+  }
+
+  /**
+   * Helpers never built here: one an update brought with it before this file knew to build it (jester-eyes, taken by
+   * the updater from before 2026-12-24), or a checkout started without `npm run app`. In the log only: what it does
+   * goes on without it, and his checkup says it's missing.
+   */
+  async function buildMissing() {
+    if (platform !== 'darwin' || role === 'server' || working || pending) return [];
+    const missing = HELPERS.filter((helper) => fs.existsSync(path.join(root, helper.dir)) && !fs.existsSync(path.join(root, helper.dir, helper.out)));
+    if (!missing.length) return [];
+    working = true;
+    const steps = [];
+    try {
+      await buildHelpers(missing, { steps });
+    } finally {
+      working = false;
+    }
+    if (steps.length) log('update: helpers that weren’t here:', steps.join('; '));
+    return steps;
+  }
+
   /** The update itself, at a calm moment: true when it's in and he only has to start again. */
   async function apply() {
     const going = pending;
@@ -425,6 +500,8 @@ export function createSelfUpdate({
           if (built.code !== 0) throw Object.assign(new Error(tail(built.stderr) || `exit ${built.code}`), { step: 'building the driver' });
         }
       }
+      // Last, once nothing else can put the files back: a new helper under the old files would be out of step.
+      if (going.helpers?.length) await buildHelpers(going.helpers, { steps, notes, again: true });
       pending = null;
       restartWaiting = true;
       record({ outcome: 'updated', from: going.from, to: going.to, toTime: going.toTime, steps, notes, told: false });
@@ -484,13 +561,16 @@ export function createSelfUpdate({
       if (entry.outcome !== 'updated' || entry.told) continue;
       entry.told = true;
       changed = true;
-      const extra = [entry.steps?.some((step) => step === 'npm ci') && 'installed its packages again', entry.steps?.some((step) => step === 'driver built') && 'built my hands’ driver again'].filter(Boolean);
+      const extra = [entry.steps?.some((step) => step === 'npm ci') && 'installed its packages again', entry.steps?.some((step) => step === 'driver built') && 'built my hands’ driver again', entry.steps?.some((step) => / helper built$/.test(step)) && 'built my Mac helpers again'].filter(Boolean);
       const missed = entry.notes?.includes('driver: no cargo') ? ' My hands’ driver changed too, but Rust isn’t installed here: run npm run driver in the desktop folder.' : '';
+      const unbuilt = HELPERS.filter((helper) => entry.notes?.includes(`helper not built: ${helper.name}`));
+      const which = unbuilt.length === 1 ? `helper that ${unbuilt[0].does}` : `helpers (${listOf(unbuilt.map((helper) => helper.name))})`;
+      const stayed = unbuilt.length ? ` I couldn’t build my ${which}, so I’m on what I had: in the desktop folder, run ${unbuilt.map((helper) => `npm run ${helper.name}`).join(' && ')}.` : '';
       if (stamp?.commit && stamp.commit !== entry.to) {
         tell(`I updated my files on ${place} to ${words(entry.to, entry.toTime)}, but I’m still running ${stampWords(stamp)}. Restart me to finish it.`);
         continue;
       }
-      tell(`I updated myself on ${place} while things were quiet: from ${entry.from.slice(0, 7)} to ${words(entry.to, entry.toTime)}${extra.length ? `, and ${extra.join(' and ')}` : ''}.${missed}`);
+      tell(`I updated myself on ${place} while things were quiet: from ${entry.from.slice(0, 7)} to ${words(entry.to, entry.toTime)}${extra.length ? `, and ${listOf(extra)}` : ''}.${missed}${stayed}`);
     }
     if (changed) save();
   }
@@ -501,7 +581,11 @@ export function createSelfUpdate({
       tellDone();
       // The packages an update swapped out, kept until now in case it had to put them back.
       void fs.promises.rm(path.join(desktop, ASIDE_DIR), { recursive: true, force: true }).catch(() => undefined);
-      if (!auto || stamp?.packaged) return;
+      if (stamp?.packaged) return;
+      const missing = setTimeout(() => void buildMissing(), MISSING_HELPERS_MS);
+      missing.unref?.();
+      timers.push(missing);
+      if (!auto) return;
       const every = (fn, ms) => {
         const timer = setInterval(fn, ms);
         timer.unref?.();
@@ -516,6 +600,8 @@ export function createSelfUpdate({
     check,
     poll,
     tellDone,
+    /** Helpers this copy has never built, built now: what was done (start does it by itself, soon after). */
+    buildMissing,
     /** Told the user once for `key`, ever (kept in the file): false when it had been. */
     tellOnce,
     /** Why now isn't a calm moment ('' when it is): for anything else that waits for one (the extension's reload). */

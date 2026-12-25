@@ -128,7 +128,7 @@ const saidAddress = (goal, address) => wasSaid(String(goal).replace(/\s+dot\s+/g
 /**
  * The steps of a task done, if they can be done again without the model.
  * @param {string} goal  what was asked: the user's words, or in conversation the command they were taken to mean
- * @param {object[]} trace  loop.js's: {action, app, target?, targets?, sensitive?}
+ * @param {object[]} trace  loop.js's: {action, app, target?, targets?, sensitive?, sent?}
  * @param {{said?:string}} [options]  said: the user's own words, when `goal` is the conversation's command for
  *   them. They mustn't ask anything either, and what was typed must be in both: the user's, never the
  *   model's own writing, and the command's, which a replay for it would type again whatever was said then
@@ -151,7 +151,7 @@ export function learnable(goal, trace, { said = '' } = {}) {
       if (!wasSaid(goal, step.action.text)) return { ok: false, why: 'it typed words the command didn’t say' };
     }
   }
-  return { ok: true, steps: trace.map(({ sensitive, ...step }) => step) };
+  return { ok: true, steps: trace.map(({ sensitive, sent, ...step }) => step) };
 }
 
 /** A word as two requests are compared by: "notes" is "note". */

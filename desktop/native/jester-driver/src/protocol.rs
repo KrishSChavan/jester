@@ -133,6 +133,26 @@ pub enum Command {
         /// over it. Read so by itself too when no ordinary window is on screen, or Finder is active with none.
         #[serde(default)]
         desktop: bool,
+        /// Say what else is there besides the controls, in a list of its own (`landmarks`): regions, headings and their
+        /// levels, pictures by their descriptions, tables, progress, what a link leads to, and each control's state.
+        /// `elements` is the same with and without. macOS only (`landmarks` in hello's features).
+        #[serde(default)]
+        landmarks: bool,
+        /// How long the landmarks may take, in ms (landmarks.rs LANDMARKS_MS); past it the reply says `partial`.
+        // Read on macOS alone: Windows refuses the landmarks themselves, as it does every app's windows below.
+        #[cfg_attr(windows, allow(dead_code))]
+        #[serde(default)]
+        budget: Option<u64>,
+    },
+    /// Every ordinary window of every running app, or of `pid`, but `exclude`'s: whose it is, its title, which screen
+    /// it's on, and whether it's in front, showing, covered, minimized, full screen, on another Space or hidden.
+    /// macOS only (`windows` in hello's features).
+    #[cfg_attr(windows, allow(dead_code))]
+    Windows {
+        #[serde(default)]
+        pid: Option<i32>,
+        #[serde(default)]
+        exclude: Vec<i32>,
     },
     /// Several elements of snapshot `snapshot` selected together, as ⌘-clicking each would: the desktop's
     /// icons, a folder's files. All must be in one container; the selection is set through accessibility
@@ -163,6 +183,8 @@ pub enum Command {
         snapshot: u64,
         element: Option<usize>,
         action: String,
+        /// Text, or for a slider or a stepper's setValue a number or a percent of its range: 7, "7" or "10%".
+        #[serde(default, deserialize_with = "text_or_number")]
         value: Option<String>,
         after: Option<String>,
     },
@@ -358,6 +380,7 @@ impl Command {
                 | Command::DesktopAt { .. }
                 | Command::MoveWindow { .. }
                 | Command::MinimizeWindows { .. }
+                | Command::Windows { .. }
         )
     }
 }
@@ -1146,10 +1169,47 @@ mod tests {
     }
 
     #[test]
+    fn what_a_slider_is_set_to_may_be_a_number() {
+        let value = |json: &str| match serde_json::from_str::<Command>(json) {
+            Ok(Command::Act { value, .. }) => Ok(value),
+            Ok(_) => panic!("not an act"),
+            Err(err) => Err(err.to_string()),
+        };
+        let act = |rest: &str| format!(r#"{{"cmd":"act","snapshot":1,"element":2,"action":"setValue"{rest}}}"#);
+        assert_eq!(value(&act(r#","value":"10%""#)), Ok(Some("10%".into())));
+        assert_eq!(value(&act(r#","value":7"#)), Ok(Some("7".into())));
+        assert_eq!(value(&act(r#","value":0.25"#)), Ok(Some("0.25".into())));
+        assert_eq!(value(&act("")), Ok(None));
+        assert_eq!(value(&act(r#","value":null"#)), Ok(None));
+        assert!(value(&act(r#","value":[1]"#)).is_err());
+    }
+
+    #[test]
+    fn landmarks_and_windows_read_from_the_wire() {
+        let plain: Command = serde_json::from_str(r#"{"cmd":"snapshot"}"#).unwrap();
+        assert!(matches!(plain, Command::Snapshot { landmarks: false, budget: None, limit: 300, .. }), "never unasked");
+        let with: Command = serde_json::from_str(r#"{"cmd":"snapshot","landmarks":true,"budget":250}"#).unwrap();
+        assert!(matches!(with, Command::Snapshot { landmarks: true, budget: Some(250), .. }));
+        let windows: Command = serde_json::from_str(r#"{"cmd":"windows","exclude":[7]}"#).unwrap();
+        assert!(windows.is_query());
+        assert!(matches!(windows, Command::Windows { pid: None, ref exclude } if exclude == &vec![7]));
+    }
+
+    #[test]
     fn directions_name_an_axis_and_a_way_along_it() {
         assert_eq!(scroll_direction(Some("down")), Ok((false, true)));
         assert_eq!(scroll_direction(Some("left")), Ok((true, false)));
         assert!(scroll_direction(Some("sideways")).is_err());
+    }
+}
+
+/// A value given as text or as a bare number, as text.
+fn text_or_number<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+    match Option::<Value>::deserialize(from)? {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text)),
+        Some(Value::Number(number)) => Ok(Some(number.to_string())),
+        Some(_) => Err(serde::de::Error::custom("value is text or a number")),
     }
 }
 
