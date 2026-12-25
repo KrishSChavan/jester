@@ -11,6 +11,7 @@
 import { requiresConfirmation, webPage } from '../common/agent-permissions.js';
 import { chooserStep, chooserPick } from '../common/chooser.js';
 import { effectKey, nearlySame, sameText } from '../common/paths.js';
+import { coveredBy, covers, isMove, keepFor } from './agent-play.js';
 import { closedSite, saysMore, wentThrough } from './agent-ways.js';
 import { parseCombo } from './real-input.js';
 
@@ -83,14 +84,16 @@ export function effectOf(about, url, { enter = false, text = '' } = {}) {
   if (!kind) return null;
   const where = hostOf(url);
   const words = text || draft.text || '';
+  // With nothing written, what's picked says which one it is: a game's second guess, a quiz's next answer.
+  const picks = kind === 'send' && !words && !draft.to ? (about.near?.picks || []).join(', ') : '';
   // No words to go with it ("Reply", which opens the box, or an editor that can't be read): only the same button on the
   // same page is the same thing.
-  if (kind === 'send') return { kind, where, to: draft.to || (words ? '' : draft.path || ''), text: words || name, words: !!words, sure: !!(draft.to && words) };
+  if (kind === 'send') return { kind, where, to: draft.to || (words ? '' : draft.path || ''), text: words || name, words: !!words, sure: !!(draft.to && words), ...(picks ? { picks } : {}) };
   if (kind === 'buy') return { kind, where, to: SETTLES.test(name) ? '' : draft.path || '', text: name, words: false, sure: false };
   return { kind, where, to: draft.row ? '' : draft.path || '', text: draft.row || name, words: false, sure: false };
 }
 /** The record's key for it: one the user says is another of the same is a thing of its own. */
-const keyOf = (effect) => effectKey(effect.another ? { ...effect, to: `${effect.to} another ${effect.another}` } : effect);
+const keyOf = (effect) => effectKey({ ...effect, to: `${effect.to}${effect.picks ? ` with ${effect.picks}` : ''}${effect.another ? ` another ${effect.another}` : ''}` });
 
 /** What the page can be asked without reading it (page-refs.js stand), in words for the check of whether it went (agent-ways.js wentRequest). */
 export function factsOf(effect, now) {
@@ -244,9 +247,9 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
   }
 
   /** The user's yes. A no ends the task, which browser-agent.js does: it's told the step was refused, or not answered. */
-  async function asks(run, label) {
+  async function asks(run, label, keep = null) {
     run.approvals ||= 0;
-    const said = await approve(run, label);
+    const said = await approve(run, label, keep);
     if (said === null) run.unanswered = label;
     if (!said) return false;
     run.approvals++;
@@ -254,9 +257,33 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
   }
 
   /** The user's say-so for a step, where the rules call for it: true to go ahead; 'asked' when they were asked and said yes. */
-  async function allowed(run, about, label) {
+  async function allowed(run, about, label, how = {}) {
     if (!requiresConfirmation(await boundary(), about.category)) return true;
-    return (await asks(run, label)) && 'asked';
+    // `keep`: what a yes to it is kept as, so it isn't asked another day (common/allowed.js).
+    // Asked about every step, by the setting that says so: then none is kept, nor let by.
+    const keep = about.near && !requiresConfirmation(await boundary(), 'browse') ? keepFor(run, about, await chrome.tabs.get(run.tabId).catch(() => null), how) : null;
+    return (await asks(run, label, keep)) && 'asked';
+  }
+
+  /** A step as it's to be judged: a move in the game he was asked to play is one like any other (agent-play.js). */
+  async function eased(run, about, how) {
+    if (about?.category !== 'sensitive' || !about.near) return about;
+    return isMove(run, about, await chrome.tabs.get(run.tabId).catch(() => null), how) ? { ...about, category: 'browse' } : about;
+  }
+
+  /**
+   * As `allowed`, for a press that may be one of several alike: a yes to the same button here, with something else
+   * picked, stands (and is said to, when it's asked for); and so does one just given to doing this very thing again.
+   */
+  async function given(run, about, once, label, how) {
+    const each = requiresConfirmation(await boundary(), 'browse');
+    if (each || about.category !== 'sensitive') return allowed(run, about, label, how);
+    if (once.agreed) return 'asked';
+    const cover = coveredBy(run, about, once.effect, await chrome.tabs.get(run.tabId).catch(() => null));
+    if (cover && run.leave?.has(cover)) return true;
+    const said = await allowed(run, about, `${label}${covers(cover)}`, how);
+    if (said === 'asked' && cover) (run.leave ||= new Set()).add(cover);
+    return said;
   }
 
   /** A site the user said no to opening in this task: closed by any link or address. Never one the task was on already. */
@@ -330,7 +357,7 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     const key = keyOf(effect);
     const state = run.effects.state(key);
     const list = run.effects.list();
-    const earlier = state ? list.find((one) => one.key === key) : run.effects.alike(key) ? earlierEffect(list, effect) : null;
+    const earlier = state ? list.find((one) => one.key === key) : !effect.picks && run.effects.alike(key) ? earlierEffect(list, effect) : null;
     if (!earlier) return { effect };
     const what = earlier.label || about.name;
     const stop = (text, ok = false) => ({ stop: { ok, target: about.name, text } });
@@ -341,7 +368,7 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
       const other = 'It’s a different one';
       const { said, name } = await pick(run, state ? `I’ve already done this once: ${what}. Is this a different one?` : `I ${earlier.state === 'done' ? 'already did' : 'may already have done'} something very like this: ${what}. Is this a different one?`, [other, 'Don’t do it again']);
       const plain = sameText(said);
-      if (name === other || (!name && (/^(?:yes|yeah|yep|yup)\b/.test(plain) || (/\b(?:different|another|new one)\b/.test(plain) && !/\b(?:not|isnt)\b/.test(plain))))) return { effect: { ...effect, ...(state ? { another: list.length } : {}) } };
+      if (name === other || (!name && (/^(?:yes|yeah|yep|yup)\b/.test(plain) || (/\b(?:different|another|new one)\b/.test(plain) && !/\b(?:not|isnt)\b/.test(plain))))) return { effect: { ...effect, ...(state ? { another: list.length } : {}) }, ...(state && effect.kind === 'send' && !effect.words ? { agreed: true } : {}) };
       if (said && !name && plain.split(' ').length > 2 && !/\b(?:dont|do not|not|leave|stop|same)\b/.test(plain)) return instead(said);
       return stop(`Not done: ${said ? `it was already done once in this task (${what}), and the user doesn’t want it again` : `it may have been done once already in this task (${what}), and nobody answered whether this is another`}. Carry on with what’s left.`);
     }
@@ -350,7 +377,7 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     const again = 'It didn’t, so do it again';
     const { said, name } = await pick(run, `I’m not sure this went through: ${what}. Did it?`, ['It went through', again]);
     const went = name ? name !== again : wentThrough(said);
-    if (went === false) { run.effects.undone(earlier.key); return { effect }; }
+    if (went === false) { run.effects.undone(earlier.key); return { effect, ...(effect.kind === 'send' && !effect.words ? { agreed: true } : {}) }; }
     if (went) { run.effects.done(earlier.key); return stop('Not done again: the user says it went through the first time. Carry on with what’s left.', true); }
     if (said) return instead(said);
     return stop(`Not done again: nobody could say whether it went through (${what}). Finish with success false and say that.`);
@@ -613,10 +640,11 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     const verb = input.clicks === 2 ? 'Double-click' : input.clicks === 3 ? 'Triple-click' : input.button === 'right' ? 'Right-click' : 'Click';
     const shut = shutIn(run, about.url);
     if (shut) return { ok: false, refused: true, site: shut, target: name, text: `The user said no to opening ${shut} in this task, so it wasn’t pressed.` };
-    const once = await onlyOnce(run, { ...about, name });
+    const judged = await eased(run, { ...about, name });
+    const once = await onlyOnce(run, judged);
     if (once.stop) return once.stop;
     const label = `${verb} ${quoted(name || 'that')}`;
-    const said = await allowed(run, about, label);
+    const said = await given(run, judged, once, label);
     if (!said) {
       letGo(run, once.on);
       return { ok: false, refused: true, target: name, text: 'The user said no, so it wasn’t pressed.' };
@@ -709,13 +737,14 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     if (enters) {
       const enter = await page(run.tabId, 'about', { where: { focused: true }, kind: 'press_key', extra: { key: 'Enter' } });
       if (!enter?.ok) return { ok: false, text: enter?.detail || 'There’s nowhere to type.' };
-      if (enter.category === 'sensitive') judged = { ...about, category: 'sensitive', draft: enter.draft, ...(enter.dialog ? { dialog: enter.dialog } : {}) };
-    }
+      if (enter.category === 'sensitive') judged = { ...about, category: 'sensitive', draft: enter.draft, near: enter.near, url: enter.url, ...(enter.dialog ? { dialog: enter.dialog } : {}) };
+      judged = await eased(run, judged, { enter: true, text: input.text.trim() });
+    } else judged = await eased(run, judged, { typing: true, text: input.text });
     const lines = enters ? `, pressing Enter ${enters === 1 ? `after ${quoted(String(input.text).split(/\r\n|\r|\n/)[0])}` : `${enters} times`} (it may send or submit it)` : '';
     const label = `Type ${quoted(input.text)}${into}${lines}`;
     const once = enters ? await onlyOnce(run, judged, { enter: true, text: input.text.trim() }) : {};
     if (once.stop) return once.stop;
-    const said = await allowed(run, judged, label);
+    const said = await given(run, judged, once, label, enters ? { enter: true, text: input.text } : { typing: true });
     if (!said) {
       letGo(run, once.on);
       return { ok: false, refused: true, text: 'The user said no, so nothing was typed.' };
@@ -785,6 +814,9 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     return { ok: true, target: field.name, text: `Typed the ${got.service ? `${got.service} ` : ''}verification code that came by text${boxes ? `, a figure in each of the ${points.length} boxes` : ''}. You never see it. If the page doesn’t go on by itself, press its Continue, Next or Verify, then check the sign-in worked.` };
   }
 
+  /** What a key is where the focus is: Enter hands in, a letter or Backspace in a box types, Space on a button presses it. */
+  const onKey = (key, about) => (key === 'Enter' ? { enter: true } : about.field ? { typing: true } : {});
+
   async function keys(run, input, { status } = {}) {
     const sequence = input.keys.trim().split(/\s+/);
     // Each key checked before any is pressed: a typo in the third shouldn't leave two pressed.
@@ -795,7 +827,8 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     let worst = null;
     let entering = null;
     for (const name of new Set(parsed.map((key) => (key.key.length === 1 ? 'a' : key.key)))) {
-      const about = await page(run.tabId, 'about', { where: { focused: true }, kind: 'press_key', extra: { key: name } });
+      const seenAs = await page(run.tabId, 'about', { where: { focused: true }, kind: 'press_key', extra: { key: name } });
+      const about = seenAs?.ok ? await eased(run, seenAs, onKey(name, seenAs)) : seenAs;
       if (!about?.ok) return { ok: false, text: about?.sensitive ? 'The focus is in a password or payment field: only the user types there.' : about?.detail || 'There’s nowhere for keys to go.' };
       if (!worst || (about.category === 'sensitive' && worst.category !== 'sensitive')) worst = about;
       if (name === 'Enter' || (name === ' ' && !about.field)) entering = about;
@@ -809,10 +842,10 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
     await status?.(focus?.name || '');
     const shut = entering && !entering.field ? shutIn(run, entering.url) : '';
     if (shut) return { ok: false, refused: true, site: shut, text: `The user said no to opening ${shut} in this task, so no key was pressed.` };
-    const label = `Press ${input.keys}${worst?.name ? ` in ${quoted(worst.name)}` : ''}`;
+    const label = `Press ${input.keys}${worst?.name && worst.role !== 'page' ? ` in ${quoted(worst.name)}` : ''}`;
     const once = entering ? await onlyOnce(run, entering, { enter: true }) : {};
     if (once.stop) return once.stop;
-    const said = await allowed(run, worst, label);
+    const said = await given(run, worst, once, label, entering && entering === worst ? { enter: true } : { typing: !!worst?.field && !entering });
     if (!said) {
       letGo(run, once.on);
       return { ok: false, refused: true, text: 'The user said no, so no key was pressed.' };
@@ -834,14 +867,15 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
         }
         const key = parsed[index];
         if (moved && (key.key === 'Enter' || key.key === ' ' || key.key.length === 1 || key.key === 'Backspace' || key.key === 'Delete')) {
-          const there = await page(run.tabId, 'about', { where: { focused: true }, kind: 'press_key', extra: { key: key.key.length === 1 ? 'a' : key.key } });
+          const lands = await page(run.tabId, 'about', { where: { focused: true }, kind: 'press_key', extra: { key: key.key.length === 1 ? 'a' : key.key } });
+          const there = lands?.ok ? await eased(run, lands, onKey(key.key, lands)) : lands;
           if (!there?.ok) return { ok: false, text: `Pressed ${pressed} of the keys; then ${there?.sensitive ? 'the focus was in a password or payment field' : there?.detail || 'there was nowhere for them to go'}, so the rest weren’t pressed.` };
           const fresh = !judgedAt.has(there.ref || '');
           const onto = `Press ${combo}${there.name ? ` in ${quoted(there.name)}` : ''}`;
           const enters = key.key === 'Enter' || (key.key === ' ' && !there.field);
           const next = enters && (fresh || !run.acting) ? await onlyOnce(run, there, { enter: true }) : {};
           if (next.stop) return { ...next.stop, text: `Pressed ${pressed} of the keys. ${next.stop.text}` };
-          if (fresh && !(await allowed(run, there, onto))) {
+          if (fresh && !(await given(run, there, next, onto, onKey(key.key, there)))) {
             letGo(run, next.on);
             return { ok: false, refused: true, text: `Pressed ${pressed} of the keys; the user said no to ${combo}${there.name ? ` in ${quoted(there.name)}` : ''}, so it and the rest weren’t pressed.` };
           }
@@ -951,7 +985,7 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
         const about = await page(run.tabId, 'about', { where: { ref: input.ref }, kind: 'select', extra: { value: input.value } });
         if (!about?.ok) return { ok: false, gone: !!about?.gone, text: about?.sensitive ? 'That’s a password or payment field: only the user fills those.' : about?.detail || 'That field couldn’t be found.' };
         await status?.(about.name);
-        if (!(await allowed(run, about, `Set ${quoted(about.name || 'a field')} to ${quoted(input.value)}`))) return { ok: false, refused: true, text: 'The user said no, so it wasn’t changed.' };
+        if (!(await allowed(run, await eased(run, about, { typing: true, text: String(input.value ?? '') }), `Set ${quoted(about.name || 'a field')} to ${quoted(input.value)}`, { typing: true, value: input.value }))) return { ok: false, refused: true, text: 'The user said no, so it wasn’t changed.' };
         await ready(run);
         const set = await page(run.tabId, 'setValue', { ref: input.ref, value: input.value });
         return set?.ok ? { ok: true, target: about.name, text: set.detail } : { ok: false, target: about.name, gone: !!set?.gone, text: set?.detail || 'It couldn’t be set.' };
@@ -1004,7 +1038,7 @@ export function createAgentHands({ realInput, chrome = globalThis.chrome, pageSc
       const about = await page(run.tabId, 'about', { where: { ref: step.ref }, kind: step.kind === 'type' ? 'type' : 'click' });
       if (about?.ok) {
         if (shutIn(run, about.url)) return { seen: 'gone', asks: false, closed: true };
-        return { seen: 'now', asks: await wants(about.category) };
+        return { seen: 'now', asks: await wants((await eased(run, about, step.kind === 'type' ? { typing: true, text: step.text || '' } : {})).category) };
       }
       // A field that's the user's alone to fill: this way can't be done by him.
       if (about?.sensitive) return { seen: 'gone', asks: false };

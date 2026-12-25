@@ -416,12 +416,12 @@ export function createDesktopLink({ api = () => globalThis.chrome, version, sett
      * @param {{open?:boolean, options?:string[]}} [more]
      * @returns {Promise<boolean|string|null>}
      */
-    ask(label, signal, { open = false, options = [] } = {}) {
+    ask(label, signal, { open = false, options = [], keep = null } = {}) {
       const id = String(++next);
       const choices = open ? (Array.isArray(options) ? options : []).filter((option) => typeof option === 'string' && option.trim()).slice(0, 4).map((option) => option.trim().slice(0, 80)) : [];
       return new Promise((resolve) => {
         const none = null;
-        if (!post({ type: 'ask', id, label: String(label).slice(0, 400), ...(open ? { open: true } : {}), ...(choices.length ? { options: choices } : {}) })) return resolve(none);
+        if (!post({ type: 'ask', id, label: String(label).slice(0, 400), ...(open ? { open: true } : {}), ...(choices.length ? { options: choices } : {}), ...(keep && !open ? { keep } : {}) })) return resolve(none);
         asking.set(id, (answer) => resolve(!answer ? none
           : !open ? (answer.unanswered === true ? none : answer.approved === true)
             : answer.approved === true && typeof answer.text === 'string' && answer.text.trim() ? answer.text.trim().slice(0, 400) : null));

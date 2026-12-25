@@ -4353,6 +4353,21 @@ None tried with your Messages.
      waiting for your OK he asks no second question: he says it's waiting, and that "restart anyway" restarts him all
      the same, then asks about the email again. A plain "yes" or "no" there is the email's; "restart anyway", or "yes,
      please restart", restarts him and drops the email unsent, and "don't restart" keeps it waiting.
+300. **A game with no questions** (built 2026-12-25; needs extension 0.5.1; played on a pretend Connections, never the
+     real page). "Solve today's Connections on the New York Times": he opens it, picks four, presses Submit, and goes
+     on to the end. No "Open nytimes.com?", no "Click Submit?", no "is this a different one?". Then Wordle, and one in
+     an app on the Mac. "Solve it but ask me before you submit" asks each time; "and stop asking me" doesn't.
+301. **One yes, said twice.** Tap Allow on a question and say "yeah, go ahead" as you do: he carries on with what he's
+     doing and doesn't start it again.
+302. **Allowed before.** Have him open a site you didn't name, or an app he asks about, and say yes; ask for the same
+     tomorrow, or after a restart: nothing asked. On a page in Chrome that isn't a game (a poll, practice questions with
+     choices to pick) he asks about Submit once, "now and for your other answers on this page", and not again in that
+     task; in a new task, once more.
+303. **And taking it back.** Settings › Tools and choices › **What you've allowed** lists each one, the same in his
+     window and on the phone. Forget one, or say "ask me again before you open nytimes.com": asked the next time.
+304. **Still asked every time**: a text, a post, a purchase, deleting something, signing out, a Terminal command, graded
+     work handed in, a security setting. Say yes
+     to one, then have him do another like it: he must ask again.
 
 
 ### Hermes, for big jobs (2026-12-10)

@@ -22,6 +22,7 @@
  *     request {id, op, ...}, op being knows {text}, aim {x, y, radius} or act {action, source, gesture}
  */
 
+import { checkedKeep } from '../../../jester-extension/src/common/allowed.js';
 import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
 import { sameText } from '../../../jester-extension/src/common/paths.js';
 import { endingOf, joinTried, triedOf } from '../../../jester-extension/src/background/desktop-link.js';
@@ -192,7 +193,7 @@ export function createChromeLink({ send, version, build = null, onChange = () =>
             asked.how = none ? 'none' : open || answer === true ? 'answered' : 'no';
             send({ type: 'answer', id: message.id, approved: open ? !none : answer === true, ...(open && !none ? { text: answer.slice(0, 400) } : {}), ...(!open && none ? { unanswered: true } : {}) });
           };
-          return void Promise.resolve(onAsk(String(message.label || ''), open ? { open: true, options } : {})).then(answered, () => answered(null));
+          return void Promise.resolve(onAsk(String(message.label || ''), open ? { open: true, options } : message.keep ? { keep: checkedKeep(message.keep) } : {})).then(answered, () => answered(null));
         }
         case 'done':
           if (calledOff?.id === message.id) {

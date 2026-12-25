@@ -13,13 +13,14 @@
  * user's approval and progress reporting.
  */
 
+import { appKeep } from '../../../../jester-extension/src/common/allowed.js';
 import { requiresConfirmation } from '../../../../jester-extension/src/common/agent-permissions.js';
 import { createMemory, MEMORY_LIMITS, updateMemory } from '../../../../jester-extension/src/common/task-memory.js';
 import { addDid, shortName, siteOf } from '../../../../jester-extension/src/common/done-so-far.js';
 import { createEffects, effectKey, nearlySame, sameText } from '../../../../jester-extension/src/common/paths.js';
 import { parseShortcut } from '../os-actions.js';
 import { secretIn } from '../vault-memory.js';
-import { ASK_LIMITS, askLabel, ASKS_SECRET, classify, describeAction, menuPath, notTheMessage, PICTURES_PER_TASK, PLAYS, QUESTIONS_PER_TASK, quoted, READ_ACTIONS, shellLine, shellTyped, stillMeant, taskCaption, validateGuideTurn, validateTurn } from './actions.js';
+import { ASK_LIMITS, askLabel, ASKS_SECRET, classify, keepFor, describeAction, menuPath, notTheMessage, PICTURES_PER_TASK, PLAYS, QUESTIONS_PER_TASK, quoted, READ_ACTIONS, shellLine, shellTyped, stillMeant, taskCaption, validateGuideTurn, validateTurn } from './actions.js';
 import { ARRANGE_PILL, arrangeWords } from './arranger.js';
 import { landmarkText } from './landmarks.js';
 import { whoIsAsked, whoKept, whoMeant } from './fork.js';
@@ -714,9 +715,9 @@ const CAUTION = { read: 0, browse: 1, sensitive: 2, blocked: 3 };
  * (a press or a value set through accessibility doesn't always move it), the
  * more careful of the two.
  */
-function judge(action, screens, goal, { platform, shell } = {}) {
+function judge(action, screens, goal, { platform, shell, meant = '' } = {}) {
   // Equally careful, the focus the group left (the last screen) says why: it's the one the question is worded on.
-  return screens.map((screen) => classify(action, { screen, goal, platform, shell: shellLine(shell, screen) })).reduce((most, next) => (CAUTION[next.category] >= CAUTION[most.category] ? next : most));
+  return screens.map((screen) => classify(action, { screen, goal, meant, platform, shell: shellLine(shell, screen) })).reduce((most, next) => (CAUTION[next.category] >= CAUTION[most.category] ? next : most));
 }
 
 /** A new group of actions, on the screen it was chosen from: `judged`, as perform() leaves it for the next. */
@@ -800,7 +801,7 @@ const DESKTOP_WORDS = /\bdesk ?tops?\b/i;
  */
 export const desktopContext = (meant = '', previous = []) => [meant, Array.isArray(previous) ? previous.at(-1)?.said : ''].filter(Boolean).join(' ');
 
-export function createRun({ goal, previous = [], host, model, confirm, inquire = null, ways = [], onChose = () => undefined, onStep = () => undefined, signal, platform = process.platform, limits = DESKTOP_LIMITS, now = Date.now, note = '', meant = '', see = false, codes = false, web = null, map = null, verify, effects = [], written = [], refused = [], stuck = [], wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
+export function createRun({ goal, previous = [], host, model, confirm, allowed = () => false, inquire = null, ways = [], onChose = () => undefined, onStep = () => undefined, signal, platform = process.platform, limits = DESKTOP_LIMITS, now = Date.now, note = '', meant = '', see = false, codes = false, web = null, map = null, verify, effects = [], written = [], refused = [], stuck = [], wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   const run = {
     goal,
     meant,
@@ -808,6 +809,7 @@ export function createRun({ goal, previous = [], host, model, confirm, inquire =
     host,
     model,
     confirm,
+    allowed,
     inquire,
     ways: waysGiven(ways),
     onChose,
@@ -1028,7 +1030,7 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
   const no = refusedIn(run, action);
   if (no) return notDone(`Not done: the user said no to opening ${no}. Never open it by any route: find another way, or finish with success:false.`);
   if (action.action === 'open_url' && insteadOf(run, action.url)) return notDone(`Not done: the user asked for the ${insteadOf(run, action.url)} app, which they have. Its website isn’t it: open the app again, or finish with success:false.`);
-  let verdict = judge(action, judged.screen === seen.snapshot ? [seen.snapshot] : [seen.snapshot, judged.screen], goal, { platform, shell: run.shell });
+  let verdict = judge(action, judged.screen === seen.snapshot ? [seen.snapshot] : [seen.snapshot, judged.screen], goal, { platform, shell: run.shell, meant: run.meant });
   // A page they said yes to in this task may be opened again: it's looked at, not sent.
   if (verdict.reason === SITE_ASKED && run.okayed.has(action.url)) verdict = { category: 'browse', reason: '' };
   // Said beside why it's asked about anyway (a risky command, a send), never in place of it.
@@ -1036,6 +1038,10 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
   if (borrows && verdict.category !== 'blocked' && verdict.category !== 'sensitive') verdict = { ...verdict, category: 'sensitive', reason: `it uses “${tidy(borrows, 60)}”, from ${from}, which you didn’t mention` };
   // A button that doesn't say so may be what sends the message written beside it (an arrow, a paper plane).
   if (verdict.category === 'browse' && run.outbox.mayGo(action, seen.snapshot)) verdict = { category: 'sensitive', reason: SENDS_IT };
+  // What a yes to it is kept as, for good (common/allowed.js); nothing when it's one to be asked every time. Allowed
+  // before, it's a step like any other.
+  const keep = !carrying && !run.outbox.mayGo(action, seen.snapshot) ? keepFor(action, { screen: judged.screen, goal, meant: run.meant }, verdict) : null;
+  if (keep && run.allowed(keep)) verdict = { category: 'browse', reason: '' };
   const { category, reason } = verdict;
   if (category === 'blocked') {
     onStep({ phase: 'acted', label, ok: false, detail: reason });
@@ -1094,7 +1100,7 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
       const from = run.now();
       let approved;
       try {
-        approved = await confirm({ label: question, reason: verdict.reason });
+        approved = await confirm({ label: question, reason: verdict.reason, ...(keep && asked === 1 ? { keep } : {}) });
       } finally {
         release?.();
         // As with a question of its own (askUser): the wait for them isn't the task's time.
@@ -1141,7 +1147,7 @@ export async function perform(run, chosen, seen, { verify = false, judged = newG
       label = describeAction(action, seen.snapshot, platform);
       if (still.same) break;
       if (asked >= RE_ASKS + 1) return { stop: run.end(false, 'The screen kept changing while I waited, so I didn’t do it.') };
-      const now = judge(action, [seen.snapshot], goal, { platform, shell: run.shell });
+      const now = judge(action, [seen.snapshot], goal, { platform, shell: run.shell, meant: run.meant });
       if (now.category === 'blocked') {
         onStep({ phase: 'acted', label, ok: false, detail: now.reason });
         run.lastResult = { action: label, ok: false, detail: now.reason };
@@ -1845,7 +1851,7 @@ export async function runGuide({ most = GUIDE_LIMITS.points, limits = GUIDE_LIMI
       }
       const label = `Bring ${tidy(action.app, 40)} forward`;
       onStep({ phase: 'acting', label: `Bringing ${tidy(action.app, 40)} forward` });
-      const brought = await host.bring(seen.snapshot, action.app, { ask: (question) => run.confirm({ label: question }), signal });
+      const brought = await host.bring(seen.snapshot, action.app, { ask: (question) => run.confirm({ label: question, keep: appKeep(action.app) }), signal });
       if (signal?.aborted) return cancelled();
       onStep({ phase: 'acted', label, ok: brought.ok, ...(brought.ok ? {} : { detail: tidy(brought.detail, 160) }) });
       // Said no to opening it: nothing more to point at that they'd see; the model sums up where it is.

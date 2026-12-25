@@ -5,6 +5,7 @@
  * NOTE: the content script cannot import ES modules, so anything it needs is
  * passed to it inside messages rather than imported from here.
  */
+import { storedAllowed } from './allowed.js';
 
 /**
  * The canned gesture labels the MediaPipe GestureRecognizer model emits.
@@ -342,6 +343,8 @@ export const DEFAULT_SETTINGS = {
   voiceEnabled: true,
   voiceLanguage: 'en-US',
   agentPermissionBoundary: 'entertainment',
+  // What the user's allowed before, so it isn't asked again (common/allowed.js).
+  allowedBefore: [],
   /**
    * Voice tasks click and type with Chrome's own mouse and keyboard through
    * chrome.debugger, as Claude in Chrome does, so sites see trusted input. Chrome
@@ -532,6 +535,7 @@ export function mergeSettings(stored) {
   if (!Object.hasOwn(POINTER_AIMS, merged.pointerAim)) merged.pointerAim = DEFAULT_SETTINGS.pointerAim;
   if (!Object.hasOwn(POINTER_INPUTS, merged.pointerInput)) merged.pointerInput = DEFAULT_SETTINGS.pointerInput;
   if (!['ask','entertainment','site'].includes(merged.agentPermissionBoundary)) merged.agentPermissionBoundary = 'entertainment';
+  merged.allowedBefore = storedAllowed(merged.allowedBefore);
   merged.voicePillMode = 'gesture';
   merged.voicePillPosition = 'bottom-center';
   merged.voiceEnabled = merged.voiceEnabled !== false;

@@ -703,7 +703,7 @@ async function checkPath(run, path, snapshot) {
   let here = !!snapshot;
   const asks = (action, screen) => {
     try {
-      return classify(action, { screen, goal, platform }).category === 'sensitive';
+      return classify(action, { screen, goal, meant: run.meant, platform }).category === 'sensitive';
     } catch {
       return false;
     }

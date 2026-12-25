@@ -11,6 +11,7 @@
  */
 
 import { ACTIONS, ENGINE, GESTURES, POINTER_AIMS, SWIPES, mergeSettings, wakeGlyphs } from '../ext/src/common/constants.js';
+import { allowedList, withoutKeys } from '../ext/src/common/allowed.js';
 import { PROVIDERS } from '../ext/src/common/credentials.js';
 import { calibrationGrade, loadCalibration, usableModel } from '../ext/src/common/gaze-store.js';
 import { DESKTOP_LABELS, bindable, describePlan, parseShortcut, wakeHint } from '../main/os-actions.js';
@@ -1339,6 +1340,35 @@ function drawWays() {
   );
 }
 
+/** What the user's allowed before (common/allowed.js), kept with the settings: each as a row, with a button that has him ask again. */
+function drawAllowed() {
+  const row = (words, button = null) => {
+    const line = document.createElement('div');
+    line.className = 'row';
+    const text = document.createElement('span');
+    text.append(words);
+    line.append(text, ...(button ? [button] : []));
+    return line;
+  };
+  const kept = allowedList(settings?.allowedBefore);
+  if (!kept.length) {
+    const small = document.createElement('small');
+    small.textContent = 'Nothing yet. What you say yes to, and needn’t be asked again, is kept here.';
+    $('allowed-list').replaceChildren(row(small));
+    return;
+  }
+  $('allowed-list').replaceChildren(...kept.map((one) => {
+    const what = document.createElement('strong');
+    what.textContent = one.text;
+    const forget = document.createElement('button');
+    forget.type = 'button';
+    forget.textContent = 'Forget';
+    forget.setAttribute('aria-label', `Forget ${one.text}`);
+    forget.addEventListener('click', () => save({ allowedBefore: withoutKeys(settings.allowedBefore, [one.key]) }));
+    return row(what, forget);
+  }));
+}
+
 /**
  * Settings › Connections (main.js connectionsView, connections.js): each of his connections, how it stands, and why
  * he'd use it: the lines written for it, the user's own, and what he's learned. The user, 2026-12-08, chose the
@@ -1547,6 +1577,7 @@ function pluginForm() {
 /** Settings › Tools: his own tools on or off, and whether other apps may use them, with the lines to give one. */
 function renderTools() {
   $('assistantTools').checked = settings.assistantTools !== false;
+  drawAllowed();
   const tools = desktop?.tools || {};
   // His website has no computer of its own to lend: that's the Mac's page to show.
   $('tools-others').hidden = !tools.available;

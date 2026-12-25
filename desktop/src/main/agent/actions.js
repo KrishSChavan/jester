@@ -9,6 +9,8 @@
  */
 
 import { isRecord } from '../../../../jester-extension/src/common/agent-actions.js';
+import { GUARDS, keepOf, openKeep } from '../../../../jester-extension/src/common/allowed.js';
+import { atGame, gameAsked, gameMove, hasMoves, MARKED_HERE, namesSite, PAYING, personalBox, PRICED, SHOWS_OFF, registeredName, saysHost, wantsAsking } from '../../../../jester-extension/src/common/game.js';
 import { describePlan, parseShortcut } from '../os-actions.js';
 import { ARRANGE_LAYOUTS, ARRANGE_ORDERS, ARRANGE_WHERE, arrangeWords } from './arranger.js';
 import { elementById, markBreaks, ownName, plain } from './screen.js';
@@ -794,13 +796,10 @@ const KNOWN_SITES = ['google.com', 'youtube.com', 'spotify.com', 'wikipedia.org'
 function knownSite(url, goal) {
   const host = new URL(url).hostname.replace(/^www\./, '');
   if (KNOWN_SITES.some((site) => host === site || host.endsWith(`.${site}`))) return true;
-  // A site the user named, in whole words: "open the verge" → theverge.com.
-  const name = host.split('.').slice(-2, -1)[0] || '';
-  const words = String(goal).toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
-  for (let from = 0; from < words.length; from++) {
-    for (let to = from + 1; to <= Math.min(words.length, from + 4); to++) if (words.slice(from, to).join('') === name) return true;
-  }
-  return false;
+  // A site the user named, as it's spoken: "open the verge" → theverge.com, "the New York Times" → nytimes.com.
+  // By its first letters alone that's a guess, so then only with nothing carried in the address (openKeep).
+  const named = namesSite(registeredName(host), goal);
+  return ['spoken', 'loose'].includes(named) ? !!openKeep(url) : !!named || saysHost(host, goal);
 }
 
 /**
@@ -872,11 +871,93 @@ const dialogSays = (screen, control) => (says(DIALOG_YES, control?.label) || say
  * @param {object} context
  * @param {object} context.screen  the snapshot the action was chosen from
  * @param {string} [context.goal]
+ * @param {string} [context.meant]  what the goal was taken to mean, for whether it's a game that's to be played
  * @param {string} [context.platform]  process.platform: which keys lock the screen (SESSION_CHORDS)
  * @param {string|null} [context.shell]  in a terminal, what the task has typed at its prompt since its last Enter
  *   (shellLine): '' for nothing, null when it can't be known
  */
-export function classify(action, { screen = null, goal = '', platform = globalThis.process?.platform || 'darwin', shell = '' } = {}) {
+export function classify(action, context = {}) {
+  const verdict = judged(action, context);
+  return verdict.category === 'sensitive' && gamePlayed(action, context, verdict) ? { category: 'browse' } : verdict;
+}
+
+/** The part of a browser's own window an address goes in, which is no box of the page's. */
+const ADDRESS_BAR = /^\s*(?:smart search field|address and search bar|search or enter (?:address|website(?: name)?)|address (?:field|bar)|search with .*|location)\b/i;
+const namesOf = (item) => [item.label, item.placeholder, item.beside].filter(Boolean);
+/** Any box on the screen for what's theirs, or for writing to someone: an address, a chat beside the board. */
+const personalOn = (screen) => (screen?.elements || []).some((item) => item.role === 'password' || (TEXT_ROLES.has(item.role) && item.role !== 'searchfield' && !namesOf(item).some((name) => ADDRESS_BAR.test(name)) && (item.role === 'textarea' || /@/.test(String(item.value ?? '')) || personalBox(namesOf(item), true))));
+/** The words of what's in the window, without the browser's own tabs (another one may be anyone's checkout). */
+const wordsOn = (screen) => (screen?.elements || []).filter((item) => item.role !== 'tab').map((item) => item.label || '').join(' · ');
+/** Whether a price stands just beside a control, or anything on the screen is about paying. */
+function pricedNear(screen, control) {
+  const elements = screen?.elements || [];
+  const at = elements.indexOf(control);
+  return PRICED.test(elements.slice(Math.max(0, at - 6), at + 7).map((item) => item.label || '').join(' ')) || PAYING.test(wordsOn(screen));
+}
+/** Apps where nothing's played, whatever a window or a folder in them is called. */
+const NO_GAMES = /^(?:finder|file explorer|windows explorer|explorer|notes|photos|preview|reminders|calendar)$/i;
+/**
+ * What a yes to this step may be kept as for good (common/allowed.js), or null when it's to be asked every time: a site
+ * opened, or a switch turned one way in the settings, by its page. Not a Submit: a window tells too little of what goes
+ * with it (the review, 2026-12-25: a yes to one bank transfer's would have been one to the next, whatever it was for).
+ * @param {{category:string, reason?:string, presses?:string}} verdict  classify's
+ */
+export function keepFor(action, { screen = null, goal = '', meant = '' }, verdict) {
+  if (verdict?.category !== 'sensitive' || wantsAsking(goal, meant)) return null;
+  if (action.action === 'open_url') return verdict.reason === 'it opens a site you didn’t name' ? openKeep(action.url) : null;
+  if (!settingsScreen(screen) || action.action !== 'click' || action.button === 'right') return null;
+  const app = screen?.app?.name || '';
+  const title = String(screen?.window?.title || '').trim();
+  const element = action.id === undefined ? null : elementById(screen, action.id);
+  if (!title || !element?.label || !['switch', 'checkbox', 'radio'].includes(element.role) || typeof element.checked !== 'boolean' || says(GUARDS, `${title} ${element.label} ${element.in || ''}`)) return null;
+  const to = element.role === 'radio' ? 'chosen' : element.checked ? 'off' : 'on';
+  const page = title.toLowerCase() === app.toLowerCase() ? '' : `${title}, `;
+  return keepOf('set', [app, title, element.label, to], `${to === 'chosen' ? 'Choose' : `Turn ${to}`} “${element.label}” in ${page}${app}`);
+}
+
+/**
+ * Whether a step that would be asked about is a move in the game the user asked him to play (common/game.js): Submit
+ * in Connections, Enter after a word, Backspace on a letter, with nothing of the user's own on the screen beside it.
+ * 2026-12-25: eight questions for four guesses, "repetitive, and obvious that I want him to submit".
+ */
+function gamePlayed(action, { screen = null, goal = '', meant = '' }, verdict) {
+  const app = screen?.app?.name || '';
+  const game = gameAsked(goal, meant);
+  if (!game || !screen || SENDING_APPS.test(app) || NO_GAMES.test(app.trim()) || settingsScreen(screen)) return false;
+  const elements = screen.elements || [];
+  const address = BROWSERS.test(app) ? elements.find((item) => TEXT_ROLES.has(item.role) && namesOf(item).some((name) => ADDRESS_BAR.test(name)))?.value : '';
+  if (!atGame(game, BROWSERS.test(app) ? '' : app, screen.window?.title, screen.window?.url, address)) return false;
+  // Work that's marked, or something signed: no game, whatever the window's called.
+  if (MARKED_HERE.test(wordsOn(screen)) || /\bagree to\b/i.test(wordsOn(screen))) return false;
+  const element = action.id === undefined ? null : elementById(screen, action.id);
+  const focused = elements.find((item) => item.focused) || null;
+  const field = element || focused;
+  if (inTerminal(screen, field)) return false;
+  const personal = personalOn(screen);
+  // A Delete, or a Backspace, with no move to be made on the screen is of something else in a list.
+  const buttons = elements.filter((item) => item.role === 'button').map((item) => item.label || '');
+  const list = game.removes || !hasMoves(buttons);
+  const plan = action.action === 'press' ? parseShortcut(action.keys) : null;
+  if (plan?.modifiers.length) return false;
+  /** A control, by what it's called and what's just around it. */
+  const pressed = (control) => {
+    const at = elements.indexOf(control);
+    if (SHOWS_OFF.test(elements.slice(Math.max(0, at - 4), at + 4).filter((item) => !['button', 'link', 'tab'].includes(item.role)).map((item) => item.label || '').join(' '))) return false;
+    const row = list || buttons.filter((label) => label === control?.label).length > 1;
+    return !!control && !['row', 'cell', 'menuitem', 'link'].includes(control.role) && gameMove({ name: control.label || '', personal, row, money: pricedNear(screen, control), dialog: !!dialogOf(screen, control) });
+  };
+  if (action.action === 'click') return action.button !== 'right' && !!element && pressed(element);
+  const button = verdict.presses ? elements.find((item) => item.role === 'button' && item.label === verdict.presses) : null;
+  if (action.action === 'type') return verdict.reason === ENTER_PRESSES && !!button && pressed(button) && gameMove({ enter: true, name: button.label, text: action.text, box: namesOf(field || {}), personal });
+  if (!plan) return false;
+  // Backspace in a game drawn on its page, with nothing picked in a list: a letter taken back.
+  if (plan.key === 'backspace') return verdict.reason === 'it may delete something' && !personal && !list && !['row', 'cell'].includes(focused?.role) && !elements.some((item) => item.selected && ['row', 'cell'].includes(item.role));
+  if (!['enter', 'space'].includes(plan.key)) return false;
+  if (['button', 'link', 'menuitem'].includes(focused?.role)) return pressed(focused);
+  return verdict.reason === ENTER_PRESSES && !!button && pressed(button);
+}
+
+function judged(action, { screen = null, goal = '', platform = globalThis.process?.platform || 'darwin', shell = '' } = {}) {
   if (READ_ACTIONS.has(action.action) || action.action === 'finish' || action.action === 'scroll_to') return { category: 'read' };
   // Selecting is only choosing what a later step works on (the user's rule, 2026-12-17): never asked about, in any
   // app. What's then done to what's selected (Delete, a drag to the Bin, Open) is judged as its own step.

@@ -213,6 +213,10 @@
     return names.values().next().value || '';
   }
 
+  /** What a push button that's an <input> says on it: its value, or what the browser writes there when it has none. */
+  const PUSH = /^(?:submit|button|reset|image)$/;
+  const pushText = (el) => (el.tagName === 'INPUT' && PUSH.test(el.type) ? tidy(el.type === 'image' ? '' : el.value, 150) || { submit: 'Submit', reset: 'Reset' }[el.type] || '' : '');
+
   function nameOf(el) {
     return memo('name', el, () => {
       const aria = attr(el, 'aria-label');
@@ -221,7 +225,7 @@
       .map((id) => document.getElementById(id)).filter((node) => node && visible(node))
       .map((node) => safeText(node, 150)).join(' ');
     const labels = Array.from(el.labels || []).filter((node) => visible(node)).map((node) => safeText(node, 150)).join(' ');
-    return redact(labelled || labels || attr(el, 'alt') ||
+    return redact(labelled || labels || pushText(el) || attr(el, 'alt') ||
       attr(el, 'title') || attr(el, 'placeholder') || safeText(el) || descendantImageName(el) ||
       (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) ? attr(el, 'name') || el.type || el.tagName.toLowerCase() : el.tagName === 'VIDEO' ? 'Video' : ''), LIMITS.maxText);
     });
@@ -587,6 +591,105 @@
       ...(action.action === 'press_key' ? { elementId: register(target) } : {}) };
   }
 
+  // As in common/game.js, which a page's script can't import (tests/game.test.mjs holds the two together).
+  const PRICED = /\p{Sc}\s?\d|\d\s?\p{Sc}|\b\d+(?:[.,]\d\d)?\s?(?:usd|eur|gbp|chf|sek|nok|dkk|pln|cad|aud|nzd|inr|jpy|brl|mxn|zar|kr|zł|dollars?|euros?|pounds?|credits?|tokens?|coins?|gems?)(?![\p{L}\p{N}])|\b(?:usd|eur|gbp|chf|sek|nok|dkk|pln|cad|aud|nzd|inr|jpy|brl|mxn|zar|kr|rs)\.?\s?\d/iu;
+  const PAYING = /\b(?:order (?:total|summary|details)|(?:sub)?total (?:due|to pay)|amount due|entry fee|check ?out|place (?:your |my )?order|pay now|payment|purchase|card number|billing)\b/i;
+  const MARKED_HERE = /\b(?:graded|(?:your|final) grade|assignments?|exams?|midterm|homework|coursework|worksheet|instructor|extra credit|due:? (?:date|by|on|today|tomorrow|(?:mon|tue|wed|thu|fri|sat|sun)\w*|(?:jan|feb|mar|apr|may|june?|july?|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}|\d{1,2}[/.]\d{1,2})|grade: ?\d+|attempts? allowed|points possible|total points|worth \d+ points?|\d+ pts|quiz\b.{0,80}\b(?:points|due|attempts?))\b|\(\d+ points?\)/i;
+  const SHOWS_OFF = /\b(?:submit|post|share|save|publish|send|add|upload)\b.{0,30}\b(?:scores?|(?<!york )times?|results?|stats|leader ?boards?|rankings?|facebook|twitter)\b/i;
+  /** Work that's marked, by its heading or its form. */
+  const MARKED = /\b(?:quiz(?:zes)?|graded|your grade|assignments?|exams?|homework|instructor|due date|extra credit|tests?|midterm|finals?|worksheet)\b/i;
+  /** A club joined, a vote, something agreed to: no move in a game, whatever the game. */
+  const SIGNS = /\b(?:regist(?:er|ration)|sign ?up|rsvp|enrol\w*|membership|vot(?:e|ing)|ballot|agree|terms)\b/i;
+  const SENDY = /\b(?:send|post|share|chat|reply|comment|message|publish|tweet|submit)\b/i;
+  const ENTRY = 'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]):not([type="range"]),textarea,[contenteditable]:not([contenteditable="false"]),[role="textbox"]';
+  const PICKED = 'input[type="checkbox"]:checked,input[type="radio"]:checked,option:checked,[aria-pressed="true"],[aria-checked="true"],[aria-selected="true"]:not([role="tab"])';
+  /** A component's own insides, closed ones too where the browser lets an extension in. */
+  function insides(el) {
+    try { return globalThis.chrome?.dom?.openOrClosedShadowRoot?.(el) || el.shadowRoot || null; } catch { return el.shadowRoot || null; }
+  }
+  /** As all(), and inside components: a form's message box is as often in one as not. */
+  function deep(root, selector) {
+    const found = [];
+    const roots = [root];
+    for (let looked = 0; roots.length && looked < 60; looked++) {
+      const at = roots.shift();
+      found.push(...all(at, selector));
+      for (const el of all(at, '*')) { const inner = insides(el); if (inner) roots.push(inner); }
+    }
+    return found;
+  }
+  /** What it's in, out through a component's edge. */
+  const outOf = (el) => el.parentElement || el.getRootNode?.()?.host || null;
+  function around(target, selector) {
+    for (let up = target, tries = 0; up && tries < 60; up = outOf(up), tries++) if (up.matches?.(selector)) return up;
+    return null;
+  }
+  /** All of its words, but for what's in lists to choose from and what isn't shown as words; cut when there's too much to read. */
+  function wordsOf(root, max = 30000) {
+    const parts = [];
+    let size = 0;
+    const walker = document.createTreeWalker(root, 5, { acceptNode: (node) => (node.nodeType === 1 ? (/^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE|OPTION|NAV|FOOTER|SVG)$/i.test(node.tagName) || ownOverlay(node) ? 2 : 3) : 1) });
+    while (size < max && walker.nextNode()) { const text = tidy(walker.currentNode.nodeValue, max - size); if (text) { parts.push(text); size += text.length + 1; } }
+    return { text: parts.join(' '), cut: size >= max };
+  }
+  const written = (el) => tidy(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? el.value : el.textContent, 600);
+  /**
+   * What goes with a step that would be asked about, for the worker to tell a move in a game, or a quiz's next answer,
+   * from something of the user's own: what the boxes beside it are called (never what's in them), whether one is for
+   * writing or for who they are, a price, and what's picked. The dialog or the form it's in,
+   * else what's around it. What can't be read is taken for the worse (`unsure`).
+   */
+  function nearOf(target) {
+    const form = target.form || around(target, 'form');
+    const dialog = around(target, 'dialog,[role="dialog"],[role="alertdialog"]');
+    let box = dialog || form;
+    for (let up = outOf(target), tries = 0; !box && up && tries < 8 && up !== document.body; up = outOf(up), tries++) if (deep(up, ENTRY).length || deep(up, PICKED).length) box = up;
+    const owned = Array.from(form?.elements || []);
+    const boxes = [...new Set([...(box ? deep(box, ENTRY) : []), ...owned.filter((el) => el.matches?.(ENTRY)), ...(target.matches?.(ENTRY) ? [target] : [])])];
+    const words = (el) => [attr(el, 'aria-label'), attr(el, 'placeholder'), attr(el, 'name'), attr(el, 'id'), nameOf(el)].filter(Boolean).map((one) => tidy(one.replace(/[_-]/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2'), 60));
+    const pushes = [...(form ? deep(form, 'button,input') : []), ...owned].filter((node) => /^(?:BUTTON|INPUT)$/.test(node.tagName));
+    const submitter = form && pushes.find((node) => ['submit', 'image'].includes(node.type));
+    // With no form, the button that would send what's in the box is the one beside it.
+    let beside = '';
+    if (!form && target.matches?.(ENTRY)) for (let up = outOf(target), tries = 0; !beside && up && tries < 5 && up !== document.body; up = outOf(up), tries++) beside = deep(up, 'button,[role="button"],input[type="button"],input[type="submit"]').map(nameOf).find((name) => SENDY.test(name)) || '';
+    const nameless = (el) => el.tagName === 'INPUT' && PUSH.test(el.type) && !attr(el, 'aria-label') && !attr(el, 'aria-labelledby') && !el.labels?.length && !pushText(el) && !attr(el, 'alt') && !attr(el, 'title');
+    const inBox = wordsOf(box || target.parentElement || target);
+    const text = `${nameOf(target)} ${inBox.text}`;
+    const page = wordsOf(document.querySelector('main,[role="main"]')?.contains(target) ? document.querySelector('main,[role="main"]') : document.body);
+    // A button by itself in its form says nothing of what it costs: the card it's on does.
+    let card = '';
+    if (!boxes.length && !(box && deep(box, PICKED).length)) for (let up = outOf(box || target), tries = 0; up && tries < 4 && !up.matches?.('main,[role="main"],body,html') && card.length < text.length + 20; up = outOf(up), tries++) card = wordsOf(up, 3000).text;
+    const buttons = deep(document, 'button,[role="button"],input[type="submit"],input[type="button"]').slice(0, 400).map((el) => tidy(nameOf(el), 60).toLowerCase());
+    const mine = tidy(nameOf(target), 60).toLowerCase();
+    const heading = `${document.title || ''} ${all(document, 'h1').slice(0, 3).map((el) => tidy(el.textContent, 200)).join(' ')}`;
+    // Something half written elsewhere on the page may be what this sends.
+    const outside = deep(document, 'textarea,[contenteditable]:not([contenteditable="false"])').some((el) => !boxes.includes(el) && !ownOverlay(el) && written(el) && (el.checkVisibility?.({ visibilityProperty: true }) ?? styleVisible(el)));
+    // A grid's squares, one letter to each, are no form filled in however many there are.
+    const cells = boxes.filter((el) => el.maxLength > 0 && el.maxLength <= 2);
+    const fields = boxes.filter((el) => !cells.includes(el));
+    const row = around(target, 'li,tr,article,[role="row"],[role="listitem"]');
+    return {
+      boxes: [...fields.slice(0, 40), ...cells.slice(0, 40)].map(words),
+      writes: outside || fields.length > 40 || boxes.some((el) => secret(el) || el.tagName === 'TEXTAREA' || el.tagName !== 'INPUT' || /^(?:email|tel|password|url|file|date)$/i.test(attr(el, 'type')) || (attr(el, 'autocomplete') && !/^(?:off|on|false|none|nope|new-password)$/i.test(attr(el, 'autocomplete'))) || /@|https?:|www\./i.test(written(el)) || written(el).split(' ').length > 6),
+      money: [text, card].some((one) => PRICED.test(one) || PAYING.test(one)) || /\b(?:entry fee|cash prizes?|real money)\b/i.test(page.text),
+      marked: MARKED.test(`${heading} ${text}`) || MARKED_HERE.test(page.text),
+      signs: SIGNS.test(`${heading} ${form || dialog ? text : ''}`) || /\b(?:check|confirm|review|verify) your (?:details|orders?|information|payment|transfer|booking|application)\b/i.test(page.text) || SHOWS_OFF.test(target === document.body ? inBox.text.replace(/\bshare\b/gi, ' ') : inBox.text),
+      // A component's that takes part in the form and shows nothing of itself, and a frame's insides, aren't known.
+      frames: !!box && all(box, 'iframe').length > 0,
+      unsure: inBox.cut || owned.some((el) => el.tagName.includes('-') && !insides(el)) || nameless(target) || (!!submitter && nameless(submitter)),
+      dialog: !!dialog,
+      // Nor is one Delete of several a letter's: a game has one. And it has something to hand in by, or keys.
+      row: buttons.filter((name) => name === mine).length > 1 || !(buttons.some((name) => /^(?:submit|enter|guess|check)\b/.test(name)) || buttons.filter((name) => /^(?:add )?[a-z]$/.test(name)).length >= 8) || !!row && tidy(row.textContent, 200).length > nameOf(target).length + 12,
+      submit: submitter ? (nameless(submitter) ? 'a button with no name' : nameOf(submitter) || 'a button with no name') : beside,
+      picks: box ? deep(box, PICKED).slice(0, 40).map((el, index) => tidy(nameOf(el) || el.textContent || attr(el, 'value') || `${index + 1}`, 40)) : []
+    };
+  }
+  /** Said with a judgement only: what a step came to goes to the model, and none of this need. */
+  function withNear(result, target) {
+    if (result.category !== 'sensitive' || !target) return result;
+    try { return { ...result, near: nearOf(target) }; } catch { return result; }
+  }
+
   function targetAtPoint(x, y) {
     try {
       syncRoute();
@@ -609,7 +712,12 @@
   }
 
   function classify(raw) {
-    try { const action = normalize(raw); return classification(action, resolve(action)); }
+    try {
+      const action = normalize(raw);
+      const el = resolve(action);
+      const result = classification(action, el);
+      return withNear(result, el || (result.elementId ? nodeOf(result.elementId) : null));
+    }
     catch (err) { return { ok: false, detail: String(err.message || err), pageId }; }
   }
 
@@ -1181,7 +1289,8 @@
       syncRoute();
       return readSnapshot(() => {
         const result = classification({ ...extra, action: kind }, el || null);
-        return el ? { ...result, elementId: register(el) } : result;
+        const near = withNear(result, el || (result.elementId ? nodeOf(result.elementId) : null));
+        return el ? { ...near, elementId: register(el) } : near;
       });
     } catch (err) { return { ok: false, detail: String(err.message || err), pageId }; }
   }

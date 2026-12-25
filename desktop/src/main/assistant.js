@@ -142,7 +142,7 @@ export function chosen(answer, options = []) {
  * @param {number} [deps.armMs]  how long a question is up before a yes to it counts (answer-timing.js)
  * @param {() => number} [deps.now]
  */
-export function createAssistant({ driver, openApp, appState = null, activate, openUrl, dispatch, place, listen, prompt, exclude, quietly, picture = null, codes = null, marks = null, behind = () => true, features = () => [], eyes = null, displayOf = () => null, onChose = () => undefined, onBusy = () => undefined, log = () => undefined, logScreens = false, platform = process.platform, localModel = async () => ({ model: '', uses: [] }), modelHooks = {}, web = null, webReady = () => !!web, chrome = null, appMap = null, onVoice = null, onResearch = () => undefined, lock = actingLock, armMs = ARM_MS, now = Date.now }) {
+export function createAssistant({ driver, openApp, appState = null, activate, openUrl, dispatch, place, listen, prompt, exclude, quietly, picture = null, codes = null, marks = null, behind = () => true, features = () => [], eyes = null, displayOf = () => null, onChose = () => undefined, allowed = null, onBusy = () => undefined, log = () => undefined, logScreens = false, platform = process.platform, localModel = async () => ({ model: '', uses: [] }), modelHooks = {}, web = null, webReady = () => !!web, chrome = null, appMap = null, onVoice = null, onResearch = () => undefined, lock = actingLock, armMs = ARM_MS, now = Date.now }) {
   const host = createDesktopHost({ driver, openApp, appState, activate, openUrl, dispatch, place, picture, codes, marks, quietly, exclude, platform, behind, features, eyes, displayOf });
   /** The models set for actions in Settings, and this computer's for when they can't. */
   const model = createModelJob({
@@ -271,7 +271,7 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
    * @returns {Promise<boolean|string|null>} yes or no; or, to an open question, the option chosen or their own words,
    *   null when it went unanswered or was called off
    */
-  function ask(label, signal, { options = [], open = false, compose = '', idleMs = 0, quiet = false, voiceOk = null, kind = '', silence = false } = {}) {
+  function ask(label, signal, { options = [], open = false, compose = '', idleMs = 0, quiet = false, voiceOk = null, kind = '', silence = false, keep = null } = {}) {
     const choices = (Array.isArray(options) ? options : []).map((option) => String(option ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean).slice(0, MOST_OPTIONS);
     const which = open === true || choices.length > 0;
     const none = which ? null : silence;
@@ -279,6 +279,11 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
     // already aborted never runs, so until 2026-12-11 the question of a task stopped between steps went up after
     // the Stop, stayed a minute, and took the next thing said for its answer: that command was never run.
     if (signal?.aborted) return Promise.resolve(none);
+    // Allowed before, and kept as such (common/allowed.js): not asked again.
+    if (keep && !which && allowed?.has(keep)) {
+      log('assistant approval:', label, 'allowed before');
+      return Promise.resolve(true);
+    }
     // One question at a time: one still waiting is over, unanswered, when another is asked. Left as it was, its
     // task waited for good on an answer that could no longer be given.
     approval?.settle(approval.open ? null : false, false);
@@ -298,6 +303,7 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
         const value = which ? (typeof answer === 'string' && answer.trim() ? chosen(answer, choices) : null) : given ? answer === true : none;
         // What they answered, for the question's card (main.js askingPrompt): nothing when no one did.
         prompt.hide(given ? value : undefined);
+        if (keep && given && value === true) allowed?.add(keep);
         // An email's own words (who, what about) stay out of the log.
         log('assistant approval:', draft.compose ? 'an email' : quiet ? 'a private question' : label, which ? (value ? 'answered' : 'left unanswered') : value ? 'allowed' : value === null ? 'left unanswered' : 'refused');
         working(value && !which ? label : '');
@@ -583,7 +589,8 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
           ...(chrome?.linked() && !show ? { web: (text, options) => chrome.run(text, options) } : {}),
           signal: task.controller.signal,
           // Nobody there isn't a no: null, and the task says what it's waiting for (voice-runner.js "keep going").
-          confirm: ({ label }) => ask(label, task.controller.signal, { silence: null }),
+          confirm: ({ label, keep = null }) => ask(label, task.controller.signal, { silence: null, keep }),
+          allowed: (keep) => !!allowed?.has(keep),
           // A fork only the user can settle (which account, which of two people): the task waits on their answer.
           inquire: ({ question, options }) => ask(String(question ?? '').replace(/[.?!]+$/, ''), task.controller.signal, { options, open: true }),
           // The plan is read off the pill while its first step is done (toPill): nothing waits for it.
@@ -715,7 +722,7 @@ export function createAssistant({ driver, openApp, appState = null, activate, op
     question(label, more = {}) {
       const which = more?.open === true || (Array.isArray(more?.options) && more.options.length > 0);
       const kind = more?.kind === 'text' ? { kind: 'text' } : {};
-      return current ? ask(String(label).replace(/[.?!]+$/, ''), current.controller.signal, which ? { options: more.options, open: true, ...kind } : { ...kind, silence: null }) : Promise.resolve(which ? null : false);
+      return current ? ask(String(label).replace(/[.?!]+$/, ''), current.controller.signal, which ? { options: more.options, open: true, ...kind } : { ...kind, silence: null, keep: more?.keep || null }) : Promise.resolve(which ? null : false);
     },
 
     get running() {

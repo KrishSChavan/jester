@@ -20,6 +20,8 @@ import { abortableDelay, normalizeModelConfig, requestModel, supportsImages, age
 import { runBrowserAgent } from './browser-agent.js';
 import { createAgentHands } from './agent-hands.js';
 import { closedBy, closedSite } from './agent-ways.js';
+import { isMove, keepFor } from './agent-play.js';
+import { isAllowed, openKeep, withAllowed } from '../common/allowed.js';
 import { webPage, requiresConfirmation } from '../common/agent-permissions.js';
 import { BROWSER_READS } from '../common/agent-actions.js';
 import { createBrowserTools, publicAddress } from './browser-tools.js';
@@ -27,6 +29,7 @@ import { approvalAnswer, bookmarkNames, parseBrowserIntent, quickBrowserAction, 
 import { createDesktopLink, desktopBindings } from './desktop-link.js';
 import { chooserPick } from '../common/chooser.js';
 import { sameText } from '../common/paths.js';
+import { namesSite, registeredName, saysHost } from '../common/game.js';
 import { siteOf } from '../common/sites.js';
 import { loadCalibration, clearCalibration } from '../common/gaze-store.js';
 import { fromJester, fromEngine, fromPage } from '../common/senders.js';
@@ -1424,15 +1427,26 @@ const spokenOptions = (options) => options.length > 1 ? `${options.slice(0,-1).j
  * which account), asked the same way and answered in their own words or with one of `options`: what comes back is
  * that answer, or null when none came. An answer chooses between things; it is never a yes to a step.
  */
-async function requestApproval(run, label, {directQuestion = false, open = false, options = []} = {}) {
+async function requestApproval(run, label, {directQuestion = false, open = false, options = [], keep = null} = {}) {
   const none = open ? null : false;
   if (run.signal.aborted) return none;
-  const answer = await putToUser(run,label,{directQuestion,open,options});
+  const answer = await putToUser(run,label,{directQuestion,open,options,keep});
   // How the last question went is how the task ended, when it ends without being done: Jester Desktop is told which.
   if (!run.signal.aborted) run.lastAsk = {question:String(label).slice(0,400),how:answer === null ? 'none' : answer === false ? 'no' : 'answered'};
   return answer;
 }
-async function putToUser(run, label, {directQuestion, open, options}) {
+/** A yes that needn't be asked for twice, kept (common/allowed.js); linked, Jester Desktop keeps the list instead. */
+async function keepAllowed(keep) {
+  const { settings: stored } = await chrome.storage.local.get('settings');
+  await chrome.storage.local.set({settings:{...(stored || {}),allowedBefore:withAllowed(stored?.allowedBefore,keep)}});
+}
+async function putToUser(run, label, {directQuestion, open, options, keep}) {
+  if (keep && !desktop.linked) {
+    if (isAllowed((await getSettings()).allowedBefore,keep)) return true;
+    const answer = await putToUser(run,label,{directQuestion,open,options,keep:null});
+    if (answer === true) await keepAllowed(keep).catch(error => console.info('[jester] a yes not kept',String(error?.message || error)));
+    return answer;
+  }
   const none = open ? null : false;
   const choices = open ? options.filter(option => typeof option === 'string' && option.trim()).slice(0,4).map(option => option.trim().slice(0,80)) : [];
   const wait = (resolve,id) => {
@@ -1445,7 +1459,7 @@ async function putToUser(run, label, {directQuestion, open, options}) {
   if (desktop.linked) return new Promise(resolve => {
     const id = crypto.randomUUID();
     wait(resolve,id);
-    desktop.ask(label,run.signal,open ? {open:true,options:choices} : {}).then(answer => { if (approval?.id === id) clearApproval(answer); });
+    desktop.ask(label,run.signal,open ? {open:true,options:choices} : keep ? {keep} : {}).then(answer => { if (approval?.id === id) clearApproval(answer); });
   });
   const action = String(label).replace(/\s+/g, ' ').trim().slice(0,directQuestion || open ? 350 : 80);
   // "Allow “Open github.com”? Say yes or no." was how a machine asks; the mic opening is what says an answer is wanted.
@@ -1516,12 +1530,6 @@ function noteHosts(run, addresses) {
 }
 /** An address as it's compared: no fragment, no trailing slash. */
 const sameAddress = (address) => { try { const url = new URL(address); url.hash = ''; return url.href.replace(/\/$/, ''); } catch { return ''; } };
-/** The name a host is registered under: "anthropic" of docs.anthropic.com, "bbc" of www.bbc.co.uk. */
-function registeredName(host) {
-  const labels = String(host || '').split('.').filter(Boolean);
-  const name = labels.at(-2) || '';
-  return labels.length > 2 && /^(?:co|com|org|net|ac|gov|edu|ne|or)$/.test(name) ? labels.at(-3) : name;
-}
 /**
  * A destination the task may open without asking: a listed site, a site the
  * request names ("the Anthropic docs" → docs.anthropic.com), or one the task has
@@ -1534,13 +1542,15 @@ function knownDestination(run, address) {
   if (siteOf(address) || run.seenAddresses?.has(sameAddress(address))) return true;
   // The name the site is registered under, said by the user: not any part of the host ("page.collector.example" isn't
   // a site they named for having said "page").
-  const said = new Set(String(run.goal || '').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
-  const name = registeredName(host);
-  if (name.length > 2 && said.has(name)) return true;
-  // A host the task has seen, at an address it made up: only with nothing carried in it. Until 2026-12-11 the host
+  // Or as it's spoken: "the New York Times" is nytimes.com (2026-12-25: he asked whether he might open it).
+  const how = namesSite(registeredName(host),run.goal);
+  const named = how === 'loose' ? '' : how;
+  if (named === 'said' || saysHost(host,run.goal)) return true;
+  // As it's spoken, that's a guess at what they meant, so only with nothing carried in the address; and so for
+  // a host the task has seen, at an address it made up: only with nothing carried in it. Until 2026-12-11 the host
   // was enough, so a page's text could have the model open its own site, or any it links to, with what the task had
   // read elsewhere in the query ("…/pixel?d=<the inbox's subjects>"), unasked.
-  if (!run.seenHosts?.has(host)) return false;
+  if (!named && !run.seenHosts?.has(host)) return false;
   try {
     const url = new URL(address);
     return !url.search && !url.hash && url.pathname.length <= 120 && !/[@=]|%40/.test(url.pathname);
@@ -1592,6 +1602,7 @@ async function executeAgent(run, action) {
   const settings = await getSettings();
   const name = action.action;
   let classification;
+  let playing = false;
   if (name === 'command') {
     if (!AGENT_COMMANDS.has(action.actionId)) return {ok:false,detail:'This browser command is not available to the agent.'};
     classification = {ok:true,category:'browse',label:ACTIONS[action.actionId].label};
@@ -1617,12 +1628,25 @@ async function executeAgent(run, action) {
     if (NEVER_SCHEMES.test(classification.external || '')) return {ok:false,detail:'This link does not lead to a web page.'};
   }
   let approved = false;
+  // A move in the game he was asked to play isn't asked about; the page, which has its own rules, is told that it may.
+  if (classification.near && !run.agentic) {
+    const typing = name !== 'press_key' ? ['type','clear','select'].includes(name) : action.key !== 'Enter';
+    const field = typing || (name === 'press_key' && !!classification.near.boxes.length);
+    if (isMove(run,{...classification,name:classification.label,field},tab,{enter:name === 'press_key' && action.key === 'Enter',typing,text:String(action.text ?? action.value ?? '')})) {
+      classification = {...classification,category:'browse'};
+      playing = true;
+    }
+  }
   // A site they said no to stays closed for the task, whichever address or tool asks for it next.
   const going = ['browser','navigate'].includes(name) ? [action.url,...(action.urls || [])].filter(Boolean) : [];
   const shut = going.map(url => { const site = closedSite(run.refused,url); return site.includes('/') || !run.on?.has(hostOf(url)) ? site : ''; }).find(site => site);
   if (shut) return {ok:false,site:shut,detail:`Action was not approved: the user already said no to opening ${shut}.`};
   if (requiresConfirmation(settings.agentPermissionBoundary,classification.category)) {
-    const said = await requestApproval(run,pageStepLabel(action,classification));
+    // (Asked about every step, by the setting that says so, none is kept.)
+    const keep = requiresConfirmation(settings.agentPermissionBoundary,'browse') ? null : going.length === 1 ? openKeep(going[0])
+      : classification.near ? keepFor(run,{...classification,name:classification.label,field:['type','clear','select'].includes(name) || (name === 'press_key' && !!classification.near.boxes.length)},tab,
+        name === 'press_key' ? {enter:action.key === 'Enter',typing:action.key !== 'Enter'} : {typing:['type','clear','select'].includes(name),...(name === 'select' ? {value:action.value ?? ''} : {})}) : null;
+    const said = await requestApproval(run,pageStepLabel(action,classification),{keep});
     approved = said === true;
     // Nobody there to answer is no "no": the site isn't kept as one they refused.
     if (said === null && run.agentic) {
@@ -1671,7 +1695,7 @@ async function executeAgent(run, action) {
     if (result?.ok && Number.isInteger(result.tabId)) await retarget(run,result.tabId);
     return result;
   }
-  const options = {boundary:settings.agentPermissionBoundary,approved};
+  const options = {boundary:settings.agentPermissionBoundary,approved:approved || playing};
   if (settings.agentRealInput !== false && !run.syntheticOnly && REAL_INPUT.has(name) && realInput.supported()) {
     const outcome = await executeReal(run,action,options);
     if (outcome) return outcome;
@@ -1843,7 +1867,7 @@ const agentHands = createAgentHands({
   realInput,
   pageScripts:PAGE_SCRIPTS,
   boundary:async () => (await getSettings()).agentPermissionBoundary,
-  approve:(run,label) => assistantRun === run ? requestApproval(run,label) : Promise.resolve(false),
+  approve:(run,label,keep = null) => assistantRun === run ? requestApproval(run,label,{keep}) : Promise.resolve(false),
   question:(run,asked,options) => assistantRun === run ? requestApproval(run,asked,{open:true,options}) : Promise.resolve(null),
   execute:(run,action) => executeAgent(run,action),
   observe:run => observeAgent(run,{}),

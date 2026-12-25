@@ -86,7 +86,7 @@ test('started only for a task, its tools kept for its card, closed again when id
   assert.deepEqual(tools.map((tool) => tool.name), ['home_assistant__lights_off', 'home_assistant__get_state']);
   assert.equal(made[0].server.headers.Authorization, 'Bearer t', 'its secret unsealed only to be sent');
   assert.equal(plugins.status('home-assistant').status, 'ready');
-  assert.deepEqual(plugins.toolOf('home_assistant__get_state'), { id: 'home-assistant', name: 'Home Assistant', tool: 'get_state', readOnly: true, ask: 'changes' });
+  assert.deepEqual(plugins.toolOf('home_assistant__get_state'), { id: 'home-assistant', name: 'Home Assistant', tool: 'get_state', readOnly: true, destructive: false, ask: 'changes' });
   assert.equal(plugins.toolOf('home_assistant__lights_off').readOnly, false);
   const done = await plugins.call('home-assistant', 'lights_off', { room: 'bedroom' });
   assert.deepEqual(done, { ok: true, text: 'lights_off done: {"room":"bedroom"}', untrusted: true });

@@ -26,6 +26,7 @@
 import { abilitiesPart } from './abilities.js';
 import { briefly, NOT_SEEN } from './brief-done.js';
 import { brainPrompt, firstProse, MAX_ROUNDS, resultBlock } from './brain.js';
+import { toolKeep } from '../../../jester-extension/src/common/allowed.js';
 import { createTools } from './mcp/tools.js';
 import { cardsFor, connectionById, connectionOf, directory, gistOf, insteadLine, inSentence, standing, standingLine } from './connections.js';
 import { alike, CORRECTION, wordsOf as requestWords } from './lessons.js';
@@ -214,6 +215,9 @@ export const THANKS = new RegExp(`^\\W*${LEAVE_PAD}${THANKS_WORDS}${LEAVE_TAIL}`
 const YES = /^\W*(?:(?:yes|yeah|yep|yup|sure|ok|okay|alright|please|absolutely|definitely|of course)[\s,]+)*(?:yes|yeah|yep|yup|sure|ok|okay|alright|absolutely|definitely|of course|do it|go ahead|go for it|please do|allow(?: it)?|send it|that['’]?s (?:fine|right)|sounds good)(?: please| thanks| thank you)?\W*$/i;
 /** "Send it", said on purpose to an email he asked leave to send, after it was changed: a deliberate command, not a "yeah" that could be to anyone (mustReviewFirst). */
 const SEND_IT = /^\W*(?:(?:ok(?:ay)?|yes|yeah|please)[\s,]+)*send (?:it|this|that|the (?:email|e-mail|message|reply))(?: (?:now|off|please))*\W*$/i;
+/** A second yes to one question, said with the tap or just after it, comes within this long of it; begun no later than this. */
+const GIVEN_MS = 10000;
+const GIVEN_LATE_MS = 5000;
 /** How long after telling them to look at an email first he says so again to another yes. */
 const REVIEW_TELL_MS = 15000;
 
@@ -244,6 +248,18 @@ export function agrees(meant, label = '') {
   if (GOES_AHEAD.test(said)) return true;
   const asked = new Set(plainWords(label));
   return asked.size > 0 && words.every((word) => YES_WORD.test(word) || asked.has(word));
+}
+/** What a yes said twice may have in it besides: "yeah, go ahead, bro", "okay, you can do that". */
+const BARE_WORD = /^(?:go|ahead|for|do|allow|allowed|approve|approved|confirm|proceed|fine|thats|its|is|sounds|good|great|cool|perfect|right|can|may|yup|mhm|bro|man|dude|buddy|jester|i|said)$/;
+/**
+ * Whether it's a yes and nothing more, to what `label` asked: every word of it a yes, a go-ahead, or one of the
+ * question's own. "Okay, open Spotify" and "yeah, and send the link to Mom" ask for something.
+ */
+export function onlyYes(meant, label = '') {
+  const said = String(meant ?? '');
+  const words = plainWords(said);
+  const asked = new Set(plainWords(label));
+  return YES_FIRST.test(said) && !NOT_PLAIN.test(said) && words.length <= MOST_YES_WORDS && words.every((word) => YES_WORD.test(word) || BARE_WORD.test(word) || asked.has(word));
 }
 /**
  * A no, said the ways people say it: "no", "don't send it", and with the polite words a no comes with, "no, that's
@@ -1093,7 +1109,7 @@ export async function warmOllama({ model, fetchImpl = globalThis.fetch }) {
  * @param {() => number} [deps.now]
  * @returns {object}  its `acting`: a command he handed on is at work, or its result being said (conversation-log.js busy)
  */
-export function createConversation({ chat, speaker, memory, recollections, commands, assistant, show, archive = () => undefined, knowsYou = () => false, expecting = () => undefined, vaultMemory = null, situation = null, tasks = null, briefs = null, work = null, ring = null, scripts = null, abilities = () => ({}), warm = () => undefined, thinkAhead = () => false, brain = null, ways = null, onWork = () => undefined, onAsking = () => '', onAnswered = () => undefined, drafts = null, weatherCard = null, eventCards = null, mediaCard = null, connections = null, log = () => undefined, now = Date.now }) {
+export function createConversation({ chat, speaker, memory, recollections, commands, assistant, show, archive = () => undefined, knowsYou = () => false, expecting = () => undefined, vaultMemory = null, situation = null, tasks = null, briefs = null, work = null, ring = null, scripts = null, abilities = () => ({}), warm = () => undefined, thinkAhead = () => false, brain = null, ways = null, allowed = null, onWork = () => undefined, onAsking = () => '', onAnswered = () => undefined, drafts = null, weatherCard = null, eventCards = null, mediaCard = null, connections = null, log = () => undefined, now = Date.now }) {
   /**
    * Until when his orb and pill show him listening (0: they don't): what a tap on the orb goes by (main.js
    * orbTapped). Every frame shown passes here: listening holds up to its `hold`; hearing, thinking, speaking, an
@@ -1147,6 +1163,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    */
   let expectUntil = 0;
   let leaveAskedAt = 0;
+  /** The leave he asked last, once it's been given: {label, at}; and what he's asking now. */
+  let leaveGiven = null;
+  let leaveLabel = '';
+  let leaveSince = 0;
   /** Which asking of leave is the latest: an earlier one's line starting late doesn't date this one. */
   let leaveAsks = 0;
   /** The email his question is about right now (emailCall): its draft's id and when he asked, for a spoken yes (compose.js voiceMayApprove). */
@@ -2071,6 +2091,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         // Himself, started again (restart.js): this conversation's to ask for, never another app's or Hermes's.
         restart: commands.restart ? (asked) => commands.restart.ask({ ...asked, by: typing ? 'typed' : 'voice' }) : null,
         ways,
+        allowed,
         log
       })
     : null;
@@ -2245,7 +2266,11 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     }
     if (plugin.ask === 'always' || !plugin.readOnly) {
       const shown = Object.entries(args).slice(0, 3).map(([key, value]) => `${key}: ${String(value && typeof value === 'object' ? JSON.stringify(value) : value).replace(/\s+/g, ' ').slice(0, 40)}`).join(', ');
-      if (!(await assistant.confirm(`Use ${plugin.name} to ${plugin.tool.replace(/[_-]+/g, ' ')}${shown ? ` (${shown})` : ''}`))) return { ok: false, text: 'The user said no, so nothing was done. Say you won’t, in a few words.' };
+      const does = plugin.tool.replace(/[_-]+/g, ' ');
+      // Allowed once is allowed, unless they said to be asked each time, or it's something that's never the same twice.
+      const keep = plugin.ask === 'always' ? null : toolKeep(plugin, args);
+      if (!(keep && allowed?.has(keep)) && !(await assistant.confirm(`Use ${plugin.name} to ${does}${shown ? ` (${shown})` : ''}`))) return { ok: false, text: 'The user said no, so nothing was done. Say you won’t, in a few words.' };
+      if (keep) allowed?.add(keep);
     }
     return connections.plugins.call(plugin.id, plugin.tool, args, { signal });
   }
@@ -3564,6 +3589,15 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // Before anything a "yes", a "never mind" or a "stop" could be to: this was the last thing he asked. Over him, only
     // in a voice that's surely theirs.
     if (again?.reply && (restarts || (overlapped && sure))) return turn(meant, { overheard: true, unsure, lag, startedAt });
+    // A yes to what's just had one: they tapped Allow, or held up a thumb, and said it too. Until 2026-12-25 the words
+    // were then a new request, to a question that was gone: "Yeah, go ahead, bro" had him start the same task again,
+    // which stopped the first.
+    // Only that yes: nothing he's asked or offered since, and nothing in it but a yes.
+    if (!assistant.asking && leaveGiven && !replies && !again && onlyYes(meant, leaveGiven.label)
+      && ![question?.since, workOffer?.askedAt, briefingOffer?.askedAt, searchClarification?.askedAt].some((at) => at > leaveGiven.at)
+      && now() - leaveGiven.at < GIVEN_MS && (startedAt ?? now()) <= leaveGiven.at + GIVEN_LATE_MS && (startedAt ?? now()) >= leaveSince) {
+      return passed(text, 'a yes to what had just been given one');
+    }
     // Short output echoes such as "yes" still need screening after the quiet
     // guard expires; they must never become an approval of his own question.
     if (overlapped && !cutIn && !sure && playbackEcho(meant)) return passed(text, 'playback echo');
@@ -4168,6 +4202,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     ask(label, more = {}) {
       // Asked again after what he's said of restarting (restartSaid): plainly, as nothing came back to be sorry for.
       const line = questionLine(label, plainly ? { ...more, again: false } : more);
+      leaveGiven = null;
+      leaveLabel = more?.open === true || more?.options?.length ? '' : String(label ?? '');
+      leaveSince = now();
       if (!plainly && more?.again !== true) {
         asideAt = 0;
         aside = null;
@@ -4233,6 +4270,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     rings(ms) {
       ringUntil = ms > 0 ? now() + ms : 0;
       awaited();
+    },
+    /** His question's been answered, here or by a tap elsewhere (main.js askingAnswered). */
+    answered(value) {
+      leaveGiven = value === true && leaveLabel ? { label: leaveLabel, at: now() } : null;
     },
     /** He stops mid-sentence. */
     hush,

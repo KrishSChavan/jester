@@ -2074,3 +2074,57 @@ test('the line saying why something heard was let pass is never taken for a pass
   for (const why of ['not said to him', 'he was talking', 'he’d just stopped talking', 'he was waiting on a yes or a no', 'playback echo'])
     assert.equal(secretIn(`heard and let pass — ${why} (4 words, his name first)`), '', why);
 });
+
+test('a yes said with the tap that gave it isn’t a new request (2026-12-25: “Yeah, go ahead, bro” started the task again)', async () => {
+  const turns = [];
+  const j = jester({ knowsYou: true, chat: async (request) => (turns.push(request.text), { say: 'Sure.', do: '' }) });
+  await j.conversation.heard('Jester, solve the connections.');
+  turns.length = 0;
+  let clock = 1000;
+  const pass = (ms) => (j.pass(ms), (clock += ms));
+  const ask = async () => {
+    j.assistant.asking = true;
+    await j.conversation.ask('Open nytimes.com');
+    pass(6000);
+    // Allow, tapped: the question's gone before the words come.
+    j.assistant.asking = false;
+    j.conversation.answered(true);
+  };
+  await ask();
+  pass(1500);
+  await j.conversation.heard('Yeah, go ahead, bro.', { startedAt: clock - 1700 });
+  assert.deepEqual(turns, []);
+  // Begun a few seconds after the tap, with the task at work: the same yes.
+  await ask();
+  pass(4000);
+  await j.conversation.heard('Yeah, go ahead, bro.', { startedAt: clock - 1000 });
+  assert.deepEqual(turns, []);
+  // A yes with something of its own in it is a request (the review, 2026-12-25).
+  for (const said of ['Jester, okay, open Spotify.', 'Jester, yeah, and send the link to mom.', 'Jester, sure, and please turn off the lights.', 'Jester, okay, continue with the next puzzle.']) {
+    await ask();
+    pass(1500);
+    await j.conversation.heard(said, { startedAt: clock - 700 });
+    assert.equal(turns.length, 1, said);
+    turns.length = 0;
+  }
+  // Something else said then is still heard.
+  await ask();
+  pass(1500);
+  await j.conversation.heard('Jester, what time is it?', { startedAt: clock - 1700 });
+  assert.deepEqual(turns, ['what time is it?']);
+  turns.length = 0;
+  // A yes a good while after is to something else, and so is one after a no.
+  await ask();
+  j.pass(15000);
+  await j.conversation.heard('Jester, yes, go ahead.');
+  assert.equal(turns.length, 1);
+  turns.length = 0;
+  j.assistant.asking = true;
+  await j.conversation.ask('Open nytimes.com');
+  j.pass(3000);
+  j.assistant.asking = false;
+  j.conversation.answered(false);
+  j.pass(500);
+  await j.conversation.heard('Jester, yes, go ahead.');
+  assert.equal(turns.length, 1);
+});

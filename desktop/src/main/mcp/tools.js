@@ -351,8 +351,8 @@ const DEFINITIONS = Object.freeze([
   {
     name: 'forget_choice',
     title: 'Forget a choice he was keeping',
-    description: 'Stop keeping one of the user’s choices about how to do things, when they say it no longer holds ("stop using my dad’s profile", "ask me next time").',
-    input_schema: object({ about: text('What the choice was about, in a few words.') }, ['about']),
+    description: 'Stop keeping one of the user’s choices about how to do things, when they say it no longer holds ("stop using my dad’s profile", "ask me next time"), or something they’ve allowed for good ("ask me again before you open nytimes.com").',
+    input_schema: object({ about: text('What the choice was about, in a few words; for something they’d allowed, the name of the site, button or app alone ("nytimes.com").'), kind: { type: 'string', enum: ['choice', 'allowed'], description: '"allowed" when they want to be asked before a thing again; "choice" when it’s how they like something done.' } }, ['about']),
     quick: true,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     on: () => true
@@ -554,7 +554,7 @@ export function outcomeText(outcome, stoppedDid = []) {
  *   so (restart.js): the user's own conversation only, never another app's or Hermes's
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createTools({ restart = null, run = null, show = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, windows = null, search = null, videos = null, read = null, ways = null, jobs = null, acting = null, phone = null, phoneWork = null, log = () => undefined } = {}) {
+export function createTools({ restart = null, run = null, show = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, windows = null, search = null, videos = null, read = null, ways = null, allowed = null, jobs = null, acting = null, phone = null, phoneWork = null, log = () => undefined } = {}) {
   const byName = new Map(DEFINITIONS.map((definition) => [definition.name, definition]));
   /** What a tool that `needs` something is offered only with. */
   const given = { show, phoneWork, windows, restart };
@@ -909,9 +909,12 @@ export function createTools({ restart = null, run = null, show = null, inquire =
       const kept = await ways.set(about, choice);
       return kept.ok ? { ok: true, text: kept.was ? `Kept: ${kept.way.about} is now ${kept.way.choice} (it was ${kept.was}).` : `Kept: ${kept.way.about}: ${kept.way.choice}. You won’t need to ask that again.` } : { ok: false, text: kept.why || 'It wasn’t kept.' };
     },
-    async forget_choice({ about }) {
-      if (!ways) return { ok: false, text: 'There are no choices kept here.' };
-      const gone = await ways.forget(about);
+    async forget_choice({ about, kind = '' }) {
+      if (!ways && !allowed) return { ok: false, text: 'There are no choices kept here.' };
+      // One list or the other: "ask me again before you open Spotify" isn't that Spotify's no longer their music app.
+      const leave = kind === 'choice' ? [] : allowed?.forget(about) || [];
+      if (leave.length) return { ok: true, text: `Forgotten: ${leave.join('; ')}. You’ll be asked before that again.` };
+      const gone = kind === 'allowed' || !ways ? { ok: false } : await ways.forget(about);
       return gone.ok ? { ok: true, text: `Forgotten: ${gone.gone.map((way) => `${way.about}: ${way.choice}`).join('; ')}. Ask the next time it comes up.` } : { ok: false, text: 'Nothing was kept about that.' };
     }
   };

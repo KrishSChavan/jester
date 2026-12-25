@@ -822,7 +822,9 @@
         if (!inner) {
           const host = frameHost(target);
           return { ok: true, drawn, category: 'sensitive', label: `something inside an embedded frame${host ? ` from ${host}` : ''}`, ref: refFor(target),
-            role: 'iframe', name: tidy(attr(target, 'title'), LIMITS.name) || host || 'embedded frame', agentId: '', chooser: false, field: kind === 'type' };
+            role: 'iframe', name: tidy(attr(target, 'title'), LIMITS.name) || host || 'embedded frame', agentId: '', chooser: false, field: kind === 'type',
+            // Whose frame it is, for a game that's in one: never one that takes a payment, signs someone in or tells people from machines.
+            ...(host && !PAYMENT_FRAME.test(host) && !/(?:^|[.-])(?:accounts?|auth|login|signin|sso|id|pay|payments?|checkout)[.-]|captcha|challenges/i.test(host) ? { frame: host } : {}) };
         }
         target = controlOf(inner);
       }

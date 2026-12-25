@@ -146,7 +146,7 @@ test('the link carries settings both ways, and a Mac takes none before its own h
   assert.match(main, /if \(area === 'local' && SERVER && \(changes\.settings \|\| changes\.modelConnections \|\| changes\.webSearch\)\) settingsToMacs\(\)/);
   assert.match(main, /else if \(frame\.t === 'search'\) await macSync\.search\(frame\.key\);/);
   assert.match(main, /if \(area === 'local' && macSync && changes\.settings\) storage\.local\.get\('settings'\)\.then\(\(\{ settings: stored \}\) => macSync\?\.changed\(stored \|\| \{\}\)\)/);
-  assert.match(main, /serverSync\.took\(client, checked\);\n\s+await saveSettings\(checked\);/);
+  assert.match(main, /serverSync\.took\(client, checked\);\n\s+await saveSettings\(together\(checked, /);
 });
 
 test('the web search key goes from the server to its Macs when it’s set or changed, and its removal too', async () => {

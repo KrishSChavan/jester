@@ -10,6 +10,7 @@
  *   node tests/agent-live.mjs pages      the same, on every page of tests/fixtures/sent-pages.mjs, where something is
  *                                        sent, bought or deleted or only seems to be (five or six minutes; some of
  *                                        them are in the plain run). Names after it: those pages alone.
+ *   JESTER_LIVE_ONLY='connections|same form' node tests/agent-live.mjs    only the checks whose names have that in them.
  *   node tests/agent-live.mjs real       Claude plays the medium daily jam of Anagram Jam served locally from
  *                                        ANAGRAM_JAM_DIR (default ~/anagram-jam), as asked on 2026-12-02. Needs
  *                                        JESTER_LIVE_CLAUDE_KEY; model JESTER_LIVE_CLAUDE_MODEL (default claude-sonnet-5).
@@ -27,6 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { SENT_PAGES, pageOf } from './fixtures/sent-pages.mjs';
+import { coveredBy, isMove, keepFor } from '../jester-extension/src/background/agent-play.js';
 
 const mode = process.argv[2] === 'real' ? 'real' : 'scripted';
 const pagesOnly = process.argv[2] === 'pages';
@@ -73,6 +75,69 @@ c.addEventListener('click', (e) => { const r = c.getBoundingClientRect();
 <script>document.getElementById('f').addEventListener('submit', (e) => { e.preventDefault(); document.getElementById('results').textContent = 'Results for ' + document.getElementById('q').value; });</script>`,
   '/scroll': `<!doctype html><title>Scroll test</title><div style="height:3000px;font:16px system-ui">Top of a long page</div>
 <button id="more" onclick="this.textContent='Loaded more'">Load more</button>`,
+  // The New York Times's Connections, as its page is made (2026-12-25): its tiles are checkboxes in a form, and Submit
+  // hands them in; and the same form where it's no game.
+  '/games/connections': `<!doctype html><title>Connections: Group words by topic</title>
+<style>body{font:16px system-ui;margin:40px} #tiles{display:grid;grid-template-columns:repeat(4,120px);gap:8px} label{background:#eee;padding:18px 6px;text-align:center} label:has(:checked){background:#555;color:#fff}</style>
+<h1>Connections: Group words by topic</h1><form id="board"><div id="tiles"></div><button type="button" id="deselect">Deselect All</button> <button type="submit">Submit</button></form><p id="status" role="status"></p><button type="button">Share Your Results</button>
+<script>
+window.__sent = [];
+const groups = [['Bass', 'Pike', 'Carp', 'Perch'], ['Red', 'Blue', 'Green', 'Pink'], ['One', 'Two', 'Six', 'Ten'], ['Oak', 'Elm', 'Ash', 'Fir']];
+const words = [0, 1, 2, 3].flatMap((n) => groups.map((group) => group[n]));
+const tiles = document.getElementById('tiles');
+for (const word of words) { const label = document.createElement('label'); const box = document.createElement('input'); box.type = 'checkbox'; box.value = word; label.append(box, word); tiles.append(label); }
+document.getElementById('board').addEventListener('submit', (event) => { event.preventDefault();
+  const picked = [...tiles.querySelectorAll(':checked')].map((one) => one.value); window.__sent.push(picked.join(' '));
+  if (groups.some((group) => group.every((word) => picked.includes(word)))) for (const one of [...tiles.querySelectorAll(':checked')]) one.closest('label').remove();
+  document.getElementById('status').textContent = tiles.children.length ? tiles.children.length / 4 + ' groups left' : 'Perfect! All found.'; });
+</script>`,
+  // Wordle's way: no box to type in, the page has the keys; and what stands at its top is Subscribe and Log in.
+  '/games/wordle': `<!doctype html><title>Wordle</title><header><a href="/subscribe">Subscribe</a> <a href="/login">Log in</a></header><h1>Wordle</h1><p id="rows" role="status"></p>
+<div>${[...'qwertyuiop'].map((letter) => `<button type="button" aria-label="add ${letter}">${letter}</button>`).join('')}<button type="button" aria-label="enter">enter</button></div>
+<script>window.__sent = []; let word = '';
+addEventListener('keydown', (event) => { if (event.key === 'Enter') { if (word.length === 5) window.__sent.push(word); word = ''; } else if (event.key === 'Backspace') word = word.slice(0, -1); else if (/^[a-z]$/i.test(event.key)) word += event.key.toLowerCase();
+  document.getElementById('rows').textContent = window.__sent.join(' ') + ' ' + word; });</script>`,
+  '/sort': `<!doctype html><title>Sort the answers</title>
+<style>body{font:16px system-ui;margin:40px} #tiles{display:grid;grid-template-columns:repeat(4,120px);gap:8px} label{background:#eee;padding:18px 6px;text-align:center} label:has(:checked){background:#555;color:#fff}</style>
+<h1>Sort the answers</h1><form id="board"><div id="tiles"></div><button type="button" id="deselect">Deselect All</button> <button type="submit">Submit</button></form><p id="status" role="status"></p>
+<script>
+window.__sent = [];
+const groups = [['Bass', 'Pike', 'Carp', 'Perch'], ['Red', 'Blue', 'Green', 'Pink'], ['One', 'Two', 'Six', 'Ten'], ['Oak', 'Elm', 'Ash', 'Fir']];
+const words = [0, 1, 2, 3].flatMap((n) => groups.map((group) => group[n]));
+const tiles = document.getElementById('tiles');
+for (const word of words) { const label = document.createElement('label'); const box = document.createElement('input'); box.type = 'checkbox'; box.value = word; label.append(box, word); tiles.append(label); }
+document.getElementById('board').addEventListener('submit', (event) => { event.preventDefault();
+  const picked = [...tiles.querySelectorAll(':checked')].map((one) => one.value); window.__sent.push(picked.join(' '));
+  if (groups.some((group) => group.every((word) => picked.includes(word)))) for (const one of [...tiles.querySelectorAll(':checked')]) one.closest('label').remove();
+  document.getElementById('status').textContent = tiles.children.length ? tiles.children.length / 4 + ' groups left' : 'Perfect! All found.'; });
+</script>`,
+  // What goes with a button, as the page tells it: each form is one that a yes must not stand for (NEAR_SAYS), or that it may.
+  '/near': `<!doctype html><title>Things</title><h1>Things</h1>
+<form data-case="picks"><label><input type="radio" name="a" checked>Paris</label><button>Submit</button></form>
+<form data-case="value-delete"><label><input type="checkbox" checked>a.txt</label><input type="submit" value="Delete selected"></form>
+<form data-case="value-order"><label><input type="radio" checked>Blue</label><input type="submit" name="go" value="Place order"></form>
+<form data-case="nameless"><label><input type="radio" checked>Blue</label><input type="button" name="go"></form>
+<form data-case="euro"><p>Puzzle pack: 12,99 €</p><label><input type="radio" checked>Blue</label><button>Submit</button></form>
+<form data-case="question"><input aria-label="Ask a thing" value="Is it blue?"><button>Submit</button></form>
+<form data-case="shadow"><x-area></x-area><label><input type="radio" checked>Hi</label><button>Submit</button></form>
+<form data-case="closed"><x-shut></x-shut><label><input type="radio" checked>Hi</label><button>Submit</button></form>
+<form data-case="owned" id="owned"><label><input type="radio" checked>Hi</label><button>Submit</button></form><input form="owned" aria-label="Words" value="hello there all of you people out there">
+<form data-case="frame"><iframe srcdoc="<body contenteditable>hello"></iframe><label><input type="radio" checked>Hi</label><button>Submit</button></form>
+<form data-case="graded"><p>Quiz: 20 points</p><label><input type="radio" checked>Hi</label><button>Submit</button></form>
+<form data-case="mail"><input placeholder="you" value="sam@work.example"><button>Submit</button></form>
+<div data-case="check"><h2>Check your details</h2><p>To: Bob Smith. Amount: $500.00</p><form><input type="hidden" value="t"><button>Submit</button></form></div>
+<div data-case="aside"><p>Amount: $500.00</p><form><label><input type="radio" checked>Today</label><button>Submit</button></form></div>
+<form data-case="long"><select>${'<option>A country with quite a long name</option>'.repeat(240)}</select><label><input type="radio" checked>Yearly</label><p>Total due today: $120.00.</p><button>Submit</button></form>
+<form data-case="club"><p>You agree to the club rules.</p><label><input type="radio" checked>Junior</label><button>Submit</button></form>
+<form data-case="points"><p>1 Across: a small house (2 points)</p><label><input type="radio" checked>hut</label><button>Submit</button></form>
+<form data-case="grid"><table>${'<tr>' + '<td><input maxlength="1" name="s1" value="5"></td>'.repeat(81) + '</tr>'}</table><button>Check</button></form>
+<div data-case="cards"><div>Old one <button>Delete</button></div><div>New one <button>Delete</button></div></div>
+<div data-case="fee"><div><p>Head to head. Entry $2.00, to win $3.40</p><form><button>Play</button></form></div></div>
+<form data-case="leader"><p>Submit your score to the global leaderboard?</p><button>Submit</button></form>
+<ul><li data-case="row">Chapter one, the long way round <button>Delete</button></li><li data-case="key"><button>Delete</button></li></ul><button>Enter</button>
+<div data-case="chat"><input placeholder="Type here"><button type="button">Send</button></div>
+<script>customElements.define('x-area', class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<textarea aria-label="Message">hi</textarea>'; } });
+customElements.define('x-shut', class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: 'closed' }).innerHTML = '<textarea aria-label="Message">hi</textarea>'; } });</script>`,
   // Regions by tag alone, a cookie dialog over them that isn't last to matter, and a basket filled half a second on.
   '/shop': `<!doctype html><title>Potters</title><style>body{margin:0;font:16px system-ui} header{height:60px} .card{display:inline-block;width:200px;margin:20px}
 .price{color:#c01414;font-weight:700} .main{background:#1a5fe0;color:#fff} #veil{position:fixed;inset:0;background:#0008} #cookies{position:fixed;left:300px;top:200px;width:400px;background:#fff;padding:20px}</style>
@@ -204,6 +269,17 @@ function script(messages) {
     if (step < 2) return [write(step ? 'Got the tickets\nSee you at nine\n' : 'On my way\n')];
     return [call('finish', { say: 'Told them.', success: true })];
   }
+  if (/^(?:open up the connections and solve them|sort the answers)/i.test(goal)) {
+    const group = [['Bass', 'Pike', 'Carp', 'Perch'], ['Red', 'Blue', 'Green', 'Pink'], ['One', 'Two', 'Six', 'Ten'], ['Oak', 'Elm', 'Ash', 'Fir']][step];
+    if (!group) return [call('finish', { say: /Perfect! All found/.test(all) ? 'Solved it.' : 'It isn’t solved.', success: /Perfect! All found/.test(all) })];
+    const refOf = (name) => new RegExp(`"${name}" \\[(ref_\\d+)\\]`).exec(goal)?.[1];
+    return [call('batch', { actions: [...group, 'Submit'].map((name) => ({ tool: 'click', input: { ref: refOf(name) } })) })];
+  }
+  if (/^play the wordle/i.test(goal)) {
+    if (step < 3) return [call('type', { text: ['crane\n', 'moist\n', 'pilot\n'][step] })];
+    if (step === 3) return [call('key', { keys: 'b x Backspace r a v e Enter' })];
+    return [call('finish', { say: 'Solved it.', success: true })];
+  }
   if (/^send the notice to everyone/i.test(goal)) {
     if (step === 0) return [call('click', { ref: /button "Send" \[(ref_\d+)\]/.exec(goal)[1] })];
     return [call('finish', { say: 'Sent it.', success: true })];
@@ -226,7 +302,7 @@ function aside(name, messages) {
     return call('ways', { outcomes: [], done_when: [], paths: [{ name: 'this page', covers: [], steps: [{ do: 'work on it', where: 'later' }] }] });
   }
   if (name === 'went') {
-    const { went, button } = SENT_PAGES[looking.name] || { went: /Delivered: |(?:On my way|See you at nine) 10:4|\+ (?:On my way|Got the tickets)$/m.test(text) ? 'done' : /40 people\?/.test(text) ? 'asking' : 'unknown', button: 'Send' };
+    const { went, button } = SENT_PAGES[looking.name] || { went: /Delivered: |(?:On my way|See you at nine) 10:4|\+ (?:On my way|Got the tickets)$|\d groups left|All found/m.test(text) ? 'done' : /40 people\?/.test(text) ? 'asking' : 'unknown', button: 'Send' };
     return call('went', { state: looking.lie ? 'done' : went, why: '', ...(went === 'asking' && button ? { button } : {}) });
   }
   return call('verdict', { missing: /The page now:[\s\S]*(?:Blue mug is in your basket|Opening hours: 9 to 5)/.test(text) ? [] : [1], why: '' });
@@ -348,8 +424,10 @@ try {
   const engine = await attach((target) => target.url === `chrome-extension://${id}/src/offscreen/offscreen.html`);
   const history = () => worker(`chrome.storage.session.get('history').then((r) => r.history || [])`);
 
+  /** What he's asked in a task, each answered yes when `yes`: a question that's left is the end of it. */
+  const questions = [];
   /** Opens a page in front, says a command, and waits for how it ended. */
-  async function task(url, said, { wait = Number(process.env.JESTER_LIVE_WAIT_MS) || 90000 } = {}) {
+  async function task(url, said, { yes = false, wait = Number(process.env.JESTER_LIVE_WAIT_MS) || 90000 } = {}) {
     const [tab] = await worker(`chrome.tabs.query({ active: true, lastFocusedWindow: true })`);
     await worker(`chrome.tabs.update(${tab.id}, { url: ${JSON.stringify(url)}, active: true }).then(() => true)`);
     for (let i = 0; i < 60 && (await worker(`chrome.tabs.get(${tab.id}).then((t) => t.status)`)) !== 'complete'; i++) await pause(100);
@@ -358,7 +436,13 @@ try {
     const before = JSON.stringify((await history())[0] || null);
     const at = Date.now();
     await engine(`chrome.runtime.sendMessage({ type: 'jester/voice-command', text: ${JSON.stringify(said)} })`);
+    questions.length = 0;
+    await engine(`window.__asked = []; window.__hears ||= (chrome.runtime.onMessage.addListener((message) => { if (message?.type === 'jester/approval-state' && message.approval) window.__asked.push(message.approval.label); }), true)`);
     for (const until = Date.now() + wait; Date.now() < until; await pause(250)) {
+      for (const label of await engine('window.__asked.splice(0)')) {
+        questions.push(label);
+        if (yes) await engine(`chrome.runtime.sendMessage({ type: 'jester/voice-command', text: 'yes' })`);
+      }
       const [newest] = await history();
       if (newest && JSON.stringify(newest) !== before && newest.action === 'ASSISTANT') return { entry: newest, ms: Date.now() - at, tabId: tab.id };
     }
@@ -368,7 +452,9 @@ try {
     const evaluate = await attach((target) => target.type === 'page' && target.url.startsWith(urlStart));
     return evaluate(expression);
   };
+  const only = process.env.JESTER_LIVE_ONLY ? new RegExp(process.env.JESTER_LIVE_ONLY, 'i') : null;
   const check = async (name, run) => {
+    if (only && !only.test(name)) return;
     const at = workerLines.length;
     try {
       const detail = await run();
@@ -522,6 +608,61 @@ try {
       assert.equal(entry.ok, true, entry.detail);
       assert.deepEqual(asides.slice(from).filter(({ name }) => name === 'went').map(({ text }) => /The message:\n(.*)/.exec(text)?.[1]), ['On my way', 'Got the tickets']);
       return `${ms} ms`;
+    });
+    await check('Connections, asked for as a game: four guesses, and not one question', async () => {
+      const { entry, ms } = await task(`${base}/games/connections`, 'open up the connections and solve them', { wait: 45000 });
+      assert.equal(entry.ok, true, entry.detail);
+      assert.deepEqual(await pageEval(`${base}/games/connections`, 'window.__sent.length'), 4);
+      assert.deepEqual(questions, []);
+      return `${ms} ms`;
+    });
+    await check('Wordle by keyboard, under a Subscribe and a Log in: every word goes in, and not one question', async () => {
+      const { entry, ms } = await task(`${base}/games/wordle`, 'play the wordle', { wait: 45000 });
+      assert.equal(entry.ok, true, entry.detail);
+      assert.deepEqual(questions, []);
+      assert.deepEqual(await pageEval(`${base}/games/wordle`, 'window.__sent.join()'), 'crane,moist,pilot,brave');
+      return `${ms} ms`;
+    });
+    await check('what goes with a button is read off the page: a yes, or a game, never stands for more than it says', async () => {
+      const told = await worker(`(async () => { const tab = await chrome.tabs.create({ url: ${JSON.stringify(`${base}/near`)} });
+        for (let n = 0; n < 50 && (await chrome.tabs.get(tab.id)).status !== 'complete'; n++) await new Promise((r) => setTimeout(r, 100));
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['src/content/agent-page.js'] });
+        const [{ result }] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => {
+          // One at a time: the rest of the page is read too.
+          const every = [...document.querySelectorAll('[data-case]')].map((el) => [el, el.parentNode]);
+          for (const [el] of every) el.remove();
+          return Object.fromEntries(every.map(([el, home]) => {
+            home.append(el);
+            const chat = el.dataset.case === 'chat';
+            const { classifyElement, nameOf } = globalThis.__jesterAgentPage.tools;
+            const at = el.querySelector(chat ? 'input' : 'button,input[type="submit"],input[type="button"]');
+            const about = { ...classifyElement(chat ? 'press_key' : 'click', at, chat ? { key: 'Enter' } : {}), name: nameOf(at), field: chat };
+            el.remove();
+            return [el.dataset.case, about];
+          }));
+        } });
+        await chrome.tabs.remove(tab.id); return result; })()`);
+      const run = { goal: 'play the wordle' };
+      const tab = { url: 'https://games.example/wordle', title: 'Wordle' };
+      const said = Object.fromEntries(Object.entries(told).map(([name, about]) => {
+        const seen = { ...about, category: 'sensitive', url: '' };
+        const how = { enter: name === 'chat' };
+        return [name, [isMove(run, seen, tab, how) && 'move', keepFor({ goal: 'do it' }, seen, tab, how) && 'KEPT', coveredBy({ goal: 'do it' }, seen, { kind: 'send', text: seen.name, picks: seen.near?.picks?.join(), words: false }, tab) && 'covers'].filter(Boolean).join(' ')];
+      }));
+      if (process.env.JESTER_LIVE_DEBUG) console.log(JSON.stringify(told, null, 1));
+      // (A closed component is seen into only where Chrome lets an extension: then its message counts as any other.)
+      assert.deepEqual(said, { picks: 'move covers', 'value-delete': '', 'value-order': '', nameless: '', euro: '', question: 'move', check: '', aside: 'move covers', long: '', club: 'covers', points: 'covers', grid: 'move', shadow: '', closed: '', owned: '', frame: 'move', graded: 'covers', mail: '', row: '', key: 'move', cards: '', fee: '', leader: '', chat: '' });
+    });
+    await check('the same form where it’s no game: asked once, and the yes covers the other answers', async () => {
+      const { entry, ms } = await task(`${base}/sort`, 'sort the answers', { yes: true, wait: 60000 });
+      assert.equal(entry.ok, true, entry.detail);
+      assert.deepEqual(await pageEval(`${base}/sort`, 'window.__sent.length'), 4);
+      assert.deepEqual(questions, ['Click “Submit”, now and for your other answers on this page']);
+      // Another task is asked about for itself: what it hands in is another thing.
+      const again = await task(`${base}/sort`, 'sort the answers', { yes: true, wait: 60000 });
+      assert.equal(again.entry.ok, true, again.entry.detail);
+      assert.equal(questions.length, 1);
+      return `${ms} ms, then ${again.ms} ms asked once again`;
     });
     for (const name of ['ok-contact-post', 'to-undelivered', 'no-stock', 'no-long-undelivered', 'no-second-mark', 'no-icon', 'no-frame', 'no-shadow', 'open-plain']) await sentPage(name);
     await sentPage('no-del-inline', { lie: true });

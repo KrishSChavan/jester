@@ -17,6 +17,8 @@
  */
 
 import { isRecord } from '../../../../jester-extension/src/common/agent-actions.js';
+import { GUARDS, keepOf } from '../../../../jester-extension/src/common/allowed.js';
+import { atGame, gameAsked, gameMove, hasMoves, MARKED_HERE, PAYING, personalBox, PRICED, SHOWS_OFF, wantsAsking } from '../../../../jester-extension/src/common/game.js';
 import { createMemory, MEMORY_LIMITS, updateMemory } from '../../../../jester-extension/src/common/task-memory.js';
 import { addDid, shortName } from '../../../../jester-extension/src/common/done-so-far.js';
 import { secretIn } from '../vault-memory.js';
@@ -280,10 +282,57 @@ const committingShown = (screen) => screen.elements.some((element) => !element.k
  * done), with why, and the question as a person would ask it.
  * @param {object} action  validated
  * @param {object} screen  the screen it was chosen on
- * @param {{target?:object|null, field?:object|null, typed?:string}} context  the element tapped; the field being typed
- *   in (the one tapped last); what this group typed before it
+ * @param {{target?:object|null, field?:object|null, typed?:string, goal?:string}} context  the element tapped; the field being typed
+ *   in (the one tapped last); what this group typed before it; what the user asked for
  */
-export function judgePhone(action, screen, { target = null, field = null, typed = '' } = {}) {
+export function judgePhone(action, screen, context = {}) {
+  const verdict = judged(action, screen, context);
+  return verdict.category === 'sensitive' && gamePlayed(action, screen, context) ? { category: 'browse', reason: '' } : verdict;
+}
+
+/**
+ * What a yes to this step may be kept as for good (common/allowed.js), or null: a setting's switch turned one way, on
+ * its page. Not a Submit: which page of an app or a site it's on can't be told.
+ */
+export function phoneKeep({ action, target, verdict }, screen, goals = []) {
+  if (verdict?.category !== 'sensitive' || action.do !== 'tap' || !target?.label || !isSettings(screen) || typeof target.on !== 'boolean' || wantsAsking(...goals)) return null;
+  const page = screen.elements.find((one) => one.kind === 'NavigationBar')?.label || '';
+  if (!page || says(GUARDS, `${target.label} ${page}`)) return null;
+  const label = target.label.replace(/\s*\((?:on|off)\)\s*$/i, '');
+  return keepOf('set', ['iphone', page, label, target.on ? 'off' : 'on'], `Turn ${target.on ? 'off' : 'on'} “${label}” in ${page} on your iPhone`);
+}
+
+/**
+ * Whether a step that would be asked about is a move in the game the user asked him to play (common/game.js), in its
+ * own app or on its page, with nothing of theirs on screen beside it. The phone's own three seconds before a Submit
+ * are still counted down.
+ */
+function gamePlayed(action, screen, { target = null, field = null, typed = '', goal = '' }) {
+  const game = gameAsked(goal);
+  if (!game || sendingApp(screen) || isSettings(screen)) return false;
+  const heading = screen.elements.find((one) => one.kind === 'NavigationBar')?.label || '';
+  const address = screen.elements.find((one) => /^(?:address|url)$/i.test(one.label) || one.id === 'TabBarItemTitle')?.value || '';
+  if (!atGame(game, screen.name, heading, address)) return false;
+  const names = (one) => [one.label, camelSplit(one.id)].filter(Boolean);
+  const personal = screen.elements.some((one) => isInput(one) && one.kind !== 'SearchField' && !/^(?:address|url)$/i.test(one.label) && (isSecure(one) || /@/.test(String(one.value ?? '')) || personalBox(names(one), true) || names(one).some((name) => says(MESSAGE_FIELD, name))));
+  // As on the Mac: a Delete with no move to be made beside it is of something in a list.
+  const list = game.removes || !hasMoves(screen.elements.filter((one) => !isInput(one)).map((one) => one.label));
+  const all = screen.elements.map((one) => one.label).join(' · ');
+  if (MARKED_HERE.test(all) || /\bagree to\b/i.test(all)) return false;
+  const pressed = (one) => {
+    const at = screen.elements.indexOf(one);
+    const near = screen.elements.slice(Math.max(0, at - 6), at + 7).map((item) => item.label).join(' ');
+    if (SHOWS_OFF.test(screen.elements.slice(Math.max(0, at - 4), at + 4).filter((item) => item.kind !== 'Button').map((item) => item.label).join(' '))) return false;
+    const row = list || screen.elements.filter((item) => item.kind === one.kind && item.label === one.label).length > 1;
+    return gameMove({ name: one.label, personal, row, money: PRICED.test(near) || PAYING.test(all), dialog: screen.elements.some((item) => ['Alert', 'Sheet', 'Dialog'].includes(item.kind)) });
+  };
+  if (action.do === 'tap' || action.do === 'tap_at') return !!target && !isInput(target) && target.kind !== 'Cell' && pressed(target);
+  if (action.do !== 'enter') return false;
+  const commits = screen.elements.filter((one) => !one.key && !isInput(one) && one.label.split(/\s+/).length <= 4 && (says(SENDS, one.label) || says(PAYS, one.label)));
+  return commits.length > 0 && commits.every(pressed) && gameMove({ enter: true, name: commits[0].label, text: typed || field?.value || '', box: field ? names(field) : '', personal });
+}
+
+function judged(action, screen, { target = null, field = null, typed = '' } = {}) {
   const where = `in ${appName(screen)} on your iPhone`;
   const browse = { category: 'browse', reason: '' };
   switch (action.do) {
@@ -476,6 +525,7 @@ const waysGiven = (ways) => [...new Set((Array.isArray(ways) ? ways : []).filter
  * @param {object} options.session  phone-tasks.js open's
  * @param {Function & {savedOnes?:Function, promptBudget?:Function}} options.model  the 'act' model job (model-jobs.js)
  * @param {(ask:{label:string, reason:string}) => Promise<boolean>} options.confirm  the user's yes
+ * @param {(keep:object) => boolean} [options.allowed]  whether it's been allowed before (common/allowed.js)
  * @param {(ask:{question:string, options:string[], about:string}) => Promise<string|null>} [options.inquire]
  * @param {string[]} [options.ways]  the user's earlier answers ("Venmo account: personal")
  * @param {(chose:{about:string, choice:string}) => void} [options.onChose]
@@ -486,7 +536,7 @@ const waysGiven = (ways) => [...new Set((Array.isArray(ways) ? ways : []).filter
  * @param {boolean} [options.endSay]  the phone is told the task's own line of how it went with its end, which it says
  *   aloud before it lets go; false, it's told nothing (his brain's reply is all that's said)
  */
-export function createPhoneRun({ goal, app = '', meant = '', session, model, confirm, inquire = null, ways = [], onChose = () => undefined, onStep = () => undefined, see = false, limits = PHONE_LIMITS, now = Date.now, verify, endSay = true }) {
+export function createPhoneRun({ goal, app = '', meant = '', session, model, confirm, allowed = () => false, inquire = null, ways = [], onChose = () => undefined, onStep = () => undefined, see = false, limits = PHONE_LIMITS, now = Date.now, verify, endSay = true }) {
   const run = {
     goal: String(goal ?? '').trim(),
     app: tidy(app, 60),
@@ -495,6 +545,7 @@ export function createPhoneRun({ goal, app = '', meant = '', session, model, con
     signal: session.signal,
     model,
     confirm,
+    allowed,
     inquire,
     ways: waysGiven(ways),
     onChose,
@@ -667,13 +718,14 @@ function untilOver(run, ask) {
  * The user's yes, with how long they took to give it off the task's clock. The phone's heard yes or no counts too, to
  * the question it said (session.asking).
  */
-async function approve(run, question, reason) {
+async function approve(run, question, reason, keep = null) {
+  if (keep && run.allowed(keep)) return true;
   run.onStep({ phase: 'asking', label: question });
   const from = run.now();
   run.session.asking = true;
   let yes = false;
   try {
-    yes = (await untilOver(run, () => run.confirm({ label: question, reason }))) === true;
+    yes = (await untilOver(run, () => run.confirm({ label: question, reason, ...(keep ? { keep } : {}) }))) === true;
   } finally {
     run.session.asking = false;
   }
@@ -697,7 +749,7 @@ async function doGroup(run, actions, screen) {
     // field) may move the focus: after it, where typing or Return goes isn't known (the review, 2026-12-20).
     if (action.do === 'tap' || action.do === 'tap_at') field = target && isInput(target) ? target : target?.key ? field : null;
     if (action.do === 'open' || action.do === 'home') field = null;
-    const verdict = judgePhone(action, screen, { target, field, typed: typed || (action.do === 'enter' ? run.typed : '') });
+    const verdict = judgePhone(action, screen, { target, field, typed: typed || (action.do === 'enter' ? run.typed : ''), goal: [run.goal, run.meant].filter(Boolean).join('. ') });
     const label = describe(action, { target, field });
     // The model's own memory has what it typed (it chose it); the user's card and the log never do.
     const memo = action.do === 'type' ? `Type ${quoted(action.text)}${field?.label ? ` into ${quoted(field.label)}` : ''}` : label;
@@ -763,7 +815,7 @@ async function doGroup(run, actions, screen) {
     asked = read.screen;
     if (asked.app !== screen.app) return changed('Not done: the steps before it left the app it was chosen in. Look at the screen again; if it’s still wanted, choose it again (the user will be asked).');
   }
-  if (!(await approve(run, sensitive.verdict.question || `${sensitive.label} on your iPhone?`, sensitive.verdict.reason))) {
+  if (!(await approve(run, sensitive.verdict.question || `${sensitive.label} on your iPhone?`, sensitive.verdict.reason, phoneKeep(sensitive, asked, [run.goal, run.meant])))) {
     if (run.signal.aborted) return { stop: overEnd(run) };
     return { stop: run.end(false, 'Okay, I didn’t do that.', { declined: true }) };
   }

@@ -89,6 +89,7 @@ import { desktopSettings, loadSettings, startEngineHost } from './engine-host.js
 import { createAppMap } from './agent/app-map.js';
 import { createLearned } from './learned.js';
 import { createWays } from './ways.js';
+import { isAllowed, withAllowed, withoutAllowed } from '../../../jester-extension/src/common/allowed.js';
 import { createMcpServer } from './mcp/server.js';
 import { createMcpSocket, mcpSocketPath } from './mcp/socket.js';
 import { createTools } from './mcp/tools.js';
@@ -164,7 +165,7 @@ import { createPush } from './push.js';
 import { createApns } from './apns.js';
 import { createWebLogin } from './web-login.js';
 import { apply as applyMove, collect as collectMove } from './move-in.js';
-import { checkedSettings, createMacSync, createServerSync } from './settings-sync.js';
+import { checkedSettings, createMacSync, createServerSync, together } from './settings-sync.js';
 import { macSummaries } from '../home/places.js';
 import { createSessions, following, sessionFile, sessionKeyOf } from './sessions.js';
 import { trayModel } from './tray-menu.js';
@@ -369,6 +370,29 @@ let spend = null;
 let learned = null;
 /** Where things are in the apps he's worked in (agent/app-map.js). */
 let appMap = null;
+/**
+ * What the user's allowed before, and isn't asked again (common/allowed.js): kept with the settings, so the Mac and its
+ * server have one list, which Settings › Tools and choices shows.
+ */
+const allowedBefore = {
+  has: (keep) => isAllowed(settings?.allowedBefore, keep),
+  add(keep) {
+    if (this.has(keep)) return;
+    this.keepList(withAllowed(settings?.allowedBefore, keep));
+    log('allowed: kept, and not asked again');
+  },
+  /** By what it's about, in their words; what went, as it was shown. */
+  forget(words) {
+    const { list, gone } = withoutAllowed(settings?.allowedBefore, words);
+    if (gone.length) this.keepList(list);
+    return gone.map((one) => one.text);
+  },
+  keepList(list) {
+    // Taken up at once: the storage change brings it a moment later.
+    if (settings) settings = { ...settings, allowedBefore: list };
+    void saveSettings({ allowedBefore: list }).catch((err) => log('allowed: couldn’t be kept:', err.message));
+  }
+};
 /** How the user likes things done, as they've told him (ways.js): their answers at a fork, kept. */
 let ways = null;
 /** His tools, open to other apps on this computer that speak MCP, while the user's said they may be (mcp/socket.js). */
@@ -1917,11 +1941,15 @@ async function phoneWork(key, hands, task, more = {}) {
       see,
       ways: Array.isArray(more.ways) ? more.ways : [],
       // Gone with the task (session.signal): a question left when it's stopped isn't answered by what's said next.
-      confirm: ({ label }) => {
+      allowed: (keep) => allowedBefore.has(keep),
+      confirm: ({ label, keep = null }) => {
         const quiet = onPhone();
         saidThere = quiet ? String(label) : '';
         if (quiet) void session.say(label, { ask: true });
-        return hands.assistant.confirm(label, { here: true, quiet, signal: session.signal });
+        return hands.assistant.confirm(label, { here: true, quiet, signal: session.signal }).then((yes) => {
+          if (yes === true && keep) allowedBefore.add(keep);
+          return yes;
+        });
       },
       inquire: ({ question, options }) => {
         const quiet = onPhone();
@@ -2008,6 +2036,8 @@ const askingSaid = new Map();
  * Said before the answer is given (it may take the question down at once, or once a Mac says it's over).
  */
 function askingAnswered(key = 'local', answer) {
+  // Him too: the same yes said aloud, a moment after the tap, is no new request.
+  if (answer !== undefined) sessions?.get(key)?.conversation.answered?.(answer);
   const waiting = askingNow.get(key);
   if (!waiting) return;
   const words = answer === true ? 'Yes' : answer === false ? 'No' : String(answer ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
@@ -6247,7 +6277,7 @@ async function takeMacSettings(values, client) {
   const checked = checkedSettings(values);
   if (!SERVER || !checked) return;
   serverSync.took(client, checked);
-  await saveSettings(checked);
+  await saveSettings(together(checked, checked.allowedBefore === undefined ? null : (await storage.local.get('settings')).settings));
   log('settings: changed on a Mac, kept here:', Object.keys(checked).join(', '));
 }
 
@@ -6284,6 +6314,7 @@ function startCloudLink() {
   macSync = createMacSync({
     send: (frame) => !!cloudLink?.send(frame),
     save: (patch) => saveSettings(patch),
+    mine: async () => (await storage.local.get('settings')).settings || {},
     readModels: async () => (await storage.local.get('modelConnections')).modelConnections || [],
     writeModels: (connections) => storage.local.set({ modelConnections: connections }),
     writeSearch: (key) => (key ? storage.local.set({ webSearch: { serpapi: key } }) : storage.local.remove('webSearch')),
@@ -6789,6 +6820,7 @@ async function start() {
     // What they answer when a task asks which one they mean is kept as they answer (ways.js), not when the task
     // ends: stopped a moment later, the answer was still theirs.
     onChose: ({ about, choice }) => void ways?.set(about, choice).catch(() => undefined),
+    allowed: allowedBefore,
     openApp: (name) => voiceRunner.openApp(name),
     // Whether an app is open: show mode brings a running one forward, and asks before opening one that isn't.
     appState: (name) => voiceRunner.appState(name),
@@ -7011,6 +7043,7 @@ async function start() {
       videos: (query, options) => webSearch.videos(query, options),
       read: (url, options) => readWeb({ op: 'scrape', url, mode: 'auto' }, options),
       ways,
+      allowed: allowedBefore,
       log
     });
     mcpSocket = createMcpSocket({
@@ -7393,6 +7426,7 @@ async function start() {
     // and with any other model, he's asked for JSON as ever.
     brain: { ready: async () => settings?.assistantTools !== false && (await talking.usesTools()), ask: (request) => talking(request) },
     ways,
+    allowed: allowedBefore,
     show: (frame) => showConversation(frame, key),
     // The phone's cards (the user, 2026-12-07): his tools at work, a question to answer with a tap, and the weather.
     onWork: (work) => showWork(work, key),

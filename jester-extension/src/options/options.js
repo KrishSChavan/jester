@@ -343,11 +343,16 @@ function fillSelect(select, entries) {
 }
 fillSelect(document.getElementById('pointerAim'), POINTER_AIMS);
 fillSelect(document.getElementById('agentPermissionBoundary'), PERMISSION_BOUNDARIES);
+document.getElementById('allowedForget').addEventListener('click', () => patch({ allowedBefore: [] }).then(paintInputControls));
 function paintInputControls() {
   document.getElementById('cursorControls').hidden = !settings.pointerEnabled;
   document.getElementById('eyeControls').hidden = settings.pointerInput === 'voice';
   document.getElementById('pointerAimNote').textContent = POINTER_AIMS[settings.pointerAim]?.hint || '';
   document.getElementById('permissionNote').textContent = PERMISSION_BOUNDARIES[settings.agentPermissionBoundary]?.hint || '';
+  // What's been allowed before and isn't asked again (common/allowed.js). Linked, Jester Desktop's Settings has the list.
+  const kept = settings.allowedBefore || [];
+  document.getElementById('allowedNote').textContent = kept.length ? `You’ve allowed these before, so they aren’t asked again: ${kept.slice(0, 12).map(({ text }) => text).join(' · ')}${kept.length > 12 ? ` · and ${kept.length - 12} more` : ''}` : 'What you say yes to and is harmless to do again (a site opened, a box typed in) isn’t asked about a second time. A Submit is, once in each task, and messages, purchases and deletions always are.';
+  document.getElementById('allowedForget').hidden = !kept.length;
 }
 async function refreshMic() {
   try {

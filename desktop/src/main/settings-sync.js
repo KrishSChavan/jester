@@ -14,6 +14,8 @@
  * tasks use what's set there. Each side keeps its own cooldowns (a paid model that just failed rests there alone).
  */
 
+import { mergeAllowed } from '../../../jester-extension/src/common/allowed.js';
+
 /** Settings that are a computer's own: never sent, never taken. tests/desktop-settings-sync.test.mjs checks that
  * every control on a Mac page or a Mac row (home.html .computer-only, home/places.js) is one. */
 export const DEVICE_SETTINGS = Object.freeze([
@@ -77,6 +79,13 @@ export function checkedSettings(values) {
   return Object.keys(out).length ? out : null;
 }
 
+/**
+ * Settings from the other side, with the one that's a list each side adds to (what's been allowed, common/allowed.js)
+ * put together with this side's: a yes given while the link was down, or on both at once, isn't lost, and one taken
+ * back stays so. What comes of it then goes to the other side as any change does.
+ */
+export const together = (values, mine) => (values?.allowedBefore === undefined ? values : { ...values, allowedBefore: mergeAllowed(mine?.allowedBefore, values.allowedBefore) });
+
 /** A model connection as it's set up, without what happens to it as it's used (its cooldown). */
 const setUp = ({ cooldownUntil, ...rest }) => rest;
 
@@ -110,11 +119,12 @@ export function mergedModels(server, mine) {
  * @param {object} deps
  * @param {(frame:object) => boolean} deps.send  to the server; false when not connected
  * @param {(patch:object) => Promise<void>} deps.save  this Mac's settings, merged
+ * @param {() => Promise<object>} [deps.mine]  this Mac's settings as they are, for what's put together (together)
  * @param {() => Promise<object[]>} deps.readModels  this Mac's model connections
  * @param {(connections:object[]) => Promise<void>} deps.writeModels
  * @param {(key:string) => Promise<void>} [deps.writeSearch]  the web search key, kept ('' removes it)
  */
-export function createMacSync({ send, save, readModels, writeModels, writeSearch = null, log = () => undefined }) {
+export function createMacSync({ send, save, mine = async () => ({}), readModels, writeModels, writeSearch = null, log = () => undefined }) {
   /** The shared settings as last agreed with the server; null until it's said what its are, since the link came up. */
   let agreed = null;
 
@@ -128,7 +138,7 @@ export function createMacSync({ send, save, readModels, writeModels, writeSearch
       const checked = checkedSettings(values) || {};
       agreed = all ? { ...checked } : { ...(agreed || {}), ...checked };
       if (!Object.keys(checked).length) return;
-      await save(checked);
+      await save(together(checked, checked.allowedBefore === undefined ? null : await mine()));
       log('settings: the server’s, kept here:', Object.keys(checked).length);
     },
     /** This Mac's settings as they are now: what's shared and differs from what was agreed goes to the server. */

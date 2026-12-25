@@ -306,7 +306,7 @@ export function createPlugins({ file, sealer = null, version = '0.0.0', fs = nod
       for (const one of plugins) {
         if (one.on === false) continue;
         const tool = (one.tools || []).find((each) => toolNameOf(one.id, each.name) === name);
-        if (tool) return { id: one.id, name: one.name, tool: tool.name, readOnly: tool.annotations?.readOnlyHint === true, ask: one.ask || 'changes' };
+        if (tool) return { id: one.id, name: one.name, tool: tool.name, readOnly: tool.annotations?.readOnlyHint === true, destructive: tool.annotations?.destructiveHint === true, ask: one.ask || 'changes' };
       }
       return null;
     },

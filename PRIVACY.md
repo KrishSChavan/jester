@@ -99,6 +99,13 @@ Jester Desktop when the two are linked. It's sent to your AI provider with
 later tasks, as part of what the task needs to know. Removing the extension, or
 clearing its data, deletes what it kept.
 
+When you say yes to something harmless to do again (opening a site, typing in a
+box, searching a page), Jester keeps that you allowed it, so he doesn't ask
+again: the site or page's address and the name of the button or box, never what
+was typed. The newest 200 are kept, in the
+same places as your choices. They aren't sent to your AI provider. Settings has
+a button that forgets them.
+
 ## Jester Desktop, if you link it
 
 Jester Desktop is an app that brings Jester to your whole computer. If you link
