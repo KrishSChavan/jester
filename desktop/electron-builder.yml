@@ -31,6 +31,14 @@ files:
   - scraping/requirements.txt
   - icons/Jester.ico
   - icons/jester.png
+  # Of onnxruntime-web's 145 MB, the three files that run a model in Node (turn/service.js), and of what it depends on
+  # the one they use.
+  - "!node_modules/onnxruntime-web/**"
+  - node_modules/onnxruntime-web/package.json
+  - node_modules/onnxruntime-web/dist/ort.node.min.mjs
+  - node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs
+  - node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm
+  - "!node_modules/{flatbuffers,guid-typescript,long,platform,protobufjs,@protobufjs}/**"
 
 extraResources:
   # The extension's pages and modules: the engine page, the shared constants, MediaPipe.

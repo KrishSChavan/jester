@@ -21,6 +21,7 @@ import { app, ipcMain, utilityProcess } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isInstalled, pickModel, SPEECH_CHOICES } from './speech/models.js';
+import { FINISHED } from './turn.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SERVICE = path.join(here, 'speech/service.js');
@@ -84,6 +85,27 @@ export function startSpeech({ log = () => undefined } = {}) {
   let teaching = false;
   /** Kept across utility-process reloads so interruption checks follow playback. */
   let speaking = false;
+  /** Whether what's been said so far sounds finished, asked at each short pause (useTurns), or null. */
+  let turns = null;
+  /** That, for the utterance being heard: {startedAt, pause, said:Promise, score?, ms?, held}. */
+  let sounded = null;
+
+  /**
+   * A short pause, read: whether that's the end of it. Finished, and nothing to be done (`ordinary`), it's over now;
+   * unfinished, it's listened on for. A command, an answer he's waiting on, or no word in time: as it always was.
+   */
+  async function atPause(child, message) {
+    const mine = sounded;
+    if (!mine || mine.pause !== message.pause) return;
+    const [said, ordinary] = await Promise.all([mine.said, turns?.ordinary(message.text, message)]);
+    if (!said || sounded !== mine || service !== child) return;
+    mine.score = said.score;
+    mine.ms = said.ms;
+    if (!ordinary) return;
+    const finished = said.score > FINISHED;
+    if (!finished) mine.held += 1;
+    child.postMessage({ type: finished ? 'over' : 'hold', pause: message.pause });
+  }
 
   function send(message) {
     if (!current || current.contents.isDestroyed()) return;
@@ -97,6 +119,7 @@ export function startSpeech({ log = () => undefined } = {}) {
     soundAt = 0;
     if (current) send({ type: 'error', detail: 'service-ended' });
     current = null;
+    turns?.want(false);
     child?.kill();
   }
 
@@ -129,7 +152,13 @@ export function startSpeech({ log = () => undefined } = {}) {
         if (listener && !current) activity?.(message);
       } else if (['heard', 'stranger', 'ended', 'final', 'error'].includes(message?.type) &&
         (message.startedAt === undefined || message.startedAt === soundStartedAt)) soundAt = 0;
+      if (message?.type === 'turn') {
+        const held = sounded?.startedAt === message.startedAt ? sounded.held : 0;
+        sounded = { startedAt: message.startedAt, pause: message.pause, held, said: Promise.resolve(turns?.ask(message.samples)).catch(() => null) };
+        return;
+      }
       if (message?.type === 'heard') {
+        if (sounded && sounded.startedAt === message.startedAt && Number.isFinite(sounded.score)) message.sounded = { score: sounded.score, ms: sounded.ms, held: sounded.held };
         // Every score, for tuning voiceprint.js against a real voice.
         // The voiceprint's own score too, when what was learned from use raised it.
         const raised = typeof message.enrolled === 'number' && message.score - message.enrolled >= 0.005 ? `, ${message.enrolled.toFixed(2)} by the voiceprint alone` : '';
@@ -137,7 +166,10 @@ export function startSpeech({ log = () => undefined } = {}) {
         return void listener?.(message.text, message);
       }
       if (message?.type === 'wake') return void waker?.(message);
-      if (message?.type === 'early') return void pauser?.(message.text, message);
+      if (message?.type === 'early') {
+        if (turns && message.pause) atPause(child, message).catch((err) => log('speech: couldn’t tell whether that was the end:', err.message));
+        return void pauser?.(message.text, message);
+      }
       if (message?.type === 'resumed') {
         // `soft`: a word too quiet for the detector came after the pause (speech/room.js): read whole once it's over.
         if (message.soft) log('speech: a soft word after the pause: what was read there is read again whole');
@@ -184,6 +216,8 @@ export function startSpeech({ log = () => undefined } = {}) {
     child.postMessage({ type: 'training', on: training });
     child.postMessage({ type: 'backdrop', on: backdrop });
     child.postMessage({ type: 'speaking', on: speaking });
+    child.postMessage({ type: 'turns', on: !!turns });
+    turns?.want(!!listener);
     return child;
   }
 
@@ -315,7 +349,18 @@ export function startSpeech({ log = () => undefined } = {}) {
       activity = onActivity;
       nobody = onNobody;
       clearTimeout(idleTimer);
+      turns?.want(true);
       resume();
+    },
+    /**
+     * `sense`: whether what's been said sounds finished (turn.js), asked at each short pause; `ordinary(text, early)`:
+     * whether that would be talk, which may end sooner or be waited on longer for it, rather than a command or an
+     * answer, which end as they always did.
+     */
+    useTurns(sense, ordinary) {
+      turns = sense ? { want: (on) => sense.want(on), ask: (samples) => sense.ask(samples), ordinary } : null;
+      service?.postMessage({ type: 'turns', on: !!turns });
+      turns?.want(!!listener);
     },
     /** Whatever's being heard right now doesn't count: he's just stopped talking, and it's him. */
     listenAfresh: () => resume(),
@@ -412,6 +457,7 @@ export function startSpeech({ log = () => undefined } = {}) {
       pauser = null;
       activity = null;
       nobody = null;
+      turns?.want(false);
       if (!current) service?.postMessage({ type: 'abort' });
       rest();
     }

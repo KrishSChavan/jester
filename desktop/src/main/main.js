@@ -97,6 +97,7 @@ import { startLink } from './link.js';
 import { installLinkHost, linkOrigins } from './link-host.js';
 import { createModelJob, localUses } from './model-jobs.js';
 import { createOllamaWindow } from './ollama-window.js';
+import { createTurnSense, TURN_SERVICE } from './turn.js';
 import { costOf, createSpend } from './spend.js';
 import { createHermesClient } from './hermes.js';
 import { createHermesJobs, jobWords } from './hermes-jobs.js';
@@ -133,7 +134,7 @@ import { setupSteps, setupSummary } from './setup.js';
 import { asksAbout, createSituation } from './situation.js';
 import { createSpeaker, systemVoice } from './speaker.js';
 import { startSpeech } from './speech.js';
-import { createModelFetcher, fetchWords, FIRST_SET, MODEL_FILES, modelsAt } from './speech/model-fetch.js';
+import { createModelFetcher, fetchWords, FIRST_SET, MODEL_FILES, modelPath, modelsAt } from './speech/model-fetch.js';
 import { MODELS_DIR, SPEECH_CHOICES } from './speech/models.js';
 import { cloudHearingConfig } from './speech/cloud-stt.js';
 import { createStopButton } from './stop-button.js';
@@ -326,6 +327,8 @@ let ring = null;
 let speech = null;
 /** What he hears and speaks with, fetched when it isn't here (speech/model-fetch.js). */
 let modelFetcher = null;
+/** Whether they sound finished, at each short pause (turn.js). */
+let turnSense = null;
 let voiceRunner = null;
 /** The computer's own settings, done directly (system-settings.js). */
 let machine = null;
@@ -917,6 +920,15 @@ function fetchFirstModels() {
   }
 }
 
+/**
+ * What tells whether they've finished (turn.js), fetched after those, on a server too: it's 8 MB, nothing waits on
+ * it, and turns end as they always did until it's here. Not with it switched off.
+ */
+function fetchTurnModel() {
+  if (!modelFetcher || env.JESTER_NO_MODEL_FETCH || (env.JESTER_DATA_DIR && !env.JESTER_FETCH_MODELS && !SERVER)) return;
+  if (settings?.smartTurn !== false && !modelFetcher.has('turn')) modelFetcher.want(['turn']);
+}
+
 async function refresh() {
   const before = settings;
   settings = await loadSettings();
@@ -938,6 +950,9 @@ async function refresh() {
   // Voices he wasn't sure of, kept for tuning only when the user's said to (Settings › Assistant and voice).
   speech?.setKeeping(settings.keepUnsureSpeech === true ? path.join(app.getPath('userData'), 'heard') : '');
   syncCloudHearing();
+  // Waiting for them to finish, by how they sound (Settings › Assistant and voice): wherever they're heard.
+  if (before && before.smartTurn === false && settings.smartTurn !== false) fetchTurnModel();
+  turnSense?.sync();
   askForWhatsOn(before);
   updateListening();
   openVault();
@@ -1107,7 +1122,7 @@ function holdTalkNow() {
 function heardAloud(text, heard) {
   // Said across him, it has his voice in it too: not a way they sound.
   const across = conversation.speaking || conversation.overlapped(heard?.startedAt);
-  const turned = conversation.heard(text, { unsure: !!heard?.unsure, lag: heard?.afterMs, startedAt: heard?.startedAt });
+  const turned = conversation.heard(text, { unsure: !!heard?.unsure, lag: heard?.afterMs, startedAt: heard?.startedAt, sounded: heard?.sounded });
   // Talked to: someone's using him, keys or no keys (a calm moment to update waits: self-update.js).
   if (turned) noteTurn();
   // Their voice, or words he took as said to him: they're there, wherever in the room.
@@ -6765,6 +6780,13 @@ async function start() {
     onDone: (action, plan) => voiceRunner?.quickDone(action, plan) });
   // Switched on by refresh(), from the settings.
   speech = startSpeech({ log });
+  turnSense = createTurnSense({
+    fork: () => utilityProcess.fork(TURN_SERVICE, [], { serviceName: 'Jester turns', stdio: 'pipe' }),
+    model: () => (modelFetcher?.has('turn') ? modelPath('turn', MODELS_DIR) : ''),
+    on: () => settings?.smartTurn !== false,
+    log
+  });
+  speech.useTurns(turnSense, (text, early) => !teaching && !!conversation && conversation.ordinary(text, early));
   // Whether the always-on mic is really hearing anything: told on the screen and to their phone when it isn't.
   if (!SERVER) {
     micWatch = createMicWatch({ log, onDead: (incident) => micTold(incident, true), onBack: (incident) => micTold(incident, false) });
@@ -7771,6 +7793,7 @@ async function start() {
   tray = createTray(onTrayAction);
   await refresh();
   fetchFirstModels();
+  fetchTurnModel();
   setInterval(checkPermissions, PERMISSION_POLL_MS);
   watchFront();
   if (!globalShortcut.register(VOICE_SHORTCUT, () => onJester('voice'))) log(`${VOICE_SHORTCUT} is taken by another app`);

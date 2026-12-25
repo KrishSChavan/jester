@@ -11,6 +11,8 @@
  *   npm run hear-check -- kept <folder> the same, for recordings somewhere else
  *   npm run hear-check -- pauses        a sentence said at its own speed: read at its last pause (`early`), over 0.6 s
  *                                       after the last word; and one with a pause in the middle, heard whole
+ *   npm run hear-check -- turns         whether they sound finished (turn.js, Smart Turn): sentences said whole and the
+ *                                       same ones stopped part-way, in his own voices; and when what's said is over by it
  *   npm run hear-check -- training      training mode's voice side: lines "on camera" kept with their voice, and what
  *                                       that makes of it heard with after, taught up close first or never taught
  *
@@ -26,6 +28,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -82,9 +85,12 @@ if (!process.versions.electron) {
     const waiting = [];
     /** Everything it says while a recording is being gone through (hearWhole), or null. */
     let gathered = null;
+    /** Told all it says (turns). */
+    let onMessage = null;
     child.stderr?.on('data', (chunk) => String(chunk).trim() && console.log('   service:', String(chunk).trim()));
     child.on('message', (message) => {
-      if (gathered && ['heard', 'stranger', 'error', 'early', 'resumed'].includes(message?.type)) return void gathered.push({ ...message, at: performance.now() });
+      if (gathered && ['heard', 'stranger', 'error', 'early', 'resumed'].includes(message?.type)) gathered.push({ ...message, at: performance.now() });
+      if (onMessage?.(message) || gathered) return;
       const at = waiting.findIndex((want) => want.types.includes(message?.type));
       if (at >= 0) waiting.splice(at, 1)[0].resolve(message);
     });
@@ -158,6 +164,7 @@ if (!process.versions.electron) {
         post({ type: 'transcribe', samples });
         return (await answer).text || '';
       },
+      listenTo: (fn) => (onMessage = fn),
       stop: () => child.kill()
     };
   }
@@ -192,8 +199,9 @@ if (!process.versions.electron) {
     return out;
   }
   const acrossTheRoom = (x) => noisy(room(x, 0.4, 0.5), 20);
+  const clipOf = (voice, text) => path.join(scratch, `${voice}-${createHash('sha1').update(text).digest('hex').slice(0, 16)}.wav`);
   function say(voice, text) {
-    const file = path.join(scratch, `${voice}-${createHash('sha1').update(text).digest('hex').slice(0, 16)}.wav`);
+    const file = clipOf(voice, text);
     if (!fs.existsSync(file)) execFileSync('say', ['-v', voice, '-o', file, `--data-format=LEI16@${RATE}`, text]);
     return readWav(file);
   }
@@ -320,6 +328,93 @@ if (!process.versions.electron) {
       ['it’s over 0.6 s after the last word, with no reading left to wait for', !!heard && heard.after >= 500 && heard.after <= 800, `${heard?.after} ms`],
       ['a pause mid-sentence is read, and then they’re heard going on', kinds.indexOf('early') >= 0 && kinds.indexOf('resumed') > kinds.indexOf('early'), kinds.join(', ')],
       ['and the sentence is heard whole, once, both halves of it', broken.filter((event) => event.type === 'heard').length === 1 && /m[ou]m/i.test(whole?.text || '') && /tomorrow/i.test(whole?.text || ''), JSON.stringify(whole?.text)]
+    ];
+    console.log('');
+    for (const [name, ok, detail] of checks) console.log(`${ok ? '  ok  ' : ' FAIL '} ${name}${ok ? '' : `: ${detail}`}`);
+    return checks.every(([, ok]) => ok);
+  }
+
+  // --- turns -----------------------------------------------------------------------------------------------------
+
+  /**
+   * Whether they sound finished, by the real model, and when what they said is over by it, as speech.js has it.
+   *
+   * It goes by how a line's said, and a made-up voice says nearly every line as if it were all of it: macOS's do, and
+   * most of his own (Kokoro). George, Daniel and Emma leave one hanging that is, so they're who's heard here. How often
+   * it's right about a real person this can't say.
+   */
+  async function turns() {
+    const { createTurnSense, FINISHED, TURN_SERVICE } = await import('../src/main/turn.js');
+    const { TURN_MODEL } = await import('../src/main/speech/models.js');
+    const { kokoroConfig, voiceNamed } = await import('../src/main/voice/voices.js');
+    if (!fs.existsSync(TURN_MODEL)) throw new Error('Smart Turn isn’t downloaded: npm run models -- turn');
+    let loaded;
+    const ready = new Promise((resolve) => (loaded = resolve));
+    const sense = createTurnSense({ fork: () => utilityProcess.fork(TURN_SERVICE, [], { stdio: 'pipe' }), model: () => TURN_MODEL, log: (line) => (console.log(line), loaded()) });
+    sense.want(true);
+    await ready;
+
+    const sherpa = createRequire(import.meta.url)('sherpa-onnx-node');
+    const tts = new sherpa.OfflineTts(kokoroConfig('gb'));
+    const quiet = (seconds) => new Float32Array(Math.round(RATE * seconds));
+    const join = (...parts) => {
+      const out = new Float32Array(parts.reduce((sum, part) => sum + part.length, 0));
+      parts.reduce((at, part) => (out.set(part, at), at + part.length), 0);
+      return out;
+    };
+    /** A line in one of his voices, at the mic's rate, with nothing after its last sound. */
+    const speak = (voice, text) => {
+      const { samples, sampleRate } = tts.generate({ text, sid: voiceNamed(voice).sid, speed: 1, enableExternalBuffer: false });
+      const step = sampleRate / RATE;
+      const out = Float32Array.from({ length: Math.floor(samples.length / step) - 1 }, (_, i) => {
+        const at = Math.floor(i * step);
+        return samples[at] + (samples[at + 1] - samples[at]) * (i * step - at);
+      });
+      return out.slice(0, out.findLastIndex((value) => Math.abs(value) > 0.01) + 1);
+    };
+    const SAID = [['I think we should leave on Friday.', 'I think we should leave on'], ['My sister is coming to stay with us next week.', 'My sister is coming to stay with'], ['I had the best tacos of my life today.', 'I had the best tacos of my'],
+      ['So I told him that it was fine.', 'So I told him that'], ['What do you think I should do about it?', 'What do you think I should'], ['We could go to the beach, or we could stay home.', 'We could go to the beach, or']];
+    const right = [0, 0];
+    const ms = [];
+    for (const voice of ['george', 'daniel', 'emma']) {
+      for (const lines of SAID) {
+        for (const [part, text] of lines.entries()) {
+          const said = await sense.ask(join(speak(voice, text), quiet(0.3)));
+          if (said.score > FINISHED === !part) right[part] += 1;
+          ms.push(said.ms);
+        }
+      }
+    }
+    ms.sort((a, b) => a - b);
+    console.log(`\nsaid whole: ${right[0]} of ${ms.length / 2} sound finished; stopped part-way: ${right[1]} of ${ms.length / 2} sound unfinished; ${ms[ms.length >> 1]} ms to tell (median; slowest ${ms.at(-1)})`);
+
+    const service = startService();
+    const up = service.next(['ready', 'error'], 60000);
+    service.post({ type: 'start', model: 'parakeet-110m' });
+    await up;
+    service.post({ type: 'turns', on: true });
+    service.post({ type: 'listen' });
+    let asked = null;
+    service.listenTo((message) => {
+      if (message?.type === 'turn') asked = sense.ask(message.samples);
+      if (message?.type === 'early') asked?.then((said) => said && service.post({ type: said.score > FINISHED ? 'over' : 'hold', pause: message.pause }));
+      return message?.type === 'turn';
+    });
+    const [whole, part, rest] = ['I had the best tacos of my life today.', 'I had the best tacos of my', 'life, at that new place.'].map((text) => speak('george', text));
+    const heard = (events) => events.filter((event) => event.type === 'heard');
+    const told = (events) => heard(events).map((event) => `heard at ${event.after} ms ${JSON.stringify(event.text)}`).join('\n      ') || 'nothing heard';
+    const finished = await service.live(whole);
+    console.log(`\nSaid whole:\n      ${told(finished)}`);
+    const joined = await service.live(join(part, quiet(1), rest));
+    console.log(`Stopped part-way, and gone on with after a second:\n      ${told(joined)}`);
+    const left = await service.live(part);
+    console.log(`Stopped part-way, and left there:\n      ${told(left)}`);
+    service.stop();
+    sense.want(false);
+    const checks = [
+      ['a sentence said whole is over before 0.6 s', heard(finished).length === 1 && heard(finished)[0].after < 550, told(finished)],
+      ['stopped part-way for a second and gone on with, it’s one turn', heard(joined).length === 1 && /tacos.*place/i.test(heard(joined)[0]?.text || ''), told(joined)],
+      ['stopped part-way and left, it’s over within about a second and a half', heard(left).length === 1 && heard(left)[0].after > 1300 && heard(left)[0].after < 1750, told(left)]
     ];
     console.log('');
     for (const [name, ok, detail] of checks) console.log(`${ok ? '  ok  ' : ' FAIL '} ${name}${ok ? '' : `: ${detail}`}`);
@@ -485,7 +580,7 @@ if (!process.versions.electron) {
   app.whenReady().then(async () => {
     let ok = false;
     try {
-      ok = args[0] === 'kept' ? await kept(args[1]) : args[0] === 'pauses' ? await pauses() : args[0] === 'training' ? await training() : await madeUp();
+      ok = args[0] === 'kept' ? await kept(args[1]) : args[0] === 'pauses' ? await pauses() : args[0] === 'turns' ? await turns() : args[0] === 'training' ? await training() : await madeUp();
     } catch (err) {
       console.log(`hear-check failed: ${err.message}`);
     }

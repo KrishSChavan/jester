@@ -74,8 +74,11 @@ This is for **Jester Desktop**. The Chrome extension's policy is
   nowhere else.
 - **Speech models, once.** The first time he opens, he downloads what he
   hears and speaks with from the [sherpa-onnx project's release
-  page](https://github.com/k2-fsa/sherpa-onnx/releases) on GitHub. Nothing
+  page](https://github.com/k2-fsa/sherpa-onnx/releases) on GitHub, and what
+  tells whether you've finished talking from
+  [Hugging Face](https://huggingface.co/pipecat-ai/smart-turn-v3). Nothing
   about you is sent beyond what any download reveals (your internet address).
+  All of them then run on this computer.
 - **Weather**, if you set it up, sends your town or your coordinates to
   [Open-Meteo](https://open-meteo.com). If you let him use this computer's
   location, your coordinates also go to OpenStreetMap, to be told the name of

@@ -24,7 +24,7 @@
     "ducker": "node scripts/build-ducker.mjs",
     "eyes": "node scripts/build-eyes.mjs",
     "glow": "node scripts/build-glow.mjs",
-    "models": "node scripts/fetch-models.mjs vad voice parakeet-110m kokoro",
+    "models": "node scripts/fetch-models.mjs vad voice parakeet-110m kokoro turn",
     "scraping:setup": "node scripts/setup-scraping.mjs",
     "talk-check": "node scripts/talk-check.mjs",
     "brain-check": "node scripts/brain-check.mjs",
@@ -41,6 +41,7 @@
   },
   "dependencies": {
     "ical.js": "2.2.1",
+    "onnxruntime-web": "1.31.1",
     "sherpa-onnx-node": "1.13.8",
     "ws": "8.22.1"
   },

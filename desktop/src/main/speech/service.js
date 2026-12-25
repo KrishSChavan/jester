@@ -8,8 +8,8 @@
  * user has a Groq key and clearer hearing on: then a voice the voiceprint says
  * is theirs is written down by Groq (cloud-stt.js), and nobody else's ever is.
  *
- * Messages in:  start {model} · begin · listen · speaking {on} · awaiting {ms} · voiceprint {print, learned?, trained?} · teaching {on} · training {on} · keep {dir} · cloud {config} · audio {samples} · end · abort · transcribe {samples}
- * Messages out: ready {model, loadMs} · speech/activity {startedAt, interrupt?, verified?, text?} · partial {text} · final {text, decodeMs, reused?, savedMs?} · wake · early {text, startedAt, afterMs, unsure?} · resumed {soft?} · heard {text, startedAt, endedAt, decodeMs, afterMs, early?, score, enrolled, seconds, unsure?, voice?, learn?} · stranger {startedAt, endedAt, score, enrolled, seconds, voice?} · ended {startedAt} · error {detail}
+ * Messages in:  start {model} · begin · listen · speaking {on} · awaiting {ms} · voiceprint {print, learned?, trained?} · teaching {on} · training {on} · keep {dir} · cloud {config} · audio {samples} · turns {on} · over {pause} · hold {pause} · end · abort · transcribe {samples}
+ * Messages out: ready {model, loadMs} · speech/activity {startedAt, interrupt?, verified?, text?} · partial {text} · final {text, decodeMs, reused?, savedMs?} · wake · early {text, startedAt, afterMs, unsure?, pause?} · turn {pause, startedAt, samples} · resumed {soft?} · heard {text, startedAt, endedAt, decodeMs, afterMs, early?, score, enrolled, seconds, unsure?, voice?, learn?} · stranger {startedAt, endedAt, score, enrolled, seconds, voice?} · ended {startedAt} · error {detail}
  *
  * `begin` hears one command. `listen` never stops: every utterance comes out as
  * `heard`, for the continuous assistant, and only a second or so is kept in
@@ -57,6 +57,15 @@ const END_SILENCE_S = 0.6;
  * it can't simply be: of 91 real utterances kept (2026-11-15), a 0.45 s pause came mid-sentence in a fifth to a third.
  */
 const EARLY_SILENCE_S = 0.3;
+/**
+ * The longest anyone's waited for, once they've stopped somewhere that doesn't sound finished (`turns`: at each short
+ * pause what's been said so far goes to main as `turn`, which asks turn/service.js; `over` then ends it there, `hold`
+ * goes on listening). Longer than a breath or a word being looked for, and short enough to be answered all the same
+ * when it was finished and only sounded as if it weren't.
+ */
+const MAX_PAUSE_S = 1.5;
+/** How much of a turn is listened to for that: Smart Turn reads its last eight seconds. */
+const TURN_S = 8;
 /** Partial text is re-decoded from the audio so far this often while someone talks. */
 const PARTIAL_EVERY_MS = 500;
 /**
@@ -162,6 +171,9 @@ let speaking = false;
  * the user's (which needs his name, and it has it). Not lower: someone else saying "Jester" over a video scored 0.24.
  */
 let backdrop = false;
+/** Whether it's asked at each short pause if they sound finished (MAX_PAUSE_S), and which pause this is. */
+let turns = false;
+let pauses = 0;
 const BACKDROP_FLOOR = 0.3;
 /**
  * His name heard part-way into a long sound while other apps play (a film's dialogue held the detector open a minute,
@@ -186,13 +198,16 @@ let room = createRoom();
 const SOFT_RUN = 2;
 
 function freshState(listening = false) {
+  // `unread`: at a short pause that hasn't been read yet, the window it was found at;
+  // `pause`: the short pause it's at, as `turn` numbered it, till they go on; `held`: they didn't sound finished at it;
+  // `waiting`: and it would have been over by now if they had.
   // `windows` is everything since `begin`; `speechAt` the window where speech was first detected.
   // `ahead`: what was read at a pause that may be the end (readAhead), until they go on talking.
   // `lookAt`: how much must have been said before the next look for his name; `woke`: it's been heard in this one.
   // `soundAt`: the last window louder than the room (room.js), and `softRun` how many in a row up to now; `voicedAt`:
   // the last window the quick detector still held speech in (it holds on EARLY_SILENCE_S past the last word);
   // `lastRead`: a push-to-talk's last partial, {text, upto, decodeMs}, read from the first `upto` windows.
-  return { carry: new Float32Array(0), windows: [], speechAt: -1, startedAt: null, activityAt: 0, interruptAt: 0, interrupting: false, interruptVerified: false, vadWindows: 0, lastPartialAt: 0, partialBusy: false, done: false, listening, lookAt: LOOK_FIRST_S * SAMPLE_RATE, lookMs: 0, woke: false, peeking: false, ahead: null, anchorMs: 0, wakeScore: null, soundAt: -1, softRun: 0, voicedAt: -1, lastRead: null };
+  return { carry: new Float32Array(0), windows: [], speechAt: -1, startedAt: null, activityAt: 0, interruptAt: 0, interrupting: false, interruptVerified: false, vadWindows: 0, lastPartialAt: 0, partialBusy: false, done: false, listening, lookAt: LOOK_FIRST_S * SAMPLE_RATE, lookMs: 0, woke: false, peeking: false, ahead: null, anchorMs: 0, wakeScore: null, soundAt: -1, softRun: 0, voicedAt: -1, lastRead: null, unread: 0, pause: 0, held: false, waiting: false };
 }
 
 /** The utterance: from just before speech was detected to now. */
@@ -201,6 +216,9 @@ function utterance() {
   const from = Math.max(0, state.speechAt - Math.round((PREROLL_S * SAMPLE_RATE) / WINDOW));
   return concat(state.windows.slice(from));
 }
+
+/** How long they've been quiet, in seconds: the quick detector holds on EARLY_SILENCE_S past the last word. */
+const quietFor = () => ((state.windows.length - 1 - state.voicedAt) * WINDOW) / SAMPLE_RATE + EARLY_SILENCE_S;
 
 /** How an utterance's voice is judged (judge): with his name heard in it, by how the stretch with his name scored too. */
 function judgingOf(during) {
@@ -336,7 +354,7 @@ async function overheard(samples, ahead = null, startedAt = null, endedAt = null
 }
 
 /** Who it was, then, if that's someone to listen to, what they said: a stranger's words aren't read. */
-async function judge(samples, startedAt = null, talked = null, { named = false, wakeScore = null } = {}, { cloud = true, signal = null, onAsk = null } = {}) {
+async function judge(samples, startedAt = null, talked = null, { named = false, wakeScore = null } = {}, { cloud = true, signal = null, onAsk = null, onTheirs = null } = {}) {
   const seconds = samples.length / SAMPLE_RATE;
   const voice = voiceprint || teaching || training ? voiceOf(samples) : null;
   const { score, enrolled } = voiceprint ? (voice ? scored(voice, voiceprint, learned, trained) : { score: 0, enrolled: 0 }) : { score: null, enrolled: null };
@@ -354,6 +372,7 @@ async function judge(samples, startedAt = null, talked = null, { named = false, 
   const answer = who === 'stranger' && !speaking && seconds <= ANSWER_SECONDS && score >= ANSWER_FLOOR && Number.isFinite(startedAt) && startedAt <= awaitUntil && startedAt >= quietSince - ANSWER_EARLY_MS;
   if (answer) who = 'maybe';
   if (who === 'stranger') return { seconds, spoke, voice, score, enrolled, who };
+  onTheirs?.();
   const local = await decode(samples);
   const got = { seconds, spoke, voice, score, enrolled, who, text: local.text, decodeMs: local.decodeMs };
   // Clearer hearing: only a voice the voiceprint says is the user's is ever sent, never a maybe or a stranger's.
@@ -399,11 +418,11 @@ async function hear(samples, ahead, startedAt, during, endedAt = null, judging =
   let got = early || (await judge(samples, startedAt, Number.isFinite(startedAt) && Number.isFinite(endedAt) ? (endedAt - startedAt) / 1000 : null, judging));
   // Read at its pause here only (letAheadGo): Groq's asked now it's over, once.
   if (got.heldBack && clearer?.on) got = { ...got, heldBack: false, clearer: clearerWords(samples, got, !!judging.named) };
-  return () => tell(samples, settled(got), { startedAt, during, endedAt, began, early: !!early });
+  return () => tell(samples, settled(got), { startedAt, during, endedAt, began, early: !!early, quiet: judging.quiet ?? END_SILENCE_S });
 }
 
 /** An utterance that's over, told. */
-async function tell(samples, reading, { startedAt, during, endedAt, began, early }) {
+async function tell(samples, reading, { startedAt, during, endedAt, began, early, quiet }) {
   const { seconds, spoke, voice, score, enrolled, who, text, decodeMs } = await reading;
   if (during !== listens) return;
   const round = (value) => Math.round(value * 1000) / 1000;
@@ -421,11 +440,11 @@ async function tell(samples, reading, { startedAt, during, endedAt, began, early
   const keep = !!voice && (teaching || training || learns);
   // afterMs: how long after the last word this is: the pause that ended it, then telling whose voice and what it said.
   // early: these are the words told at the pause, so what was begun on them then is this utterance's.
-  return send({ type: 'heard', text, startedAt, endedAt, decodeMs, afterMs: Math.round(END_SILENCE_S * 1000 + performance.now() - began), ...(early ? { early: true } : {}), score, enrolled, seconds, ...(who === 'maybe' ? { unsure: true } : {}), ...(keep ? { voice: Array.from(voice), ...(learns ? { learn: true } : {}) } : {}) });
+  return send({ type: 'heard', text, startedAt, endedAt, decodeMs, afterMs: Math.round(quiet * 1000 + performance.now() - began), ...(early ? { early: true } : {}), score, enrolled, seconds, ...(who === 'maybe' ? { unsure: true } : {}), ...(keep ? { voice: Array.from(voice), ...(learns ? { learn: true } : {}) } : {}) });
 }
 
-/** One utterance over, and straight on to the next. */
-function endOverheard({ cut = false } = {}) {
+/** One utterance over, and straight on to the next. `quiet`: how long they'd been quiet, when it wasn't END_SILENCE_S. */
+function endOverheard({ cut = false, quiet = END_SILENCE_S } = {}) {
   const samples = utterance();
   // What was read at the pause is what was said, when nothing was said after it.
   const ahead = state.ahead;
@@ -435,10 +454,10 @@ function endOverheard({ cut = false } = {}) {
   const heardSince = (state.windows.length - Math.max(0, state.speechAt)) * WINDOW;
   const cutOff = heardSince + (state.anchorMs * SAMPLE_RATE) / 1000 >= MAX_HEARD_S * SAMPLE_RATE;
   // Ended by a tap (`cut`), it ended on its last word, with no pause after it.
-  const spoken = Math.max(MIN_SPEECH_S * SAMPLE_RATE, heardSince + MIN_SPEECH_S * SAMPLE_RATE - (cutOff || cut ? 0 : END_SILENCE_S * SAMPLE_RATE));
+  const spoken = Math.max(MIN_SPEECH_S * SAMPLE_RATE, heardSince + MIN_SPEECH_S * SAMPLE_RATE - (cutOff || cut ? 0 : quiet * SAMPLE_RATE));
   // Kept from where his name was heard (anchor): the part let go was said before what's measured here.
   const endedAt = Number.isFinite(startedAt) ? Math.round(startedAt + state.anchorMs + (spoken / SAMPLE_RATE) * 1000) : null;
-  const judging = judgingOf(state);
+  const judging = { ...judgingOf(state), quiet };
   state = freshState(true);
   if (samples.length) overheard(samples, ahead, startedAt, endedAt, judging).catch((err) => send({ type: 'error', startedAt, detail: String(err?.message || err) }));
 }
@@ -448,17 +467,21 @@ function endOverheard({ cut = false } = {}) {
  * `early` when it's someone to listen to. If nothing more is said, that reading is the utterance's own (hear), so
  * it's `heard` the moment the pause has lasted END_SILENCE_S, with nothing left to read.
  */
-function readAhead() {
+function readAhead(quiet = EARLY_SILENCE_S) {
   const during = state;
   const samples = utterance();
   if (!samples.length) return;
   // So far: from when speech began, less the pause it's being read at.
-  const talked = Math.max(MIN_SPEECH_S, ((during.windows.length - Math.max(0, during.speechAt)) * WINDOW) / SAMPLE_RATE + MIN_SPEECH_S - EARLY_SILENCE_S);
+  const talked = Math.max(MIN_SPEECH_S, ((during.windows.length - Math.max(0, during.speechAt)) * WINDOW) / SAMPLE_RATE + MIN_SPEECH_S - quiet);
   const began = performance.now();
   // What stops its request to Groq, if it's let go of (letAheadGo).
   const stop = clearer?.on ? new AbortController() : null;
   during.aheadAsked = false;
-  const read = judge(samples, during.startedAt, talked, judgingOf(during), { cloud: !during.cloudLater, signal: stop?.signal, onAsk: () => (during.aheadAsked = true) });
+  const pause = turns ? (pauses += 1) : 0;
+  during.pause = pause;
+  // Whether they sound finished is asked while it's being read. Not of a stranger's voice, which goes no further.
+  const onTheirs = pause ? () => send({ type: 'turn', pause, startedAt: during.startedAt, samples: samples.slice(-TURN_S * SAMPLE_RATE) }) : null;
+  const read = judge(samples, during.startedAt, talked, judgingOf(during), { cloud: !during.cloudLater, signal: stop?.signal, onAsk: () => (during.aheadAsked = true), onTheirs });
   during.ahead = read;
   during.aheadStop = stop;
   read
@@ -466,7 +489,7 @@ function readAhead() {
     .then((got) => {
       if (state !== during || during.ahead !== read || got.who === 'stranger' || !got.text) return;
       // afterMs: how long after the last word this is, as `heard` says it: the pause, then reading it.
-      send({ type: 'early', text: got.text, startedAt: during.startedAt, afterMs: Math.round(EARLY_SILENCE_S * 1000 + performance.now() - began), ...(got.who === 'maybe' ? { unsure: true } : {}) });
+      send({ type: 'early', text: got.text, startedAt: during.startedAt, afterMs: Math.round(quiet * 1000 + performance.now() - began), ...(got.who === 'maybe' ? { unsure: true } : {}), ...(pause ? { pause } : {}) });
     })
     .catch((err) => send({ type: 'error', detail: String(err?.message || err) }));
 }
@@ -660,6 +683,7 @@ async function audio(samples) {
       if (!state.listening) while (!soon.isEmpty()) soon.pop();
     }
     if (state.listening && soon) {
+      if (soon.isDetected()) Object.assign(state, { unread: 0, pause: 0, held: false, waiting: false });
       // They've gone on talking: what was read at the pause was only part of it.
       if (state.ahead && soon.isDetected()) {
         letAheadGo(state);
@@ -673,8 +697,13 @@ async function audio(samples) {
       }
       if (!soon.isEmpty()) {
         while (!soon.isEmpty()) soon.pop();
-        // Not over another reading: one utterance is read at a time.
-        if (state.speechAt >= 0 && !state.ahead && !teaching && !decoding && !state.peeking && !state.interrupting && vad.isEmpty()) readAhead();
+        state.unread = state.windows.length;
+      }
+      // Not over another reading: one utterance is read at a time. A look for his name under way as they paused is
+      // waited out, a few hundredths of a second (until 2026-12-25 the pause then went unread, and was only over at 0.6 s).
+      if (state.unread && state.speechAt >= 0 && !state.ahead && !teaching && !decoding && !state.peeking && !state.interrupting && vad.isEmpty()) {
+        readAhead(EARLY_SILENCE_S + ((state.windows.length - state.unread) * WINDOW) / SAMPLE_RATE);
+        state.unread = 0;
       }
     }
     // The detector hands back a segment once the speaker has been quiet for
@@ -682,12 +711,16 @@ async function audio(samples) {
     // used — see PREROLL_S.
     if (!vad.isEmpty()) {
       while (!vad.isEmpty()) vad.pop();
-      if (state.listening) {
+      if (state.listening && state.held) state.waiting = true;
+      else if (state.listening) {
         endOverheard();
         continue;
-      }
-      await finish(utterance());
-      return;
+      } else return void (await finish(utterance()));
+    }
+    // They didn't sound finished, and have said nothing more all the same.
+    if (state.waiting && quietFor() >= MAX_PAUSE_S) {
+      endOverheard({ quiet: quietFor() });
+      continue;
     }
     if (state.listening) {
       keepListening();
@@ -765,6 +798,23 @@ port.on('message', async ({ data }) => {
           soon?.reset();
           endOverheard({ cut: true });
         }
+        break;
+      case 'turns':
+        turns = data.on === true;
+        break;
+      // At this pause they sounded finished, and it was talk rather than a command: over, 0.3 s sooner. Not if they've
+      // gone on since, or said something softly (what was read then isn't all of it).
+      case 'over':
+        if (vad && data.pause && state.pause === data.pause && state.ahead) {
+          const quiet = quietFor();
+          vad.reset();
+          soon?.reset();
+          endOverheard({ quiet });
+        }
+        break;
+      // They didn't: listened on for, as long as MAX_PAUSE_S.
+      case 'hold':
+        if (data.pause && state.pause === data.pause) state.held = true;
         break;
       // A capture called off: forget it, say nothing.
       case 'abort':

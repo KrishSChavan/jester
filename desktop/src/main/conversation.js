@@ -36,6 +36,7 @@ import { asMessages, dueToFold, fitTo, LONG_REPLY, marksOf, notesEntry, notesIn,
 import { ago, askedToForget, mayAskToForget, verbatim } from './vault-memory.js';
 import { PATHS } from './vault.js';
 import { ringStopAsked } from './ring.js';
+import { FINISHED } from './turn.js';
 import { addressed, nameAt, named } from './wake.js';
 import { sourcesOf } from './research-sources.js';
 import { searchRequestIntent } from '../../../jester-extension/src/background/search-routing.js';
@@ -1628,13 +1629,16 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     };
   }
 
+  /** How the utterance just heard sounded at its last short pause (turn.js), for the log: {startedAt, score, ms, held}. */
+  let soundedAs = null;
+
   const span = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms)} ms`);
 
   /**
    * Where a turn's time went, for the log, counted from when his words were heard: one line, once he starts to
    * speak. `lag`: how long after the user stopped talking that was (the pause that ends an utterance, and reading it).
    */
-  function stopwatch(lag) {
+  function stopwatch(lag, sounded = null) {
     const started = now();
     const at = {};
     let told = false;
@@ -1658,7 +1662,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         if (told || at.reply === undefined || (at.sound === undefined && !anyway)) return;
         told = true;
         const parts = Object.keys(NAMES).filter((name) => at[name] !== undefined).map((name) => `${NAMES[name]} ${span(at[name])}`);
-        log('turn:', [...(Number.isFinite(lag) ? [`heard ${span(lag)} after the last word`] : []), ...(ahead ? [`thinking since ${span(ahead)} before that`] : []), ...parts].join(' · '));
+        log('turn:', [...(Number.isFinite(lag) ? [`heard ${span(lag)} after the last word`] : []), ...(sounded ? [`sounded ${sounded.score > FINISHED ? 'finished' : 'unfinished'} (${sounded.score.toFixed(2)}, read in ${span(sounded.ms)})${sounded.held ? `, waited on past ${sounded.held} pause${sounded.held === 1 ? '' : 's'}` : ''}`] : []), ...(ahead ? [`thinking since ${span(ahead)} before that`] : []), ...parts].join(' · '));
       }
     };
   }
@@ -3206,6 +3210,25 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     return true;
   }
 
+  /**
+   * Whether what's been said so far, at a short pause, is talk: then whether it sounds finished says when it's over
+   * (speech.js useTurns), on every model, since none is asked. Not a command he knows, which is done as soon as it
+   * ever was; nor anything while he waits on leave, or on an answer to what he's offered: those are taken as they
+   * always were. Nor what isn't to him.
+   * @returns {Promise<boolean>}
+   */
+  async function ordinary(said, { startedAt } = {}) {
+    if (assistant.asking || talking || ring?.ringing() || actedEarly?.startedAt === startedAt) return false;
+    if ([workOffer, briefingOffer, searchClarification].some((offer) => offer && !(offer.expiresAt <= now()))) return false;
+    const { woken, rest } = addressed(said);
+    const meant = (woken ? rest : String(said)).trim();
+    if (!meant || echoes(meant)) return false;
+    if (!woken && !tappedAt(startedAt) && !withinWindow(startedAt)) return false;
+    // A bare yes or no is an answer, whatever it's to.
+    if (YES.test(meant) || NO.test(meant) || STOP.test(meant)) return false;
+    return !wholeCommand(meant) && !(await commands.knows(meant));
+  }
+
   async function turn(text, { overheard, typed = false, unsure = false, unnamed = false, mentioned = false, lead = '', lag = NaN, startedAt, briefingId = '', offerIds = null } = {}) {
     // Of restarting, with a question of his waiting: said beside it, and it waits on; or it goes with him.
     const over = briefingId || offerIds ? null : restartOver(text, { typed, unnamed, matched: overheard && knowsYou() && !unsure });
@@ -3223,7 +3246,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     leaveNotes();
     const mine = ++turns;
     const stale = () => mine !== turns;
-    const clock = stopwatch(lag);
+    const clock = stopwatch(lag, soundedAs?.startedAt === startedAt ? soundedAs : null);
     /** His first sentence, begun while the rest was being written (sayAhead). */
     let early = null;
     controller?.abort();
@@ -4006,8 +4029,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       };
     },
     /** A finished utterance from the always-on mic, for him or not; `unsure` as for overheard(). `lag`: how long after the last word it got here, for the log. */
-    heard(text, { unsure = false, lag = NaN, startedAt } = {}) {
+    heard(text, { unsure = false, lag = NaN, startedAt, sounded = null } = {}) {
       voiceAt = now();
+      soundedAs = sounded ? { ...sounded, startedAt } : null;
       if (Number.isFinite(startedAt)) heardWhole = startedAt;
       const acted = Number.isFinite(startedAt) && actedEarly?.startedAt === startedAt ? actedEarly : null;
       if (begunBeforeHidden(startedAt)) {
@@ -4091,6 +4115,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       const left = openUntil - now();
       show(left > 0 ? { active: true, start: true, hold: left, waiting: true } : { active: false });
     },
+    ordinary,
     /** They went on talking after the pause: what was begun then is dropped. */
     wentOn() {
       earlyReads += 1;

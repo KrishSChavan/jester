@@ -12,6 +12,7 @@
  */
 
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -20,9 +21,12 @@ const RELEASE = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-mod
 const VOICE_RELEASE = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/';
 const TTS_RELEASE = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/';
 
+/** Smart Turn's own, at one commit of it. */
+const TURN_RELEASE = 'https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/';
+
 /**
  * `file`: fetched as it is. `archive`: a .tar.bz2 that unpacks to a folder of the same name. `size`: the download,
- * in bytes, for a percentage before the server has said (2026-11-19). `label`: what it is, as Settings says it.
+ * in bytes, for a percentage before the server has said (2026-11-19). `sha256`: what the file has to be, or it isn't kept. `label`: what it is, as Settings says it.
  */
 export const MODEL_FILES = Object.freeze({
   vad: { file: 'silero_vad.onnx', size: 643854, label: 'what tells speech from silence' },
@@ -32,7 +36,9 @@ export const MODEL_FILES = Object.freeze({
   'parakeet-110m': { archive: 'sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2', size: 108035095, label: 'what he hears with' },
   'parakeet-0.6b': { archive: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2', size: 482440461, label: 'the Accurate recognizer' },
   // Jester's own voice (Kokoro v1.0, Apache-2.0).
-  kokoro: { archive: 'kokoro-multi-lang-v1_0.tar.bz2', release: TTS_RELEASE, size: 349886476, label: 'his own voice' }
+  kokoro: { archive: 'kokoro-multi-lang-v1_0.tar.bz2', release: TTS_RELEASE, size: 349886476, label: 'his own voice' },
+  // Pipecat's Smart Turn v3.2 (BSD-2-Clause): whether someone sounds finished (turn.js).
+  turn: { file: 'smart-turn-v3.2-cpu.onnx', release: TURN_RELEASE, size: 8679182, sha256: '2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f', label: 'what tells whether you’ve finished' }
 });
 
 /**
@@ -46,7 +52,7 @@ const folderOf = (model) => model.archive.replace(/\.tar\.bz2$/, '');
 /** The same models, fetched from somewhere else: a mirror, or a test's own server (main.js JESTER_MODELS_URL). */
 export function modelsAt(base) {
   const from = String(base).replace(/\/?$/, '/');
-  return Object.fromEntries(Object.entries(MODEL_FILES).map(([key, model]) => [key, { ...model, release: from, size: 0 }]));
+  return Object.fromEntries(Object.entries(MODEL_FILES).map(([key, model]) => [key, { ...model, release: from, size: 0, sha256: '' }]));
 }
 
 /** Where a model is once fetched: its file, or the folder its archive unpacks to. */
@@ -86,9 +92,9 @@ export function untar(archive, into) {
  * One file, to `target`, carried on from `target.part` when there's one.
  * @param {string} url
  * @param {string} target
- * @param {{fetchImpl?:typeof fetch, signal?:AbortSignal, size?:number, onBytes?:(got:number, total:number) => void}} [options]
+ * @param {{fetchImpl?:typeof fetch, signal?:AbortSignal, size?:number, sha256?:string, onBytes?:(got:number, total:number) => void}} [options]
  */
-export async function download(url, target, { fetchImpl = fetch, signal, size = 0, onBytes = () => undefined } = {}) {
+export async function download(url, target, { fetchImpl = fetch, signal, size = 0, sha256 = '', onBytes = () => undefined } = {}) {
   const part = `${target}.part`;
   let have = fs.statSync(part, { throwIfNoEntry: false })?.size || 0;
   let response = await fetchImpl(url, { redirect: 'follow', signal, headers: have ? { Range: `bytes=${have}-` } : {} });
@@ -117,6 +123,14 @@ export async function download(url, target, { fetchImpl = fetch, signal, size = 
     fs.closeSync(out);
   }
   if (coming && got !== total) throw new Error('The download stopped before the end.');
+  if (sha256) {
+    const hash = createHash('sha256');
+    for await (const chunk of fs.createReadStream(part)) hash.update(chunk);
+    if (hash.digest('hex') !== sha256 || (size && got !== size)) {
+      fs.rmSync(part, { force: true });
+      throw new Error('What came isn’t the file it should be.');
+    }
+  }
   fs.renameSync(part, target);
 }
 
@@ -175,6 +189,7 @@ export function createModelFetcher({ dir, fetchImpl = fetch, unpack = untar, onC
       fetchImpl,
       signal,
       size: model.size,
+      sha256: model.sha256,
       onBytes: (got, total) => {
         current = { key, got, total, unpacking: false };
         tell();

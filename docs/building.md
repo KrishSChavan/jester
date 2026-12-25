@@ -142,6 +142,8 @@ Jester › Run workflow**. The downloads are kept with the run for a week.
 | NVIDIA Parakeet TDT (speech recognition; downloaded on first run) | CC-BY-4.0 |
 | [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) v1.0 (his voice; downloaded on first run) | Apache-2.0 |
 | Silero VAD, NeMo TitaNet (downloaded on first run) | MIT, CC-BY-4.0 |
+| [Smart Turn v3.2](https://github.com/pipecat-ai/smart-turn), Pipecat's (whether you sound finished; downloaded on first run), and the port of its features (`desktop/src/main/turn`) | BSD-2-Clause; portions Apache-2.0 |
+| [onnxruntime-web](https://github.com/microsoft/onnxruntime), which runs it | MIT |
 | [ical.js](https://github.com/kewisch/ical.js), [ws](https://github.com/websockets/ws) | MPL-2.0, MIT |
 | Thinking orbs (`desktop/src/vendor/thinking-orbs`) | MIT |
 

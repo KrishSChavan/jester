@@ -299,6 +299,7 @@ function renderPictures() {
   $('behind-row').hidden = platform() !== 'darwin';
   $('assistantBehind').checked = settings.assistantBehind !== false;
   $('behind-hint').textContent = 'When the app he’s working in isn’t in front (his own window is over it, or you’ve gone to something else), he clicks and types in it where it is: nothing comes forward and your pointer stays put. Off, he brings the app to the front first. He still does that for a drag, and for a click that showed nothing the first time.';
+  $('smartTurn').checked = settings.smartTurn !== false;
   $('keepUnsureSpeech').checked = settings.keepUnsureSpeech === true;
   // Where things are in the apps he's worked in (app-map.js): this Mac's own.
   $('places-row').hidden = !desktop?.places;
@@ -1596,6 +1597,7 @@ $('agentScreenshots').addEventListener('change', (event) => save({ agentScreensh
 $('assistantBehind').addEventListener('change', (event) => save({ assistantBehind: event.target.checked }));
 $('places-clear').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'jester/desktop-app-map', op: 'clear' }));
 $('assistantWatch').addEventListener('change', (event) => save({ assistantWatch: event.target.checked }));
+$('smartTurn').addEventListener('change', (event) => save({ smartTurn: event.target.checked }));
 $('keepUnsureSpeech').addEventListener('change', (event) => save({ keepUnsureSpeech: event.target.checked }));
 $('duckMedia').addEventListener('change', (event) => save({ duckMedia: event.target.checked }));
 $('cloudHearing').addEventListener('change', (event) => save({ cloudHearing: event.target.checked }));

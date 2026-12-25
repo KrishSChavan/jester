@@ -96,6 +96,8 @@ export const SPEECH_MODELS = {
 /** Tells one person's voice from another's (voiceprint.js). */
 export const VOICE_MODEL = path.join(MODELS_DIR, 'nemo_en_titanet_small.onnx');
 export const VAD_MODEL = path.join(MODELS_DIR, 'silero_vad.onnx');
+/** Tells whether someone sounds finished (turn/service.js). Pipecat's Smart Turn v3.2, BSD-2-Clause. */
+export const TURN_MODEL = path.join(MODELS_DIR, 'smart-turn-v3.2-cpu.onnx');
 
 /**
  * The models Settings offers: without a choice, the first one downloaded. Light
