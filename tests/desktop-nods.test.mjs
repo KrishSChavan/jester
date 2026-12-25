@@ -230,6 +230,7 @@ function talk(t, { known = true, reply, canPause = true, commands = {}, assistan
   });
   const lines = () => memory.entries().map(({ who, text, cut }) => `${who}${cut ? ' (cut)' : ''}: ${text}`);
   return { ...s, get playing() { return s.playing; }, conversation, memory, assistant, asked, shown, logged, lines,
+    now: () => time,
     advance: (ms) => (s.pass(ms), (time += ms)),
     /** Their voice over his, surely theirs, before its words are known. */
     over: () => {
@@ -592,4 +593,168 @@ test('cut off, a line keeps whose words it held; and a chat picked up again stil
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ——— More than one thing at once ———
+
+test('a yes to what he asked a sentence or two back is still an answer: it took a moment to tell whose voice it was', async (t) => {
+  const k = talk(t, { reply: () => ({ say: 'Want me to book it? It’s at seven. It’s free. The weather should hold as well.', do: '' }) });
+  k.start();
+  await ticks(10);
+  await k.done();
+  // Begun as the question ended; two short sentences have gone by when it's known to be theirs.
+  const began = k.now();
+  k.conversation.hearing({ startedAt: began });
+  k.advance(700);
+  await k.done();
+  await k.done();
+  k.advance(300);
+  k.conversation.hearing({ startedAt: began, interrupt: true, verified: true });
+  k.conversation.heard('Yeah.', { startedAt: began });
+  await ticks(12);
+  assert.equal(k.asked.length, 2, 'his model gets the answer');
+  assert.match(k.asked[1].text, /yeah/i);
+});
+
+test('a yes to a question that ended his last line, over the next one of the same turn, is an answer', async (t) => {
+  for (const verified of [true, false]) {
+    const j = talk(t, { reply: () => ({ say: 'Sure. Want me to read it out too?', do: 'open my notes' }), commands: { run: async () => ({ outcome: { ok: true, text: 'Your notes are open now, on the list from this morning.' } }) } });
+    j.start('Jester, open my notes');
+    await ticks(10);
+    for (let n = 0; n < 4 && !/notes are open/.test(j.playing[0]?.text || ''); n += 1) await j.done();
+    assert.match(j.playing[0].text, /notes are open/);
+    j.advance(100);
+    const startedAt = verified ? j.over() : j.now();
+    if (!verified) j.conversation.hearing({ startedAt });
+    j.advance(300);
+    j.conversation.heard('Yeah.', { startedAt });
+    await ticks(12);
+    assert.equal(j.asked.length, 2, String(verified));
+  }
+});
+
+test('once what he asked is answered, aloud or by a tap, a nod over how it went is only a nod', async (t) => {
+  for (const tapped of [false, true]) {
+    let settle;
+    let run;
+    const j = talk(t, { reply: ({ text }) => (/Sam/.test(text) ? { say: '', do: 'send the email to Sam' } : { say: 'Hm?', do: '' }), commands: { risky: async () => true, run: () => new Promise((resolve) => (run = resolve)) } });
+    j.assistant.confirm = (label) => new Promise((resolve) => {
+      Object.assign(j.assistant, { asking: true, asked: { label } });
+      settle = resolve;
+      void j.conversation.ask(label);
+    });
+    j.assistant.answer = (yes) => {
+      Object.assign(j.assistant, { asking: false, asked: null });
+      j.conversation.answered(yes);
+      settle(yes === true);
+    };
+    j.conversation.heard('Jester, send the email to Sam', { startedAt: j.now() });
+    await ticks(20);
+    await DONE(j);
+    assert.ok(j.assistant.asking, 'he asks first');
+    j.advance(1200);
+    if (tapped) j.assistant.answer(true);
+    else j.conversation.heard('Yes.', { startedAt: j.now(), unsure: true });
+    await ticks(12);
+    j.advance(700);
+    run({ outcome: { ok: true, text: 'The email to Sam is on its way. He should have it soon.' } });
+    await ticks(20);
+    assert.match(j.playing[0].text, /on its way/);
+    j.advance(500);
+    const startedAt = j.over();
+    j.conversation.heard('Mm-hmm.', { startedAt });
+    await ticks(10);
+    assert.match(j.playing[0]?.text || '', /on its way/, `he goes on, ${tapped ? 'tapped' : 'said'}`);
+    assert.equal(j.asked.length, 1);
+  }
+});
+
+test('the pill hidden while he’s paused to hear something: that’s let go, and he isn’t left on pause', async (t) => {
+  const j = talk(t);
+  j.start();
+  await ticks(10);
+  const startedAt = j.over();
+  await ticks();
+  j.conversation.dismiss();
+  await ticks();
+  assert.deepEqual(j.shown.at(-1), { active: false, speaking: true }, 'hidden, and still to be talked over');
+  assert.equal(j.playing[0].text, 'The first is here.');
+  assert.equal(j.conversation.heard('Mm-hmm.', { startedAt }), undefined);
+  await DONE(j);
+  assert.deepEqual(j.lines(), ['you: tell me', `jester: ${LINE}`]);
+});
+
+test('the orb tapped off while he’s paused: he stays stopped, whatever the sound turns out to be', async (t) => {
+  const j = talk(t);
+  j.start();
+  await ticks(10);
+  await j.done();
+  const startedAt = j.over();
+  await ticks();
+  j.conversation.stopListening({ saying: true, startedAt });
+  j.conversation.notYours({ startedAt, type: 'ended' });
+  await ticks(10);
+  assert.deepEqual(j.playing, []);
+  assert.match(j.lines().at(-1), /^jester \(cut\): /);
+});
+
+test('something else begun while he’s paused for a nod: he waits for it, and “stop” stops him', async (t) => {
+  for (const [second, stops] of [['Stop.', true], ['What about lunch?', true], ['Right.', false]]) {
+    const j = talk(t);
+    j.start();
+    await ticks(10);
+    j.advance(600);
+    const first = j.over();
+    j.advance(300);
+    const next = j.now();
+    j.conversation.hearing({ startedAt: next });
+    j.conversation.hearing({ startedAt: next, interrupt: true, verified: true });
+    j.conversation.heard('Mm-hmm.', { startedAt: first });
+    await ticks(10);
+    assert.deepEqual(j.playing, [], `${second}: he doesn’t talk over it`);
+    j.conversation.heard(second, { startedAt: next });
+    await ticks(10);
+    assert.equal(j.lines().some((line) => line.startsWith('jester (cut)')), stops, second);
+    if (!stops) assert.equal(j.playing[0].text, 'The first is here.');
+  }
+});
+
+test('begun while he’s paused in a voice that isn’t surely theirs, or nothing at all, it doesn’t stop him', async (t) => {
+  for (const end of ['someone', 'unsure', 'nothing']) {
+    const j = talk(t);
+    j.start();
+    await ticks(10);
+    const first = j.over();
+    j.advance(300);
+    const next = j.now();
+    j.conversation.hearing({ startedAt: next });
+    if (end === 'nothing') j.conversation.notYours({ startedAt: next, type: 'ended' });
+    j.conversation.heard('Mm-hmm.', { startedAt: first });
+    await ticks(6);
+    if (end === 'someone') j.conversation.notYours({ startedAt: next, type: 'stranger' });
+    if (end === 'unsure') j.conversation.heard('pass the salt', { startedAt: next, unsure: true });
+    await ticks(10);
+    assert.equal(j.playing[0]?.text, 'The first is here.', end);
+    assert.equal(j.asked.length, 1, end);
+  }
+});
+
+test('someone else’s talk going on after a nod keeps him quiet a moment at most', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const j = talk(t);
+  j.start();
+  await ticks(10);
+  const first = j.over();
+  j.advance(300);
+  const next = j.now();
+  j.conversation.hearing({ startedAt: next });
+  j.conversation.heard('Mm-hmm.', { startedAt: first });
+  await ticks(6);
+  assert.deepEqual(j.playing, []);
+  for (let second = 0; second < 3; second += 1) {
+    t.mock.timers.tick(1000);
+    j.conversation.hearing({ startedAt: next });
+    await ticks(6);
+  }
+  assert.equal(j.playing[0]?.text, 'The first is here.');
 });

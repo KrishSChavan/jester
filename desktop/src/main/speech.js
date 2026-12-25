@@ -104,6 +104,7 @@ export function startSpeech({ log = () => undefined } = {}) {
     if (!ordinary) return;
     const finished = said.score > FINISHED;
     if (!finished) mine.held += 1;
+    mine.over = finished;
     child.postMessage({ type: finished ? 'over' : 'hold', pause: message.pause });
   }
 
@@ -158,7 +159,7 @@ export function startSpeech({ log = () => undefined } = {}) {
         return;
       }
       if (message?.type === 'heard') {
-        if (sounded && sounded.startedAt === message.startedAt && Number.isFinite(sounded.score)) message.sounded = { score: sounded.score, ms: sounded.ms, held: sounded.held };
+        if (sounded && sounded.startedAt === message.startedAt && Number.isFinite(sounded.score)) message.sounded = { score: sounded.score, ms: sounded.ms, held: sounded.held, ...(sounded.over ? { over: true } : {}) };
         // Every score, for tuning voiceprint.js against a real voice.
         // The voiceprint's own score too, when what was learned from use raised it.
         const raised = typeof message.enrolled === 'number' && message.score - message.enrolled >= 0.005 ? `, ${message.enrolled.toFixed(2)} by the voiceprint alone` : '';

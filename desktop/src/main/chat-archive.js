@@ -69,7 +69,7 @@ function keptLine(entry, fallbackAt, { follows = '' } = {}) {
   const sources = secret ? [] : sourcesOf(entry?.sources);
   const cards = secret ? [] : keptCards(entry?.cards);
   // Kept too: that it held someone else's words (a calendar's titles), so a chat picked up again is as careful.
-  return { who, text: secret ? `Left out: this held ${secret}.` : text, at, ...(secret ? { hidden: true } : {}), ...(!secret && keptCard(entry?.card) ? { card: keptCard(entry.card) } : {}), ...(cards.length ? { cards } : {}), ...(sources.length ? { sources } : {}), ...(entry?.untrusted ? { untrusted: true } : {}), ...(who === 'jester' && entry?.unasked ? { unasked: true } : {}), ...(entry?.google ? { google: true } : {}) };
+  return { who, text: secret ? `Left out: this held ${secret}.` : text, at, ...(secret ? { hidden: true } : {}), ...(!secret && keptCard(entry?.card) ? { card: keptCard(entry.card) } : {}), ...(cards.length ? { cards } : {}), ...(sources.length ? { sources } : {}), ...(entry?.untrusted ? { untrusted: true } : {}), ...(who === 'jester' && entry?.unasked ? { unasked: true } : {}), ...(entry?.google ? { google: true } : {}), ...(who === 'jester' && entry?.cut ? { cut: true } : {}), ...(entry?.forgot ? { forgot: true } : {}) };
 }
 
 /**
@@ -269,7 +269,7 @@ export function checkedChat(chat) {
     if (secret) return { who, text: `Left out: this held ${secret}.`, at, hidden: true };
     const sources = sourcesOf(line?.sources);
     const cards = keptCards(line?.cards);
-    return { who, text, at, ...(keptCard(line?.card) ? { card: keptCard(line.card) } : {}), ...(cards.length ? { cards } : {}), ...(sources.length ? { sources } : {}), ...(line?.untrusted ? { untrusted: true } : {}), ...(who === 'jester' && line?.unasked === true ? { unasked: true } : {}), ...(line?.google === true ? { google: true } : {}) };
+    return { who, text, at, ...(keptCard(line?.card) ? { card: keptCard(line.card) } : {}), ...(cards.length ? { cards } : {}), ...(sources.length ? { sources } : {}), ...(line?.untrusted ? { untrusted: true } : {}), ...(who === 'jester' && line?.unasked === true ? { unasked: true } : {}), ...(line?.google === true ? { google: true } : {}), ...(who === 'jester' && line?.cut === true ? { cut: true } : {}), ...(line?.forgot === true ? { forgot: true } : {}) };
   });
   const title = typeof chat.title === 'string' ? chat.title.replace(/\s+/g, ' ').trim().slice(0, TITLE_CHARS) : '';
   const device = typeof chat.device === 'string' ? chat.device.slice(0, 80) : '';

@@ -147,8 +147,8 @@ export function createModelJob({ job, local, keepAlive, saved = loadConnections,
       ...(streams(connection) || Number.isFinite(options.maxElapsedMs) ? {} : { maxElapsedMs: LONG_WHOLE_MS }) };
   }
 
-  /** A reply that ran out of room, for a caller that can use what there is of it (`keepPartial`): its words, and nothing it called. */
-  const partly = (err, options) => (options.keepPartial && err?.code === 'model_output_truncated' && err.partial ? { json: null, text: err.partial, content: [{ type: 'text', text: err.partial }], calls: [], partial: true, provider: err.provider, model: err.model, usage: null } : null);
+  /** A reply that ran out of room, for a caller that can use what there is of it (`keepPartial`): its words, and nothing it called (`undone`: it had begun to). */
+  const partly = (err, options) => (options.keepPartial && err?.code === 'model_output_truncated' && (err.partial || err.calling) ? { json: null, text: err.partial, content: [{ type: 'text', text: err.partial || '…' }], calls: [], partial: true, ...(err.calling ? { undone: true } : {}), provider: err.provider, model: err.model, usage: null } : null);
 
   async function ask(options) {
     const picture = options.images?.length > 0;
@@ -217,6 +217,8 @@ export function createModelJob({ job, local, keepAlive, saved = loadConnections,
       throw Object.assign(new Error(noModel(job, (await local()).uses.includes(job))), { code: 'model_pool_empty' });
     }
     if (failed && UNAVAILABLE.has(failed.code)) log(`${what}: the saved models are out for now (${failed.message}), so this computer’s takes it`);
+    // It does one thing at a time: whoever asked for something that can wait is told.
+    options.onHere?.();
     try {
       return await localPool(await sized(options, await localOne()));
     } catch (err) {

@@ -250,6 +250,22 @@ test('not finished, it’s listened on for past 0.6 s, but no longer than a seco
   assert.ok(Math.abs(heard.endedAt - heard.startedAt - 2000) < 150);
 });
 
+test('a word begun just as the long pause runs out isn’t cut off from the rest', async () => {
+  const s = service();
+  await s.begin();
+  await s.feed(2);
+  await s.feed(0.35, 0);
+  await s.post({ type: 'hold', pause: s.all('turn')[0].pause });
+  await s.feed(1.1, 0);
+  await s.feed(1);
+  assert.equal(s.all('heard').length, 0);
+  await s.feed(0.35, 0);
+  assert.equal(s.all('turn').length, 2, 'the same turn, judged again');
+  await s.post({ type: 'over', pause: s.all('turn')[1].pause });
+  await flush();
+  assert.ok(s.all('heard')[0].seconds > 3);
+});
+
 test('talking again after it, they’re still in the same turn, which is judged again whole', async () => {
   const s = service();
   await s.begin();
@@ -339,7 +355,7 @@ test('speech.js: finished talk ends it, unfinished holds it, and a command or a 
   talk = true;
   assert.deepEqual(await said(), ['over 4']);
   child.emit('message', { type: 'heard', text: 'I was thinking', startedAt: 5, score: null });
-  assert.deepEqual(heard[0].sounded, { score: 0.9, ms: 40, held: 2 });
+  assert.deepEqual(heard[0].sounded, { score: 0.9, ms: 40, held: 2, over: true });
   score = null;
   assert.deepEqual(await said(), []);
   speech.stopListening();
@@ -392,6 +408,39 @@ test('the log says how it sounded, and how long that took to tell', async () => 
   await j.conversation.heard('Jester, and you?', { startedAt: j.at(), lag: 640 });
   assert.doesNotMatch(j.logged.findLast((line) => line.startsWith('turn:')), /sounded/);
   j.done();
+});
+
+test('a turn that ended early: words begun right after it go on from it with no name, and later ones don’t', async () => {
+  for (const [over, after, taken] of [[true, 150, true], [false, 150, false], [true, 700, false]]) {
+    const asked = [];
+    const j = jester({ chat: (request) => (asked.push(request.text), new Promise(() => undefined)) });
+    const startedAt = j.at();
+    j.conversation.heard('Jester, I was thinking about the trip', { startedAt, lag: 380, sounded: { score: 0.9, ms: 50, held: 0, over } });
+    await wait(5);
+    j.pass(after);
+    j.conversation.heard('the one to Lisbon in the spring', { startedAt: j.at() });
+    await wait(5);
+    assert.equal(asked.some((text) => /Lisbon/.test(text)), taken, `${over} ${after}`);
+    j.done();
+  }
+});
+
+test('told to go, or tapped off, a turn that ended early leaves nothing open behind it', async () => {
+  for (const how of ['Bye Jester.', 'Jester, go away.', 'tapped']) {
+    const asked = [];
+    const j = jester({ chat: async (request) => (asked.push(request.text), { say: 'I see what you mean.', do: '' }) });
+    await j.conversation.heard('Jester, how are you?', { startedAt: j.at() });
+    j.pass(3000);
+    const startedAt = j.at();
+    j.pass(900);
+    if (how === 'tapped') j.conversation.stopListening({ saying: true, startedAt });
+    const words = how === 'tapped' ? 'and what about the trip' : how;
+    j.conversation.heard(words, { startedAt, lag: 380, sounded: { score: 0.9, ms: 50, held: 0, over: true } });
+    j.pass(150);
+    await j.conversation.heard('did you feed the cat', { startedAt: j.at() });
+    assert.equal(asked.some((text) => /cat/.test(text)), false, how);
+    j.done();
+  }
 });
 
 // ——— The download ———

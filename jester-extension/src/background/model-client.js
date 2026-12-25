@@ -750,10 +750,14 @@ export class ModelTimeoutError extends Error {
 }
 
 export class ModelTruncatedError extends Error {
-  /** @param {string} [partial]  what it had written, for a caller that can use part of a reply (`keepPartial`) */
-  constructor(provider, partial = '') {
+  /**
+   * @param {string} [partial]  what it had written, for a caller that can use part of a reply (`keepPartial`)
+   * @param {boolean} [calling]  and it had begun to call a tool
+   */
+  constructor(provider, partial = '', calling = false) {
     super(`${PROVIDER_NAMES[provider] || 'The model'} reached its response limit before completing an action. The task is paused.`);
     Object.defineProperty(this, 'partial', { value: partial, enumerable: false });
+    Object.defineProperty(this, 'calling', { value: calling, enumerable: false });
     this.name = 'ModelTruncatedError';
     this.code = 'model_output_truncated';
     this.provider = provider;
@@ -1232,7 +1236,7 @@ async function requestOnce({ env, config = normalizeModelConfig(env), system, pr
       }
       let data;
       try { data = JSON.parse(body); } catch { throw new Error('The provider returned an invalid JSON response.'); }
-      if (truncated(config, data)) throw new ModelTruncatedError(config.provider, extractText(config, data));
+      if (truncated(config, data)) throw new ModelTruncatedError(config.provider, extractText(config, data), Array.isArray(data?.content) && data.content.some((block) => block?.type === 'tool_use'));
       if (config.protocol === 'anthropic' && data.stop_reason === 'refusal') {
         throw Object.assign(new Error('Claude declined this step. The task is paused.'),
           { code: 'model_refusal', retryable: false });

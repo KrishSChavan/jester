@@ -64,6 +64,8 @@ const EARLY_SILENCE_S = 0.3;
  * when it was finished and only sounded as if it weren't.
  */
 const MAX_PAUSE_S = 1.5;
+/** And a sound begun as that runs out is given this long to be a word. */
+const BEGUN_S = 0.4;
 /** How much of a turn is listened to for that: Smart Turn reads its last eight seconds. */
 const TURN_S = 8;
 /** Partial text is re-decoded from the audio so far this often while someone talks. */
@@ -717,8 +719,9 @@ async function audio(samples) {
         continue;
       } else return void (await finish(utterance()));
     }
-    // They didn't sound finished, and have said nothing more all the same.
-    if (state.waiting && quietFor() >= MAX_PAUSE_S) {
+    // They didn't sound finished, and have said nothing more all the same. Not on a sound that's just begun: it may be
+    // the word they were after, which the detector takes a quarter of a second to know for one.
+    if (state.waiting && quietFor() >= MAX_PAUSE_S + (state.softRun ? BEGUN_S : 0)) {
       endOverheard({ quiet: quietFor() });
       continue;
     }

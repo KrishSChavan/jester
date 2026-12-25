@@ -1312,7 +1312,7 @@ function showConversation(voice, key = 'local') {
   toneFollows(voice);
   duckFollows(voice);
   if (voice.phase === 'speaking') speech?.setSpeaking(!voice.done);
-  else if (voice.active === false || voice.start) speech?.setSpeaking(false);
+  else if (voice.active === false || voice.start) speech?.setSpeaking(voice.speaking === true);
   const message = { type: MSG.VOICE, voice: { position: 'bottom-center', ...voice } };
   // On a server, a chat per device: its frames go to the pages showing that chat, and to the computer it's talked
   // through, for its own pill: there his window may be closed, or behind other apps (the computer says which:

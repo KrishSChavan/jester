@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { askModel, createConversation, foldNotes, personaPrompt, saidSoFar, warmOllama } from '../desktop/src/main/conversation.js';
 import { brainPrompt, CHAT, LENGTH, sentencesSoFar } from '../desktop/src/main/brain.js';
+import { bearsOn } from '../desktop/src/main/vault-memory.js';
 import { createConversationLog } from '../desktop/src/main/conversation-log.js';
 import { createModelJob, LOCAL_USES, LONG_WHOLE_MS } from '../desktop/src/main/model-jobs.js';
 import { createOllamaWindow, ENOUGH } from '../desktop/src/main/ollama-window.js';
@@ -101,7 +102,7 @@ test('the notes are kept with the conversation, on disk too, and go when it does
   assert.equal(log.notes(), null);
   log.add('you', 'hello');
   log.keepNotes({ chat: log.chatId(), text: 'y', covers: 1 });
-  log.dropNotes();
+  log.forgot(() => false);
   assert.equal(log.notes(), null);
   fs.rmSync(dir, { recursive: true });
 });
@@ -237,6 +238,97 @@ test('notes of an email read out stay other people’s words, and their Google d
   assert.notEqual(JSON.stringify(seen), plain, 'overheard, it asks first');
   j.done();
   k.done();
+});
+
+test('what may be made by this computer’s model is let go when you speak: a tight free plan’s, and Google data', async () => {
+  for (const [model, more, here, gone] of [[{ plan: 'free', tpm: 8000 }, {}, true, true], [{ plan: 'free', tpm: 250000 }, { google: true }, true, true], [{ plan: 'free', tpm: 250000 }, { google: true }, false, false]]) {
+    const j = jester({ model, lines: talk(60).map((line) => ({ ...line, text: line.text.repeat(12), more })), notes: (request) => (here && request.onHere(), new Promise(() => undefined)) });
+    await j.conversation.told('And then?', { typed: true });
+    await until(() => j.folds.length === 1);
+    j.conversation.hearing({ startedAt: Date.now(), verified: true });
+    // Google data may go to a paid model instead, whose request holds nothing up.
+    assert.equal(j.folds[0].signal.aborted, gone);
+    j.done();
+  }
+});
+
+test('while someone’s in the middle of saying something, no notes are begun; talk that wasn’t to him doesn’t lose them', async () => {
+  const j = jester({ model: { plan: 'local', window: 9000 }, rest: 6500, lines: talk(60) });
+  await j.conversation.told('And then?', { typed: true });
+  const startedAt = Date.now() + 10000;
+  j.conversation.hearing({ startedAt });
+  await wait(60);
+  assert.equal(j.folds.length, 0);
+  j.conversation.heard('pass me the salt would you', { startedAt, unsure: true });
+  await until(() => j.folds.length === 1);
+  j.done();
+});
+
+test('what you had him forget goes from the notes and isn’t shown to whoever makes them again', async () => {
+  const lines = talk(60);
+  lines[4].text = 'My sister Maya is getting divorced from Tom.';
+  for (const [out, gone] of [[{ ok: true, count: 1, text: 'Forgotten.' }, true], [{ ok: true, count: 0, text: 'Nothing was kept.' }, true], [{ ok: true, count: 0, text: 'Okay, I’ve left it.' }, false]]) {
+    const j = jester({ model: { plan: 'local', window: 9000 }, rest: 6500, lines, notes: async (request) => (request.lines.some((line) => /divorced/.test(line.text)) ? 'Maya is getting divorced.' : 'They talked.'), vaultMemory: { ready: () => true, recall: async () => ({ block: '', used: [] }), forget: async ({ confirm }) => (gone || assert.equal(await confirm('Forget “Maya”'), false), out) }, assistant: { asking: false, running: false, answer() {}, cancel() {}, confirm: async () => false } });
+    await j.conversation.told('And then?', { typed: true });
+    await until(() => /divorced/.test(j.memory.notes()?.text));
+    await j.conversation.told('Forget what I told you about Maya’s divorce.', { typed: true });
+    if (gone) assert.doesNotMatch(j.memory.notes()?.text ?? '', /divorced/);
+    await until(() => j.memory.notes());
+    assert.equal(/divorced/.test(j.memory.notes().text), !gone);
+    assert.ok(j.memory.current(Infinity).some((line) => /divorced/.test(line.text)), 'the conversation itself is theirs to delete');
+    j.done();
+  }
+});
+
+test('having him forget one thing takes its own lines, his answer to it and no others; the marks last as the chat does', async () => {
+  const about = bearsOn('Okay, forget that I’m going to the dentist on Tuesday.');
+  assert.equal(about('I’m going to the dentist on Tuesday.'), true);
+  for (const line of ['Maya is going to Boston on Friday, and I pick her up at six.', 'The physics report is due on Tuesday.', 'Okay, six on Friday.']) assert.equal(about(line), false, line);
+  assert.equal(bearsOn('Forget what I told you about Maya’s divorce')('Maya is going to Boston'), false);
+  // What's said of it after, without the name; and only who it's about, when that's all they said.
+  const divorce = bearsOn('Forget that Maya is getting divorced.');
+  assert.equal(divorce('Rough. The divorce goes to court on March 3.'), true);
+  assert.equal(divorce('Maya lands on Friday at six.'), false);
+  assert.equal(bearsOn('Forget that my sister is pregnant.')('The pregnancy’s a secret till March.'), true);
+  assert.equal(bearsOn('Forget that my sister is pregnant.')('My sister lands on Friday.'), false);
+  assert.equal(bearsOn('Forget what I said about Maya')('Maya lands on Friday at six.'), true);
+  assert.equal(bearsOn('Forget that'), null);
+  const j = jester({ lines: talk(4), vaultMemory: { ready: () => true, recall: async () => ({ block: '', used: [] }), forget: async () => ({ ok: true, count: 1, text: 'Done. I’ve forgotten “Maya is getting divorced”.' }) } });
+  await j.conversation.told('I hear Maya is getting divorced.', { typed: true });
+  await j.conversation.told('Forget what I told you about Maya getting divorced.', { typed: true });
+  j.memory.add('jester', 'Reminder: leave for the airport at 4:15.', { unasked: true });
+  await j.conversation.told('What’s next?', { typed: true });
+  const kept = () => j.memory.current(Infinity).filter((line) => !line.forgot).map((line) => line.text);
+  assert.ok(!kept().some((text) => /divorced/.test(text)), kept().join(' / '));
+  assert.ok(kept().some((text) => /airport/.test(text)), 'a reminder told since is no part of it');
+  assert.ok(kept().includes('What’s next?') && kept().at(-1) === 'Right you are.');
+  const lines = j.memory.entries();
+  j.memory.restore(lines, 'again');
+  assert.ok(!kept().some((text) => /divorced/.test(text)), 'carried on later');
+  j.done();
+});
+
+test('a code said again is left out with it, and an ordinary line after a password’s mention isn’t', () => {
+  const prompt = (lines, before) => foldRequest('', lines.map(([who, text]) => ({ who, text })), before).prompt;
+  assert.doesNotMatch(prompt([['you', 'My PIN is 4821.'], ['jester', '4821, got it. I won’t write it down.']]), /4821/);
+  assert.doesNotMatch(prompt([['jester', 'What’s your PIN?'], ['you', '4821'], ['jester', 'Okay, 4821.']]), /4821/);
+  assert.doesNotMatch(prompt([['you', '4821'], ['jester', 'Okay, 4821.']], { who: 'jester', text: 'What’s your PIN?' }), /4821|What’s your PIN/);
+  // However it's given; and what's said beside it, or a zip code, is kept.
+  for (const given of ['It’s 4821, but don’t write it down.', '4821, and don’t write it down.', '4 8 2 1', 'Okay so 4 8 2 1']) assert.doesNotMatch(prompt([['jester', 'What’s your PIN?'], ['you', given]]), /4 ?8 ?2 ?1/, given);
+  assert.doesNotMatch(prompt([['jester', 'What’s the verification code they sent you?'], ['you', 'Okay, it says 482913.'], ['jester', '482913, typing it.']]), /482913/);
+  assert.doesNotMatch(prompt([['you', 'my PIN is'], ['you', '4821']]), /4821/);
+  const wifi = prompt([['you', 'The wifi password is bluemoon22. Dana, the host, is on 512-555-0188.'], ['jester', 'Okay, Dana’s number is 512-555-0188.'], ['jester', 'So the network takes bluemoon22.']]);
+  assert.doesNotMatch(wifi, /bluemoon22/);
+  assert.equal(wifi.match(/512-555-0188/g)?.length, 2);
+  assert.match(prompt([['jester', 'What’s your zip code?'], ['you', '94110'], ['jester', 'Where did you leave your keys?'], ['you', 'On Maya’s desk.']]), /94110[^]*Maya’s desk/);
+  assert.match(prompt([['you', 'I need to change my bank password'], ['jester', 'Dinner with Maya is at 7:30 on December 28.']]), /7:30 on December 28/);
+});
+
+test('a password, a code or a PIN goes into no notes, nor the answer to being asked for one', () => {
+  for (const said of ['My bank password is hunter2horse', 'The verification code is 482913', 'My PIN is 4821']) assert.doesNotMatch(foldRequest('', [{ who: 'you', text: said }]).prompt, /hunter2horse|482913|4821/, said);
+  assert.doesNotMatch(foldRequest('', [{ who: 'jester', text: 'What’s your PIN?' }, { who: 'you', text: '4821' }]).prompt, /4821/);
+  assert.match(foldRequest('', [{ who: 'you', text: 'Dinner’s at 7:30 with Maya' }]).prompt, /7:30 with Maya/);
+  assert.doesNotMatch(notesIn({ notes: 'They like tea. Their PIN is 4821.' }), /4821/);
 });
 
 test('without a size from Ollama, or with nothing to make them, no notes are made and all goes on as it did', async () => {
@@ -406,6 +498,48 @@ test('a reply that runs out of room is used as far as its last whole sentence, a
   assert.equal(reply.say, 'There was a keeper. He hated the sea.');
   assert.equal(reply.do, '');
   await assert.rejects(ask({ system: 'S', prompt: 'hi' }), (err) => err === cut, 'whoever can’t use part of one is told');
+});
+
+test('one that runs out of room with something to do in it says that isn’t done, whatever it said before', async () => {
+  for (const [partial, undone, text = 'Go on'] of [
+    // Kept from their own words whatever he wrote of it, and a claim cut off before what it claims.
+    ['{"say":"Got it, I’ll remember that.","do":"","remember":"the long text th', false, 'Remember this: the long text that goes on'],
+    ['{"say":"I’ve put it in your biology notes. Photosynthesis turns light into sugar. It ta', true, 'Explain photosynthesis and add it to my biology notes'],
+    ['{"say":"Travellers noted its height with awe. When it sounds hollow it’s done. It sto', false, 'Tell me about the lighthouse'],
+    ['{"say":"I’ve set a reminder for the dentist. I’ve added milk to your list. And la', false, 'What have you done for me today?'],
+    ['{"say":"Done, it’s in your notes.","do":"","note":{"title":"Photosynthesis","add":"Photosynthesis is', true], ['{"say":"Writing to Sam now.","do":"write an email to Sam saying', true], ['{"say":"There was a keeper. He hated the sea. One ni', false]]) {
+    const { ask } = job({ reply: () => { throw Object.assign(new Error('limit'), { code: 'model_output_truncated', partial, provider: 'ollama', model: 'q' }); } });
+    const reply = await askModel({ request: ask, text, history: [] });
+    assert.equal(/isn’t done after all/.test(reply.say), undone, partial);
+    assert.equal(reply.do, '');
+    assert.ok(!reply.note);
+  }
+});
+
+test('with Claude and his tools too: a story cut short is said once, and a tool cut short isn’t claimed', async () => {
+  const cut = (partial, calling = false) => Object.assign(new Error('limit'), { code: 'model_output_truncated', partial, calling, provider: 'anthropic', model: 'm' });
+  for (const [err, said] of [[cut('There was a keeper. He hated the sea. One ni'), /^There was a keeper\. He hated the sea\.$/], [cut('I’ve put it in your notes.', true), /in your notes\. Sorry, .*isn’t done after all/]]) {
+    const { ask } = job({ models: [claude], reply: () => { throw err; } });
+    const j = jester({ brain: { ready: async () => true, ask } });
+    await j.conversation.told('A long one, please', { typed: true });
+    assert.match(j.memory.current(5).at(-1).text, said);
+    assert.equal(j.asked.length, 0, 'no second model is asked');
+    j.done();
+  }
+});
+
+test('cut short after something else was done, he says only the last part isn’t', async () => {
+  const replies = [
+    () => ({ text: 'Texting her now.', content: [{ type: 'text', text: 'Texting her now.' }, { type: 'tool_use', id: 't1', name: 'use_computer', input: { task: 'text Mom that I’m running late' } }], calls: [{ id: 't1', name: 'use_computer', input: { task: 'text Mom that I’m running late' } }] }),
+    () => { throw Object.assign(new Error('limit'), { code: 'model_output_truncated', partial: 'Mom’s been told.', calling: true, provider: 'anthropic', model: 'm' }); }
+  ];
+  const { ask } = job({ models: [claude], reply: () => replies.shift()() });
+  const j = jester({ brain: { ready: async () => true, ask } });
+  await j.conversation.told('Text Mom that I’m running late, then write an essay on tides in my notes', { typed: true });
+  const line = j.memory.current(5).at(-1).text;
+  assert.match(line, /^Mom’s been told\. .*that part isn’t done\.$/);
+  assert.doesNotMatch(line, /after all/);
+  j.done();
 });
 
 test('a reply being written may take longer than the ten seconds it has to begin', async () => {

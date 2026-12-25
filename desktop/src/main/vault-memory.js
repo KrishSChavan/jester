@@ -1113,6 +1113,29 @@ function saysIt(item, asked) {
   return false;
 }
 
+/** Words any two lines may share, by their first four letters: when it was, and what's said of anything. */
+const COMMON = new Set(['okay', 'goin', 'gonn', 'gett', 'got', 'make', 'maki', 'made', 'come', 'comi', 'came', 'went', 'take', 'taki', 'took', 'tell', 'talk', 'mean', 'real', 'thin', 'good', 'new', 'mond', 'tues', 'wedn', 'thur', 'frid', 'satu', 'sund', 'toda', 'tomo', 'yest', 'morn', 'afte', 'even', 'nigh', 'week', 'mont', 'year', 'hour', 'time', 'day']);
+/** Who it's about, rather than what: there's more said of them than the one thing. */
+const WHO = new Set(['sist', 'brot', 'moth', 'mom', 'mum', 'fath', 'dad', 'pare', 'wife', 'husb', 'part', 'girl', 'boyf', 'frie', 'room', 'boss', 'son', 'daug', 'cous', 'aunt', 'uncl', 'gran', 'prof', 'neig']);
+/**
+ * Whether a line of the conversation bears on what they asked to be forgotten: it shares a word of what that was
+ * ("Maya's divorce": "the divorce goes to court"), two of a long asking's. Who it's about is only enough when that's
+ * all they said ("forget about Maya"). Null when the asking has no telling words ("forget that").
+ */
+export function bearsOn(asked) {
+  const all = [...tellingWords(asked)];
+  if (!all.length) return null;
+  const names = new Set([...plain(asked).matchAll(/(?<=[\p{L}\p{N},;:'’] )\p{Lu}[\p{L}\p{N}]{2,}/gu)].map(([word]) => word.toLowerCase().slice(0, 4)));
+  const what = all.filter((word) => !COMMON.has(word) && !WHO.has(word) && !names.has(word));
+  const who = all.filter((word) => WHO.has(word) || names.has(word));
+  const words = what.length ? what : who.length ? who : all;
+  const least = what.length > 3 ? 2 : what.length || who.length ? 1 : all.length;
+  return (line) => {
+    const has = tellingWords(line);
+    return words.filter((word) => has.has(word)).length >= least;
+  };
+}
+
 const numbered = (items) => items.map((item, index) => `${index + 1}. ${item}`).join('\n') || '(none)';
 /** The numbers picked from a list of `size`, as indexes: whole, in range, once each. */
 const pickedOf = (list, size) => [...new Set(listOf(list).filter((n) => Number.isInteger(n) && n >= 1 && n <= size))].map((n) => n - 1);
