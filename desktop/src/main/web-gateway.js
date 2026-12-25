@@ -23,6 +23,7 @@ import { WebSocketServer } from 'ws';
 import { resolveFile, ROOTS } from './files.js';
 import { cleanBuild, phoneAppBuild } from './build-stamp.js';
 import { PHONE_TASK_BYTES } from './phone-tasks.js';
+import { voiceNamed } from './voice/voices.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(here, '../web');
@@ -817,6 +818,11 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
     get voiceMadeThere() {
       return !!voiceClient?.makesVoice;
     },
+    /**
+     * The voice he has where he's talked to: his iPhone app makes only Kokoro's (VoiceMaker.swift), and what's made here
+     * for it, a piece it couldn't or all of them, is in the same one, or he'd be two men in one answer.
+     */
+    voiceFor: (voice) => (phoneAppBuild(voiceClient?.agent) ? voiceNamed(voice).id : voice),
     /** Which client that is, for how quickly it makes it (a Mac's and a phone's differ): '' when none does. */
     get voiceMaker() {
       return voiceClient?.makesVoice ? `${voiceClient.role}:${voiceClient.device?.id || voiceClient.id}` : '';
@@ -914,7 +920,7 @@ export function createRemoteVoicePage(gateway, { log = () => undefined } = {}) {
      * `queued`: played as what's playing there ends, with no gap and no round trip between. `made`: a piece the
      * client made and kept (createRemoteVoice), played from there.
      */
-    play(bytes, type, { queued = false, made, near = 0 } = {}) {
+    play(bytes, type, { queued = false, made, near = 0, onFrom } = {}) {
       if (!queued) finish();
       plays += 1;
       const id = plays;
@@ -922,7 +928,7 @@ export function createRemoteVoicePage(gateway, { log = () => undefined } = {}) {
       let refused = () => undefined;
       const ended = new Promise((resolve, reject) => {
         refused = reject;
-        playing.set(id, { resolve, limit: setTimeout(() => finish(id), PLAY_LIMIT_MS) });
+        playing.set(id, { resolve, onFrom, limit: setTimeout(() => finish(id), PLAY_LIMIT_MS) });
       });
       // Sent a moment later, after what's being asked meanwhile: the next piece's `make` goes before this one's
       // `play`. A phone's page is held up as its first sound starts (2.5 s in a simulator, 2026-12-08), and a
@@ -948,6 +954,7 @@ export function createRemoteVoicePage(gateway, { log = () => undefined } = {}) {
       if (report?.voice) log('web voice:', report.voice);
       // What the listening orb on his website found to follow (home.js micTone).
       if (report?.orb) log('web orb:', report.orb);
+      if (Number.isFinite(report?.from)) playing.get(report.of)?.onFrom?.(report.from);
       if (report?.gone) finish();
       else if (report?.ended !== undefined && playing.has(report.ended)) finish(report.ended);
     }
@@ -972,11 +979,12 @@ export function createRemoteVoice(gateway, local, { voice = () => undefined, now
     },
     async sound(text, options = {}) {
       const started = now();
-      const made = gateway.voiceMadeThere ? await gateway.make(text, { ...options, voice: voice() }) : null;
+      const his = gateway.voiceFor?.(voice()) ?? voice();
+      const made = gateway.voiceMadeThere ? await gateway.make(text, { ...options, voice: his }) : null;
       if (options.signal?.aborted) return null;
       // How long it took, round trip and all: what the speaker cuts the first sentence by.
       if (made) return { made: made.made, bytes: null, type: 'audio/wav', seconds: made.seconds, tookMs: now() - started };
-      return local.sound(text, options);
+      return local.sound(text, his === voice() ? options : { ...options, voice: his });
     },
     /** Whether what was made there is still there to play again (speaker.js, after a pause). */
     keeps: (made) => !!gateway.keepsMade?.(made),

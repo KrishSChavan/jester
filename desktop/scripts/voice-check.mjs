@@ -1,6 +1,6 @@
 /**
- * How Jester sounds, and how soon: his real voice (kokoro.js and voice/service.js,
- * Kokoro on this computer) making the kinds of line he says, as the speaker
+ * How Jester sounds, and how soon: his real voice (Kokoro, or Phonon, on this
+ * computer: voice/engine.js) making the kinds of line he says, as the speaker
  * makes them (a sentence at a time: speaker.js), each then read back by his own
  * recognizer to see that the words are there.
  *
@@ -9,8 +9,10 @@
  *   npm run voice-check -- --play          played aloud as well (macOS), for a person's ear
  *   npm run voice-check -- --pace 0.93     at the pace he takes with someone low (1.08: in a hurry; mood.js)
  *   npm run voice-check -- "Any line."     a line of your own
+ *   npm run voice-check -- --both          every line from Kokoro and from Phonon, saved side by side as WAV files to
+ *                                          compare by ear (--voice phonon-hugh: that one of Phonon's; --save folder: where)
  *
- * Nothing is sent anywhere and it costs nothing: both models run here. Reading it
+ * Nothing is sent anywhere and it costs nothing: the models run here. Reading it
  * back catches words dropped, figures left unsaid and a voice that makes no sound;
  * whether he sounds pleasant only an ear can say (`--play`).
  */
@@ -34,7 +36,8 @@ if (!process.versions.electron) {
   const { app, utilityProcess } = await import('electron');
   const { startKokoro } = await import('../src/main/kokoro.js');
   const { runsOn, spokenLine, spokenPieces } = await import('../src/main/speaker.js');
-  const { kokoroInstalled, kokoroThreads, voiceNamed } = await import('../src/main/voice/voices.js');
+  const { startPhonon } = await import('../src/main/phonon.js');
+  const { kokoroInstalled, kokoroThreads, phononInstalled, PHONON_VOICES, voiceChosen, voiceNamed, wav } = await import('../src/main/voice/voices.js');
   const { pickModel } = await import('../src/main/speech/models.js');
   app.setName('Jester');
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'jester-voice-'));
@@ -44,7 +47,7 @@ if (!process.versions.electron) {
   const flags = process.argv.slice(2);
   const flag = (name) => flags.includes(name);
   const named = (name) => (flags.includes(name) ? flags[flags.indexOf(name) + 1] : undefined);
-  const own = flags.filter((arg, index) => !arg.startsWith('--') && !['--voice', '--pace'].includes(flags[index - 1]));
+  const own = flags.filter((arg, index) => !arg.startsWith('--') && !['--voice', '--pace', '--save'].includes(flags[index - 1]));
   const pace = Number(named('--pace')) || 1;
 
   /** The kinds of thing he says: short, long, with figures, names and a list. `hear`: what must be heard back; `never`: what mustn't. */
@@ -98,9 +101,15 @@ if (!process.versions.electron) {
   app.whenReady().then(async () => {
     let failed = 0;
     try {
-      if (!kokoroInstalled()) throw new Error('Kokoro isn’t downloaded. In desktop/ run: npm run models -- kokoro');
-      const chosen = voiceNamed(named('--voice'));
-      const kokoro = startKokoro({ fork: (file) => utilityProcess.fork(file, [], { serviceName: 'Jester voice (voice-check)', stdio: 'pipe' }), voice: () => chosen.id, log: (...parts) => console.log('  ', ...parts) });
+      const asked = voiceChosen(named('--voice'));
+      const phonon = asked.engine === 'phonon' ? asked : PHONON_VOICES[0];
+      const both = flag('--both');
+      /** Who says the lines: one of them, or with --both, one of each. */
+      const voices = both ? [voiceNamed(named('--voice')), phonon] : [asked];
+      if (voices.some((voice) => voice.engine !== 'phonon') && !kokoroInstalled()) throw new Error('Kokoro isn’t downloaded. In desktop/ run: npm run models -- kokoro');
+      if (voices.some((voice) => voice.engine === 'phonon') && !phononInstalled()) throw new Error('Phonon isn’t downloaded. In desktop/ run: node scripts/fetch-models.mjs phonon');
+      const saving = both || flag('--save') ? path.resolve(named('--save') || path.join(desktop, 'voice-samples')) : '';
+      if (saving) fs.mkdirSync(saving, { recursive: true });
       const model = pickModel(undefined);
       const hearing = model ? utilityProcess.fork(path.join(desktop, 'src/main/speech/service.js'), [], { serviceName: 'Jester speech (voice-check)', stdio: 'pipe' }) : null;
       let heardNext = null;
@@ -112,28 +121,40 @@ if (!process.versions.electron) {
           hearing.postMessage({ type: 'transcribe', samples });
         });
 
-      console.log(`Jester’s voice: Kokoro, ${chosen.name} (${chosen.about}), ${kokoroThreads()} threads${pace === 1 ? '' : `, at ${pace} of his usual pace`}${hearing ? `; read back by ${model}` : '; no recognizer to read it back'}`);
-      const began = performance.now();
-      await kokoro.sound('Hello.');
-      console.log(`   loaded, and a first word made, in ${Math.round(performance.now() - began)} ms\n`);
+      for (const chosen of voices) {
+        const isPhonon = chosen.engine === 'phonon';
+        const engine = (isPhonon ? startPhonon : startKokoro)({ fork: (file) => utilityProcess.fork(file, [], { serviceName: 'Jester voice (voice-check)', stdio: 'pipe' }), voice: () => chosen.id, log: (...parts) => console.log('  ', ...parts) });
+        /** A piece's sound, and when the first of it was there to play: Phonon's is played as it's made. */
+        const make = async (piece) => {
+          const sound = await engine.sound(piece, { tight: runsOn(piece), speed: pace, stream: isPhonon });
+          const first = performance.now();
+          if (!sound.parts) return { first, seconds: sound.seconds, bytes: sound.bytes, late: 0 };
+          let ready = first;
+          let late = 0;
+          for await (const part of sound.parts.from(0)) {
+            // Come after the ones before it had been played: a gap.
+            late += Math.max(0, performance.now() - ready);
+            ready = Math.max(ready, performance.now()) + part.seconds * 1000;
+          }
+          return { first, seconds: sound.parts.seconds, bytes: sound.parts.joined(), late };
+        };
+        console.log(`Jester’s voice: ${isPhonon ? 'Phonon' : 'Kokoro'}, ${chosen.name} (${chosen.about}), ${isPhonon ? 'one thread, heard as it’s made' : `${kokoroThreads()} threads`}${pace === 1 || isPhonon ? '' : `, at ${pace} of his usual pace`}${hearing ? `; read back by ${model}` : '; no recognizer to read it back'}`);
+        const began = performance.now();
+        await make('Hello.');
+        console.log(`   loaded, and a first word made, in ${Math.round(performance.now() - began)} ms\n`);
 
-      const firsts = [];
-      for (const line of LINES) {
-        const pieces = spokenPieces(spokenLine(line.say));
-        const started = performance.now();
-        let first = 0;
-        let seconds = 0;
-        const sounds = [];
-        for (const piece of pieces) {
-          const sound = await kokoro.sound(piece, { tight: runsOn(piece), speed: pace });
-          if (!first) first = performance.now() - started;
-          seconds += sound.seconds;
-          sounds.push(sound);
-        }
-        const took = performance.now() - started;
-        firsts.push(first);
-        let report = '';
-        if (hearing) {
+        const firsts = [];
+        let lost = 0;
+        for (const [number, line] of LINES.entries()) {
+          const pieces = spokenPieces(spokenLine(line.say), { streamed: isPhonon });
+          const started = performance.now();
+          const sounds = [];
+          for (const piece of pieces) sounds.push(await make(piece));
+          const took = performance.now() - started;
+          const first = sounds[0].first - started;
+          const seconds = sounds.reduce((sum, sound) => sum + sound.seconds, 0);
+          const late = sounds.reduce((sum, sound) => sum + sound.late, 0);
+          firsts.push(first);
           const all = sounds.map((sound) => fromWav(sound.bytes));
           const joined = new Float32Array(all.reduce((sum, one) => sum + one.samples.length, 0));
           let at = 0;
@@ -141,25 +162,31 @@ if (!process.versions.electron) {
             joined.set(one.samples, at);
             at += one.samples.length;
           }
-          const back = await readBack(to16k(joined, all[0].rate));
-          const got = new Set(words(back.text || ''));
-          const missing = [...line.hear.filter((word) => !got.has(word)), ...(line.never || []).filter((word) => got.has(word)).map((word) => `“${word}” was said`)];
-          if (missing.length) failed += 1;
-          report = `\n      heard back: “${back.text || back.detail}”${missing.length ? `\n      ✗ not heard: ${missing.join(', ')}` : line.hear.length ? '  ✓' : ''}`;
-        }
-        console.log(`   “${line.say}”\n      ${pieces.length} piece${pieces.length === 1 ? '' : 's'} · first sound ready in ${Math.round(first)} ms · ${seconds.toFixed(1)} s of sound made in ${Math.round(took)} ms${report}`);
-        if (flag('--play') && process.platform === 'darwin') {
-          for (const [index, sound] of sounds.entries()) {
-            const file = path.join(scratch, `line-${index}.wav`);
-            fs.writeFileSync(file, sound.bytes);
-            execFileSync('afplay', [file]);
+          if (saving) fs.writeFileSync(path.join(saving, `${String(number + 1).padStart(2, '0')}-${isPhonon ? '' : 'kokoro-'}${chosen.id}.wav`), wav(joined, all[0].rate));
+          let report = '';
+          if (hearing) {
+            const back = await readBack(to16k(joined, all[0].rate));
+            const got = new Set(words(back.text || ''));
+            const missing = [...line.hear.filter((word) => !got.has(word)), ...(line.never || []).filter((word) => got.has(word)).map((word) => `“${word}” was said`)];
+            if (missing.length) lost += 1;
+            report = `\n      heard back: “${back.text || back.detail}”${missing.length ? `\n      ✗ not heard: ${missing.join(', ')}` : line.hear.length ? '  ✓' : ''}`;
+          }
+          console.log(`   “${line.say}”\n      ${pieces.length} piece${pieces.length === 1 ? '' : 's'} · first sound ready in ${Math.round(first)} ms · ${seconds.toFixed(1)} s of sound made in ${Math.round(took)} ms${late >= 1 ? ` · ${Math.round(late)} ms of gaps` : ''}${report}`);
+          if (flag('--play') && process.platform === 'darwin') {
+            for (const [index, sound] of sounds.entries()) {
+              const file = path.join(scratch, `line-${index}.wav`);
+              fs.writeFileSync(file, sound.bytes);
+              execFileSync('afplay', [file]);
+            }
           }
         }
+        const sorted = [...firsts].sort((a, b) => a - b);
+        console.log(`\n   first sound ready: median ${Math.round(sorted[Math.floor(sorted.length / 2)])} ms, slowest ${Math.round(sorted.at(-1))} ms, over ${firsts.length} lines`);
+        if (hearing) console.log(`${lost ? `   ✗ ${lost} of ${LINES.length} lines lost a word on the way back` : `   ✓ every line was heard back with its words`}\n`);
+        failed += lost;
+        engine.stop();
       }
-      const sorted = [...firsts].sort((a, b) => a - b);
-      console.log(`\n   first sound ready: median ${Math.round(sorted[Math.floor(sorted.length / 2)])} ms, slowest ${Math.round(sorted.at(-1))} ms, over ${firsts.length} lines`);
-      if (hearing) console.log(failed ? `   ✗ ${failed} of ${LINES.length} lines lost a word on the way back` : `   ✓ every line was heard back with its words`);
-      kokoro.stop();
+      if (saving) console.log(`   saved in ${saving}`);
       hearing?.kill();
     } catch (err) {
       failed += 1;

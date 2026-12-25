@@ -24,9 +24,26 @@ const TTS_RELEASE = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts
 /** Smart Turn's own, at one commit of it. */
 const TURN_RELEASE = 'https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/';
 
+/** Gradium's Phonon, its 31M English model and the British men's voices, each at one commit of it. Only this model: its others aren't for commercial use. */
+const PHONON = 'https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026/';
+const PHONON_VOICE = 'https://huggingface.co/gradium/phonon-voices/resolve/6eb682034a8b7ddf8b0cc14664975b93f1bcb403/voices/';
+const PHONON_FILES = [
+  { file: 'config.json', release: PHONON, size: 4634, sha256: 'b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85' },
+  { file: 'tokenizer.json', release: PHONON, size: 277967, sha256: '691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936' },
+  { file: 'model.q8.gguf', release: PHONON, size: 64512352, sha256: 'a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae' },
+  { file: 'CF0NgaMwHMMrHZn0.safetensors', release: PHONON_VOICE, size: 256136, sha256: 'dc537478eaadc1a5257fcda2e3501ab81e14c111a5d95a5838f350db2afd0f1a' },
+  { file: 'YyKcxPG7iIgS3jsK.safetensors', release: PHONON_VOICE, size: 256136, sha256: '3169d74b47a54d1eb15e4c243f56393abe9fe90c7e1c308ecf96ee67618b152a' },
+  { file: 'zUCxzrOrugTSis03.safetensors', release: PHONON_VOICE, size: 256136, sha256: 'ff1d0735b8b45710462b1d1f846da040f970c6eb62c7c2f36dbfb8e5bde74f1e' },
+  { file: 'JOW0vchyswkQUMDS.safetensors', release: PHONON_VOICE, size: 256136, sha256: 'cc9ac1107b0ffce282374a19beb7bfa95847724e6b7afbac991b4ae4277d5e6d' },
+  { file: 'dME3IWyZBvmh1n1q.safetensors', release: PHONON_VOICE, size: 256136, sha256: '09ab315c7f4b72b4d71e66cb756184cedfb1f14d222d096e115bf95bfe7b29dc' },
+  { file: 'X6NceqF285Gr04gb.safetensors', release: PHONON_VOICE, size: 256136, sha256: '4de75497fff3030168e8aa6dca23ffeb332b1bc8c25d0bf3507ceadac953ae9c' },
+  { file: 'Zn7g6NxLqXlJb7Qi.safetensors', release: PHONON_VOICE, size: 256136, sha256: 'baea0ea9506f3237a5ebfc61afb7c72dbd189c5603b199ef42fbb00dbda379e0' }
+];
+
 /**
  * `file`: fetched as it is. `archive`: a .tar.bz2 that unpacks to a folder of the same name. `size`: the download,
- * in bytes, for a percentage before the server has said (2026-11-19). `sha256`: what the file has to be, or it isn't kept. `label`: what it is, as Settings says it.
+ * in bytes, for a percentage before the server has said (2026-11-19). `sha256`: what the file has to be, or it isn't kept.
+ * `folder`, `files`: several, each fetched as it is, into a folder of their own. `label`: what it is, as Settings says it.
  */
 export const MODEL_FILES = Object.freeze({
   vad: { file: 'silero_vad.onnx', size: 643854, label: 'what tells speech from silence' },
@@ -38,7 +55,9 @@ export const MODEL_FILES = Object.freeze({
   // Jester's own voice (Kokoro v1.0, Apache-2.0).
   kokoro: { archive: 'kokoro-multi-lang-v1_0.tar.bz2', release: TTS_RELEASE, size: 349886476, label: 'his own voice' },
   // Pipecat's Smart Turn v3.2 (BSD-2-Clause): whether someone sounds finished (turn.js).
-  turn: { file: 'smart-turn-v3.2-cpu.onnx', release: TURN_RELEASE, size: 8679182, sha256: '2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f', label: 'what tells whether you’ve finished' }
+  turn: { file: 'smart-turn-v3.2-cpu.onnx', release: TURN_RELEASE, size: 8679182, sha256: '2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f', label: 'what tells whether you’ve finished' },
+  // Gradium's Phonon 31M English (Apache-2.0): another voice for him, fetched only once one of its is chosen.
+  phonon: { folder: 'phonon-31m-en', files: PHONON_FILES, size: PHONON_FILES.reduce((sum, each) => sum + each.size, 0), label: 'Phonon, his other voice' }
 });
 
 /**
@@ -47,12 +66,12 @@ export const MODEL_FILES = Object.freeze({
  */
 export const FIRST_SET = Object.freeze(['vad', 'parakeet-110m', 'voice', 'kokoro']);
 
-const folderOf = (model) => model.archive.replace(/\.tar\.bz2$/, '');
+const folderOf = (model) => model.folder || model.archive.replace(/\.tar\.bz2$/, '');
 
 /** The same models, fetched from somewhere else: a mirror, or a test's own server (main.js JESTER_MODELS_URL). */
 export function modelsAt(base) {
   const from = String(base).replace(/\/?$/, '/');
-  return Object.fromEntries(Object.entries(MODEL_FILES).map(([key, model]) => [key, { ...model, release: from, size: 0, sha256: '' }]));
+  return Object.fromEntries(Object.entries(MODEL_FILES).map(([key, model]) => [key, { ...model, release: from, size: 0, sha256: '', ...(model.files ? { files: model.files.map(({ file }) => ({ file, release: from, size: 0, sha256: '' })) } : {}) }]));
 }
 
 /** Where a model is once fetched: its file, or the folder its archive unpacks to. */
@@ -153,7 +172,7 @@ const reason = (err) => {
  * @param {(archive:string, into:string) => Promise<void>} [deps.unpack]
  * @param {(done:string|null) => void} [deps.onChange]  progress, or (with a model's key) one's arrived
  * @param {(...parts:any[]) => void} [deps.log]
- * @param {Record<string, {file?:string, archive?:string, release?:string, size?:number, label?:string}>} [deps.models]
+ * @param {Record<string, {file?:string, archive?:string, folder?:string, files?:object[], release?:string, size?:number, label?:string}>} [deps.models]
  * @param {number[]} [deps.retryMs]  [] never tries again by itself
  */
 export function createModelFetcher({ dir, fetchImpl = fetch, unpack = untar, onChange = () => undefined, log = () => undefined, models = MODEL_FILES, retryMs = RETRY_MS, now = Date.now }) {
@@ -183,6 +202,7 @@ export function createModelFetcher({ dir, fetchImpl = fetch, unpack = untar, onC
   async function fetchOne(key, signal) {
     const model = models[key];
     fs.mkdirSync(dir, { recursive: true });
+    if (model.files) return fetchFiles(key, model, signal);
     const name = model.file || model.archive;
     const target = path.join(dir, name);
     await download((model.release || RELEASE) + name, target, {
@@ -216,6 +236,34 @@ export function createModelFetcher({ dir, fetchImpl = fetch, unpack = untar, onC
       fs.rmSync(staging, { recursive: true, force: true });
     }
     fs.rmSync(target, { force: true });
+  }
+
+  /**
+   * Several files into a folder of their own, moved into place once all of them are there. What's come of them is kept
+   * for the next try, where they were being put.
+   */
+  async function fetchFiles(key, model, signal) {
+    const staging = path.join(dir, `.fetching-${key}`);
+    fs.mkdirSync(staging, { recursive: true });
+    let before = 0;
+    for (const { file, release, size, sha256 } of model.files) {
+      const target = path.join(staging, file);
+      if (!fs.existsSync(target)) {
+        await download(release + file, target, {
+          fetchImpl,
+          signal,
+          size,
+          sha256,
+          onBytes: (got) => {
+            current = { key, got: before + got, total: model.size || 0, unpacking: false };
+            tell();
+          }
+        });
+      }
+      before += fs.statSync(target).size;
+    }
+    fs.rmSync(path.join(dir, folderOf(model)), { recursive: true, force: true });
+    fs.renameSync(staging, path.join(dir, folderOf(model)));
   }
 
   async function run() {

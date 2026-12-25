@@ -1,5 +1,6 @@
 /**
- * Jester's voice: Kokoro v1.0 (Apache-2.0), run on this computer by sherpa-onnx.
+ * Jester's voice: Kokoro v1.0 (Apache-2.0), run on this computer by sherpa-onnx; or Gradium's Phonon, when one of its
+ * voices is chosen (PHONON_VOICES).
  * Nothing he says leaves the machine, and there's no account or allowance.
  *
  * The model is 334 MB to fetch (scripts/fetch-models.mjs kokoro) and too big for
@@ -33,6 +34,29 @@ export const DEFAULT_VOICE = 'george';
 
 /** The voice a setting names, or the default: a setting from another version never leaves him silent. */
 export const voiceNamed = (id) => VOICES.find((voice) => voice.id === id) || VOICES.find((voice) => voice.id === DEFAULT_VOICE);
+
+/**
+ * Phonon's (Gradium, Apache-2.0): British men's, to go beside George. `file`: the voice's own, in the model's folder.
+ * Their ids begin with the engine's name, and to a Jester that has no Phonon (his iPhone app, an older server) they're
+ * no voice it knows, which is George.
+ */
+export const PHONON_FOLDER = 'phonon-31m-en';
+export const PHONON_VOICES = Object.freeze([
+  { id: 'phonon-reuben', name: 'Reuben', about: 'British, male', engine: 'phonon', file: 'CF0NgaMwHMMrHZn0.safetensors' },
+  { id: 'phonon-hugh', name: 'Hugh', about: 'British, male, soft', engine: 'phonon', file: 'YyKcxPG7iIgS3jsK.safetensors' },
+  { id: 'phonon-edwin', name: 'Edwin', about: 'British, male, firm', engine: 'phonon', file: 'zUCxzrOrugTSis03.safetensors' },
+  { id: 'phonon-spencer', name: 'Spencer', about: 'British, male, unhurried', engine: 'phonon', file: 'JOW0vchyswkQUMDS.safetensors' },
+  { id: 'phonon-toby', name: 'Toby', about: 'British, male, bright', engine: 'phonon', file: 'dME3IWyZBvmh1n1q.safetensors' },
+  { id: 'phonon-alfie', name: 'Alfie', about: 'British, male, young, crisp', engine: 'phonon', file: 'X6NceqF285Gr04gb.safetensors' },
+  { id: 'phonon-teddy', name: 'Teddy', about: 'British, male, young', engine: 'phonon', file: 'Zn7g6NxLqXlJb7Qi.safetensors' }
+]);
+
+/** The voice a setting names, whichever makes it, or the default. */
+export const voiceChosen = (id) => PHONON_VOICES.find((voice) => voice.id === id) || voiceNamed(id);
+
+export const phononDir = (models = MODELS_DIR) => path.join(models, PHONON_FOLDER);
+/** The folder's moved into place whole (model-fetch.js): there, it's all there. */
+export const phononInstalled = (models = MODELS_DIR) => fs.existsSync(path.join(phononDir(models), 'model.q8.gguf'));
 
 export const kokoroDir = (models = MODELS_DIR) => path.join(models, KOKORO_FOLDER);
 
@@ -78,11 +102,13 @@ const LEAD_S = 0.015;
 const TIGHT_TAIL_S = 0.03;
 
 /** The samples without the quiet before them, and, `tight`, without most of the quiet after. */
-export function trimmed(samples, sampleRate, tight = false) {
+export function trimmed(samples, sampleRate, tight = false, { lead = true } = {}) {
   let from = 0;
-  while (from < samples.length && Math.abs(samples[from]) < QUIET) from += 1;
-  if (from === samples.length) return samples;
-  from = Math.max(0, from - Math.round(LEAD_S * sampleRate));
+  if (lead) {
+    while (from < samples.length && Math.abs(samples[from]) < QUIET) from += 1;
+    if (from === samples.length) return samples;
+    from = Math.max(0, from - Math.round(LEAD_S * sampleRate));
+  }
   let to = samples.length;
   if (tight) {
     while (to > from && Math.abs(samples[to - 1]) < QUIET) to -= 1;

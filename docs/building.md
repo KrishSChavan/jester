@@ -141,6 +141,8 @@ Jester › Run workflow**. The downloads are kept with the run for a week.
 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), which runs the speech models | Apache-2.0 |
 | NVIDIA Parakeet TDT (speech recognition; downloaded on first run) | CC-BY-4.0 |
 | [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) v1.0 (his voice; downloaded on first run) | Apache-2.0 |
+| [Phonon](https://huggingface.co/gradium/phonon-31m-en) 31M English and its [voices](https://huggingface.co/gradium/phonon-voices), Gradium's (another voice for him; downloaded if you choose it) | Apache-2.0 |
+| [phonon-tts](https://www.npmjs.com/package/phonon-tts), which runs it | MIT or Apache-2.0 (what it's built from, in its own `THIRD_PARTY_LICENSES.md`: Apache-2.0, MIT, Unicode-3.0, zlib) |
 | Silero VAD, NeMo TitaNet (downloaded on first run) | MIT, CC-BY-4.0 |
 | [Smart Turn v3.2](https://github.com/pipecat-ai/smart-turn), Pipecat's (whether you sound finished; downloaded on first run), and the port of its features (`desktop/src/main/turn`) | BSD-2-Clause; portions Apache-2.0 |
 | [onnxruntime-web](https://github.com/microsoft/onnxruntime), which runs it | MIT |

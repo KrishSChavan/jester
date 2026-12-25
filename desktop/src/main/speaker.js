@@ -489,7 +489,7 @@ function paced(pieces, { makeMs, sayMs }) {
  * @param {{timing?:{makeMs:number, sayMs:number}|null}} [options]
  * @returns {string[]}
  */
-export function spokenPieces(text, { timing = null } = {}) {
+export function spokenPieces(text, { timing = null, streamed = false } = {}) {
   const line = forEar(text);
   if (!line) return [];
   const pieces = [];
@@ -503,6 +503,8 @@ export function spokenPieces(text, { timing = null } = {}) {
   }
   const last = line.slice(from).trim();
   if (last) pieces.push(last);
+  // Heard as it's made, a sentence is never cut to be heard sooner.
+  if (streamed) return pieces;
   const first = pieces[0];
   const near = cutNear(first.length, timing);
   // Long enough to cut: LONG_PIECE, or as much shorter as the cut comes sooner.
@@ -521,6 +523,9 @@ export function spokenPieces(text, { timing = null } = {}) {
 /** Whether a piece stops mid-sentence with no pause written: its sound is made to run straight into the next. */
 export const runsOn = (piece) => !PAUSES.test(piece);
 
+/** A slow voice's character, in seconds: what a sound that's still being made is taken to last at. */
+const SLOW_CHAR_S = 0.08;
+
 /**
  * @param {object} deps
  * @param {{sound:(text:string, options:{signal?:AbortSignal, tight?:boolean}) => Promise<{bytes:Uint8Array|null, type:string, seconds?:number, tookMs?:number, made?:number}|null>, where?:string, keeps?:(made:number) => boolean}|null} [deps.voice]  his own voice: null from `sound` when it isn't there; `tight` for a piece that runs on into the next; how long a sound lasts and took to make, when it says, is how quickly it's measured to be; `made`, a sound made and kept where it's played (web-gateway.js createRemoteVoice), and `where`, which place it's being made in now; `keeps`, whether it's still there to play again
@@ -532,8 +537,8 @@ export const runsOn = (piece) => !PAUSES.test(piece);
 export function createSpeaker({ voice = null, play, stopPlaying, system, log = () => undefined, now = () => performance.now() }) {
   let controller = null;
   /**
-   * The line being said, for pause, resume and heard: `at`, the piece playing ({index, since, from, seconds}: when it
-   * began, how far in that was, how long it lasts); `held`, while it's paused ({over, let}: resolved when it isn't any
+   * The line being said, for pause, resume and heard: `at`, the piece playing ({index, since, from, sound}: when it
+   * began, how far in that was); `held`, while it's paused ({over, let}: resolved when it isn't any
    * more); `back`, it's been paused, and what was playing has to be said again; `again`, from where ({index, into});
    * `most`, how much of it was heard, 0 to 1, as he was last paused; `byComputer`, its voice has taken over.
    */
@@ -548,6 +553,7 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
    */
   const timings = new Map();
   const where = () => String(voice?.where ?? 'here');
+  const streamed = () => voice?.streams === true;
   const timingNow = () => timings.get(where()) ?? null;
   const timed = (piece, sound, place) => {
     if (piece.length < CLAUSE_LEAST || !(sound?.tookMs > 0) || !(sound?.seconds > 0)) return;
@@ -557,10 +563,10 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
   };
 
   /** A piece's sound, or null when his own voice can't make it: never a rejection. */
-  const made = (piece, signal, pace = 1) => {
+  const made = (piece, signal, pace = 1, { whole = false } = {}) => {
     const place = where();
     return Promise.resolve()
-      .then(() => (voice ? voice.sound(piece, { signal, tight: runsOn(piece), ...(pace === 1 ? {} : { speed: pace }) }) : null))
+      .then(() => (voice ? voice.sound(piece, { signal, tight: runsOn(piece), ...(pace === 1 ? {} : { speed: pace }), ...(streamed() && !whole ? { stream: true } : {}) }) : null))
       .then((sound) => {
         // One the place it was asked of couldn't make was made here instead.
         if (pace === 1) timed(piece, sound, sound?.made !== undefined ? place : 'here');
@@ -577,9 +583,64 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
     const { at, pieces } = line;
     if (!at) return line.most;
     const sum = (list) => list.reduce((total, piece) => total + piece.length, 0);
-    const part = at.seconds > 0 ? Math.min(1, (at.from + (now() - at.since) / 1000) / at.seconds) : 0;
+    // Still being made, how long it'll be is a guess, on the long side.
+    const { parts } = at.sound;
+    const seconds = parts ? (parts.over ? parts.seconds : Math.max(parts.seconds, pieces[at.index].length * SLOW_CHAR_S)) : Number(at.sound.seconds) || 0;
+    const part = seconds > 0 ? Math.min(1, (at.from + (now() - at.since) / 1000) / seconds) : 0;
     return Math.min(1, Math.max(line.most, (sum(pieces.slice(0, at.index)) + part * pieces[at.index].length) / Math.max(1, sum(pieces))));
   };
+
+  /** Counted up as the player's told to stop: a sound still being made and handed over in parts is let go of there. */
+  let stops = 0;
+  /** A piece going to the player in parts, until the last of them's gone. */
+  let giving = null;
+  let stopped = () => undefined;
+  let stopping = new Promise((resolve) => (stopped = resolve));
+  const letGo = () => {
+    stops += 1;
+    giving = null;
+    stopped();
+    stopping = new Promise((resolve) => (stopped = resolve));
+  };
+  const hush = () => {
+    letGo();
+    stopPlaying();
+  };
+
+  /**
+   * A piece's sound to the player, over once it's been played. One that's still being made (`parts`: voice/parts.js)
+   * goes in parts, each queued behind the last: `rest`, the first of them not already in its `bytes`.
+   */
+  function handOver({ bytes, type, made: piece, near, onFrom, parts, rest = 0 }, queued) {
+    const options = { queued, ...(piece !== undefined ? { made: piece, ...(near ? { near, onFrom } : {}) } : {}) };
+    const before = queued ? giving : null;
+    if (!parts && !before) return play(bytes, type, options);
+    const round = stops;
+    const inParts = async () => {
+      // Only the last one's end is waited for; one before it that couldn't be played is the page's to say, as any is.
+      const part = (some, how) => {
+        const ended = Promise.resolve(play(some, type, how));
+        ended.catch(() => undefined);
+        return ended;
+      };
+      // The piece before is still going over in parts: this one's behind the last of them.
+      await before;
+      if (round !== stops) return null;
+      if (!parts) return { ended: part(bytes, options) };
+      let last = bytes ? part(bytes, options) : null;
+      for await (const each of parts.from(rest)) {
+        if (round !== stops) return null;
+        last = part(each.bytes, { queued: queued || !!last });
+      }
+      return { ended: last };
+    };
+    const given = inParts();
+    const over = given.then(() => undefined, () => undefined).then(() => {
+      if (giving === over) giving = null;
+    });
+    giving = over;
+    return Promise.race([given.then((all) => all?.ended), stopping]);
+  }
 
   return {
     /**
@@ -588,6 +649,8 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
      */
     async say(text, { onSound = () => undefined, pace = 1 } = {}) {
       controller?.abort();
+      // A line still going over in parts hands over no more of them: this one's come instead.
+      letGo();
       const mine = new AbortController();
       controller = mine;
       const { signal } = mine;
@@ -602,7 +665,7 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
         }
       };
       // Cut as the line made ahead was, when there is one: its start is then the same, and what's made of it is used.
-      const pieces = spokenPieces(text, { timing: ahead ? ahead.timing : timingNow() });
+      const pieces = spokenPieces(text, { timing: ahead ? ahead.timing : timingNow(), streamed: streamed() });
       const early = ahead?.text === pieces[0] && ahead.pace === pace && ahead.where === where() ? ahead : null;
       if (ahead && ahead !== early) ahead.controller.abort();
       ahead = null;
@@ -623,15 +686,29 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
         if (saying === line) saying = null;
       }, { once: true });
       /** What's just been handed over has begun, or will the moment the piece before it ends. */
-      const playing = (index, sound, from = 0) => (line.at = { index, since: now(), from, seconds: Number(sound.seconds) || 0 });
+      const playing = (index, sound, from = 0) => (line.at = { index, since: now(), from, sound });
       /** Paused, or he was a moment ago (`back`): waited out, and he goes on from where he was (`again`). */
       const waited = async () => {
         while (line.held) await line.held.over;
         line.back = false;
       };
+      /**
+       * The piece that failed stopped being made part-way: it's made again, whole, and said from its start, which is
+       * his other voice when this one's gone (voice/engines.js). Once for each: the computer's says what fails twice.
+       */
+      const again = new Set();
+      const remade = (index) => {
+        if (!line.at?.sound.parts?.failed || again.has(index)) return false;
+        again.add(index);
+        log('Jester’s voice: it stopped part-way; said again');
+        hush();
+        sounds[index] = made(pieces[index], signal, pace, { whole: true });
+        line.again = null;
+        return true;
+      };
       /** What's left of the line, in the computer's voice, from piece `from` on: after the piece playing ends. */
       const rest = async (from) => {
-        stopPlaying();
+        hush();
         begin();
         line.byComputer = true;
         await system.say(pieces.slice(from).join(' '));
@@ -650,11 +727,17 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
               continue;
             }
             if (!failed || signal.aborted) return;
+            if (remade(current.index)) {
+              index = current.index - 1;
+              current = null;
+              continue;
+            }
             log('Jester’s voice:', failed.message);
             return void (await rest(current.index));
           }
           let sound = await sounds[index];
-          if (index === 0) signal.removeEventListener('abort', dropEarly);
+          // Still being made, it can still be dropped.
+          if (index === 0 && !sound?.parts) signal.removeEventListener('abort', dropEarly);
           if (signal.aborted) return;
           if (line.back) {
             await waited();
@@ -668,6 +751,7 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
           // Said again after a pause: from the start of the phrase he was on, where its sound is here; and one that was
           // made where it's played is made again if it isn't kept there (an older page, or another device by now).
           let from = 0;
+          let begins = 0;
           if (line.again && sound) {
             if (sound.made !== undefined && !voice.keeps?.(sound.made)) {
               sounds[index] = made(pieces[index], signal, pace);
@@ -679,11 +763,21 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
                 continue;
               }
             }
-            if (index === line.again.index && sound?.bytes) {
-              const phrase = fromPhrase(sound.bytes, line.again.into);
-              sound = { ...sound, bytes: phrase.bytes };
+            if (index === line.again.index && (sound?.bytes || sound?.parts)) {
+              const rest = sound.parts?.list.length;
+              const phrase = fromPhrase(sound.parts ? sound.parts.joined() : sound.bytes, line.again.into);
+              sound = { ...sound, bytes: phrase.bytes, ...(sound.parts ? { rest } : {}) };
               from = phrase.from;
-            } else if (index === line.again.index && sound?.made !== undefined) sound = { ...sound, near: line.again.into };
+            } else if (index === line.again.index && sound?.made !== undefined) {
+              // Which phrase that is, only the page that has the sound can tell: it says so as it starts (`onFrom`), for a
+              // pause further on in the same piece.
+              const near = line.again.into;
+              const place = index;
+              sound = { ...sound, near, onFrom: (into) => {
+                if (line.at?.index === place) line.at.from = into;
+                else begins = into;
+              } };
+            }
           }
           if (!sound) {
             // His own voice isn't there, or failed part-way: the computer's says what's left, once his has.
@@ -696,13 +790,21 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
               index = line.again.index - 1;
               continue;
             }
+            if (failed && remade(current.index)) {
+              // And what comes after it, which wasn't made for want of it or with it.
+              sounds[index] = made(pieces[index], signal, pace);
+              for (let next = index + 1; next < pieces.length; next += 1) sounds[next] = sounds[next - 1].then((before) => (before && !signal.aborted ? made(pieces[next], signal, pace) : null));
+              index = current.index - 1;
+              current = null;
+              continue;
+            }
             if (failed) log('Jester’s voice:', failed.message);
             return void (await rest(failed ? current.index : index));
           }
           begin();
           // Queued behind the piece playing, it starts as that one ends, with no gap: a sentence never waits to hear
           // that the one before it is over (2026-11-19, a pause at the end of every sentence).
-          const ended = play(sound.bytes, sound.type, { queued: !!current, ...(sound.made !== undefined ? { made: sound.made, ...(sound.near ? { near: sound.near } : {}) } : {}) }).then(
+          const ended = handOver(sound, !!current).then(
             () => null,
             (err) => err
           );
@@ -716,13 +818,18 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
               index = line.again.index - 1;
               continue;
             }
+            if (failed && remade(current.index)) {
+              index = current.index - 1;
+              current = null;
+              continue;
+            }
             if (failed) {
               log('Jester’s voice:', failed.message);
               return void (await rest(current.index));
             }
           }
           current = { index, ended };
-          playing(index, sound, from);
+          playing(index, sound, from || begins);
         }
       } finally {
         if (saying === line) saying = null;
@@ -731,7 +838,7 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
     /** A line that's about to be said, after the one being said now: its start is made meanwhile, so no gap. */
     prepare(text, { pace = 1 } = {}) {
       const timing = timingNow();
-      const [first] = spokenPieces(text, { timing });
+      const [first] = spokenPieces(text, { timing, streamed: streamed() });
       // The same start, with more now written after it: what's being made of it stands.
       if (ahead && first && ahead.text === first && ahead.pace === pace && ahead.where === where()) return;
       ahead?.controller.abort();
@@ -761,7 +868,7 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
       });
       line.held = held;
       line.back = true;
-      stopPlaying();
+      hush();
       return true;
     },
     /** On from the start of the phrase he was on. */
@@ -774,7 +881,7 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
       ahead?.controller.abort();
       ahead = null;
       controller?.abort();
-      stopPlaying();
+      hush();
       system.stop();
     }
   };

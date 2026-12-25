@@ -278,7 +278,9 @@ function renderModels() {
     (first.length
       ? `What he hears and speaks with isn’t all here yet: ${models.firstMb} MB to download, once. Nothing you say is sent anywhere to be recognized.`
       : extra
-        ? `${extra.label}, the other recognizer, is a ${extra.mb} MB download.`
+        ? extra.voice
+          ? `${extra.label}, the voice you chose for him, is a ${extra.mb} MB download.`
+          : `${extra.label}, the other recognizer, is a ${extra.mb} MB download.`
         : '');
   const fetch = $('models-fetch');
   fetch.hidden = !!models.fetching || (!first.length && !models.error);
@@ -407,15 +409,23 @@ function renderContinuous() {
       : 'Read five sentences so he can tell you from everyone else, or scan your face below and turn on Training mode, and he learns it as you talk. What’s kept describes your voice and can’t be played back. It stays on this computer.';
   const select = $('jesterVoice');
   const there = voice?.state !== 'missing';
-  select.replaceChildren(...(voice?.choices || []).map((choice) => new Option(`${choice.name} (${choice.about})`, choice.id)));
+  const engines = [['kokoro', 'Kokoro'], ['phonon', 'Phonon']];
+  select.replaceChildren(...engines.map(([engine, label]) => {
+    const group = document.createElement('optgroup');
+    group.label = label;
+    group.append(...(voice?.choices || []).filter((choice) => (choice.engine || 'kokoro') === engine).map((choice) => new Option(`${choice.name} (${choice.about})`, choice.id)));
+    return group;
+  }).filter((group) => group.children.length));
   select.value = voice?.chosen || '';
   select.hidden = !there;
   $('jester-voice-hear').hidden = !there;
   $('jester-voice-hint').textContent = !there
     ? `This computer’s voice, for now. ${desktop?.models?.fetching?.id === 'kokoro' ? desktop.models.words : 'His own is a 334 MB download: Settings › General › Downloads.'}`
+    : voice.waits
+      ? `He sounds like George until this one’s here. ${desktop?.models?.fetching?.id === 'phonon' ? desktop.models.words : `It’s a ${voice.waits} MB download: Settings › General › Downloads.`}`
     : voice.state === 'resting'
       ? 'His own voice isn’t starting, so this computer’s speaks for now. It’s tried again in a few minutes.'
-      : 'His own voice, made on this computer: nothing he says is sent anywhere, and there’s no account or allowance.';
+      : `His own voice, made on this computer: nothing he says is sent anywhere, and there’s no account or allowance.${String(voice.chosen).startsWith('phonon-') ? ' It speaks at one pace, whatever your mood, and in the iPhone app he still sounds like George.' : ''}`;
 }
 
 /** What Ollama said it has, the last time it was asked. */

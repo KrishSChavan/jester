@@ -278,7 +278,10 @@ export function createCloudLink({ link: given, device = null, build = null, onWe
         }
         played.set(frame.made, piece);
         if (played.size > PLAYED_MOST) played.delete(played.keys().next().value);
-        onPlay({ id: frame.id, type: piece.type, bytes: frame.near > 0 ? fromPhrase(piece.bytes, Number(frame.near)).bytes : piece.bytes, queued: frame.queued === true });
+        const phrase = frame.near > 0 ? fromPhrase(piece.bytes, Number(frame.near)) : { bytes: piece.bytes, from: 0 };
+        // Where that is in it: the server hasn't its sound to tell by (speaker.js onFrom).
+        if (phrase.from) send({ t: 'voice-status', report: { from: phrase.from, of: frame.id } });
+        onPlay({ id: frame.id, type: piece.type, bytes: phrase.bytes, queued: frame.queued === true });
       } else if (frame.t === 'play') onPlay(frame.stop ? { stop: true } : { id: frame.id, type: String(frame.type || 'audio/wav'), bytes: Buffer.from(String(frame.bytes || ''), 'base64'), queued: frame.queued === true });
       else if (frame.t === 'make') makesVoice() ? make(frame) : send({ t: 'made', id: frame.id, ok: false, missing: true });
       else if (frame.t === 'unmake') unmake(frame.id);

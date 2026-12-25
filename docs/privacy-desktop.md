@@ -76,7 +76,9 @@ This is for **Jester Desktop**. The Chrome extension's policy is
   hears and speaks with from the [sherpa-onnx project's release
   page](https://github.com/k2-fsa/sherpa-onnx/releases) on GitHub, and what
   tells whether you've finished talking from
-  [Hugging Face](https://huggingface.co/pipecat-ai/smart-turn-v3). Nothing
+  [Hugging Face](https://huggingface.co/pipecat-ai/smart-turn-v3). Phonon's
+  voices come from [there too](https://huggingface.co/gradium/phonon-31m-en),
+  the first time you choose one. Nothing
   about you is sent beyond what any download reveals (your internet address).
   All of them then run on this computer.
 - **Weather**, if you set it up, sends your town or your coordinates to

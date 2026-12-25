@@ -38,6 +38,13 @@ files:
   - node_modules/onnxruntime-web/dist/ort.node.min.mjs
   - node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs
   - node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm
+  # And of phonon-tts's 22 MB, what makes speech outside a browser (voice/phonon-service.js), with its licenses.
+  - "!node_modules/phonon-tts/**"
+  - node_modules/phonon-tts/package.json
+  - node_modules/phonon-tts/LICENSE-*
+  - node_modules/phonon-tts/THIRD_PARTY_LICENSES.md
+  - node_modules/phonon-tts/wasm/phonon_tts.js
+  - node_modules/phonon-tts/wasm/phonon_tts*_bg.wasm
   - "!node_modules/{flatbuffers,guid-typescript,long,platform,protobufjs,@protobufjs}/**"
 
 extraResources:

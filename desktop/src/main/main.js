@@ -129,6 +129,8 @@ import { loadConnections } from '../../../jester-extension/src/common/credential
 import { openSettings, readPermissions, readStatuses, requestPermission, useListenAccess } from './permissions.js';
 import { registerScheme, serveFiles } from './protocol.js';
 import { startKokoro } from './kokoro.js';
+import { startPhonon } from './phonon.js';
+import { createEngines } from './voice/engines.js';
 import { createRecollections } from './recollections.js';
 import { setupSteps, setupSummary } from './setup.js';
 import { asksAbout, createSituation } from './situation.js';
@@ -181,7 +183,7 @@ import { createDucker, DUCK_LEVELS, duckerPath } from './ducker.js';
 import { createEyes, eyesPath } from './eyes.js';
 import { createGlow, glowPath } from './glow.js';
 import { createPhoneHelperMac } from './phone-helper-mac.js';
-import { kokoroThreads, VOICES, voiceNamed } from './voice/voices.js';
+import { kokoroThreads, PHONON_VOICES, voiceChosen, VOICES } from './voice/voices.js';
 import { averageVoice, TEACHING_LINES, TEACHING_SECONDS, withLearned } from './voiceprint.js';
 import { createFaceWitness } from './face-witness.js';
 import { createVoiceTrainer } from './voice-training.js';
@@ -427,6 +429,8 @@ let weatherNote = '';
 let speaker = null;
 /** His own voice, made on this computer (kokoro.js). */
 let kokoro = null;
+/** Whichever makes the voice Settings names: Kokoro, or Phonon (voice/engines.js). */
+let hisVoice = null;
 /**
  * What the speaker makes his voice with: Kokoro here, or on a server, the Mac being talked to's own when it has it
  * (web-gateway.js createRemoteVoice).
@@ -837,7 +841,13 @@ function desktopState() {
       wanted: !!settings?.continuousAssistant,
       problem: settings?.continuousAssistant ? voiceProblem() : '',
       // His voice: Kokoro's when its model is there ('ready'), and the computer's own otherwise.
-      voice: { state: kokoro?.state || 'missing', chosen: voiceNamed(settings?.jesterVoice).id, choices: VOICES.map(({ id, name, about }) => ({ id, name, about })) },
+      voice: {
+        state: hisVoice?.state || 'missing',
+        chosen: voiceChosen(settings?.jesterVoice).id,
+        // Phonon's are fetched once one of them's chosen: until then George speaks for it (`waits`: how big it is, in MB).
+        waits: phononWanted() ? megs(['phonon']) : 0,
+        choices: [...VOICES, ...PHONON_VOICES].map(({ id, name, about, engine = 'kokoro' }) => ({ id, name, about, engine }))
+      },
       knowsYou: !!voiceprint,
       teaching: teaching ? { line: TEACHING_LINES[teaching.takes.length], done: teaching.takes.length, of: TEACHING_LINES.length } : null
     },
@@ -895,6 +905,8 @@ function modelsState() {
   const busy = new Set([fetch.fetching?.id, ...fetch.waiting].filter(Boolean));
   const first = FIRST_SET.filter((key) => !modelFetcher.has(key));
   const extra = SPEECH_CHOICES.filter((choice) => !FIRST_SET.includes(choice.id) && !modelFetcher.has(choice.id) && !busy.has(choice.id)).map((choice) => ({ id: choice.id, label: choice.label, mb: megs([choice.id]) }));
+  // Phonon, stopped or not yet begun, with one of its voices chosen: it's waited for.
+  if (phononWanted() && !busy.has('phonon')) extra.unshift({ id: 'phonon', label: 'Phonon', mb: megs(['phonon']), voice: true });
   return { ...fetch, words: fetchWords(fetch), first: first.filter((key) => !busy.has(key)), firstMb: megs(first.filter((key) => !busy.has(key))), extra };
 }
 
@@ -929,6 +941,15 @@ function fetchTurnModel() {
   if (settings?.smartTurn !== false && !modelFetcher.has('turn')) modelFetcher.want(['turn']);
 }
 
+/** One of Phonon's voices is chosen, and it isn't here. */
+const phononWanted = () => voiceChosen(settings?.jesterVoice).engine === 'phonon' && !!modelFetcher && !modelFetcher.has('phonon');
+
+/** Phonon, fetched where one of its voices has been chosen: here, and on a Mac or a server that has the same settings. */
+function fetchPhonon() {
+  if (env.JESTER_NO_MODEL_FETCH || (env.JESTER_DATA_DIR && !env.JESTER_FETCH_MODELS && !SERVER)) return;
+  if (phononWanted()) modelFetcher.want(['phonon']);
+}
+
 async function refresh() {
   const before = settings;
   settings = await loadSettings();
@@ -953,6 +974,7 @@ async function refresh() {
   // Waiting for them to finish, by how they sound (Settings › Assistant and voice): wherever they're heard.
   if (before && before.smartTurn === false && settings.smartTurn !== false) fetchTurnModel();
   turnSense?.sync();
+  if (before && before.jesterVoice !== settings.jesterVoice) fetchPhonon();
   askForWhatsOn(before);
   updateListening();
   openVault();
@@ -4068,7 +4090,7 @@ function warmUp() {
   warmedAt = Date.now();
   vaultIndex?.warm().catch((err) => log('couldn’t get the notes’ search ready:', err.message));
   // His voice too: half a second to load, and he'll want it within a few. On a server, the Mac's, if it makes it.
-  if (listening) (ownVoice || kokoro)?.warm();
+  if (listening) (ownVoice || hisVoice)?.warm();
 }
 
 /** The voice shortcut, gesture or menu item: start listening, or finish. */
@@ -5222,8 +5244,9 @@ function listenToPages() {
       // Settings' voice row: a line in the voice chosen, for the page to play. Never through the speakers he listens by.
       case 'jester/desktop-voice':
         try {
-          const made = await kokoro?.sound('Hello. I’m Jester, and this is how I sound.');
-          if (!made) return { ok: false, error: kokoro?.state === 'missing' ? 'His voice isn’t downloaded yet.' : 'His voice isn’t starting just now.' };
+          if (phononWanted()) return { ok: false, error: `${voiceChosen(settings?.jesterVoice).name} isn’t downloaded yet.` };
+          const made = await hisVoice?.sound('Hello. I’m Jester, and this is how I sound.');
+          if (!made) return { ok: false, error: hisVoice?.state === 'missing' ? 'His voice isn’t downloaded yet.' : 'His voice isn’t starting just now.' };
           return { ok: true, type: made.type, base64: Buffer.from(made.bytes).toString('base64') };
         } catch (err) {
           return { ok: false, error: err.message };
@@ -6382,10 +6405,10 @@ function startCloudLink() {
     },
     onHands: handsAsked,
     // His voice, made here by the Mac's own Kokoro when the server says what to say: four times as quick as the server's.
-    makeVoice: (text, options) => kokoro.sound(text, options),
-    voiceState: () => (env.JESTER_FAKE_MEDIA ? 'missing' : kokoro?.state || 'missing'),
-    voiceLoaded: () => !!kokoro?.loaded,
-    onWarm: (voice) => kokoro?.warm(voice),
+    makeVoice: (text, options) => hisVoice.sound(text, options),
+    voiceState: () => (env.JESTER_FAKE_MEDIA ? 'missing' : hisVoice?.state || 'missing'),
+    voiceLoaded: () => !!hisVoice?.loaded,
+    onWarm: (voice) => hisVoice?.warm(voice),
     // What its hands are doing, and its own switches: his website shows them, and throws them (the phone as a remote).
     onRefused: () => cloudRefused().catch((err) => log('cloud: couldn’t ask to sign in again:', err.message)),
     // The server's answer to this Mac's Jester moving in: taken, or it has one already. Either way, not sent again.
@@ -7096,9 +7119,20 @@ async function start() {
     ...(SERVER ? { threads: kokoroThreads(undefined, { server: true }), idleMs: null } : {}),
     log
   });
+  hisVoice = createEngines({
+    kokoro,
+    phonon: startPhonon({
+      fork: (file) => utilityProcess.fork(file, [], { serviceName: 'Jester voice (Phonon)', stdio: 'pipe' }),
+      voice: () => settings?.jesterVoice,
+      ...(SERVER ? { idleMs: null } : {}),
+      log
+    }),
+    voice: () => settings?.jesterVoice,
+    log
+  });
   // The sign-in to the voice service he used before this one: nothing uses it now.
   storage.local.remove('puterToken').catch(() => undefined);
-  ownVoice = SERVER ? createRemoteVoice(webGateway, kokoro, { voice: () => settings?.jesterVoice }) : kokoro;
+  ownVoice = SERVER ? createRemoteVoice(webGateway, hisVoice, { voice: () => settings?.jesterVoice }) : hisVoice;
   speaker = createSpeaker({
     // A self-test is never heard: the fake mic would hear it, and so would the room.
     voice: env.JESTER_FAKE_MEDIA ? null : ownVoice,
@@ -7150,7 +7184,7 @@ async function start() {
     }
   }
   // Once it's known which voice is his (its accent is what's loaded).
-  if (SERVER) kokoro.warm();
+  if (SERVER) hisVoice.warm();
   openVault();
   // Where the user is, the weather and their calendars: nothing until they're connected in Settings.
   const showDay = () => post(desktopState());
@@ -7797,6 +7831,7 @@ async function start() {
   await refresh();
   fetchFirstModels();
   fetchTurnModel();
+  fetchPhonon();
   setInterval(checkPermissions, PERMISSION_POLL_MS);
   watchFront();
   if (!globalShortcut.register(VOICE_SHORTCUT, () => onJester('voice'))) log(`${VOICE_SHORTCUT} is taken by another app`);
@@ -7842,7 +7877,7 @@ if (!app.requestSingleInstanceLock()) {
     hermesSocket?.stop();
     hermesDoor?.stop();
     vaultIndex?.close();
-    kokoro?.stop();
+    hisVoice?.stop();
     // Other apps' sound given back, and its helper ended (it gives it back by itself too, once Jester's gone).
     void ducker?.stop();
     eyes?.quit();

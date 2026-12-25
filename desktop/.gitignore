@@ -31,3 +31,5 @@ src/build-stamp.json
 # A self-update's new packages while they install, and the old ones kept aside until the next start (self-update.js).
 .update-packages/
 node_modules.before-update/
+# What voice-check --both saves, to compare by ear.
+voice-samples/
