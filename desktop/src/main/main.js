@@ -3937,16 +3937,26 @@ function sleep(on) {
 
 /**
  * The × beside the pill, clicked (or Hide, while a task works): the pill goes from every display and stays gone until
- * he's next called, by his name, the shortcut or a gesture (overlay.js keeps to that). He stops listening on for what's
- * said next without his name; a task at work goes on, out of sight.
+ * he's next called, by his name, the shortcut or a gesture (overlay.js keeps to that). He stops listening, to what's
+ * being said right now too; a task at work goes on, out of sight.
  */
 function hidePill() {
   log('pill: hidden with its ×, until he’s next called');
   post({ type: 'jester/pill-hide' });
   toneFollows({ active: false });
+  // A command begun with the shortcut or a gesture is this computer's own to hear, in the cloud or not: dropped.
+  engineHost?.voice('cancel');
   // In the cloud the conversation is the server's: it's told.
   if (cloudTarget) cloudLink?.send({ t: 'pill-hidden' });
-  else conversation?.dismiss();
+  else dismissed(conversation);
+}
+
+/** He stops listening in that conversation, and a mic only a tap on his orb opened closes once he's done (holdTalkNow). */
+function dismissed(talk) {
+  talk?.dismiss();
+  if (!talkNowUntil) return;
+  talkNowUntil = Date.now();
+  holdTalkNow();
 }
 
 /**
@@ -6047,7 +6057,7 @@ function startWebGateway() {
     // never what, so "reply to that" has something to follow here. Not said again, and not counted as the user's.
     onNote: (text, computer) => sessions?.get(macChat(computer)).conversation.note?.(text, { untrusted: true }),
     // Its pill hidden with the ×: the conversation through it stops listening on (hidePill, on the Mac).
-    onPillHidden: (computer) => macSession(computer)?.conversation.dismiss?.(),
+    onPillHidden: (computer) => dismissed(macSession(computer)?.conversation),
     // Its pill clicked: his orb tapped, for the chat it's in, and with the ears the server has (orbTapped).
     onOrbTap: (computer) => {
       const session = macSession(computer);

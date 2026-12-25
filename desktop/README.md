@@ -1614,7 +1614,8 @@ a drop or Paste into a password field never happens.
 The × comes when the pointer is on the pill or near it (the main process looks
 for the pointer while the pill is up; the overlay can't), and a click hides the
 pill until he's next called: his name, the shortcut or a gesture. Hidden, he
-stops listening on for what's said without his name. While a task works the ×
+stops listening: nothing said without his name is his, and a sentence or a
+command being said as it's clicked is dropped (2026-12-25). While a task works the ×
 asks first, Hide or Stop task; hidden, the task carries on out of sight, and it
 carries on until Stop task, which cuts off a model call in flight, lets a step already being done
 finish and closes a mic opened for a spoken yes. Like the question, the × has a
@@ -3546,7 +3547,8 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     moves with your voice.
 56. **The × that hides him.** Put the pointer on the pill: a small × should fade in just past its end, and go a
     moment after the pointer leaves. Click it: the pill goes, and stays gone through whatever he says or does next,
-    until you say his name (or use the shortcut or the gesture). During a task the × should offer Hide and Stop task.
+    until you say his name (or use the shortcut or the gesture). Click it half way through asking him something: he
+    doesn't answer it. During a task the × should offer Hide and Stop task.
 57. **Typing no longer holds "listening" up.** After he answers you, type hard for half a minute: the bead may show
     while keys sound like speech, and should go within a few seconds of each burst being judged not your voice, not
     sit there. The server needs updating for this one when the Mac is linked to the cloud.

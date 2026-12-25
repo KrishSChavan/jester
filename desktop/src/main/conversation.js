@@ -1763,6 +1763,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     expect(0);
   }
 
+  /** When the pill was last hidden with its ×: nothing begun by then is his, whole or half said. */
+  let deafUntil = 0;
+  const begunBeforeHidden = (startedAt) => deafUntil > 0 && Number.isFinite(startedAt) && startedAt <= deafUntil;
+
   function stayOpen(ms = OPEN_MS) {
     openSince = now();
     openUntil = openSince + ms;
@@ -3765,6 +3769,11 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       voiceAt = now();
       if (Number.isFinite(startedAt)) heardWhole = startedAt;
       const acted = Number.isFinite(startedAt) && actedEarly?.startedAt === startedAt ? actedEarly : null;
+      if (begunBeforeHidden(startedAt)) {
+        actedEarly = null;
+        log('heard and let pass — being said as the pill was hidden');
+        return undefined;
+      }
       if (!acted) return receive(text, { unsure, lag, startedAt });
       // Taken at the short pause already (actEarly): the same words aren't done twice.
       actedEarly = null;
@@ -3791,6 +3800,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
      * @returns {Promise<void>}
      */
     paused(text, timing = {}) {
+      if (begunBeforeHidden(timing.startedAt)) return Promise.resolve();
       const read = (earlyReads += 1);
       return actEarly(text, timing, read)
         .then((acted) => (acted || read !== earlyReads ? undefined : ponder(text, timing)))
@@ -3798,6 +3808,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     },
     /** Speech that began in time keeps the pill listening until its words arrive. */
     hearing({ startedAt, interrupt = false, verified = false, text = '', unsure = false } = {}) {
+      if (begunBeforeHidden(startedAt)) return;
       voiceAt = now();
       if (Number.isFinite(startedAt) && currentSpeech && !currentSpeech.interrupted) {
         if (overlaps.size >= 8 && !overlaps.has(startedAt)) overlaps.delete(overlaps.values().next().value);
@@ -3906,6 +3917,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       return answering > 0 || talking > 0 || acting > 0 || !!pending || now() < quietUntil || now() < openUntil || now() < tappedUntil || now() < cutUntil || !!assistant.asking || !!assistant.running;
     },
     woken({ startedAt } = {}) {
+      if (begunBeforeHidden(startedAt)) return;
       if (talking || now() < quietUntil || assistant.asking || assistant.running) return;
       wokenEarly = true;
       wokenStartedAt = startedAt;
@@ -4250,10 +4262,22 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       if (!assistant.running) show({ active: false });
     },
     /**
-     * The pill hidden with its ×: he stops listening on for what's said next without his name, and waits on no
-     * answer. What he's saying or doing goes on. His name brings him, and the pill, back.
+     * The pill hidden with its ×: he stops listening. Nothing's listened on for without his name, no answer is waited
+     * on, and what's being said right now is dropped, his name in it or not (the user, 2026-12-25: "make sure that
+     * also makes him stop listening"). What he's saying or doing goes on. His name brings him, and the pill, back.
      */
-    dismiss: stopListeningOn,
+    dismiss() {
+      const heard = now() < listeningUntil;
+      deafUntil = now();
+      stopListeningOn();
+      cutFor = undefined;
+      cutUntil = 0;
+      interruption = null;
+      earlyReads += 1;
+      dropPending();
+      // His orb elsewhere (his window, the phone) says so too, and its next tap listens rather than stopping.
+      if (heard) show({ active: false });
+    },
     /**
      * Listening has ended: everything he was saying or doing about what was heard goes with it, and so does his pill.
      * A task's stays, and so does a typed turn at work: it never needed the mic.

@@ -153,7 +153,9 @@ test('main.js: every orb goes through orbTapped, the pill’s through the server
   assert.match(main, /if \(!cloudTarget && session\?\.conversation\?\.listening\) return stopTalking\(session\);/);
   assert.match(main, /if \(saying\) speech\?\.cut\(\);/);
   // One chat across devices: the pill's × and tap reach the chat going on, not a session of the Mac's own id.
-  assert.match(main, /onPillHidden: \(computer\) => macSession\(computer\)\?\.conversation\.dismiss\?\.\(\)/);
+  assert.match(main, /onPillHidden: \(computer\) => dismissed\(macSession\(computer\)\?\.conversation\)/);
+  // The × ends a command begun with the shortcut or a gesture as well, on the Mac itself.
+  assert.match(main, /function hidePill\(\) \{[^}]*\}\);[^}]*\}\);\s*\/\/[^\n]*\n\s*engineHost\?\.voice\('cancel'\);/);
   assert.match(main, /const macChat = \(computer\) => \(ONE_CHAT \? 'local' : computer\?\.id \|\| 'local'\);/);
   assert.match(main, /return sessions\.get\(macChat\(computer\)\);/);
 });
@@ -223,4 +225,47 @@ test('main.js: a stop asks the speech service what’s being said, and the lock 
   assert.match(main, /await live\.ready\(\);\s*livelySafe\(liveReconcile\);/);
   const speech = fs.readFileSync(new URL('../desktop/src/main/speech.js', import.meta.url), 'utf8');
   assert.match(speech, /get utterance\(\) \{\s*return listener && soundAt > 0 && Date\.now\(\) - soundAt < UTTERANCE_MS/);
+});
+
+// ——— The pill's ×, 2026-12-25: "make sure that also makes him stop listening" ———
+
+test('hidden with its × mid-sentence: what was being said is dropped, his name in it or not, and he’s called again by the next', async () => {
+  for (const text of ['what time is it in Tokyo', 'Jester, what time is it in Tokyo']) {
+    const j = rig();
+    j.conversation.listenNow({ ms: 12000 });
+    j.pass(400);
+    const began = j.at();
+    j.conversation.hearing({ startedAt: began });
+    j.pass(1000);
+    j.conversation.dismiss();
+    assert.equal(j.conversation.listening, false);
+    assert.equal(j.conversation.busy, false, 'so a mic the tap opened can close');
+    assert.deepEqual(j.shown.at(-1), { active: false });
+    const frames = j.shown.length;
+    j.pass(300);
+    j.conversation.hearing({ startedAt: began });
+    j.conversation.woken({ startedAt: began });
+    await j.conversation.paused(text, { startedAt: began, afterMs: 300 });
+    assert.equal(j.conversation.heard(text, { startedAt: began }), undefined);
+    assert.deepEqual([j.asked, j.shown.length], [[], frames], text);
+    j.pass(2000);
+    assert.equal(j.conversation.heard('and in London?', { startedAt: j.at() }), undefined, 'nor what’s said next without his name');
+    await j.conversation.heard('Jester, what time is it in Paris', { startedAt: j.at() });
+    assert.equal(j.asked.length, 1);
+    assert.match(j.asked[0], /Paris/);
+  }
+});
+
+test('hidden with its × while he’s thinking: the answer still comes, and nothing takes his face down', async () => {
+  let answer;
+  const j = rig({ chat: () => new Promise((resolve) => (answer = resolve)) });
+  const turn = j.conversation.heard('Jester, what time is it', { startedAt: j.at() });
+  for (let i = 0; i < 20 && !answer; i++) await new Promise((resolve) => setImmediate(resolve));
+  j.pass(500);
+  const frames = j.shown.length;
+  j.conversation.dismiss();
+  assert.equal(j.shown.length, frames);
+  answer({ say: 'Noon.', do: '' });
+  await turn;
+  assert.ok(j.entries.some((entry) => entry.text === 'Noon.'));
 });
