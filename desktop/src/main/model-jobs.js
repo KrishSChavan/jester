@@ -25,7 +25,9 @@
  */
 
 import { createPooledModelClient } from '../../../jester-extension/src/background/model-pool.js';
-import { preconnect, requestModel, supportsImages, supportsTools } from '../../../jester-extension/src/background/model-client.js';
+import { preconnect, requestModel, streams, supportsImages, supportsTools } from '../../../jester-extension/src/background/model-client.js';
+import { estimateTokens } from '../../../jester-extension/src/background/rate-governor.js';
+import { replyRoom } from './talk-memory.js';
 import { loadConnections, normaliseConnection } from '../../../jester-extension/src/common/credentials.js';
 
 /** This computer's model does both, unless Settings says otherwise. */
@@ -50,6 +52,12 @@ export const PRECONNECT_EVERY_MS = 60 * 1000;
  */
 export const WARM_LIFE_MS = 4000;
 
+/**
+ * How long a model that sends its reply all at once has for one that may be long (talk, talk-memory.js LONG_REPLY): the
+ * ten seconds a sentence or two was given would be up part-way through a story, with nothing to show for it.
+ */
+export const LONG_WHOLE_MS = 20000;
+
 /** What this computer's model may do, from the settings. */
 export const localUses = (settings) => (Array.isArray(settings?.localModelUses) ? settings.localModelUses : LOCAL_USES);
 
@@ -68,8 +76,9 @@ function noModel(job, localWanted) {
 /**
  * @param {object} deps
  * @param {'talk'|'act'} deps.job
- * @param {() => Promise<{model:string, uses:string[], vision?:boolean}>} deps.local  this computer's model ('' when Ollama has none or isn't
- *   running), its jobs, and whether it reads pictures (as Ollama lists it)
+ * @param {() => Promise<{model:string, uses:string[], vision?:boolean, window?:number|null, numCtx?:number}>} deps.local  this computer's model ('' when Ollama has none or isn't
+ *   running), its jobs, and whether it reads pictures (as Ollama lists it); `window`: how
+ *   much context it has, when that's known, and `numCtx`: how much it's to be loaded with (ollama-window.js)
  * @param {string} deps.keepAlive  how long Ollama holds it after
  * @param {() => Promise<object[]>} [deps.saved]  every saved model, keys and all (credentials.js)
  * @param {Function} [deps.request]  model-client.js's requestModel
@@ -92,9 +101,9 @@ export function createModelJob({ job, local, keepAlive, saved = loadConnections,
     return paidFirst() ? [...mine.filter(paid), ...mine.filter((connection) => !paid(connection))] : mine;
   };
   const localOne = async () => {
-    const { model, uses, vision } = await local();
+    const { model, uses, vision, window, numCtx } = await local();
     if (!model || !uses.includes(job)) return null;
-    return { id: 'ollama-local', ...normaliseConnection({ provider: 'ollama', model }), ...(typeof vision === 'boolean' ? { vision } : {}), keepAlive, cooldownUntil: 0 };
+    return { id: 'ollama-local', ...normaliseConnection({ provider: 'ollama', model }), ...(typeof vision === 'boolean' ? { vision } : {}), ...(window ? { window } : {}), ...(numCtx ? { numCtx } : {}), keepAlive, cooldownUntil: 0 };
   };
   const savedPool = createPooledModelClient({ load: savedOnes, request, ...hooks });
   const localPool = createPooledModelClient({ load: async () => [await localOne()].filter(Boolean), request, ...hooks });
@@ -123,6 +132,24 @@ export function createModelJob({ job, local, keepAlive, saved = loadConnections,
     log(`${what}: asked over the way opened ahead, ${(after / 1000).toFixed(1)} s after: ${warmth.used} of ${warmth.opened} used`);
   }
 
+  /**
+   * A request that carries a conversation (`fit`: conversation.js), as `connection` has room for it: more of it for a
+   * paid model than for a free plan's minute or this computer's own, and a reply as long as there's room left for.
+   */
+  async function sized(options, connection) {
+    if (typeof options.fit !== 'function' || !connection) return options;
+    const { fit, ...rest } = options;
+    const local = connection.provider === 'ollama';
+    const model = local ? { plan: 'local', window: connection.window ?? null } : { plan: paid(connection) ? 'paid' : 'free', tpm: await savedPool.tokensPerMinute(connection) };
+    const besides = estimateTokens({ system: options.system, prompt: options.prompt }) + (options.tools?.length ? estimateTokens({ prompt: JSON.stringify(options.tools) }) : 0);
+    const history = fit(model, besides);
+    return { ...rest, history, maxOutputTokens: Math.min(options.maxOutputTokens, model.plan === 'free' ? replyRoom(model, besides + estimateTokens({ history })) : options.maxOutputTokens),
+      ...(streams(connection) || Number.isFinite(options.maxElapsedMs) ? {} : { maxElapsedMs: LONG_WHOLE_MS }) };
+  }
+
+  /** A reply that ran out of room, for a caller that can use what there is of it (`keepPartial`): its words, and nothing it called. */
+  const partly = (err, options) => (options.keepPartial && err?.code === 'model_output_truncated' && err.partial ? { json: null, text: err.partial, content: [{ type: 'text', text: err.partial }], calls: [], partial: true, provider: err.provider, model: err.model, usage: null } : null);
+
   async function ask(options) {
     const picture = options.images?.length > 0;
     const tooled = options.tools?.length > 0;
@@ -138,10 +165,18 @@ export function createModelJob({ job, local, keepAlive, saved = loadConnections,
     if (mine.length && skip.size === mine.length && !(await localFits())) skip = new Set();
     /** The first failure: what the user's told if nobody could cover for it. */
     let failed = null;
+    // A conversation is cut to what the model asked has room for (sized), so it goes only to those with as much: one
+    // that's out for now isn't waited for while there are others, asked in their turn with what they have room for.
+    const cut = typeof options.fit === 'function';
+    const room = new Map();
+    if (cut) for (const connection of mine) room.set(connection.id, paid(connection) ? 'paid' : `free ${await savedPool.tokensPerMinute(connection)}`);
+    let others = [];
     while (mine.some((connection) => !skip.has(connection.id))) {
       try {
-        overWarmWay(mine.find((connection) => !skip.has(connection.id)));
-        const reply = await savedPool({ ...options, skip });
+        const next = mine.find((connection) => !skip.has(connection.id));
+        overWarmWay(next);
+        others = cut ? mine.filter((connection) => room.get(connection.id) !== room.get(next.id) && !skip.has(connection.id)) : [];
+        const reply = await savedPool({ ...(await sized(options, next)), ...(others.length ? { noWait: true, skip: new Set([...skip, ...others.map((connection) => connection.id)]) } : { skip }) });
         try {
           onUsed({ provider: reply.provider, model: reply.model, usage: reply.usage ?? null });
         } catch (err) {
@@ -150,7 +185,15 @@ export function createModelJob({ job, local, keepAlive, saved = loadConnections,
         return reply;
       } catch (err) {
         if (theirsToFix(err) || options.signal?.aborted) throw err;
+        const part = partly(err, options);
+        if (part) return part;
         failed ||= err;
+        // Out of requests for now: the others haven't been asked yet.
+        if (UNAVAILABLE.has(err?.code) && others.length) {
+          const left = new Set(others.map((connection) => connection.id));
+          for (const connection of mine) if (!left.has(connection.id)) skip.add(connection.id);
+          continue;
+        }
         // Out of requests for now, all of them that are left: nobody failed, and this computer's is next.
         if (UNAVAILABLE.has(err?.code) || !err?.connectionId || skip.has(err.connectionId)) break;
         skip.add(err.connectionId);
@@ -174,7 +217,13 @@ export function createModelJob({ job, local, keepAlive, saved = loadConnections,
       throw Object.assign(new Error(noModel(job, (await local()).uses.includes(job))), { code: 'model_pool_empty' });
     }
     if (failed && UNAVAILABLE.has(failed.code)) log(`${what}: the saved models are out for now (${failed.message}), so this computer’s takes it`);
-    return localPool(options);
+    try {
+      return await localPool(await sized(options, await localOne()));
+    } catch (err) {
+      const part = partly(err, options);
+      if (part) return part;
+      throw err;
+    }
   }
   ask.savedOnes = savedOnes;
   ask.localOne = localOne;

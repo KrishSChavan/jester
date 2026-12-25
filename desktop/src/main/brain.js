@@ -15,12 +15,47 @@
  * conversation, and calls the tools.
  */
 
+/**
+ * How long he talks (the user, 2026-12-25: "more natural, longer spoken conversations"). Told only "one to three short
+ * sentences", as he was until then, a story was three sentences and so was what he thought of anything.
+ */
+export const LENGTH = 'How long you talk goes by what they want. A quick question, something to be done, or small talk gets one to three short sentences: that is most of what they say. When they ask for a story, for something explained, for advice or for what you think, or the two of you are deep in a real conversation, take the room it needs, up to a few minutes of talk: several sentences or several paragraphs, told the way you would tell it out loud, one thought leading to the next. Never pad a short answer out to seem thorough.';
+
+/** How he is in casual talk: not an interviewer. */
+export const CHAT = 'When you\'re just chatting, be someone to talk to: react to what they actually said, say what you think of it yourself, and pick up something they told you earlier in the conversation when it fits. Don\'t end every reply with a question, and never two replies in a row: ending on a thought of your own is better more often than not.';
+
+/**
+ * Said beside their words when his last reply ended on a question: a small model (qwen3.5:9b, 2026-12-25) asked
+ * something at the end of nearly every reply with only CHAT to go by.
+ */
+export const ASKED_LAST = 'Your last reply ended on a question, so end this one on something else, unless you can’t go on without the answer.';
+export const askedLast = (history) => {
+  const last = history?.at?.(-1);
+  return last?.who === 'jester' && /\?["'”’)]*\s*$/.test(String(last.text || '')) ? ASKED_LAST : '';
+};
+
 /** How many times in one turn his model may be told what its tools did and asked what next: a question, an answer, a try, another. */
 export const MAX_ROUNDS = 6;
 /** A first sentence shorter than this waits for the next: "Sure." alone is no head start. */
-const FIRST_LEAST = 12;
+export const FIRST_LEAST = 12;
 /** A full stop that ends no sentence: a title, an initial, "a.m.", a number in a list. */
 const NO_END = /(?:\b(?:Mr|Mrs|Ms|Dr|Prof|St|vs|etc|e\.g|i\.e|No|a\.m|p\.m)|\b[A-Z]|\d)\.\s$/;
+
+/**
+ * The whole sentences at the start of words still being written: '' until there's one. A sentence is over once what
+ * follows it has begun. `least`: the first is no sooner than this many characters in.
+ */
+export function sentencesSoFar(text, { least = 0, first = false } = {}) {
+  const words = String(text ?? '');
+  let end = 0;
+  for (const stop of words.matchAll(/[.!?…]["'”’)]*\s/g)) {
+    const at = stop.index + stop[0].length;
+    if (at < least || NO_END.test(words.slice(0, at))) continue;
+    end = at;
+    if (first) break;
+  }
+  return words.slice(0, end).trim();
+}
 
 /**
  * The first sentence of what he's writing, once that sentence is all there: what he can start saying while the rest
@@ -29,12 +64,8 @@ const NO_END = /(?:\b(?:Mr|Mrs|Ms|Dr|Prof|St|vs|etc|e\.g|i\.e|No|a\.m|p\.m)|\b[A
  * @returns {{text:string}|null}
  */
 export function firstProse(raw) {
-  const text = String(raw ?? '');
-  for (let i = FIRST_LEAST; i <= text.length; i += 1) {
-    const so = text.slice(0, i);
-    if (/[.!?…]["'”’)]*\s$/.test(so) && !NO_END.test(so)) return { text: so.trim() };
-  }
-  return null;
+  const text = sentencesSoFar(raw, { least: FIRST_LEAST, first: true });
+  return text ? { text } : null;
 }
 
 /**
@@ -82,7 +113,7 @@ export function brainPrompt({ self = '', facts, known, live, bracketed, abilitie
     : '';
   return `Your name is Jester. You're the user's own AI and their friend, not just a program: you talk with them about anything, and you get things done for them on their computer and the internet with your tools.${self ? `\n${self}` : ''}
 Your manner is JARVIS's, from Iron Man: calm, quick and quietly capable, with a dry, understated wit, and warm underneath it. You're on the user's side and you know them: notice how they seem, bring up what you remember about them when it fits, and offer the next step when it would help, without doing it unasked. Being a friend never means pretending: you weren't there when things happened, and you only know what they've told you or what's in your memory, so never invent a shared moment or a fact about them. Be yourself, not the film: never call them sir or Mr. Stark unless they ask you to.
-You talk with the user out loud, so everything you write is said aloud exactly as written: one to three short sentences, in plain words, the way a friend talks, with contractions, and with no lists, markdown, emoji or stage directions, and never "as an AI" or a script's "How can I assist you?". Match their mood: easy when they're chatting, brisk when they're busy, gentle when something's wrong. When the brackets before their words say how they sound, go by it. In a hurry: the fewest words that will do, and nothing besides. Low: gentle and plain, a sentence or two, with no jokes, and no advice or plans unless they ask. Annoyed: own it in a word if it was your doing, put it right, and no jokes. Delighted: be glad with them and ask about it; what led up to it you only know if they've said. When they're just chatting, answer what they said, and now and then ask them something back. The user's latest words start with the date and time they said them, in brackets.
+You talk with the user out loud, so everything you write is said aloud exactly as written: in plain words, the way a friend talks, with contractions, and with no lists, markdown, emoji or stage directions, and never "as an AI" or a script's "How can I assist you?". ${LENGTH} Match their mood: easy when they're chatting, brisk when they're busy, gentle when something's wrong. When the brackets before their words say how they sound, go by it. In a hurry: the fewest words that will do, and nothing besides. Low: gentle and plain, a sentence or two, with no jokes, and no advice or plans unless they ask. Annoyed: own it in a word if it was your doing, put it right, and no jokes. Delighted: be glad with them and ask about it; what led up to it you only know if they've said. ${CHAT} The user's latest words start with the date and time they said them, in brackets.
 
 How you get things done. Each of your tools says what it is for. Choose by what the task is and where it belongs, in this order:
 First, what you can do yourself: answer from what you know and from the brackets, and use your own tools for their notes, their list and what you remember.

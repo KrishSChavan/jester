@@ -25,13 +25,14 @@
 
 import { abilitiesPart } from './abilities.js';
 import { briefly, NOT_SEEN } from './brief-done.js';
-import { brainPrompt, firstProse, MAX_ROUNDS, resultBlock } from './brain.js';
+import { askedLast, brainPrompt, CHAT, FIRST_LEAST, LENGTH, MAX_ROUNDS, resultBlock, sentencesSoFar } from './brain.js';
 import { toolKeep } from '../../../jester-extension/src/common/allowed.js';
 import { createTools } from './mcp/tools.js';
 import { cardsFor, connectionById, connectionOf, directory, gistOf, insteadLine, inSentence, standing, standingLine } from './connections.js';
 import { alike, CORRECTION, wordsOf as requestWords } from './lessons.js';
 import { moodLine, moodOf, paceFor } from './mood.js';
-import { spokenLine, writtenLine } from './speaker.js';
+import { spokenLine, spokenParts, SPOKEN_CHARS, SPOKEN_LONG, writtenLine } from './speaker.js';
+import { asMessages, dueToFold, fitTo, LONG_REPLY, marksOf, notesEntry, notesIn, foldRequest, FOLD_CHARS, FOLD_LINE_CHARS, FOLD_SMALL_CHARS, PAID_ROOM, roomFor, saidLines, tokensOf, toolRows } from './talk-memory.js';
 import { ago, askedToForget, mayAskToForget, verbatim } from './vault-memory.js';
 import { PATHS } from './vault.js';
 import { ringStopAsked } from './ring.js';
@@ -144,14 +145,18 @@ const CUT_MS = 4000;
 const CUT_WAIT_MS = 15000;
 /** His own voice can still be on its way through the recognizer this long after he stops. */
 const QUIET_MS = 1200;
-/** How much of the conversation the model is given. */
-const HISTORY = 20;
 /** After a bare "remember this", what the user says within this long is the words to keep. */
 const AHEAD_MS = 60 * 1000;
-/** Room for a cloud model's thinking (Gemini's counts against it), though a reply is a sentence or two. */
-const REPLY_TOKENS = 600;
-/** With tools: a sentence or two, and a call or two with what to do in them. */
-const TOOL_TOKENS = 700;
+/** Room for a long answer when one's asked for, and for a cloud model's thinking (Gemini's counts against it); most are a sentence or two. */
+const REPLY_TOKENS = LONG_REPLY;
+/** With tools: the same, and a call or two with what to do in them. */
+const TOOL_TOKENS = LONG_REPLY + 100;
+/** A reply that's being said as it's written may go on being written this long: a cloud model still has ten seconds to begin. */
+const WRITING_MS = 60000;
+/** He's been quiet this long, and nobody's talking, before what no longer fits is folded into notes (fold). */
+const FOLD_AFTER_MS = 2500;
+/** Earlier conversations given in one conversation, before they're started over with only what bears on it now. */
+const EARLIER_MOST = 6;
 const SUMMARY_TOKENS = 400;
 /** This long with nothing said, and whatever comes next is a new conversation: conversation-log.js ends it then. */
 export const NEW_AFTER_MS = 5 * 60 * 1000;
@@ -568,7 +573,7 @@ Said right after you've reminded them of one, "done" or "snooze ten minutes" is 
   return `Your name is Jester. You're the user's own AI and their friend, not just a program: you talk with them about anything, and you can take control of their laptop and search the internet for them.
 ${SELF}
 Your manner is JARVIS's, from Iron Man: calm, quick and quietly capable, with a dry, understated wit, and warm underneath it. You're on the user's side and you know them: notice how they seem, bring up what you remember about them when it fits, and offer the next step when it would help, without doing it unasked. Being a friend never means pretending: you weren't there when things happened, and you only know what they've told you or what's in your memory, so never invent a shared moment or a fact about them. Be yourself, not the film: never call them sir or Mr. Stark unless they ask you to.
-You talk with the user out loud, so talk the way a friend does: one to three short sentences, in plain words, with no lists, markdown or emoji, and never "as an AI" or a script's "How can I assist you?". Match their mood: easy when they're chatting, brisk when they're busy, gentle when something's wrong. When the brackets before their words say how they sound, go by it. In a hurry: the fewest words that will do, and nothing besides. Low: gentle and plain, a sentence or two, with no jokes, and no advice or plans unless they ask. Annoyed: own it in a word if it was your doing, put it right, and no jokes. Delighted: be glad with them and ask about it; what led up to it you only know if they've said, so nothing about the wait, the work or the odds. When they're just chatting, answer what they said, and now and then ask them something back. The user's latest words start with the date and time they said them, in brackets.
+You talk with the user out loud, so talk the way a friend does: in plain words, with no lists, markdown or emoji, and never "as an AI" or a script's "How can I assist you?". ${LENGTH} Match their mood: easy when they're chatting, brisk when they're busy, gentle when something's wrong. When the brackets before their words say how they sound, go by it. In a hurry: the fewest words that will do, and nothing besides. Low: gentle and plain, a sentence or two, with no jokes, and no advice or plans unless they ask. Annoyed: own it in a word if it was your doing, put it right, and no jokes. Delighted: be glad with them and ask about it; what led up to it you only know if they've said, so nothing about the wait, the work or the odds. ${CHAT} The user's latest words start with the date and time they said them, in brackets.
 Reply with JSON: {"say":"what you say out loud","do":"a command for the laptop, or empty","new":false}. ${leftOut}${scripts?.catalog ? ' Leave out "run" unless they ask for something their scripts do.' : ''}
 Set "new" to true when what the user just said has nothing to do with the conversation so far, so a different subject has begun. Set it to false when it carries on from what you were talking about, or when there's nothing before it. Another passage pasted after you've worked on one is never a new subject: it's the next one for the same job. When the user's words before these have no reply from you, they spoke or wrote again before you'd answered: take both together and answer them as one, and that's never a new subject either.
 Fill in "do" whenever the user wants something done on the laptop: an app, site or bookmark opened, something played or written, or something looked up on it and told back to them, like what's due on a class site or whether an email came. The laptop sees its own screen and does all of that, so never say you can't: hand it over. "do" is one plain command holding all of it, like "play Gunna on Spotify" or "open Notes and write down milk", in the user's own words, with every detail they gave: their times and dates as they said them, and a site or bookmark by the name they used, never a web address they didn't say. Then "say" is a few words of your own about what you're starting on, like "Opening Spotify now", never a stock phrase, and never claims it's done: the laptop reports that itself. A question about what you can do isn't a request: answer it. When you can't tell who or what they mean (which person, which "it" or "that"), ask one short question and leave "do" empty, rather than guess. A request that's only loose ("play some music") isn't unclear: hand it over as it is. Never ask whether to do a thing and do it in the same reply.
@@ -703,8 +708,6 @@ const siteOf = (url) => {
   }
 };
 
-/** The rows of his tool cards on a line of the conversation (work-cards.js toolCard): what his tools did for it. */
-const toolRows = (entry) => (Array.isArray(entry?.cards) ? entry.cards : []).filter((card) => card?.kind === 'tool' && Array.isArray(card.items)).flatMap((card) => card.items).filter((row) => row && typeof row === 'object');
 
 /** A tool's row on his card (work-cards.js toolItem), as what he really did: where, and in a task's own words. */
 function didRow(row) {
@@ -906,50 +909,91 @@ const HIS = [PATHS.aboutMe, `${PATHS.conversations}/`, `${PATHS.remembered}/`];
 const theirsIn = (used) => !Array.isArray(used) || used.some((item) => !HIS.some((his) => String(item?.rel ?? '').startsWith(his)));
 
 const ESCAPED = { n: '\n', t: '\t', r: ' ', b: '', f: '' };
-/** A full stop that ends no sentence: a title, an initial, "a.m.", a number in a list. */
-const NO_END = /(?:\b(?:Mr|Mrs|Ms|Dr|Prof|St|vs|etc|e\.g|i\.e|No|a\.m|p\.m)|\b[A-Z]|\d)\.\s$/;
 /**
  * A first sentence that says a note was made or added to: not begun on, since a note nobody asked for isn't made and
  * then isn't claimed. "Take notes as you read" claims nothing, and is most of what "note" turns up in (2026-11-15).
  */
 const NOTE_CLAIM = /\b(?:noted|(?:made|making|make|added|adding|add|put|putting|jotted|jotting|wrote|written|writing|saved|saving|kept|keeping|started|created|creating|updated|updating)\b[^.!?]*\bnotes?)\b/i;
-/** A first sentence shorter than this waits for the next: "Sure." alone is no head start. */
-const FIRST_LEAST = 12;
+
+/** How a reply opens, up to the words he'll say. */
+const OPENS_WITH_SAY = /^\s*(?:```(?:json)?\s*)?\{\s*(?:"forYou"\s*:\s*true\s*,\s*)?"say"\s*:\s*"/;
 
 /**
- * The first sentence of "say" in a reply that's still being written, once that sentence is all there: what he can
- * start saying while the rest comes. Only when "say" is what the reply opens with, as the prompt's example has it and
- * the models write it; otherwise null, and he waits for the whole reply as he always did.
+ * What of "say" is written so far, read out of a reply's JSON that's still coming. Only when "say" is what the reply
+ * opens with, as the prompt's example has it and the models write it; otherwise null, and he waits for the whole
+ * reply as he always did.
  * @param {string} raw  the reply's JSON so far
- * @returns {{text:string, whole:boolean}|null}  whole: that sentence is all of "say"
+ * @returns {{text:string, whole:boolean}|null}  whole: that's all of "say"
  */
-export function firstSaid(raw) {
+export function saidSoFar(raw) {
   const text = String(raw ?? '');
   // Overheard, whether it was to him comes first (UNNAMED_RULE): said once it's true.
-  const opened = /^\s*(?:```(?:json)?\s*)?\{\s*(?:"forYou"\s*:\s*true\s*,\s*)?"say"\s*:\s*"/.exec(text);
+  const opened = OPENS_WITH_SAY.exec(text);
   if (!opened) return null;
   let out = '';
   for (let i = opened[0].length; i < text.length; i += 1) {
     const char = text[i];
-    if (char === '"') return { text: out.trim(), whole: true };
-    if (char !== '\\') out += char;
-    else {
-      const next = text[i + 1];
-      // An escape that's still being written.
-      if (next === undefined || (next === 'u' && text.length < i + 6)) return null;
-      if (next === 'u') {
-        out += String.fromCharCode(parseInt(text.slice(i + 2, i + 6), 16) || 32);
-        i += 5;
-      } else {
-        out += ESCAPED[next] ?? next;
-        i += 1;
-      }
+    if (char === '"') return { text: out, whole: true };
+    if (char !== '\\') {
+      out += char;
+      continue;
     }
-    // A sentence is over once what follows it has begun.
-    if (out.length >= FIRST_LEAST && /[.!?…]["'”’)]*\s$/.test(out) && !NO_END.test(out)) return { text: out.trim(), whole: false };
+    const next = text[i + 1];
+    // An escape that's still being written.
+    if (next === undefined || (next === 'u' && text.length < i + 6)) break;
+    if (next === 'u') {
+      out += String.fromCharCode(parseInt(text.slice(i + 2, i + 6), 16) || 32);
+      i += 5;
+    } else {
+      out += ESCAPED[next] ?? next;
+      i += 1;
+    }
   }
-  return null;
+  return { text: out, whole: false };
 }
+
+/**
+ * The first sentence of "say" in a reply that's still being written, once that sentence is all there: what he can
+ * start saying while the rest comes.
+ * @param {string} raw  the reply's JSON so far
+ * @returns {{text:string, whole:boolean}|null}  whole: that sentence is all of "say"
+ */
+export function firstSaid(raw) {
+  const so = saidSoFar(raw);
+  if (!so) return null;
+  const text = sentencesSoFar(so.text, { least: FIRST_LEAST, first: true });
+  if (text) return { text, whole: false };
+  return so.whole ? { text: so.text.trim(), whole: true } : null;
+}
+
+/**
+ * Reads a reply as it's written, for what he can say of it already: `onFirst` is told its first sentence, once, and
+ * `onMore` everything that's in whole sentences each time there's another.
+ * @param {(raw:string) => {text:string, whole?:boolean}|null} read  his words, out of the reply so far
+ */
+function sayingAsWritten(read, { onFirst, onMore = null }) {
+  let begun = false;
+  let told = '';
+  return (raw) => {
+    const so = read(raw);
+    if (!so) return;
+    if (!begun) {
+      const sentence = sentencesSoFar(so.text, { least: FIRST_LEAST, first: true });
+      const first = sentence || (so.whole ? so.text.trim() : '');
+      if (!first) return;
+      begun = true;
+      told = first;
+      onFirst(first, !sentence);
+    }
+    const whole = onMore ? sentencesSoFar(so.text) : '';
+    if (whole.length <= told.length) return;
+    told = whole;
+    onMore(whole);
+  };
+}
+
+/** A reply that ran out of room part-way, as far as it goes: what's whole of what he was saying, and nothing to be done. */
+const cutShort = (said) => ({ say: sentencesSoFar(`${said} `) || String(said).trim(), do: '', new: false });
 
 /**
  * Asks the model he talks through for his next line. How long it may take is
@@ -965,35 +1009,31 @@ export function firstSaid(raw) {
  * @param {string} [options.mood]  how they seem (mood.js), told in the brackets
  * @param {(sentence:string, whole:boolean) => void} [options.onFirst]  told the first sentence of what he'll say as
  *   soon as it's written (firstSaid), from a model that sends its reply as it writes it; once at most
+ * @param {(said:string) => void} [options.onMore]  told all he'll say that's in whole sentences so far, each time there's another
+ * @param {(model:object, rest:number) => object[]} [options.fit]  the conversation as the model that's asked has room
+ *   for it (talk-memory.js), with `rest` the tokens of everything else asked of it: model-jobs.js says which model
  * @returns {Promise<{say:string, do:string, new:boolean, remember:string, note:{title:string, add:string, open:boolean}|null}>}
  *   remember: words to keep, word for word, or ''
  */
-export async function askModel({ request, text, history, earlier = [], context = '', situation = '', live = {}, can = {}, notes = true, tasks = false, scripts = null, mood = '', unnamed = false, aside = '', signal, date = new Date(), onFirst = null }) {
+export async function askModel({ request, text, history, earlier = [], context = '', situation = '', live = {}, can = {}, notes = true, tasks = false, scripts = null, mood = '', unnamed = false, aside = '', signal, date = new Date(), onFirst = null, onMore = null, fit = null, reading = false }) {
   // `aside`: how these words reached him, when it isn't plainly: overheard, his name only within them, what was said before.
-  const recalled = quoted(situation, context, lookedUpLine(history), moodLine(mood), aside || (unnamed ? UNNAMED_LINE : ''));
+  const recalled = quoted(situation, context, lookedUpLine(history), moodLine(mood), askedLast(history), aside || (unnamed ? UNNAMED_LINE : ''));
   const quiet = !unnamed ? null : /^\s*(?:```(?:json)?\s*)?\{\s*"forYou"\s*:\s*false/;
-  let told = false;
-  const { json } = await request({
+  const { json: whole, text: part } = await request({
     // The prompt spells the reply out, and it's waited on: Claude isn't held to the schema (model-client.js `plain`).
     plain: true,
-    ...(onFirst
-      ? {
-          onText: (raw) => {
-            if (told || quiet?.test(raw)) return;
-            const first = firstSaid(raw);
-            if (!first?.text) return;
-            told = true;
-            onFirst(first.text, first.whole);
-          }
-        }
-      : {}),
+    ...(onFirst ? { longMs: WRITING_MS, onText: sayingAsWritten((raw) => (quiet?.test(raw) ? null : saidSoFar(raw)), { onFirst, onMore }) } : {}),
     system: personaPrompt(date, earlier, { notes, live, can, tasks, scripts }),
     prompt: recalled ? `${recalled}\n${stamped(text, date)}` : stamped(text, date),
-    history: history.map((entry) => ({ role: entry.who === 'you' ? 'user' : 'assistant', content: entry.text })),
+    history: asMessages(history),
     schema: replySchema({ notes, tasks, scripts: !!scripts?.catalog, unnamed }),
-    maxOutputTokens: REPLY_TOKENS,
+    // `reading`: only for the model to have read it (readAhead), with nothing said.
+    maxOutputTokens: reading ? 1 : REPLY_TOKENS,
+    keepPartial: true,
+    ...(fit ? { fit } : {}),
     signal
   });
+  const json = whole ?? (part ? cutShort(saidSoFar(part)?.text ?? '') : whole);
   // A small model puts its "task" where it puts everything else it wants done, in "do", as the JSON it was shown:
   // then that's the task, and nothing is handed to the laptop.
   let strayTask = null;
@@ -1039,14 +1079,21 @@ export async function summarize({ request, entries }) {
   return String(json?.summary ?? '').trim();
 }
 
+/** What no longer fits of a conversation, folded into its notes (talk-memory.js), by the model he talks through. */
+export async function foldNotes({ request, notes = '', lines, signal, accept }) {
+  // `noWait`: a free plan with nothing left this minute isn't waited for, nor its next turn made to.
+  const { json } = await request({ ...foldRequest(notes, lines), signal, noWait: true, ...(accept ? { accept } : {}) });
+  return notesIn(json);
+}
+
 /**
  * Has Ollama load his model before he's asked anything: cold, the 7.6 GB one
  * took 10–13 s on a 24 GB Mac short of memory (2026-11-07), about as long as
  * typing a sentence to him. Asked with nothing to answer, Ollama only loads it.
  */
-export async function warmOllama({ model, fetchImpl = globalThis.fetch }) {
+export async function warmOllama({ model, numCtx = 0, fetchImpl = globalThis.fetch }) {
   if (!model) return;
-  await fetchImpl(`${OLLAMA}/api/generate`, { method: 'POST', body: JSON.stringify({ model, keep_alive: LOCAL_KEEP_ALIVE }), signal: AbortSignal.timeout(WARM_MS) })
+  await fetchImpl(`${OLLAMA}/api/generate`, { method: 'POST', body: JSON.stringify({ model, keep_alive: LOCAL_KEEP_ALIVE, ...(numCtx ? { options: { num_ctx: numCtx } } : {}) }), signal: AbortSignal.timeout(WARM_MS) })
     .then((response) => response.arrayBuffer())
     .catch(() => undefined);
 }
@@ -1105,11 +1152,13 @@ export async function warmOllama({ model, fetchImpl = globalThis.fetch }) {
  * @param {(text:string) => Promise<object|null>} [deps.mediaCard]  what's playing on the Mac, as the phone's music card,
  *   when the user's words are about their music (work-cards.js mediaAsked): read once his turn's work is over, a
  *   moment after a task that played something, and put on his line (main.js mediaCardFor)
+ * @param {(request:{notes:string, lines:object[], signal:AbortSignal, accept?:Function}) => Promise<string>} [deps.takeNotes]
+ *   folds what no longer fits of this conversation into its notes (foldNotes). Without it, it's let go, as it was
  * @param {(...parts:any[]) => void} [deps.log]
  * @param {() => number} [deps.now]
  * @returns {object}  its `acting`: a command he handed on is at work, or its result being said (conversation-log.js busy)
  */
-export function createConversation({ chat, speaker, memory, recollections, commands, assistant, show, archive = () => undefined, knowsYou = () => false, expecting = () => undefined, vaultMemory = null, situation = null, tasks = null, briefs = null, work = null, ring = null, scripts = null, abilities = () => ({}), warm = () => undefined, thinkAhead = () => false, brain = null, ways = null, allowed = null, onWork = () => undefined, onAsking = () => '', onAnswered = () => undefined, drafts = null, weatherCard = null, eventCards = null, mediaCard = null, connections = null, log = () => undefined, now = Date.now }) {
+export function createConversation({ chat, speaker, memory, recollections, commands, assistant, show, archive = () => undefined, knowsYou = () => false, expecting = () => undefined, vaultMemory = null, situation = null, tasks = null, briefs = null, work = null, ring = null, scripts = null, abilities = () => ({}), warm = () => undefined, thinkAhead = () => false, brain = null, ways = null, allowed = null, onWork = () => undefined, onAsking = () => '', onAnswered = () => undefined, drafts = null, weatherCard = null, eventCards = null, mediaCard = null, connections = null, takeNotes = null, foldAfterMs = FOLD_AFTER_MS, log = () => undefined, now = Date.now }) {
   /**
    * Until when his orb and pill show him listening (0: they don't): what a tap on the orb goes by (main.js
    * orbTapped). Every frame shown passes here: listening holds up to its `hold`; hearing, thinking, speaking, an
@@ -1349,28 +1398,36 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   };
 
   /**
-   * `more`: the rest of a line whose first sentence this is (sayAhead), once it's written; '' when that was all.
+   * `more`: asked for what follows, of a line whose first sentence this is (sayAhead), once that's been said: the
+   * next of it that's written, or '' when that was all. `whole`: said in one go, whatever its length (a briefing).
    * `hush`: the count of hushes it was asked under. `clock`: the turn's stopwatch, told when sound begins.
    */
   /** How fast he's speaking this turn, against his usual 1: by how they seem (mood.js). */
   let pace = 1;
 
-  async function speakNow(line, { more = null, hush = hushes, clock = null, shown = '' } = {}) {
+  async function speakNow(line, { more = null, hush = hushes, clock = null, shown = '', whole = false } = {}) {
     const speech = { hush, startedAt: now(), overlapGeneration, words: wordsOf(line), interrupted: false };
     currentSpeech = speech;
     talking += 1;
-    // `shown`: what the pill shows in its place, for a line whose words aren't for the screen (a code's figures).
-    show({ phase: 'speaking', text: shown || line });
-    const said = [line];
+    const said = [];
     try {
-      await speaker.say(line, { onSound: () => clock?.sound(), pace });
-      if (hush !== hushes) return;
-      const rest = more ? await more : '';
-      if (rest && hush === hushes) {
-        said.push(rest);
-        speech.words = wordsOf(said.join(' '));
-        show({ phase: 'speaking', text: `${line} ${rest}` });
-        await speaker.say(rest, { pace });
+      for (let next = line; next; next = more ? await more() : '') {
+        if (said.length && hush !== hushes) return;
+        const parts = whole ? [next] : spokenParts(next);
+        for (const [index, part] of parts.entries()) {
+          const first = !said.length;
+          said.push(part);
+          speech.words = wordsOf(said.join(' '));
+          // `shown`: what the pill shows in its place, for a line whose words aren't for the screen (a code's figures).
+          // A long answer's shown a part at a time, as it's said.
+          const all = said.join(' ');
+          show({ phase: 'speaking', text: shown || (all.length > SPOKEN_CHARS ? part : all) });
+          const saying = speaker.say(part, { ...(first ? { onSound: () => clock?.sound() } : {}), pace });
+          // The start of what follows is made meanwhile, so there's no gap.
+          if (parts[index + 1]) speaker.prepare?.(parts[index + 1], { pace });
+          await saying;
+          if (hush !== hushes) return;
+        }
       }
     } finally {
       talking -= 1;
@@ -1475,7 +1532,8 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * pill's copy cut short). `ok`: false shows it there as something that went wrong.
    * @returns {Promise<void>} once said
    */
-  function say(text, { written = false, ok = true, clock = null, card = null, cards = null, sources = null, untrusted = false, full = false, keepLine = '', unasked = false, google = false } = {}) {
+  function say(text, { written = false, ok = true, clock = null, card = null, cards = null, sources = null, untrusted = false, full = false, long = false, keepLine = '', unasked = false, google = false } = {}) {
+    // `long`: an answer of his own, which may be a story or a real explanation: said whole, up to SPOKEN_LONG.
     // `card`: what the line is about (a timer, a reminder, a note), for his window to show with it. `cards`: more
     // of them, for the phone's row (a tool card, the weather). `untrusted`: it
     // holds other people's words (a calendar's titles). `keepLine`: what the conversation keeps of it in place of the line
@@ -1497,53 +1555,75 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       show({ phase: 'answer', text: line.length > PILL_CHARS ? `${line.slice(0, PILL_CHARS - 1).trimEnd()}…` : line, ok });
       return Promise.resolve();
     }
-    const line = spokenLine(text, full ? { limit: 16000 } : undefined);
+    const line = spokenLine(text, full ? { limit: 16000 } : long ? { limit: SPOKEN_LONG } : undefined);
     if (!line) return Promise.resolve();
     // Research stays complete in chat even when its spoken version is shorter.
     memory.add('jester', keepLine ? writtenLine(keepLine) : sourceCards.length ? writtenLine(text) : line, ...more);
     const hush = hushes;
-    const spoken = queue.then(() => (hush === hushes ? speakNow(line, { hush, clock }) : undefined));
+    const spoken = queue.then(() => (hush === hushes ? speakNow(line, { hush, clock, whole: full }) : undefined));
     queue = spoken.catch((err) => log('couldn’t say it:', err.message));
     return full ? spoken : queue;
   }
 
   /**
    * Starts on a line's first sentence while the rest of it is still being written: with Claude that's a third of a
-   * second sooner, and with a model on this computer a second or more. `finish` takes the line whole: what's left
-   * of it is said after, and all of it goes in the conversation as one line. `drop` when nothing more is coming.
-   * @returns {{finish:(text:string) => Promise<void>, drop:(keep?:boolean) => void}|null}
+   * second sooner, and with a model on this computer a second or more. `add` takes what's written since, in whole
+   * sentences, and he goes on to those as he comes to them, so a long answer isn't waited for part-way. `finish`
+   * takes the line whole: what's left of it is said after, and all of it goes in the conversation as one line.
+   * `drop` when nothing more is coming.
+   * @returns {{add:(sofar:string) => void, finish:(text:string) => Promise<void>, drop:(keep?:boolean) => void}|null}
    */
   function sayAhead(sentence, clock) {
     const first = spokenLine(sentence);
     if (!first) return null;
-    let settle;
+    /** As much of the line as his voice has been handed. */
+    let handed = first;
+    /** What follows that, written and not yet handed over. */
+    let next = '';
     let settled = false;
-    const more = new Promise((resolve) => (settle = resolve));
+    let wake = () => undefined;
     const hush = hushes;
+    /** What follows, ready to be said: its start is made while he's still on what's before it. */
+    const ready = (text) => {
+      next = text;
+      if (next && hush === hushes) speaker.prepare?.(spokenParts(next)[0], { pace });
+      wake();
+    };
+    const more = async () => {
+      while (!next && !settled) await new Promise((resolve) => (wake = resolve));
+      const part = next;
+      next = '';
+      if (part) handed = `${handed} ${part}`;
+      return part;
+    };
     const spoken = queue.then(() => (hush === hushes ? speakNow(first, { more, hush, clock }) : undefined));
     queue = spoken.catch((err) => log('couldn’t say it:', err.message));
     return {
+      add(sofar) {
+        const line = spokenLine(sofar, { limit: SPOKEN_LONG });
+        if (settled || !line.startsWith(handed)) return;
+        const rest = line.slice(handed.length).trim();
+        if (rest.length > next.length) ready(rest);
+      },
       finish(text, card = null, cards = []) {
         if (settled) return queue;
         settled = true;
-        const line = spokenLine(text);
+        const line = spokenLine(text, { limit: SPOKEN_LONG });
         // What he's begun is how the line begins, unless the turn ended up saying something else (a note's outcome).
-        const carried = line.startsWith(first);
-        const rest = carried ? line.slice(first.length).trim() : line;
+        const carried = line.startsWith(handed);
+        const rest = carried ? line.slice(handed.length).trim() : line;
         const kept = takeHeld();
         const extra = [...(Array.isArray(cards) ? cards.filter(Boolean) : []), ...kept];
-        memory.add('jester', carried ? line : `${first} ${line}`.trim(), ...(card || extra.length ? [{ ...(card ? { card } : {}), ...(extra.length ? { cards: extra } : {}), ...(kept.untrusted ? { untrusted: true } : {}) }] : []));
-        // Its sound is fetched while the first sentence plays.
-        if (rest && hush === hushes) speaker.prepare?.(rest, { pace });
-        settle(rest);
+        memory.add('jester', carried ? line : `${handed} ${line}`.trim(), ...(card || extra.length ? [{ ...(card ? { card } : {}), ...(extra.length ? { cards: extra } : {}), ...(kept.untrusted ? { untrusted: true } : {}) }] : []));
+        ready(rest);
         return queue;
       },
       /** `keep`: what he did say stays in the conversation (the turn failed; replaced by a newer one, it doesn't). */
       drop(keep = false) {
         if (settled) return;
         settled = true;
-        if (keep) memory.add('jester', first);
-        settle('');
+        if (keep) memory.add('jester', handed);
+        ready('');
       }
     };
   }
@@ -1920,7 +2000,11 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         confirm: assistant.confirm ? (label) => assistant.confirm(label) : null
       });
       for (const chat of out?.chats || []) recollections.remove?.(chat);
-      if (out?.count) lastKept = null;
+      if (out?.count) {
+        lastKept = null;
+        // Nor in the notes of this conversation: they're made again, without it (talk-memory.js).
+        memory.dropNotes?.();
+      }
       return String(out?.text || 'I’ve nothing kept about that.');
     } catch (err) {
       log('couldn’t forget it:', err.message);
@@ -2462,7 +2546,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
    * His reply, from a model given his tools: its words, and what it called. Null when it can't be asked that way
    * right now (no such model, or it failed): then he's asked for JSON, as ever.
    */
-  async function withTools({ text, history, earlier, context, situation: known, live, can, notes, tasks: keepsTasks, scripts: scripted, mood, unnamed, aside = '', signal, onFirst }) {
+  async function withTools({ text, history, earlier, context, situation: known, live, can, notes, tasks: keepsTasks, scripts: scripted, mood, unnamed, aside = '', signal, onFirst, onMore = null, fit = null }) {
     if (!kit) return null;
     try {
       if (!(await brain.ready())) return null;
@@ -2493,10 +2577,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // What he's learned of where things like this belong (lessons.js): before their words, and checked before a call.
     lessonsNow = connections?.recall ? connections.recall(text) || [] : [];
     const learnedLine = lessonsNow.length ? connections.lessonLine?.(lessonsNow) || '' : '';
-    const recalled = quoted(known, how.length ? `How they like things done, as they've told you (go by these without asking again): ${how.join('; ')}` : '', stands ? standingLine(stands, extras) : '', learnedLine, context, lookedUpLine(history), moodLine(mood), aside || (unnamed ? UNNAMED_LINE : ''));
+    const recalled = quoted(known, how.length ? `How they like things done, as they've told you (go by these without asking again): ${how.join('; ')}` : '', stands ? standingLine(stands, extras) : '', learnedLine, context, lookedUpLine(history), moodLine(mood), askedLast(history), aside || (unnamed ? UNNAMED_LINE : ''));
     const prompt = recalled ? `${recalled}\n${stamped(text, date)}` : stamped(text, date);
-    const turnsSoFar = history.map((entry) => ({ role: entry.who === 'you' ? 'user' : 'assistant', content: entry.text }));
-    let told = false;
+    const turnsSoFar = asMessages(history);
     try {
       const got = await brain.ask({
         plain: true,
@@ -2507,30 +2590,22 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         messages: [],
         maxOutputTokens: TOOL_TOKENS,
         signal,
-        ...(onFirst
-          ? {
-              onText: (raw) => {
-                if (told) return;
-                const first = firstProse(raw);
-                if (!first?.text) return;
-                told = true;
-                onFirst(first.text);
-              }
-            }
-          : {})
+        keepPartial: true,
+        ...(fit ? { fit } : {}),
+        ...(onFirst ? { longMs: WRITING_MS, onText: sayingAsWritten((raw) => ({ text: raw }), { onFirst, onMore }) } : {})
       });
       const all = Array.isArray(got?.calls) ? got.calls : [];
       // Overheard, and not to him: nothing he'd have said or done of it counts.
       if (unnamed && all.some((call) => call.name === 'stay_quiet')) return { say: '', do: '', new: false, remember: '', forget: '', note: null, notFor: true };
       return {
-        say: String(got?.text ?? '').trim(),
+        say: got?.partial ? cutShort(got.text).say : String(got?.text ?? '').trim(),
         do: '',
         new: false,
         remember: '',
         forget: '',
         note: null,
         calls: all,
-        tooled: { system, prompt, history: turnsSoFar, tools: offered, messages: [{ role: 'assistant', content: Array.isArray(got?.content) ? got.content : [] }] }
+        tooled: { system, prompt, history: turnsSoFar, fit, tools: offered, messages: [{ role: 'assistant', content: Array.isArray(got?.content) ? got.content : [] }] }
       };
     } catch (err) {
       if (signal?.aborted) throw err;
@@ -2550,7 +2625,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // kept out of what he learns of them (Google's rules for AI tools).
     let googled = false;
     const answer = (line, more = {}) => say(line, googled ? { ...more, google: true } : more);
-    const { system, prompt, history: turnsSoFar, tools: offered, messages } = first.tooled;
+    const { system, prompt, history: turnsSoFar, fit, tools: offered, messages } = first.tooled;
     const lastHis = history.at(-1)?.who === 'jester' ? history.at(-1).text : '';
     /** Theirs before that: "restart", say, that his "My server, or the app on your Mac?" was about (restart.js). */
     const before = String(history.findLast((entry) => entry.who === 'you')?.text || '');
@@ -2613,7 +2688,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       // As they stand now: what's added after is the next request's.
       let next;
       try {
-        next = await brain.ask({ plain: true, system, prompt, history: turnsSoFar, tools: offered, messages: [...messages], maxOutputTokens: TOOL_TOKENS, signal: again.signal });
+        next = await brain.ask({ plain: true, system, prompt, history: turnsSoFar, tools: offered, messages: [...messages], maxOutputTokens: TOOL_TOKENS, keepPartial: true, ...(fit ? { fit } : {}), signal: again.signal });
       } catch (err) {
         if (controller === again) controller = null;
         // Called off (they've said something else): that turn's to answer.
@@ -2635,7 +2710,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     /** What his model wrote next, taken as this turn's next round. */
     const takeRound = (next) => {
       messages.push({ role: 'assistant', content: Array.isArray(next?.content) ? next.content : [] });
-      round = { say: String(next?.text ?? '').trim(), calls: Array.isArray(next?.calls) ? next.calls : [] };
+      round = { say: next?.partial ? cutShort(next.text).say : String(next?.text ?? '').trim(), calls: Array.isArray(next?.calls) ? next.calls : [] };
       log('jester:', logged({ say: round.say, calls: round.calls }));
     };
     acting += 1;
@@ -2787,7 +2862,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         const started = !line && unheard && slow.length ? leadIn(slow[0]) : '';
         if (rounds === 0) spoken = sayFirst(line || started, card, line && !slow.length ? doneCard() : []);
         else if (line) {
-          spoken = answer(line, { card, cards: doneCard(), ...(sources ? { sources, untrusted: true } : {}) });
+          spoken = answer(line, { long: true, card, cards: doneCard(), ...(sources ? { sources, untrusted: true } : {}) });
           sources = null;
         } else if (started) spoken = answer(started);
         if (line || started) {
@@ -2866,6 +2941,116 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   /** "Remember this", and now the words: kept as they were said, with no model to say they would be and then not. */
   const keptAsSaid = (text, history) => !!vaultMemory && pointsAhead(history, now()) && !NO.test(text) && !STOP.test(text) && !TAKEN_BACK.test(text) && !QUESTION.test(text);
 
+  /** What his model was last asked, and with how much room (think): what the notes are made for. */
+  let lastAsked = null;
+  let asking = null;
+  /** Earlier conversations given in this one ({chat, list}): see earlierFor. */
+  let given = { chat: undefined, list: [] };
+
+  /**
+   * The conversation as his model may be given it: its notes, when some of it no longer fits, and the lines since, as
+   * far back as any model has room for. Whichever model's asked is given as much of that as it has room for (`fit`).
+   */
+  function recent() {
+    const lines = memory.current(Infinity);
+    const notes = memory.notes?.() || null;
+    const entry = notesEntry(notes);
+    return fitTo(entry ? [entry, ...lines.slice(notes.covers)] : lines, PAID_ROOM);
+  }
+
+  /**
+   * Earlier conversations that bear on what's said. They're part of his instructions, which come before the
+   * conversation: changed with every sentence, as they were, all that follows is read afresh each turn by a model that
+   * keeps what it's read (this computer's, a few seconds of it). So one that's been given stays while this
+   * conversation lasts, and another's added when it bears on it.
+   */
+  function earlierFor(text) {
+    const found = recollections.relevant(text);
+    const chat = memory.chatId?.();
+    const still = recollections.all?.();
+    const list = given.chat === chat ? given.list.filter((item) => !still || still.includes(item)) : [];
+    const fresh = found.filter((item) => !list.includes(item));
+    given = { chat, list: list.length + fresh.length > EARLIER_MOST ? found : [...list, ...fresh] };
+    return given.list;
+  }
+
+  /** What no longer fits, being folded into the notes: {controller, local}. */
+  let folding = null;
+  let foldTimer = null;
+
+  /** Once he's been quiet a moment, what no longer fits of the conversation is folded into its notes (fold). */
+  function tendNotes() {
+    clearTimeout(foldTimer);
+    if (!takeNotes || !memory.keepNotes) return;
+    foldTimer = setTimeout(() => fold().catch((err) => log('couldn’t keep notes of the conversation:', err.message)), foldAfterMs);
+    foldTimer.unref?.();
+  }
+
+  /**
+   * Somebody's talking, or he's been asked something: on this computer's model, which does one thing at a time, the
+   * notes are let go, to be made at the next quiet moment. A cloud model's asked beside it, and nothing waits.
+   */
+  function leaveNotes() {
+    clearTimeout(foldTimer);
+    if (!folding?.local) return;
+    folding.controller.abort();
+    folding = null;
+  }
+
+  /**
+   * The oldest of what's been said, folded into the conversation's notes, when there's more of it than the model he
+   * talks through has room for. Never while anyone waits on him: only once he's said what he had to, with nothing
+   * else going on. Until it's done, what fits is given as it is.
+   */
+  async function fold() {
+    if (folding || !asking) return;
+    const { model, rest } = asking;
+    const own = model.plan === 'local';
+    // Not knowing how much it can read, it can't be said what doesn't fit.
+    if (own && !model.window) return;
+    const notes = memory.notes?.() || null;
+    const lines = memory.current(Infinity).slice(notes?.covers || 0);
+    const due = dueToFold(lines, Math.max(0, roomFor(model, rest) - (notes ? tokensOf(notes.text) : 0)));
+    if (!due) return;
+    if (answering || talking || acting || pending || assistant.running || assistant.asking || now() < quietUntil) return tendNotes();
+    // As many as it can take in one go: the rest come next time.
+    let count = 0;
+    for (let size = 0; count < due && (!count || size < (model.plan === 'paid' ? FOLD_CHARS : FOLD_SMALL_CHARS)); count += 1) size += Math.min(FOLD_LINE_CHARS, String(lines[count].text).length);
+    const taken = lines.slice(0, count);
+    const chat = memory.chatId?.();
+    const marks = marksOf([...(notes ? [notes] : []), ...taken]);
+    // What was read in their Google account goes to no free plan it hadn't already: a paid model, or this computer's.
+    // A free plan his next turn would have to wait on for it (Groq's few thousand tokens a minute) isn't asked either:
+    // this computer's model is, if it's there. A cloud model's notes aren't otherwise made here.
+    const tight = model.plan === 'free' && model.tpm && model.tpm < rest * 4;
+    const here = (connection) => connection?.provider === 'ollama';
+    const accept = own ? null : tight ? here : marks.google ? (connection) => connection?.plan === 'paid' || (model.plan === 'free' && here(connection)) : (connection) => !here(connection);
+    const mine = { controller: new AbortController(), local: own };
+    folding = mine;
+    const began = now();
+    try {
+      const text = await takeNotes({ notes: notes?.text || '', lines: taken, signal: mine.controller.signal, ...(accept ? { accept } : {}) });
+      if (folding !== mine || !text) return;
+      if (memory.keepNotes({ chat, text, covers: (notes?.covers || 0) + count, ...marks })) log(`folded ${count} earlier lines of the conversation into its notes in ${span(now() - began)}`);
+      // This computer's model has to read the conversation again from the notes on: better now than when he's asked.
+      if (own && lastAsked && folding === mine) await readAhead(mine.controller.signal);
+    } catch (err) {
+      if (!mine.controller.signal.aborted) log('couldn’t keep notes of the conversation:', err.message);
+      return;
+    } finally {
+      if (folding === mine) folding = null;
+    }
+    if (count < due) tendNotes();
+  }
+
+  /** The conversation as it now stands, read by this computer's model with nothing to answer, so the next turn needn't wait on it. */
+  async function readAhead(signal) {
+    const history = recent();
+    await chat({ ...lastAsked, text: '', context: '', situation: '', mood: '', aside: '', history, signal, reading: true, onFirst: null, onMore: null, fit: (model, rest) => asMessages(fitTo(history, roomFor(model, rest))) }).catch((err) => {
+      if (!signal.aborted) log('couldn’t read the conversation ahead:', err.message);
+    });
+  }
+
   /**
    * A reply to `text`, begun: what he knows of it, then his model's answer. Nothing's said or done by it. `first` is
    * his first sentence once that's written (and `onFirst` is told it, if set by then); `result` resolves to null
@@ -2875,12 +3060,12 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     /** His line before theirs, when he said one: their words may answer a question of his about their list. */
     const hisLast = history.at(-1)?.who === 'jester' ? history.at(-1).text : '';
     const ongoing = new AbortController();
-    const lines = history.map(({ who, text: line }) => ({ who, text: line }));
+    const lines = saidLines(history).map(({ who, text: line }) => ({ who, text: line }));
     // How these words reached him, for his model: overheard, or with his name only within them; what was said in
     // the same breath before his name; and what they'd said just before, to nobody in particular.
     const before = saidBefore();
     const aside = [unnamed ? (mentioned ? MENTIONED_LINE : UNNAMED_LINE) : '', lead ? `Said in the same breath, before your name: “${lead}”` : '', before ? `Said by the user in the half minute before, not to you, for context only: ${before}` : ''].filter(Boolean).join('\n');
-    const thought = { text, history, unnamed, lead, controller: ongoing, began: now(), at: {}, first: '', onFirst: null, result: null };
+    const thought = { text, history, unnamed, lead, controller: ongoing, began: now(), at: {}, first: '', onFirst: null, more: '', onMore: null, result: null };
     thought.result = (async () => {
       // With no vault open, the user's notes are the laptop's, as they were before he kept them.
       const notes = !!vaultMemory && vaultMemory.ready?.() !== false;
@@ -2906,10 +3091,20 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         thought.first = sentence;
         thought.onFirst?.(sentence);
       };
+      const onMore = (said) => {
+        thought.more = said;
+        thought.onMore?.(said);
+      };
+      /** As much of the conversation as whichever model's asked has room for: which one, and how much else it was asked. */
+      const fit = (model, rest) => {
+        asking = { model, rest };
+        return asMessages(fitTo(history, roomFor(model, rest)));
+      };
       // What the user's scripts said is on, when one did lately, goes with where they are and their calendars.
       const scripted = scripts?.prompt?.() || null;
       const known = [around.block, scripted ? scripts.stateLines?.() : ''].filter(Boolean).join('\n');
-      const asked = { text, history, earlier: recollections.relevant(text), context, situation: known, live, can, notes, tasks: !!tasks, scripts: scripted, mood: moodOf(text, history, now()), unnamed, aside, signal: ongoing.signal, ...(ahead ? { onFirst } : {}) };
+      const asked = { text, history, earlier: earlierFor(text), context, situation: known, live, can, notes, tasks: !!tasks, scripts: scripted, mood: moodOf(text, history, now()), unnamed, aside, fit, signal: ongoing.signal, ...(ahead ? { onFirst, onMore } : {}) };
+      lastAsked = asked;
       // With tools, when the model he talks through takes them; asked for JSON otherwise, and when that fails.
       const reply = (await withTools(asked)) || (await chat(asked));
       thought.at.reply = now();
@@ -2950,7 +3145,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       return;
     }
     if (mine !== ponders || during !== turns) return;
-    const history = quietSince() ? [] : memory.current(HISTORY);
+    const history = quietSince() ? [] : recent();
     if (keptAsSaid(meant, history)) return;
     pending = think(meant, history, { unnamed: !woken, lead });
     pendingTimer = setTimeout(dropPending, PENDING_MS);
@@ -3025,6 +3220,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     /** Asked about what he offered, and not answered: it still stands once he's said what it is. */
     let offerStands = null;
     interruption = null;
+    leaveNotes();
     const mine = ++turns;
     const stale = () => mine !== turns;
     const clock = stopwatch(lag);
@@ -3052,7 +3248,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // A turn that holds their Google data (what people wrote, in what he was shown; a line of it earlier in this
     // conversation, which an answer may repeat): every line of it is marked so, kept out of what he learns of them.
     let turnGoogle = false;
-    const answer = (line, { ok = true, card = null, cards = null, sources = null, untrusted = false, full = false, google = false } = {}) => say(line, { written: typed, ok, card, cards, sources, untrusted, full, google: google || turnGoogle });
+    const answer = (line, { ok = true, card = null, cards = null, sources = null, untrusted = false, full = false, long = false, google = false } = {}) => say(line, { written: typed, ok, card, cards, sources, untrusted, full, long, google: google || turnGoogle });
     /** What was kept this turn, as a card: the note he was asked to remember. */
     const keptCard = () => (lastKept?.turn === mine && lastKept.rel ? { kind: 'remembered', rel: lastKept.rel, title: lastKept.title } : null);
     // What came before is over, unless a task it asked for is still at work: then this is still that conversation
@@ -3060,9 +3256,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // a time.
     let ended = !acting && memory.idleFor() >= NEW_AFTER_MS ? memory.startNew() : [];
     if (ended.length) archive(ended);
-    const history = memory.current(HISTORY);
+    const history = recent();
     turnGoogle = history.some((entry) => entry.google);
-    const researchContext = JSON.stringify(history.slice(-12).map(({ who, text: line }) => ({ who, text: String(line || '').slice(0, 1200) }))).slice(-12000);
+    const researchContext = JSON.stringify(saidLines(history).slice(-12).map(({ who, text: line }) => ({ who, text: String(line || '').slice(0, 1200) }))).slice(-12000);
     memory.add('you', text);
     // Asked about the weather (their words, not his model's guess): the phone's weather card goes with his answer,
     // fetched while he thinks, and put on his line whenever it comes. Nothing's waited for: no card, no matter.
@@ -3278,7 +3474,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       const forgetting = asks === 'bare' && !justKept() ? '' : asks;
       if (forgetting) {
         begun?.controller.abort();
-        const done = await forgetIt(text, forgetting, history.map(({ who, text: said }) => ({ who, text: said })));
+        const done = await forgetIt(text, forgetting, saidLines(history).map(({ who, text: said }) => ({ who, text: said })));
         if (stale()) return;
         await answer(done);
         if (!stale() && knowsYou() && !typed) stayOpen();
@@ -3301,6 +3497,16 @@ export function createConversation({ chat, speaker, memory, recollections, comma
         early = sayAhead(sentence, clock);
       };
       if (thought.first) thought.onFirst(thought.first);
+      // And on to each sentence after it as that's written. One of those saying a note's made, or a task set, holds
+      // the rest till the whole of it's in, and what's said then is how that went.
+      let holding = false;
+      thought.onMore = (said) => {
+        if (!early || holding || stale()) return;
+        const after = said.slice(thought.first.length);
+        holding = NOTE_CLAIM.test(after) || (!!tasks && (TASK_CLAIM.test(after) || DONE_CLAIM.test(after)));
+        if (!holding) early.add(said);
+      };
+      if (thought.more) thought.onMore(thought.more);
       const got = await thought.result;
       clock.mark('known', thought.at.known);
       clock.mark('reply', thought.at.reply);
@@ -3358,7 +3564,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       // With tools, the turn is his model's to carry through: what it called is done, and it's told what came of it.
       if (reply.tooled) {
         // What he began on as it was written is how his first line begins; with nothing more to it, that's all of it.
-        const sayFirst = (line, card, cards = []) => (early ? early.finish(line, card, cards) : line ? say(line, { written: typed, clock, card, cards }) : Promise.resolve());
+        const sayFirst = (line, card, cards = []) => (early ? early.finish(line, card, cards) : line ? say(line, { written: typed, long: true, clock, card, cards }) : Promise.resolve());
         if (typed) clock.tell(true);
         return void (await toolTurn(reply, { text, history, lines, theirs, around, stale, typed, overheard, sayFirst, answer, keptCard, context: researchContext, google: () => turnGoogle }));
       }
@@ -3460,7 +3666,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       // Nor does he say he made the note he didn't.
       const line = given && !wanted && /\bnote/i.test(reply.say) ? 'Got it.' : reply.say;
       const whole = noted || why || line || (reply.do ? 'On it.' : 'Sorry, I lost my words there.');
-      const spoken = early ? early.finish(whole, card) : say(whole, { written: typed, clock, card });
+      const spoken = early ? early.finish(whole, card) : say(whole, { written: typed, long: true, clock, card });
       // Written, or said by a voice that never reports its start: the line's still worth having.
       if (typed) clock.tell(true);
       // The model's command drops and changes details, so the user's own words go with it. Given the user's notes, or
@@ -3483,6 +3689,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       early?.drop();
       if (typedTurn === mine) typedTurn = 0;
       keep(ended);
+      tendNotes();
       if (mediaSince && !stale()) mediaLater(text, { turn: mine, since: mediaSince, worked: works > worksBefore });
       // What he offered still stands after a question about it, for as long as it did: "okay, do the first one". Not
       // when his answer asked something of its own: a yes is to that.
@@ -3834,6 +4041,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
      * @returns {Promise<void>}
      */
     paused(text, timing = {}) {
+      leaveNotes();
       if (begunBeforeHidden(timing.startedAt)) return Promise.resolve();
       const read = (earlyReads += 1);
       return actEarly(text, timing, read)
@@ -3842,6 +4050,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     },
     /** Speech that began in time keeps the pill listening until its words arrive. */
     hearing({ startedAt, interrupt = false, verified = false, text = '', unsure = false } = {}) {
+      leaveNotes();
       if (begunBeforeHidden(startedAt)) return;
       voiceAt = now();
       if (Number.isFinite(startedAt) && currentSpeech && !currentSpeech.interrupted) {
@@ -3873,6 +4082,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
      * is still open, or gone.
      */
     notYours({ startedAt } = {}) {
+      tendNotes();
       if (Number.isFinite(startedAt) && startedAt === cutFor) cutUntil = 0;
       if (!Number.isFinite(startedAt) || startedAt !== heldFor) return;
       heldFor = undefined;
@@ -3951,6 +4161,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
       return answering > 0 || talking > 0 || acting > 0 || !!pending || now() < quietUntil || now() < openUntil || now() < tappedUntil || now() < cutUntil || !!assistant.asking || !!assistant.running;
     },
     woken({ startedAt } = {}) {
+      leaveNotes();
       if (begunBeforeHidden(startedAt)) return;
       if (talking || now() < quietUntil || assistant.asking || assistant.running) return;
       wokenEarly = true;

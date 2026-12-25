@@ -79,7 +79,7 @@ import { createCalendars } from './calendars.js';
 import { cardOf, cardsOf, createChatArchive, keptMsOf } from './chat-archive.js';
 import { createMacChatSync, createServerChatSync } from './chat-sync.js';
 import { createChatKeeper } from './chat-keeper.js';
-import { askModel, createConversation, LOCAL_KEEP_ALIVE, NEW_AFTER_MS, ollamaModels, pickModel, takesBack, warmOllama } from './conversation.js';
+import { askModel, createConversation, foldNotes, LOCAL_KEEP_ALIVE, NEW_AFTER_MS, ollamaModels, pickModel, takesBack, warmOllama } from './conversation.js';
 import { createConversationLog } from './conversation-log.js';
 import { createDispatcher } from './dispatch.js';
 import { checkupAsked, createDoctor, START_AFTER_MS } from './doctor.js';
@@ -96,6 +96,7 @@ import { createTools } from './mcp/tools.js';
 import { startLink } from './link.js';
 import { installLinkHost, linkOrigins } from './link-host.js';
 import { createModelJob, localUses } from './model-jobs.js';
+import { createOllamaWindow } from './ollama-window.js';
 import { costOf, createSpend } from './spend.js';
 import { createHermesClient } from './hermes.js';
 import { createHermesJobs, jobWords } from './hermes-jobs.js';
@@ -2462,12 +2463,14 @@ function windowShot() {
   return Object.assign(kept, { allowed: shoot.allowed });
 }
 
-/** This computer's model, the jobs Settings › Models lets it do, and whether Ollama says it reads pictures. */
+/** How much context Ollama really gives this computer's model (ollama-window.js). */
+const ollamaWindow = createOllamaWindow({ log });
+/** This computer's model, the jobs Settings › Models lets it do, whether Ollama says it reads pictures, and how much it can read at once. */
 async function localModel() {
   const { models } = await ollamaModels();
   const model = settings?.assistantModel || pickModel(models);
   const vision = models.find((item) => item.name === model)?.vision;
-  return { model, uses: localUses(settings), ...(typeof vision === 'boolean' ? { vision } : {}) };
+  return { model, uses: localUses(settings), ...(typeof vision === 'boolean' ? { vision } : {}), ...(models.length ? await ollamaWindow(model) : {}) };
 }
 
 /** Obsidian's own list of vaults, read at most every few seconds: Settings offers the one it has open. */
@@ -5113,7 +5116,10 @@ function listenToPages() {
       }
       // Typing to him: his model loads meanwhile, rather than after they press Return. Only this computer's needs it.
       case 'jester/talk-typing':
-        talking.savedOnes().then(async (saved) => !saved.length && warmOllama({ model: (await talking.localOne())?.model }));
+        talking.savedOnes().then(async (saved) => {
+          const one = saved.length ? null : await talking.localOne();
+          if (one) warmOllama({ model: one.model, numCtx: one.numCtx });
+        });
         warmUp();
         return { ok: true };
       case 'jester/talk-listen':
@@ -7280,6 +7286,8 @@ async function start() {
   });
   own = createConversation({
     chat: (request) => askModel({ ...request, request: talking }),
+    // What of a long conversation no longer fits what his model reads, kept as notes (talk-memory.js).
+    takeNotes: (request) => foldNotes({ ...request, request: talking }),
     // A timer ringing: turned off by their saying so, or by their talking to him at all.
     ring: { ringing: () => !!ring?.ringing, stop: (by) => !!ring?.stop(by) },
     speaker: voice,

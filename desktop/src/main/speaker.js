@@ -2,7 +2,8 @@
  * Saying something out loud: Jester's own voice (Kokoro, on this computer:
  * kokoro.js) when its model is there, and the computer's own otherwise, so he
  * is never silent. Nothing he says leaves the machine either way. What he says
- * is short, because a long answer isn't worth waiting through.
+ * is short, because a long answer isn't worth waiting through, unless a long one
+ * was asked for: a story, an explanation, what he thinks (SPOKEN_LONG).
  */
 
 import { spawn } from 'node:child_process';
@@ -11,6 +12,8 @@ import path from 'node:path';
 
 /** Enough for three sentences or so. */
 export const SPOKEN_CHARS = 400;
+/** For what he answers himself, when he's asked for a story or a real explanation: about four minutes of talk. Said in parts of SPOKEN_CHARS. */
+export const SPOKEN_LONG = 4000;
 /**
  * An opening sentence longer than this is made in two: Kokoro takes about 110 ms and then 7 ms a character
  * (voice/voices.js), so a long one would be most of a second before any sound (0.9 s for one of 110 characters,
@@ -72,6 +75,32 @@ export function spokenLine(text, { limit = SPOKEN_CHARS } = {}) {
   const cut = line.slice(0, most);
   const sentence = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
   return sentence > 0 ? cut.slice(0, sentence + 1) : `${cut.slice(0, cut.lastIndexOf(' '))}…`;
+}
+
+/**
+ * A line as the parts it's said in, none much over `most`: whole sentences, in order. A long answer is handed to his
+ * voice a part at a time, so only that much is made ahead (where a phone or a Mac makes it, what's made is kept two
+ * minutes and no longer: cloud-link.js), and he can be stopped with only that much for nothing.
+ */
+export function spokenParts(text, most = SPOKEN_CHARS) {
+  const line = String(text ?? '').trim();
+  const parts = [];
+  let part = '';
+  // How far into `part` the last sentence that really ended goes: a full stop that ends none ("Dr. Patel") isn't
+  // where a part should end, unless there's nowhere else.
+  let ended = 0;
+  for (const sentence of line.match(/.+?(?:[.!?…]+["'”’)]*(?=\s)|$)/g) || []) {
+    if (part && part.length + sentence.length > most) {
+      const cut = ended || part.length;
+      parts.push(part.slice(0, cut).trim());
+      part = part.slice(cut);
+      ended = 0;
+    }
+    part += sentence;
+    if (!NO_END.test(part)) ended = part.length;
+  }
+  if (part.trim()) parts.push(part.trim());
+  return parts;
 }
 
 /**
@@ -612,9 +641,11 @@ export function createSpeaker({ voice = null, play, stopPlaying, system, log = (
     },
     /** A line that's about to be said, after the one being said now: its start is made meanwhile, so no gap. */
     prepare(text, { pace = 1 } = {}) {
-      ahead?.controller.abort();
       const timing = timingNow();
       const [first] = spokenPieces(text, { timing });
+      // The same start, with more now written after it: what's being made of it stands.
+      if (ahead && first && ahead.text === first && ahead.pace === pace && ahead.where === where()) return;
+      ahead?.controller.abort();
       const preparing = new AbortController();
       ahead = first ? { text: first, pace, timing, where: where(), controller: preparing, made: made(first, preparing.signal, pace) } : null;
     },

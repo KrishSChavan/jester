@@ -73,6 +73,8 @@ export function createPooledModelClient({
     const signal = options.signal;
     const cooldown = await pacedCooldown(await open(options), estimate);
     if (!(cooldown?.waitMs > 0)) return;
+    // `noWait`: whoever asked would rather do without than have the next request wait as well.
+    if (options.noWait) throw new AllModelsRateLimitedError(cooldown, now());
     if (cooldown.waitMs > maxPaceMs) {
       await onUnavailable?.(cooldown, signal);
       throw new AllModelsRateLimitedError(cooldown, now());
@@ -90,6 +92,8 @@ export function createPooledModelClient({
     // A caller may give longer than a reply's ten seconds (Jester Desktop's draft of a script folder, a model reading
     // whole scripts), up to the minute requestModel allows: capped at ten, Claude Haiku ran out of time on one.
     let budget = Number.isFinite(options.maxElapsedMs) ? Math.min(60000, Math.max(1, options.maxElapsedMs)) : MODEL_REQUEST_LIMITS.maxElapsedMs;
+    // `longMs`: a reply being read as it's written (onText) has its ten seconds to begin, and then this long in all.
+    const longMs = typeof options.onText === 'function' && Number.isFinite(options.longMs) ? Math.min(60000, options.longMs) : 0;
     const tried = new Set();
     const operation = new AbortController();
     const signal = operation.signal;
@@ -97,6 +101,16 @@ export function createPooledModelClient({
     options.signal?.addEventListener('abort',onAbort,{once:true});
     const expire = (ms) => setTimeout(()=>operation.abort(new ModelTimeoutError()),ms);
     let timer = expire(budget);
+    let writing = false;
+    const onText = longMs ? (text) => {
+      if (!writing) {
+        writing = true;
+        budget = Math.max(budget, longMs);
+        clearTimeout(timer);
+        timer = expire(budget-(clock()-startedAt));
+      }
+      options.onText(text);
+    } : options.onText;
     let rejectInterrupted;
     const interrupted = new Promise((_,reject)=>{
       rejectInterrupted = () => reject(signal.reason || abortError());
@@ -161,8 +175,10 @@ export function createPooledModelClient({
         requestStartedAt = clock();
         inFlight = selected;
         try {
-          const result = await request({...options,signal,config,maxElapsedMs:requestBudget,
-            timeoutMs:Math.min(requestBudget,options.timeoutMs || requestBudget),maxRetries:0,maxRetryWaitMs:0});
+          // Its own time is the longest it may come to: the ten seconds it has to begin are held to here (timer).
+          const longest = longMs ? Math.max(requestBudget,longMs-(clock()-startedAt)) : requestBudget;
+          const result = await request({...options,...(longMs ? {onText} : {}),signal,config,maxElapsedMs:longest,
+            timeoutMs:Math.min(longest,options.timeoutMs || longest),maxRetries:0,maxRetryWaitMs:0});
           aggregate(result.timings);
           aborted(signal);
           await governor.record(selected, { inputTokens: usageInputTokens(result.usage) ?? estimate, rateLimits: result.rateLimits });
@@ -199,6 +215,8 @@ export function createPooledModelClient({
       signal.removeEventListener('abort',rejectInterrupted);
     }
   }
+  /** A connection's tokens a minute, when it has a ceiling that's known. */
+  pooledModelRequest.tokensPerMinute = (connection) => governor.tokensPerMinute(connection);
   /** Input tokens the next request should stay under, or null when no ceiling is known. */
   pooledModelRequest.promptBudget = async () => {
     const [first] = await open();

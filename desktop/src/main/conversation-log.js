@@ -18,6 +18,9 @@
  * Each conversation is a chat with an id, which its entries carry (`chat`). A chat
  * that was over can be carried on (`restore`): its lines come back marked `earlier`,
  * and it keeps its id, so when it's over again it takes the place of what was kept.
+ *
+ * What of a long conversation no longer fits what his model reads is kept beside it as notes (`keepNotes`,
+ * talk-memory.js): every line stays here, and the notes go when the conversation does.
  */
 
 import fs from 'node:fs';
@@ -94,6 +97,7 @@ export function createConversationLog({ file, now = Date.now, endAfterMs = Infin
     data.conversation += 1;
     data.chat = id;
     delete data.resumedAt;
+    delete data.notes;
   }
 
   /**
@@ -203,6 +207,27 @@ export function createConversationLog({ file, now = Date.now, endAfterMs = Infin
     current(count) {
       expire();
       return going().slice(-count);
+    },
+    /**
+     * The notes of the conversation going on (talk-memory.js), or null: {text, covers, untrusted?, google?}. `covers`:
+     * how many of its oldest lines they hold.
+     */
+    notes: () => (data.notes?.chat === data.chat && data.notes.covers <= going().length ? { ...data.notes } : null),
+    /**
+     * Notes made of its first `covers` lines. Not once it's another conversation than the one they were made of (`chat`).
+     * @returns {boolean} whether they were kept
+     */
+    keepNotes({ chat, text, covers, untrusted = false, google = false }) {
+      if (chat !== data.chat || !(covers > 0) || covers > going().length) return false;
+      data.notes = { chat, text: String(text), covers, ...(untrusted ? { untrusted: true } : {}), ...(google ? { google: true } : {}) };
+      write();
+      return true;
+    },
+    /** The notes let go, to be made again from the lines: something in them was to be forgotten. */
+    dropNotes() {
+      if (!data.notes) return;
+      delete data.notes;
+      write();
     },
     /** All of the conversation going on, as it is: nothing's ended by asking. */
     entries: () => going().map(safeSources),

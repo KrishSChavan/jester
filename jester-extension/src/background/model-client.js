@@ -59,7 +59,8 @@ export function normalizeModelConfig(env = {}) {
   const [first, ...backups] = provider === 'openrouter' ? routedModels(model) : [model];
   return { provider, protocol, model: first, key, baseUrl: url.href.replace(/\/$/, ''),
     ...(backups.length ? { backups: backups.slice(0, OPENROUTER_BACKUPS) } : {}),
-    ...(provider === 'ollama' && KEEP_ALIVE.test(env.keepAlive) ? { keepAlive: env.keepAlive } : {}) };
+    ...(provider === 'ollama' && KEEP_ALIVE.test(env.keepAlive) ? { keepAlive: env.keepAlive } : {}),
+    ...(provider === 'ollama' && Number.isInteger(env.numCtx) && env.numCtx > 0 ? { numCtx: env.numCtx } : {}) };
 }
 
 /**
@@ -88,8 +89,15 @@ function routing(config) {
   return { usage: { include: true }, ...(backups.length ? { models: [config.model, ...backups] } : {}) };
 }
 
+/**
+ * Asked over Ollama's own API rather than its OpenAI-like one, which has no way to say how much context a model is to
+ * be loaded with: for one Ollama would otherwise load with less than the conversation needs (`numCtx`).
+ */
+const ownOllama = (config) => config.provider === 'ollama' && config.numCtx > 0;
+
 function endpoint(config) {
   const base = config.baseUrl.replace(/\/$/, '');
+  if (ownOllama(config)) return `${base.replace(/\/v1$/, '')}/api/chat`;
   if (config.protocol === 'gemini') {
     return `${base}/models/${encodeURIComponent(config.model.replace(/^models\//, ''))}:generateContent`;
   }
@@ -294,6 +302,18 @@ function alternating(history, prompt) {
   }
   const unanswered = turns.at(-1)?.role === 'user' ? turns.pop().content : '';
   return { turns, prompt: unanswered ? `${unanswered}\n${prompt}` : prompt };
+}
+
+/** Shorter than this (in characters), what's been said isn't worth a place of its own in Claude's cache. */
+const CACHED_CHARS = 4000;
+/**
+ * A long conversation is cached to its end, as the system prompt before it is: the next turn has the same start and
+ * reads it back at a tenth of the price, rather than paying for an hour's talk again with every sentence.
+ */
+function cachedTo(turns) {
+  if (turns.reduce((sum, turn) => sum + turn.content.length, 0) < CACHED_CHARS) return turns;
+  const last = turns.at(-1);
+  return [...turns.slice(0, -1), { ...last, content: [{ type: 'text', text: last.content, cache_control: { type: 'ephemeral' } }] }];
 }
 
 /**
@@ -557,7 +577,7 @@ export function buildModelRequest(config, { system, prompt, images = [], maxOutp
       // The same from one request to the next (a persona, an agent's rules), so it's cached: read back at a tenth
       // of the price for the next five minutes. One too short to cache (512 tokens on the 5 generation) just isn't.
       system: typeof system === 'string' && system.trim() ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }] : system,
-      messages: [...earlier.turns, { role: 'user', content: pictures.length ? [...pictures.map((image) =>
+      messages: [...cachedTo(earlier.turns), { role: 'user', content: pictures.length ? [...pictures.map((image) =>
         ({ type: 'image', source: { type: 'base64', media_type: image.mimeType, data: image.data } })),
       { type: 'text', text: earlier.prompt }] : earlier.prompt },
       // This turn's calls and their results, as Claude wrote and was told them: its own blocks, unchanged.
@@ -583,6 +603,11 @@ export function buildModelRequest(config, { system, prompt, images = [], maxOutp
         ...pictures.map((image) => ({ type: 'input_image', image_url: dataUrl(image) }))] }]
         : earlier.turns.length ? [...earlier.turns, { role: 'user', content: earlier.prompt }] : earlier.prompt,
       max_output_tokens: maxOutputTokens, store: false, text: { format: { type: 'json_object' } } };
+  } else if (ownOllama(config)) {
+    body = { model: config.model, messages: [{ role: 'system', content: system }, ...history, { role: 'user', content: prompt,
+      ...(pictures.length ? { images: pictures.map((image) => image.data) } : {}) }],
+      think: false, format: schema, stream, keep_alive: config.keepAlive || OLLAMA_KEEP_ALIVE,
+      options: { num_ctx: config.numCtx, num_predict: maxOutputTokens } };
   } else {
     if (config.key) headers.authorization = `Bearer ${config.key}`;
     body = { model: config.model, messages: [{ role: 'system', content: system }, ...history, { role: 'user',
@@ -604,7 +629,7 @@ export function buildModelRequest(config, { system, prompt, images = [], maxOutp
       response_format: { type: 'json_schema', json_schema: { name: 'reply', schema } } });
   }
   // Sent as it's written, where that's worth having: see streams().
-  if (stream && streams(config)) Object.assign(body, { stream: true }, config.protocol === 'anthropic' ? {} : { stream_options: { include_usage: true } });
+  if (stream && streams(config) && !ownOllama(config)) Object.assign(body, { stream: true }, config.protocol === 'anthropic' ? {} : { stream_options: { include_usage: true } });
   Object.assign(body, routing(config));
   return { url: endpoint(config), init: { method: 'POST', headers, body: JSON.stringify(body), redirect: 'error' }, ...(heldAs ? { held: heldAs } : {}), ...(called ? { called: true } : {}) };
 }
@@ -725,8 +750,10 @@ export class ModelTimeoutError extends Error {
 }
 
 export class ModelTruncatedError extends Error {
-  constructor(provider) {
+  /** @param {string} [partial]  what it had written, for a caller that can use part of a reply (`keepPartial`) */
+  constructor(provider, partial = '') {
     super(`${PROVIDER_NAMES[provider] || 'The model'} reached its response limit before completing an action. The task is paused.`);
+    Object.defineProperty(this, 'partial', { value: partial, enumerable: false });
     this.name = 'ModelTruncatedError';
     this.code = 'model_output_truncated';
     this.provider = provider;
@@ -802,6 +829,17 @@ async function readBody(response, signal) {
   }
 }
 
+/** How a reply over Ollama's own API ended, said as its OpenAI-like one says it. */
+const ownEnd = (reply) => ({ stopped: reply.done_reason || 'stop', usage: { prompt_tokens: reply.prompt_eval_count, completion_tokens: reply.eval_count } });
+/** A whole reply from it, as the other's body. */
+function ownBody(body) {
+  let reply;
+  try { reply = JSON.parse(body); } catch { return body; }
+  if (!reply?.message) return body;
+  const { stopped, usage } = ownEnd(reply);
+  return JSON.stringify({ choices: [{ message: { content: reply.message.content }, finish_reason: stopped }], usage });
+}
+
 /**
  * A reply sent as it's written (server-sent events), read to its end. `onText` is told the reply's text so far each
  * time it grows. What comes back is the body the provider would have sent unstreamed, so everything after reads it
@@ -822,14 +860,16 @@ async function readEvents(response, signal, { config, onText = null, onCall = nu
   const blocks = [];
   /** A tool call's input, as much of it as has been written, by its block. */
   const partial = new Map();
+  const own = ownOllama(config);
   const take = (line) => {
-    if (!line.startsWith('data:')) return;
-    const data = line.slice(5).trim();
+    // Ollama's own API sends a line of JSON at a time, with no "data:" before it.
+    if (!own && !line.startsWith('data:')) return;
+    const data = (own ? line : line.slice(5)).trim();
     if (!data || data === '[DONE]') return;
     let event;
     try { event = JSON.parse(data); } catch { return; }
     if (event.type === 'error' || (event.error && !event.choices)) {
-      const told = event.error || {};
+      const told = typeof event.error === 'string' ? { message: event.error } : event.error || {};
       if (/overloaded|rate_limit/i.test(told.type || '')) throw new ProviderBusyError({ provider: config.provider, status: 529 });
       throw httpError(config, 500, JSON.stringify({ error: told }));
     }
@@ -866,6 +906,9 @@ async function readEvents(response, signal, { config, onText = null, onCall = nu
         stopped = event.delta?.stop_reason ?? stopped;
         if (event.usage) usage = { ...usage, ...event.usage };
       }
+    } else if (own) {
+      more = typeof event.message?.content === 'string' ? event.message.content : '';
+      if (event.done) ({ stopped, usage } = ownEnd(event));
     } else {
       const choice = event.choices?.[0];
       more = typeof choice?.delta?.content === 'string' ? choice.delta.content : '';
@@ -916,7 +959,7 @@ async function fetchBounded(request, { signal, fetchImpl, timeoutMs, stream = nu
   try {
     return await Promise.race([(async () => {
       const response = await fetchImpl(request.url, { ...request.init, signal: controller.signal });
-      const events = stream && response.ok && response.body?.getReader && /text\/event-stream/i.test(response.headers?.get?.('content-type') || '');
+      const events = stream && response.ok && response.body?.getReader && /text\/event-stream|ndjson/i.test(response.headers?.get?.('content-type') || '');
       const body = events ? await readEvents(response, controller.signal, stream) : await readBody(response, controller.signal);
       return { response, body };
     })(), aborted]);
@@ -1156,6 +1199,7 @@ async function requestOnce({ env, config = normalizeModelConfig(env), system, pr
       }
       checkAbort(operation.signal);
       readLimits(response.headers);
+      if (ownOllama(config) && !stream) body = ownBody(body);
       if (!response.ok) {
         // Held to a schema Claude can't compile: asked again at once in words alone, which isn't one of its tries.
         if (request.held && response.status === 400 && SCHEMA_REFUSED.test(body)) {
@@ -1188,7 +1232,7 @@ async function requestOnce({ env, config = normalizeModelConfig(env), system, pr
       }
       let data;
       try { data = JSON.parse(body); } catch { throw new Error('The provider returned an invalid JSON response.'); }
-      if (truncated(config, data)) throw new ModelTruncatedError(config.provider);
+      if (truncated(config, data)) throw new ModelTruncatedError(config.provider, extractText(config, data));
       if (config.protocol === 'anthropic' && data.stop_reason === 'refusal') {
         throw Object.assign(new Error('Claude declined this step. The task is paused.'),
           { code: 'model_refusal', retryable: false });
