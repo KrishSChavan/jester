@@ -74,6 +74,8 @@ export function createDucker({ binary, spawnImpl, pids = () => [process.pid], me
   let child = null;
   let restarts = 0;
   let buffered = '';
+  /** It has said something since it was started: sound's set up, which takes it 2.7 s (2026-12-25). */
+  let up = false;
   /** 'granted', 'denied', 'unknown', or 'missing' with no helper. */
   let permission = binary ? 'unknown' : 'missing';
   let asked = false;
@@ -99,6 +101,7 @@ export function createDucker({ binary, spawnImpl, pids = () => [process.pid], me
       return;
     }
     child = started;
+    up = false;
     started.stdout?.setEncoding?.('utf8');
     started.stdout?.on('data', (chunk) => {
       buffered += chunk;
@@ -162,6 +165,7 @@ export function createDucker({ binary, spawnImpl, pids = () => [process.pid], me
     } catch {
       return;
     }
+    up = true;
     // Only the answer to a request is its answer: an error the helper says by itself (the output moved) isn't.
     const waiter = said.id !== undefined && said.id !== null ? waiters.find((each) => each.id === said.id) : null;
     if (waiter) {
@@ -353,6 +357,22 @@ export function createDucker({ binary, spawnImpl, pids = () => [process.pid], me
       if (!child || permission === 'granted') return false;
       asked = true;
       return send({ op: 'ask' });
+    },
+    /**
+     * The Mac's own volume, read or changed by the helper, which has sound set up already: a program that hasn't takes
+     * 2.5 s over it on the user's Mac (2026-12-25). Null when it can't (not running, still starting, or an older one):
+     * done another way, so never asked of one that might do it late, and move the volume twice.
+     * @param {{to?:number, by?:number, mute?:'on'|'off'|'toggle'}} [change]
+     * @returns {Promise<{level:number|null, muted:boolean|null}|null>}
+     */
+    async volume(change = {}) {
+      if (!child || !up) return null;
+      asks += 1;
+      const answered = answer(asks);
+      if (!send({ op: 'volume', id: asks, ...change })) return null;
+      const said = await answered;
+      if (said?.t !== 'volume') return null;
+      return { level: Number.isFinite(said.level) ? said.level : null, muted: typeof said.muted === 'boolean' ? said.muted : null };
     },
     get permission() {
       return permission;

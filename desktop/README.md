@@ -1309,6 +1309,30 @@ two threads, and on all four 195, but about 350 with the recognizer at work on t
 - Talked to through an iPhone or a browser, it's still the server's own, which gives up after three late answers: a turn
   ends on 0.6 s, as it did.
 
+#### What an evening's log showed (2026-12-25)
+
+The user's own evening, read from the server's log and the Mac's, and what was put right:
+
+- **"Open the connections and play it"** played their Relax playlist. Seventeen hours earlier they'd asked for "the New
+  York Times connections". What they asked in other conversations in the last three days is now looked through when they
+  ask for something in few words (`asked-before.js`): one of theirs that names the same thing and says more goes before
+  their words, two at most, only ever in their own words. Three cases of brain-check, five times each on Claude Haiku
+  5.5 and Sonnet 5.5: asked for before, New York Times Connections 10 of 10; "open Spotify", with a longer request about
+  it hours before, only Spotify 10 of 10; never asked for before, he asked 7 times and guessed the playlist 3. A line in
+  his prompt against that last was tried twice on Haiku and left out: he still guessed 4 in 10, then 3 in 10.
+- **"No, instead change the volume to 30 and open Spotify"**, said after a restaurant search, taught him that finding a
+  restaurant belonged with the Mac's settings. Only words that name a place, or what was asked for again, put him right
+  now (`lessons.js` `putsRight`).
+- **Groq's reading was dropped whenever it missed his name**, 3 of the evening's 5 requests and 11 of the log's 57. His
+  name is put back from what was heard here, where the two agree on a word near the start (`cloud-stt.js`
+  `withHisName`); where they don't, the words heard here are kept, as before.
+- **The volume took 2.5 s**, whichever program asked: macOS sets sound up anew for each one. `jester-ducker` runs all
+  the time and has it set up, so it does it now, in 1–7 ms; osascript is still there for when it can't. What came of a
+  quick thing, said before a slow one, isn't said again after it.
+- **"I couldn't confirm it's puzzle 2015"**, of a Wordle that was solved: a number or date that only labels today's one
+  needn't be shown, unless the page shows another. A pretend page couldn't bring the old doubt back in a handful of
+  tries, so whether this ends it is for a real one to say.
+
 #### "Mm-hmm" over him (2026-12-25)
 
 With a voiceprint, any sound surely theirs stopped him for good. Now it pauses him (`speaker.js` `pause`): quiet at
@@ -4520,6 +4544,14 @@ None tried with your Messages.
 313. **Phonon.** Settings › Assistant and voice › Jester's voice: pick one of Phonon's, wait for the 64 MB, Hear it,
      then talk to him, on speakers and headphones. Any click between its parts? "Mm-hmm" and "stop" as with George.
 314. **On his website and the iPhone app**: 309 and 310 again, where you're heard by the server.
+315. **The short way of asking again** (315–318 built 2026-12-25). Ask for the New York Times Connections by its whole
+     name. In a new conversation, within three days: "open the connections and play it". It's that he opens, or he asks.
+316. **The volume at once.** "Set the volume to 30 and open Spotify": the volume moves and he says so without a wait, and
+     once Spotify's open he doesn't tell you the volume again. Then "mute", "unmute", and with AirPods in.
+317. **Not a correction.** After any web search: "no, instead open Spotify". Settings › Connections shows no lesson from
+     it. After he opens something in the wrong place, "no, in the app" still teaches him one.
+318. **Your words, better heard.** Ask long things beginning with his name; the server's log says `his name kept from
+     here` where Groq missed it, and what he answers is what you said.
 
 
 ### Hermes, for big jobs (2026-12-10)
@@ -4652,6 +4684,8 @@ the three that "say what's on" are told apart; a reading is all he knows; and wh
   app's (a menu-bar app's) floats over full screen, so it never goes out of sight (2026-12-07, a test that misled).
 - The Mac's own settings (system-settings.js): `osascript` that touches the sound (`get volume settings`, `set
   volume`) takes about 2.5 s of CPU on the user's MacBook every time, so a change reads and sets in one script.
+  Core Audio asked straight takes as long in a new program; in one that's running it's 1–7 ms, so `jester-ducker` does
+  it (its `volume` command) and osascript only when that can't.
   Brightness through DisplayServices takes 0.1–0.3 s. Handing CBBlueLightClient's `getBlueLightStatus:` a buffer
   through the JavaScript bridge is refused, and through `objc_msgSend` it crashed osascript: Night Shift is set,
   never read. An external screen's brightness is the screen's own (DDC); DisplayServices can't change it.

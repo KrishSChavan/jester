@@ -7015,7 +7015,8 @@ async function start() {
   });
   // The computer's own settings (brightness, volume, dark mode, lock…), done directly, for his words, his brain and
   // his server's (handsAsked 'setting'): nothing on the screen is touched, so the screen saver's no matter.
-  machine = createSystemSettings({ platform: process.platform, run: runTool, driver: input, log });
+  // The volume by the helper that turns other apps down, at once. A dry run changes nothing: it's described (runTool).
+  machine = createSystemSettings({ platform: process.platform, run: runTool, driver: input, volumeBy: async (change) => (env.JESTER_DRIVER_DRY ? null : (await ducker?.volume(change)) || null), log });
   nowPlaying = createNowPlaying({ platform: process.platform, run: runTool, log });
   if (!SERVER && process.platform === 'darwin') {
     ducker = createDucker({
@@ -7371,6 +7372,8 @@ async function start() {
       keep: (entries) => keeper.sumUp(entries),
       // A chat picked up again is the one going on, not one that's over.
       relevant: (text) => recollections.relevant(text, { except: memory.chatId() }),
+      // What they asked in another conversation lately, word for word: "open the connections" (asked-before.js).
+      asked: (since) => chatArchive.theirWords({ since, except: memory.chatId() }),
       forget: () => recollections.forget()
     },
     warm: warmUp,

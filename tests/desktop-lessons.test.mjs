@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { alike, CORRECTION, createLessons, wordsOf } from '../desktop/src/main/lessons.js';
+import { alike, CORRECTION, putsRight, createLessons, wordsOf } from '../desktop/src/main/lessons.js';
 import { connectionById, inSentence } from '../desktop/src/main/connections.js';
 import { createConversation } from '../desktop/src/main/conversation.js';
 import { createWays } from '../desktop/src/main/ways.js';
@@ -176,5 +176,24 @@ test('a bare “no” to something, with nothing done elsewhere after, teaches n
   const j = jester(t, { script: [says('Opening Hulu.', ['use_browser', { task: 'Open Hulu' }]), says('It’s open.'), says('Okay, I’ll leave it there.')] });
   await j.conversation.told('open Hulu');
   await j.conversation.told('no');
+  assert.equal(j.lessons.count, 0);
+});
+
+test('another request that begins like a correction isn’t one', () => {
+  const restaurant = 'I was thinking we could um find a good restaurant to eat at.';
+  assert.equal(putsRight('No, instead change the volume to 30 and open Spotify.', restaurant), false, 'the 2026-12-25 false lesson');
+  assert.equal(putsRight('no, open Spotify instead', 'open Hulu'), false, 'another app, not another place for it');
+  assert.equal(putsRight('actually, what’s the weather', 'open Hulu'), false);
+  // Only a place, or what was asked for again: that's putting him right.
+  for (const said of ['no, on the projector', 'Nope, the app', 'not in Chrome', 'I meant the Messages app', 'use the app instead', 'actually, do it on my Mac', 'put it on the TV not on my Mac', 'open it in Spotify', 'no, open Hulu in the app', 'No, I said Hulu on the projector']) assert.ok(putsRight(said, 'open Hulu'), said);
+});
+
+test('and it teaches him nothing, though it’s done somewhere else', async (t) => {
+  const j = jester(t, {
+    script: [says('Opening Hulu in Chrome.', ['use_browser', { task: 'Open Hulu' }]), says('Hulu’s open.'), says('Opening it.', ['use_computer', { task: 'Open Spotify', app: 'Spotify' }]), says('Spotify’s open.')]
+  });
+  await j.conversation.told('open Hulu');
+  await j.conversation.told('no, instead open Spotify');
+  assert.deepEqual(j.ran.map((one) => one.more.where), ['browser', 'computer']);
   assert.equal(j.lessons.count, 0);
 });

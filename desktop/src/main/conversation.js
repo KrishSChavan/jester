@@ -29,7 +29,8 @@ import { askedLast, brainPrompt, cutLast, CHAT, FIRST_LEAST, LENGTH, MAX_ROUNDS,
 import { toolKeep } from '../../../jester-extension/src/common/allowed.js';
 import { createTools } from './mcp/tools.js';
 import { cardsFor, connectionById, connectionOf, directory, gistOf, insteadLine, inSentence, standing, standingLine } from './connections.js';
-import { alike, CORRECTION, wordsOf as requestWords } from './lessons.js';
+import { alike, putsRight, wordsOf as requestWords } from './lessons.js';
+import { ASKED_WITHIN_MS, askedBefore, askedBeforeLine } from './asked-before.js';
 import { moodLine, moodOf, paceFor } from './mood.js';
 import { spokenLine, spokenParts, SPOKEN_CHARS, SPOKEN_LONG, writtenLine } from './speaker.js';
 import { asMessages, dueToFold, fitTo, LONG_REPLY, marksOf, notesEntry, notesIn, foldRequest, FOLD_CHARS, FOLD_LINE_CHARS, FOLD_SMALL_CHARS, PAID_ROOM, roomFor, saidLines, tokensOf, toolRows } from './talk-memory.js';
@@ -2637,7 +2638,7 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     const failedAt = routed.findIndex((one) => one.ok === false);
     const worked = failedAt >= 0 ? routed.slice(failedAt + 1).find((one) => one.ok !== false && one.card !== routed[failedAt].card) : null;
     if (worked) connections.learn({ said: text, wrong: routed[failedAt].card, right: worked.card, why: 'failed' });
-    else if (lastRouted && now() - lastRouted.at < CORRECT_MS && CORRECTION.test(text)) {
+    else if (lastRouted && now() - lastRouted.at < CORRECT_MS && putsRight(text, lastRouted.said)) {
       const right = routed.find((one) => one.ok !== false && one.card !== lastRouted.card);
       if (right) connections.learn({ said: lastRouted.said, wrong: lastRouted.card, right: right.card, why: 'corrected' });
     }
@@ -3105,7 +3106,10 @@ export function createConversation({ chat, speaker, memory, recollections, comma
           if (row) didRows.push(row);
           if (over()) return void keepLate(didRows, came, wiped, { google: googled || turnRead() });
           // Told for him that he'd started: his model is told so, or it says it again when the tool's done.
-          const done = started && call === slow[0] ? { ...came, text: `${came.text} (The user has already heard that you’ve started on this: don’t say so again.)` } : came;
+          // And how a quick one with it came out, said just now: "Volume 30%.", and then "The volume's at 30 and Spotify
+          // is open." (2026-12-25).
+          const heard = call !== slow[0] ? '' : started ? 'The user has already heard that you’ve started on this: don’t say so again.' : told.length ? `The user has already heard you say: “${told.join(' ')}” Don’t say any of that again, only what’s new since.` : '';
+          const done = heard ? { ...came, text: `${came.text} (${heard})` } : came;
           results.set(call.id, done);
           if (done.untrusted || done.sources?.length) tainted = true;
           if (done.sources?.length) sources = done.sources;
@@ -3296,6 +3300,20 @@ export function createConversation({ chat, speaker, memory, recollections, comma
   }
 
   /**
+   * What they asked in another conversation lately that says more fully what they're asking now (asked-before.js). With
+   * nothing yet said in this one, the last is as much another as any, though it may not have been put away yet.
+   */
+  function askedLately(text, history) {
+    try {
+      const last = history.length ? [] : (memory.current?.(Infinity) || []).filter((line) => line.who === 'you' && !line.forgot && !line.hidden).map((line) => ({ text: line.text, at: Date.parse(line.at) }));
+      return askedBefore(text, [...last, ...(recollections?.asked?.(now() - ASKED_WITHIN_MS) || [])], { now: now() });
+    } catch (err) {
+      log('couldn’t look at what was asked before:', err.message);
+      return [];
+    }
+  }
+
+  /**
    * A reply to `text`, begun: what he knows of it, then his model's answer. Nothing's said or done by it. `first` is
    * his first sentence once that's written (and `onFirst` is told it, if set by then); `result` resolves to null
    * when it was called off before the model was asked.
@@ -3308,7 +3326,9 @@ export function createConversation({ chat, speaker, memory, recollections, comma
     // How these words reached him, for his model: overheard, or with his name only within them; what was said in
     // the same breath before his name; and what they'd said just before, to nobody in particular.
     const before = saidBefore();
-    const aside = [unnamed ? (mentioned ? MENTIONED_LINE : UNNAMED_LINE) : '', lead ? `Said in the same breath, before your name: “${lead}”` : '', before ? `Said by the user in the half minute before, not to you, for context only: ${before}` : ''].filter(Boolean).join('\n');
+    const asked = askedLately(text, history);
+    if (asked.length) log(`asked before, in words like these: ${asked.length}`);
+    const aside = [askedBeforeLine(asked, now()), unnamed ? (mentioned ? MENTIONED_LINE : UNNAMED_LINE) : '', lead ? `Said in the same breath, before your name: “${lead}”` : '', before ? `Said by the user in the half minute before, not to you, for context only: ${before}` : ''].filter(Boolean).join('\n');
     const thought = { text, history, unnamed, lead, controller: ongoing, began: now(), at: {}, first: '', onFirst: null, more: '', onMore: null, result: null };
     thought.result = (async () => {
       // With no vault open, the user's notes are the laptop's, as they were before he kept them.

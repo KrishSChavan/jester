@@ -298,3 +298,26 @@ test('a Jester that crashed with Spotify turned down puts it back when he starts
   assert.equal(kept.at(-1), null);
   await ducker.stop();
 });
+
+test('the Mac’s volume is the helper’s to change, once it’s up; an older one, or none, leaves it to another way', async () => {
+  // Started and not a word from it yet, as it is for its first few seconds.
+  const starting = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+  assert.equal(await createDucker({ binary: '/fake/jester-ducker', spawnImpl: () => starting }).volume({ to: 30 }), null);
+  assert.doesNotMatch(String(starting.stdin.read()), /volume/, 'never asked of it: done late as well, it would be done twice');
+  const helper = fakeHelper();
+  const ducker = createDucker({ binary: '/fake/jester-ducker', spawnImpl: helper.spawn });
+  await tick();
+  const pending = ducker.volume({ to: 30 });
+  await tick();
+  const [asked] = ops(helper, 'volume');
+  assert.equal(asked.to, 30);
+  helper.say({ t: 'volume', id: asked.id, level: 30, muted: false });
+  assert.deepEqual(await pending, { level: 30, muted: false });
+  const old = ducker.volume();
+  await tick();
+  helper.say({ t: 'error', id: ops(helper, 'volume')[1].id, detail: 'unknown op volume' });
+  assert.equal(await old, null);
+  await ducker.stop();
+  assert.equal(await ducker.volume(), null);
+  assert.equal(await createDucker({ binary: null, spawnImpl: helper.spawn }).volume(), null);
+});

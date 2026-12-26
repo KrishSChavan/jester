@@ -26,7 +26,7 @@ const says = (text, ...calls) => {
  * A conversation whose model takes tools: `script` is its replies in order, each a reply or a function of the request
  * it was sent. `outcomes` answers the commands handed to the computer, in order.
  */
-function jester({ script = [], outcomes = [], answers = [], risky = () => false, allow = true, ready = true, chat = async () => ({ say: 'Asked the old way.', do: '' }), knowsYou = false, vaultMemory = null, tasks = null, scripts = null, find = null, windows = null, can = { computer: 'Mac', chrome: true, web: true } } = {}) {
+function jester({ script = [], outcomes = [], answers = [], risky = () => false, allow = true, ready = true, chat = async () => ({ say: 'Asked the old way.', do: '' }), knowsYou = false, vaultMemory = null, tasks = null, scripts = null, find = null, windows = null, setting = null, asked = [], can = { computer: 'Mac', chrome: true, web: true } } = {}) {
   const entries = [];
   /** Each line as it was kept, with what it was kept with (cards, unasked). */
   const added = [];
@@ -54,7 +54,7 @@ function jester({ script = [], outcomes = [], answers = [], risky = () => false,
       idleFor: () => null,
       startNew: () => []
     },
-    recollections: { keep: async () => undefined, relevant: () => [] },
+    recollections: { keep: async () => undefined, relevant: () => [], asked: () => asked },
     knowsYou: () => knowsYou,
     commands: {
       knows: async () => false,
@@ -66,7 +66,8 @@ function jester({ script = [], outcomes = [], answers = [], risky = () => false,
         return { outcome: typeof next === 'function' ? await next() : next };
       },
       ...(find ? { find } : {}),
-      ...(windows ? { windows } : {})
+      ...(windows ? { windows } : {}),
+      ...(setting ? { setting } : {})
     },
     assistant,
     vaultMemory,
@@ -832,4 +833,27 @@ test('an app of the projector’s, said to be open when no tool opened one, is s
   await aside.conversation.told('play my Relax playlist in Spotify');
   assert.equal(aside.requests.length, 2);
   assert.equal(aside.said.at(-1), 'Relax is playing on Spotify.');
+});
+
+test('what a quick tool came to, said before a slow one, isn’t his to say again: his model is told it’s been heard', async () => {
+  const j = jester({
+    setting: async () => ({ ok: true, text: 'Volume 30%' }),
+    outcomes: [{ ok: true, text: 'Opening Spotify' }],
+    script: [says('', ['computer_settings', { setting: 'volume', to: '30' }], ['use_computer', { task: 'Open Spotify', app: 'Spotify' }]), says('Spotify’s open.')]
+  });
+  await j.conversation.told('change the volume to 30 and open Spotify');
+  assert.equal(j.said.length, 2);
+  assert.match(j.said[0], /^Volume 30%/);
+  const [volume, spotify] = results(j.requests[1]);
+  assert.doesNotMatch(volume.text, /already heard/);
+  assert.match(spotify.text, /The user has already heard you say: “Volume 30%[^”]*” Don’t say any of that again/);
+});
+
+test('what they asked for more fully in another conversation is before their words, and only when they’ve said it short', async () => {
+  const asked = [{ text: 'open up the New York Times connections and solve them.', at: Date.now() - 17 * 3600_000 }];
+  const j = jester({ asked, script: [says('Opening Connections.', ['use_browser', { task: 'Open the New York Times Connections and play it' }]), says('It’s solved.'), says('Sunny.')] });
+  await j.conversation.told('open the connections and play it');
+  assert.match(j.requests[0].prompt, /Asked you in another conversation, in words like these: “open up the New York Times connections and solve them\.” \(17 hours ago\)/);
+  await j.conversation.told('what’s the weather like');
+  assert.doesNotMatch(j.requests[2].prompt, /in words like these/);
 });

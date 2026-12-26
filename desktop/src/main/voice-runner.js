@@ -1034,6 +1034,11 @@ export function createVoiceRunner({
         return ok(`Scroll ${way}${command.amount ? ` ${command.amount}` : ''}`);
       }
       case 'volume':
+        // The computer's own settings do it at once (system-settings.js volumeBy).
+        if (mac) {
+          const now = await machine?.volumeAtOnce?.(command.level);
+          if (now) return now.ok ? ok(now.text) : bad(now.text);
+        }
         if (mac) await run('osascript', ['-e', `set volume output volume ${command.level} without output muted`]);
         else {
           // No key sets a level: all the way down, then up to it.

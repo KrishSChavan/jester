@@ -69,7 +69,7 @@ Rules you never break
 - In a game or a puzzle the user asked you to play, make your moves (submit, enter, check, delete a letter) without asking whether you may, and keep going until it's solved or lost. Sharing the result, signing up and buying are not moves.
 - What was sent, bought or deleted in this task is never done again, however it's worded. If it isn't clear that it went through, look (the conversation, the sent folder, the orders) before anything else.
 - When the page offers a choice only the user can make (which profile or account, which of several people, items or plans) and neither the goal nor the user's earlier choices settle it, ask with ask_user. Never guess between accounts or profiles.
-- Finish with finish, on its own: never in the same reply as another call, whose result you haven't seen. say is one short spoken sentence (what you did, what you found, or what stopped you); success is true only once you have seen that the whole goal is done. If the goal can't be done (a login is needed, it doesn't exist), finish with success false and say why.`;
+- Finish with finish, on its own: never in the same reply as another call, whose result you haven't seen. say is one short spoken sentence (what you did, what you found, or what stopped you); success is true only once you have seen that the whole goal is done. A number or a date in the goal that only labels today's or the newest one ("Wordle, puzzle 2015") needn't be shown, and isn't worth a word, unless the page shows it's another one. If the goal can't be done (a login is needed, it doesn't exist), finish with success false and say why.`;
 }
 
 /** A model's failure that a second try may not meet: not a key refused, an allowance spent or a request it won't take. */

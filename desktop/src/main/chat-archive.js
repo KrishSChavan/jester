@@ -494,6 +494,18 @@ export function createChatArchive({ file, now = Date.now, newId = randomUUID, ke
         return { ...line, ...(kept.length ? { sources: kept } : {}) };
       }) } : null;
     },
+    /**
+     * What the user said or typed since `since`, in their own words, in every chat but `except`: what a short request now
+     * may be the short way of saying (asked-before.js).
+     * @returns {{text:string, at:number}[]}
+     */
+    theirWords({ since = 0, except = '' } = {}) {
+      expire();
+      return chats
+        .filter((chat) => chat.id !== except && chat.endedAt >= since)
+        .flatMap((chat) => chat.lines.filter((line) => yours(line) && !line.hidden).map((line) => ({ text: said(line), at: Date.parse(line.at) })))
+        .filter((line) => line.at >= since);
+    },
     /** @returns {boolean} whether there was one */
     remove(id) {
       const before = chats.length;

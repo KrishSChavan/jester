@@ -219,10 +219,12 @@ const WIN_VOLUME_STEP = 2;
  * @param {(file:string, args:string[], options?:{timeout?:number}) => Promise<string>} deps.run  a program, run;
  *   resolves with what it printed, rejects with its complaint (voice-runner.js runFile)
  * @param {{call:Function}} [deps.driver]  media keys, on Windows
+ * @param {(change:{to?:number, by?:number, mute?:'on'|'off'|'toggle'}) => Promise<{level:number|null, muted:boolean|null}|null>} [deps.volumeBy]
+ *   the Mac's volume, read and changed by a program that has sound set up already (ducker.js); null, and osascript does it
  * @param {(ms:number) => Promise<void>} [deps.wait]
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createSystemSettings({ platform = process.platform, run, driver = null, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => undefined }) {
+export function createSystemSettings({ platform = process.platform, run, driver = null, volumeBy = async () => null, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = () => undefined }) {
   const mac = platform === 'darwin';
   const win = platform === 'win32';
   const ok = (text) => ({ ok: true, text });
@@ -257,10 +259,12 @@ export function createSystemSettings({ platform = process.platform, run, driver 
 
   /**
    * The sound, read and changed in one go: each osascript that touches it took 2.5 s on the user's Mac (2026-12-05),
-   * so a change is never a read and then a set. `change`: AppleScript run on `settings` (the volume settings as they
-   * were) before they're read back.
+   * so a change is never a read and then a set. `asked`: the change for the program that does it at once (volumeBy).
+   * `change`: the same as AppleScript, run on `settings` (the volume settings as they were) before they're read back.
    */
-  async function sound(change = '') {
+  async function sound(asked = {}, change = '') {
+    const got = await Promise.resolve(volumeBy(asked)).catch(() => null);
+    if (got) return got;
     const script = ['set settings to get volume settings', change, 'return get volume settings'].filter(Boolean).join('\n');
     return volumeIn(await run('osascript', ['-e', script]));
   }
@@ -272,7 +276,7 @@ export function createSystemSettings({ platform = process.platform, run, driver 
         return now.level === null ? bad(NO_VOLUME) : ok(`Volume ${now.level}%${now.muted ? ', muted' : ''}`);
       }
       const want = typeof request.to === 'number' ? String(request.to) : `(output volume of settings) + (${step(request)})`;
-      const now = await sound([
+      const now = await sound(typeof request.to === 'number' ? { to: request.to } : { by: step(request) }, [
         'if output volume of settings is missing value then return settings',
         `set wanted to ${want}`,
         'if wanted > 100 then set wanted to 100',
@@ -299,7 +303,7 @@ export function createSystemSettings({ platform = process.platform, run, driver 
   async function mute(request) {
     if (mac) {
       const want = request.to === 'toggle' ? 'not (output muted of settings)' : request.to === 'on' ? 'true' : 'false';
-      const now = await sound(request.to === '' ? '' : `set volume output muted ${want}`);
+      const now = await sound(request.to === '' ? {} : { mute: request.to }, request.to === '' ? '' : `set volume output muted ${want}`);
       if (request.to === '') return ok(now.muted ? 'The sound is muted' : `The sound is on${now.level !== null ? `, volume ${now.level}%` : ''}`);
       return now.muted === null ? bad('macOS didn’t say whether it’s muted.') : ok(now.muted ? 'Muted' : 'Unmuted');
     }
@@ -425,6 +429,15 @@ export function createSystemSettings({ platform = process.platform, run, driver 
   const DO = { brightness, volume, mute, dark_mode: darkMode, night_shift: nightShift, screen, screen_saver: screenSaver, lock, battery };
 
   return {
+    /**
+     * The volume set by the program that does it at once (volumeBy), or null when there's none: a spoken "volume 30",
+     * which is otherwise the voice runner's own to do.
+     * @returns {Promise<{ok:boolean, text:string}|null>}
+     */
+    async volumeAtOnce(level) {
+      const now = await Promise.resolve(volumeBy({ to: level })).catch(() => null);
+      return !now ? null : now.level === null ? bad(NO_VOLUME) : ok(`Volume ${now.level}%`);
+    },
     /**
      * A setting changed, or read when `to` is left out.
      * @param {{setting:string, to?:any, by?:any}} asked

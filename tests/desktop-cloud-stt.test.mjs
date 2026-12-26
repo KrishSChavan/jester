@@ -8,7 +8,7 @@ import { wholeCommand } from '../desktop/src/main/early-act.js';
 import {
   cleanWhisper, cloudHearingConfig, createCloudHearing, distrust, encodeWav, FOLLOW_MS, GROQ_MODEL, GROQ_TRANSCRIBE_URL, PER_MINUTE,
   promptOf, staysHere, TIMEOUT_MS
-} from '../desktop/src/main/speech/cloud-stt.js';
+, withHisName } from '../desktop/src/main/speech/cloud-stt.js';
 
 const RATE = 16000;
 const WINDOW = 512;
@@ -507,4 +507,32 @@ test('in the speech service: "J, next song" and a yes to his question are never 
     assert.equal(s.messages.find((m) => m.type === 'early')?.text, text, `${text}: told at the pause`);
     assert.equal(groq.asked.length, 0, `${text}: nothing sent`);
   }
+});
+
+test('his name, heard here and missing from Groq’s words, is put back on them', () => {
+  const back = [
+    ['Just open the connections and play it.', 'Jester, open the conections and play it', 'Jester, open the connections and play it.'],
+    ['Open the New York Times Connections and solve them.', 'jester open the new york time connections and solve them', 'Jester, Open the New York Times Connections and solve them.'],
+    ['Chess, what time is it in Tokyo?', 'Jester, what time is it in tokio', 'Jester, what time is it in Tokyo?'],
+    ['Hey, Jess, I need you to find a restaurant in Ybor City.', 'Hey Jester I need you to find a restaurant in Eber City', 'Jester, I need you to find a restaurant in Ybor City.'],
+    ['Guess, open the connections for me', 'Jester, hope in the connections for me', 'Jester, open the connections for me']
+  ];
+  for (const [cloud, here, both] of back) assert.equal(withHisName(cloud, here), both, cloud);
+  // Not first here, or nothing the two agree on near the start: the words heard here are kept, as before.
+  for (const [cloud, here] of [
+    ['What time is it in Tokyo?', 'what time is it in tokyo, Jester?'],
+    ['The bread is in. Set a timer for forty minutes.', 'The bread’s in. Jester, set a timer for forty minutes'],
+    ['Something else altogether was written.', 'Jester, open my notes and read them']
+  ]) assert.equal(withHisName(cloud, here), '', cloud);
+});
+
+test('so Groq’s better reading is the one used, with his name from here', async () => {
+  const groq = fakeGroq({ text: 'Guess, open the New York Times Connections and solve them.' });
+  const logged = [];
+  const hearing = createCloudHearing({ fetch: groq.fetch, log: (...parts) => logged.push(parts.join(' ')) });
+  hearing.configure(config);
+  const got = await hearing.words(new Float32Array(RATE), local('Jester, open the new york time collections and solve them'), { named: true });
+  assert.equal(got.heardBy, 'groq');
+  assert.equal(got.text, 'Jester, open the New York Times Connections and solve them.');
+  assert.match(logged.at(-1), /his name kept from here/);
 });

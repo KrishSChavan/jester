@@ -20,6 +20,11 @@
 //   {"op":"duck","gain":0.1,"fadeMs":150,"exclude":["com.jester.desktop"],"pids":[123]}
 //                                                      → {"t":"ducked","gain":…} or {"t":"error","detail":…}
 //   {"op":"release","fadeMs":600}                      → {"t":"released"} once it's back to full and torn down
+//   {"op":"volume","id":1,"to":30}                     → {"t":"volume","id":1,"level":30,"muted":false}
+//        The Mac's own volume, read ("to", "by" and "mute" all left out) or changed: "to" a level or "by" so many
+//        points, either of which unmutes; "mute" is "on", "off" or "toggle". level and muted are null where the sound's
+//        going somewhere with none of its own (HDMI). It's here and not in an osascript because sound is set up anew
+//        for each program that touches it, which took 2.5 s on the user's Mac (2026-12-25), and here it already is.
 import AudioToolbox
 import CoreAudio
 import Darwin
@@ -345,6 +350,47 @@ watcher.setEventHandler {
 }
 watcher.resume()
 
+// MARK: The Mac's own volume
+
+func canSet(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> Bool {
+  var addr = address(selector, kAudioObjectPropertyScopeOutput)
+  var yes: DarwinBoolean = false
+  return AudioObjectHasProperty(object, &addr) && AudioObjectIsPropertySettable(object, &addr, &yes) == noErr && yes.boolValue
+}
+
+func setValue<T>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ value: T) -> Bool {
+  var addr = address(selector, kAudioObjectPropertyScopeOutput)
+  var value = value
+  return AudioObjectSetPropertyData(object, &addr, 0, nil, UInt32(MemoryLayout<T>.size), &value) == noErr
+}
+
+/** What the volume keys move and the menu bar shows: the output's own level, both sides together. */
+let VOLUME = kAudioHardwareServiceDeviceProperty_VirtualMainVolume
+
+func volume(_ command: [String: Any]) -> [String: Any] {
+  guard let output = readValue(system, kAudioHardwarePropertyDefaultOutputDevice, AudioObjectID(0)), output != 0 else { return ["t": "error", "detail": "no default output"] }
+  let out = kAudioObjectPropertyScopeOutput
+  var level = canSet(output, VOLUME) ? readValue(output, VOLUME, Float32(0), out).map { Int((Double($0) * 100).rounded()) } : nil
+  var muted = canSet(output, kAudioDevicePropertyMute) ? readValue(output, kAudioDevicePropertyMute, UInt32(0), out).map { $0 != 0 } : nil
+  func mute(_ on: Bool) -> Bool {
+    guard muted != nil, muted != on else { return true }
+    guard setValue(output, kAudioDevicePropertyMute, UInt32(on ? 1 : 0)) else { return false }
+    muted = on
+    return true
+  }
+  let to = (command["to"] as? NSNumber)?.intValue
+  let by = (command["by"] as? NSNumber)?.intValue
+  if let was = level, to != nil || by != nil {
+    let want = max(0, min(100, to ?? was + (by ?? 0)))
+    guard setValue(output, VOLUME, Float32(want) / 100), mute(false) else { return ["t": "error", "detail": "the volume wasn’t taken"] }
+    level = want
+  }
+  if let how = command["mute"] as? String, let was = muted {
+    guard mute(how == "toggle" ? !was : how == "on") else { return ["t": "error", "detail": "mute wasn’t taken"] }
+  }
+  return ["t": "volume", "level": level as Any? ?? NSNull(), "muted": muted as Any? ?? NSNull()]
+}
+
 // MARK: Commands
 
 func handle(_ command: [String: Any]) {
@@ -391,6 +437,8 @@ func handle(_ command: [String: Any]) {
       guard duck.generation == mine, duck.releasing, duck.built else { return }
       duck.releaseNow()
     }
+  case "volume":
+    say(volume(command).merging(["id": id]) { mine, _ in mine })
   default:
     say(["t": "error", "id": id, "detail": "unknown op \(op)"])
   }

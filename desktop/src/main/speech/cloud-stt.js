@@ -15,7 +15,8 @@
  *   - there's no key, Groq is resting (a 429, a refused key, two failures running), the minute's share is used up,
  *     Groq answers with an error, or it hasn't answered in TIMEOUT_MS;
  *   - what Whisper wrote looks wrong: only noise tags, a line it writes for near-silence ("Thank you."), much longer
- *     than what was heard here, or without his name where the recognizer here heard it.
+ *     than what was heard here, or without his name where the recognizer here heard it and it can't be put back
+ *     (withHisName).
  * Listening for his name is never sent: that's read here, four times a second (service.js look).
  *
  * Pure but for the fetch it's handed: tests give it a fake one.
@@ -120,6 +121,7 @@ export function staysHere(text) {
   return '';
 }
 
+const LOST_NAME = 'lost his name';
 const callsHim = (text) => named(text) || addressed(text).woken;
 
 /** Whether Whisper's words should give way to the ones heard here, and why. */
@@ -129,8 +131,46 @@ export function distrust(cloud, local) {
   const theirs = wordsIn(cloud).length;
   const here = wordsIn(local).length;
   if (theirs > here * 3 + 4) return 'much longer';
-  if (callsHim(local) && !callsHim(cloud)) return 'lost his name';
+  if (callsHim(local) && !callsHim(cloud)) return LOST_NAME;
   return '';
+}
+
+/** What Whisper writes for his name when it doesn't write it, first in what's said. */
+const FOR_HIS_NAME = /^(?:just|jest|jess|jesse|jessie|jessica|jeff|chess|chest|chester|guess|gesture|gestures|jazz|jay|j)$/i;
+/** How far into each the two readings are looked at for the word they first agree on. */
+const AGREE_WITHIN = 3;
+const MOST_FOR_NAME = 2;
+
+/**
+ * Whisper's words with his name put back, when all that's wrong with them is that it's missing: heard first here
+ * ("Jester, open the…"), and written there as something else ("Just open the…") or not at all. The two are lined up by
+ * the first word they agree on. '' when they can't be, or his name wasn't what they began with here: the words heard
+ * here are kept then, as they all were until 2026-12-25, when three of an evening's five requests lost Groq's better
+ * reading this way.
+ */
+export function withHisName(cloud, local) {
+  const call = addressed(local);
+  if (!call.woken || call.before) return '';
+  const heard = wordsIn(call.rest).map((word) => word.toLowerCase());
+  const all = wordsIn(local).map((word) => word.toLowerCase());
+  const led = all.length - heard.length;
+  // First, and not last ("what time is it, Jester?"): what's left of it is how it ends.
+  if (!heard.length || led < 1 || led > 4 || all.slice(led).join(' ') !== heard.join(' ')) return '';
+  const wrote = [...String(cloud ?? '').matchAll(/[\p{L}\p{N}]+(?:'[\p{L}]+)?/gu)];
+  const there = wrote.map((match) => match[0].toLowerCase());
+  const agreed = (i, j) => heard[i] !== undefined && heard[i] === there[j];
+  let best = null;
+  for (let i = 0; i < AGREE_WITHIN; i += 1) {
+    for (let j = 0; j < AGREE_WITHIN + MOST_FOR_NAME; j += 1) {
+      // A short word both have ("a", "to") is no sign by itself.
+      if (agreed(i, j) && (heard[i].length > 2 || agreed(i + 1, j + 1)) && (!best || i + j < best.i + best.j)) best = { i, j };
+    }
+  }
+  if (!best) return '';
+  let from = Math.max(0, best.j - best.i);
+  if (!from && best.j > 0 && FOR_HIS_NAME.test(there[0]) && there[0] !== heard[0]) from = 1;
+  if (from > MOST_FOR_NAME) return '';
+  return `Jester, ${cloud.slice(wrote[from].index).trim()}`;
 }
 
 /** The names to spell right, as Whisper's prompt: his first. */
@@ -281,6 +321,11 @@ export function createCloudHearing({ fetch: fetcher = globalThis.fetch, now = Da
       }
       fails = 0;
       const doubt = distrust(got.text, local?.text);
+      const named = doubt === LOST_NAME ? withHisName(got.text, local.text) : '';
+      if (named) {
+        log(`hearing: Groq Whisper, ${cloudMs} ms, his name kept from here`);
+        return { ...local, text: named, heardBy: 'groq', cloudMs };
+      }
       if (doubt) {
         log(`hearing: here, Groq’s words ${doubt} (${cloudMs} ms)`);
         return here(doubt, { cloudMs });

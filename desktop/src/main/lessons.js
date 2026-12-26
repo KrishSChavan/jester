@@ -8,7 +8,7 @@
  *
  *   they put him right     a task went to one connection, and within a few minutes their words set him straight
  *                          ("no, on the projector", "not in Chrome", "use the app instead") and he did it through
- *                          another, which worked
+ *                          another, which worked. Not another request that only begins that way (putsRight)
  *   one failed             in the same turn, one connection failed at it and another then did it
  *
  * and uses it two ways: what bears on a new request is put before their words (line), and before a call to the
@@ -167,3 +167,27 @@ export function createLessons({ file, fs = nodeFs, now = Date.now, log = () => u
  * question of his teaches nothing.
  */
 export const CORRECTION = /^\s*(?:no\b|nope\b|nah\b|wrong\b|actually\b|i\s+(?:meant|mean|said)\b|not\s+(?:that|there|in|on|with|through|chrome|the\s+browser)\b|(?:do|put|play|open|use|send)\s+it\s+(?:in|on|with|through)\b)|\binstead\b|\bnot\s+(?:in|on|with|through)\s+(?:chrome|the\s+browser|safari|the\s+app|my\s+mac|the\s+computer|the\s+projector|the\s+tv|messages)\b/i;
+
+/** How a correction begins, which says nothing of what it's about. */
+const OPENS = /^[\s,.!?-]*(?:(?:hey|ok|okay|jester|no|nope|nah|wrong|sorry|wait|actually|instead|not\s+that|i\s+(?:meant|mean|said))\b[\s,.!?-]*)+/i;
+/** A place named as one: "in Chrome", "on my Mac", "use Messages", "with the Notes app". */
+const IN_PLACE = /\b(?:in|on|with|through|via|using|use|from)\s+(?:(?:the|my|your|its|a)\s+)?[\p{L}\p{N}]+(?:\s+(?:app|website|site|script|instead))?/giu;
+/** Words that name a place without one of those before them ("I meant the Messages app"), or only say to do it. */
+const PLACES = new Set(['app', 'apps', 'application', 'chrome', 'browser', 'safari', 'web', 'website', 'site', 'internet', 'online', 'google', 'mac', 'macbook', 'computer', 'laptop', 'desktop', 'screen', 'projector', 'tv', 'roku', 'phone', 'iphone', 'messages', 'imessage', 'calendar', 'notes', 'reminders', 'list', 'mail', 'email', 'gmail', 'script', 'scripts', 'one', 'other', 'here', 'thing', 'way', 'instead', 'not', 'no']);
+/** What's done, which two requests can share and still be about different things ("open Hulu", "open Spotify"). */
+export const DOING = new Set(['open', 'play', 'put', 'use', 'start', 'show', 'get', 'make', 'send', 'text', 'write', 'type', 'look', 'find', 'search', 'check', 'tell', 'say', 'set', 'change', 'turn', 'run', 'try', 'pull', 'bring', 'take', 'give', 'add', 'want', 'need', 'meant', 'mean', 'said', 'launch', 'load', 'finish', 'continue', 'keep']);
+
+/**
+ * Whether words that read as putting him right (CORRECTION) are about what they last asked, and so teach where that
+ * belongs: they only name a place ("no, on the projector", "use the app instead"), or they name what was asked for
+ * again ("no, open Hulu in the app"). "No, instead change the volume to 30 and open Spotify", after a search for a
+ * restaurant, is another request: on 2026-12-25 it taught him that finding a restaurant belonged with the Mac's settings.
+ */
+export function putsRight(text, asked) {
+  if (!CORRECTION.test(text)) return false;
+  const rest = String(text ?? '').replace(OPENS, '');
+  const about = [...wordsOf(rest.replace(IN_PLACE, ' '))].filter((word) => !PLACES.has(word) && !DOING.has(word));
+  if (!about.length) return true;
+  const was = wordsOf(asked);
+  return about.some((word) => was.has(word));
+}

@@ -342,3 +342,23 @@ test('a scene’s name said with its words run together or apart is that scene (
   assert.equal(greetingOf('goodbye'), 'Goodbye');
   assert.equal(greetingOf('movie'), '');
 });
+
+test('the volume by the helper that has sound set up already, with no osascript; without its answer, as before', async () => {
+  const mac = fakeMac({ volume: 'output volume:41, input volume:50, alert volume:100, output muted:false' });
+  const asked = [];
+  let answer = (change) => ({ level: change.to ?? 60 + (change.by ?? 0), muted: change.mute === 'on' });
+  const settings = createSystemSettings({ platform: 'darwin', run: mac.run, volumeBy: async (change) => (asked.push(change), answer(change)) });
+  assert.deepEqual(await settings.change({ setting: 'volume', to: 30 }), { ok: true, text: 'Volume 30%' });
+  assert.deepEqual(await settings.change({ setting: 'volume', to: 'down', by: 20 }), { ok: true, text: 'Volume 40%' });
+  assert.deepEqual(await settings.change({ setting: 'volume' }), { ok: true, text: 'Volume 60%' });
+  assert.deepEqual(await settings.change({ setting: 'mute', to: 'on' }), { ok: true, text: 'Muted' });
+  assert.deepEqual(await settings.volumeAtOnce(25), { ok: true, text: 'Volume 25%' });
+  assert.deepEqual(asked, [{ to: 30 }, { by: -20 }, {}, { mute: 'on' }, { to: 25 }]);
+  assert.equal(mac.ran.length, 0);
+  answer = () => ({ level: null, muted: null });
+  assert.match((await settings.change({ setting: 'volume', to: 30 })).text, /no volume of its own/);
+  answer = () => null;
+  assert.deepEqual(await settings.change({ setting: 'volume', to: 41 }), { ok: true, text: 'Volume 41%' });
+  assert.equal(mac.ran.length, 1);
+  assert.equal(await settings.volumeAtOnce(25), null);
+});

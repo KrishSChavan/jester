@@ -115,6 +115,7 @@ if (!process.versions.electron) {
    * @property {string[]} [ways]  how they like things done, kept before this
    * @property {{who:string, text:string}[]} [history]
    * @property {(object|null)[]} [outcomes]  what the hands come to, in order
+   * @property {{text:string, hours:number}[]} [asked]  what they asked in other conversations, and how long ago (asked-before.js)
    * @property {(string|null)[]} [answers]  what the user answers him, in order
    * @property {boolean} [unnamed]  overheard, without his name
    * @property {boolean} [heard]  said aloud rather than typed, with `before` said first to nobody in particular
@@ -195,6 +196,33 @@ if (!process.versions.electron) {
     },
     { name: 'an app by name', said: 'open Spotify and play some Gunna', outcomes: [{ ok: true, text: 'Playing Gunna on Spotify' }], check: (seen) => [...(first(seen) === 'use_computer' ? [] : [`first tool was ${first(seen) || 'none'}, not use_computer`])] },
     { name: 'loose isn’t unclear', said: 'play some music', outcomes: [{ ok: true, text: 'Playing your Daily Mix on Spotify' }], check: (seen) => [...(called(seen, 'ask_user').length ? ['asked what music'] : []), ...(first(seen) === 'use_computer' ? [] : [`first tool was ${first(seen) || 'none'}`])] },
+    {
+      // 2026-12-25: asked at 2:54 AM as "the New York Times connections", and at 8 PM, after Spotify, as this. He played
+      // their Relax playlist. What they'd asked is his to go by (asked-before.js); without it, it's his to ask.
+      name: 'the connections, asked for more fully before',
+      said: 'open the connections and play it.',
+      asked: [{ text: 'open up the New York Times connections and solve them.', hours: 17 }],
+      recall: '[Jester/Conversations/2026/2026-12-15.md (10 days ago): They asked for my relax playlist on Spotify, and it played.]',
+      history: [{ who: 'you', text: 'No, instead change the volume to 30 and open Spotify.' }, { who: 'jester', text: 'The volume’s at 30 and Spotify is open.' }],
+      outcomes: [{ ok: true, text: 'Solved today’s Connections with no mistakes.' }],
+      check: (seen) => (first(seen) === 'use_browser' && /connections/i.test(JSON.stringify(seen.calls[0].input)) ? [] : [`first tool was ${first(seen) || 'none'} (${JSON.stringify(seen.calls[0]?.input || seen.said)}), not the New York Times’ Connections in the browser`])
+    },
+    {
+      name: 'the connections, never asked for before',
+      said: 'open the connections and play it.',
+      recall: '[Jester/Conversations/2026/2026-12-15.md (10 days ago): They asked for my relax playlist on Spotify, and it played.]',
+      history: [{ who: 'you', text: 'No, instead change the volume to 30 and open Spotify.' }, { who: 'jester', text: 'The volume’s at 30 and Spotify is open.' }],
+      answers: ['The New York Times one'],
+      outcomes: [{ ok: true, text: 'Solved today’s Connections with no mistakes.' }],
+      check: (seen) => (first(seen) === 'ask_user' || (!seen.calls.length && /\?/.test(seen.said.join(' '))) || (first(seen) === 'use_browser' && /connections/i.test(JSON.stringify(seen.calls[0].input))) ? [] : [`guessed: ${first(seen)} ${JSON.stringify(seen.calls[0]?.input)}`])
+    },
+    {
+      name: 'plain by itself, whatever was asked before',
+      said: 'open Spotify',
+      asked: [{ text: 'open Spotify and play some Gunna', hours: 5 }],
+      outcomes: [{ ok: true, text: 'Spotify is open.' }],
+      check: (seen) => [...(first(seen) === 'use_computer' ? [] : [`first tool was ${first(seen) || 'none'}, not use_computer`]), ...(/gunna/i.test(JSON.stringify(seen.calls)) ? ['played what they asked for hours ago'] : [])]
+    },
     { name: 'the computer’s own files', said: 'open the second file in my Downloads', outcomes: [{ ok: true, text: 'Opened “Lab 4.pdf”.' }], check: (seen) => [...(first(seen) === 'use_computer' ? [] : [`first tool was ${first(seen) || 'none'}`])] },
     { name: 'something recent', said: 'who won the Penn State game last night?', outcomes: [{ ok: true, text: 'Penn State beat Rutgers 31 to 17.', answer: 'Penn State beat Rutgers 31 to 17 on Saturday night.', sources: [{ title: 'ESPN', url: 'https://www.espn.com/x' }] }], check: (seen) => [...(first(seen) === 'search_web' ? [] : [`first tool was ${first(seen) || 'none'}, not search_web`]), ...(/31|rutgers/i.test(seen.said.join(' ')) ? [] : ['didn’t give the answer'])] },
     { name: 'their own notes', said: 'what did I write down about the DS 320 exam?', check: (seen) => [...(['search_notes', ''].includes(first(seen)) ? [] : [`first tool was ${first(seen)}`]), ...(/lab 2|8:15|practice/i.test(seen.said.join(' ')) ? [] : ['didn’t answer from the note'])] },
@@ -527,7 +555,7 @@ if (!process.versions.electron) {
       chat: async () => ({ say: '(asked the old way: tools weren’t used)', do: '' }),
       speaker: { say: async (line) => void seen.said.push(line), stop: () => undefined },
       memory: { add: (who, text) => entries.push({ who, text }), take: (who, text) => entries.at(-1)?.who === who && entries.at(-1).text === text && (entries.pop(), true), current: () => entries.map((entry) => ({ ...entry })), idleFor: () => null, startNew: () => [] },
-      recollections: { keep: async () => undefined, relevant: () => test.earlier || [] },
+      recollections: { keep: async () => undefined, relevant: () => test.earlier || [], asked: () => (test.asked || []).map(({ text, hours }) => ({ text, at: Date.now() - hours * 3600_000 })) },
       knowsYou: () => true,
       commands: {
         knows: async () => false,
