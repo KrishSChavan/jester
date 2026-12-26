@@ -8,8 +8,8 @@
  * user has a Groq key and clearer hearing on: then a voice the voiceprint says
  * is theirs is written down by Groq (cloud-stt.js), and nobody else's ever is.
  *
- * Messages in:  start {model} · begin · listen · speaking {on} · awaiting {ms} · voiceprint {print, learned?, trained?} · teaching {on} · training {on} · keep {dir} · cloud {config} · audio {samples} · turns {on} · over {pause} · hold {pause} · end · abort · transcribe {samples}
- * Messages out: ready {model, loadMs} · speech/activity {startedAt, interrupt?, verified?, text?} · partial {text} · final {text, decodeMs, reused?, savedMs?} · wake · early {text, startedAt, afterMs, unsure?, pause?} · turn {pause, startedAt, samples} · resumed {soft?} · heard {text, startedAt, endedAt, decodeMs, afterMs, early?, score, enrolled, seconds, unsure?, voice?, learn?} · stranger {startedAt, endedAt, score, enrolled, seconds, voice?} · ended {startedAt} · error {detail}
+ * Messages in:  start {model} · begin · listen · speaking {on} · awaiting {ms} · voiceprint {print, learned?, trained?} · teaching {on} · training {on} · keep {dir} · cloud {config} · audio {samples} · turns {on} · over {pause} · hold {pause} · release {pause} · end · abort · transcribe {samples}
+ * Messages out: ready {model, loadMs} · speech/activity {startedAt, interrupt?, verified?, text?} · partial {text} · final {text, decodeMs, reused?, savedMs?} · wake · early {text, startedAt, afterMs, unsure?, pause?} · turn {pause, startedAt, samples, upTo} · resumed {soft?} · heard {text, startedAt, endedAt, decodeMs, afterMs, early?, score, enrolled, seconds, unsure?, voice?, learn?} · stranger {startedAt, endedAt, score, enrolled, seconds, voice?} · ended {startedAt} · error {detail}
  *
  * `begin` hears one command. `listen` never stops: every utterance comes out as
  * `heard`, for the continuous assistant, and only a second or so is kept in
@@ -218,6 +218,13 @@ function utterance() {
   const from = Math.max(0, state.speechAt - Math.round((PREROLL_S * SAMPLE_RATE) / WINDOW));
   return concat(state.windows.slice(from));
 }
+
+/**
+ * All the audio given since it started, in samples, and how much of the last lot is still to be gone through: where in
+ * it a pause was, for a Mac that's sending it to find in what it sent (cloud-link.js), and nothing to be sent back.
+ */
+let given = 0;
+let toCome = 0;
 
 /** How long they've been quiet, in seconds: the quick detector holds on EARLY_SILENCE_S past the last word. */
 const quietFor = () => ((state.windows.length - 1 - state.voicedAt) * WINDOW) / SAMPLE_RATE + EARLY_SILENCE_S;
@@ -482,18 +489,31 @@ function readAhead(quiet = EARLY_SILENCE_S) {
   const pause = turns ? (pauses += 1) : 0;
   during.pause = pause;
   // Whether they sound finished is asked while it's being read. Not of a stranger's voice, which goes no further.
-  const onTheirs = pause ? () => send({ type: 'turn', pause, startedAt: during.startedAt, samples: samples.slice(-TURN_S * SAMPLE_RATE) }) : null;
+  const upTo = given - toCome;
+  const onTheirs = pause ? () => send({ type: 'turn', pause, startedAt: during.startedAt, samples: samples.slice(-TURN_S * SAMPLE_RATE), upTo }) : null;
   const read = judge(samples, during.startedAt, talked, judgingOf(during), { cloud: !during.cloudLater, signal: stop?.signal, onAsk: () => (during.aheadAsked = true), onTheirs });
   during.ahead = read;
   during.aheadStop = stop;
   read
     .then(settled)
     .then((got) => {
-      if (state !== during || during.ahead !== read || got.who === 'stranger' || !got.text) return;
+      if (state !== during || during.ahead !== read) return;
+      // Held as unfinished before it was read, and there's nothing in it: over when it always was.
+      if (got.who === 'stranger' || !got.text) return void (pause && letGo(pause));
       // afterMs: how long after the last word this is, as `heard` says it: the pause, then reading it.
       send({ type: 'early', text: got.text, startedAt: during.startedAt, afterMs: Math.round(quiet * 1000 + performance.now() - began), ...(got.who === 'maybe' ? { unsure: true } : {}), ...(pause ? { pause } : {}) });
     })
-    .catch((err) => send({ type: 'error', detail: String(err?.message || err) }));
+    .catch((err) => {
+      send({ type: 'error', detail: String(err?.message || err) });
+      if (pause && state === during) letGo(pause);
+    });
+}
+
+/** At this pause it's not to be listened on for after all: over at 0.6 s, or now if that's gone by. */
+function letGo(pause) {
+  if (state.pause !== pause || !state.held) return;
+  state.held = false;
+  if (state.waiting) endOverheard({ quiet: quietFor() });
 }
 
 /**
@@ -660,11 +680,13 @@ async function partial() {
 }
 
 async function audio(samples) {
+  given += samples.length;
   if (!vad || state.done) return;
   let buffer = concat([state.carry, samples]);
   let at = 0;
   for (; at + WINDOW <= buffer.length; at += WINDOW) {
     const window = buffer.slice(at, at + WINDOW);
+    toCome = buffer.length - at - WINDOW;
     state.windows.push(window);
     // Louder than the room: something's being said, if only softly (room.js).
     const louder = room.hear(window, { talking: state.speechAt >= 0 });
@@ -818,6 +840,10 @@ port.on('message', async ({ data }) => {
       // They didn't: listened on for, as long as MAX_PAUSE_S.
       case 'hold':
         if (data.pause && state.pause === data.pause) state.held = true;
+        break;
+      // They sounded unfinished, and it's a command or an answer all the same.
+      case 'release':
+        if (data.pause) letGo(data.pause);
         break;
       // A capture called off: forget it, say nothing.
       case 'abort':

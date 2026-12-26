@@ -307,6 +307,8 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
   /** The last few of those played, by a client that keeps them a moment longer (keepsPlayed): one may be played again. */
   const played = new Map();
   let makes = 0;
+  /** Pauses a Mac's been asked about (hearTurn): id → {client, finish}. */
+  const turnsAsked = new Map();
 
   function refuse(response, status, text) {
     response.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -607,6 +609,7 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
       build: null,
       zone: '',
       visible: true,
+      micSamples: 0,
       message: (message, sender) => send(client, { t: 'msg', message, sender }),
       storageChanged: (changes, area) => send(client, { t: 'storage-changed', changes, area }),
       send: (frame) => send(client, frame)
@@ -623,6 +626,8 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
     ws.on('pong', () => (client.alive = true));
     ws.on('message', async (data, binary) => {
       if (binary) {
+        // All it sends is counted, taken or not: it counts the same, and is asked about a stretch by it (hearTurn).
+        client.micSamples += data.byteLength >> 2;
         // The mic: only the client being talked to's, and only while it should be open.
         if (client !== voiceClient || !voiceWanted || data.byteLength % 4) return;
         const bytes = Buffer.isBuffer(data) ? data : Buffer.concat(data);
@@ -649,6 +654,8 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
             client.makesVoice = frame.makesVoice === true;
             // What it's played of those it keeps a moment longer, for one he was stopped in the middle of (keepsMade).
             client.keepsPlayed = frame.keepsPlayed === true;
+            // It can tell whether what's said into its mic sounds finished (turn.js), sooner than here.
+            client.hearsTurns = frame.hearsTurns === true;
             client.zone = String(frame.zone ?? '').slice(0, 64);
             client.build = cleanBuild(frame.build) || phoneAppBuild(client.agent);
             // Which Jester this server is, for a piece that's behind to notice (self-update.js).
@@ -695,6 +702,11 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
             if (asked?.client === client) asked.finish(frame);
             return;
           }
+          case 'turn-said': {
+            const asked = turnsAsked.get(frame.id);
+            if (asked?.client === client) asked.finish(Number.isFinite(frame.score) ? frame.score : null);
+            return;
+          }
           // Its page came to the front or went behind.
           case 'here':
             onSeen(client, { visible: frame.visible === true });
@@ -713,7 +725,7 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
     ws.on('close', () => {
       clients.delete(client);
       log('web: gone', `#${client.id}`);
-      for (const asked of [...making.values()]) if (asked.client === client) asked.finish(null);
+      for (const asked of [...making.values(), ...turnsAsked.values()]) if (asked.client === client) asked.finish(null);
       for (const [id, keeper] of [...kept]) if (keeper === client) kept.delete(id);
       for (const [id, keeper] of [...played]) if (keeper === client) played.delete(id);
       onClose(client);
@@ -814,6 +826,32 @@ export function createWebGateway({ key, port = 8770, host = '127.0.0.1', onMessa
     },
     /** Whether a piece made where it's played can be played (again) from there: by the one being talked to now. */
     keepsMade: (made) => !!voiceClient && (kept.get(made) || played.get(made)) === voiceClient,
+    /** Whether the client being talked to can say if they sound finished: a Mac. */
+    get turnsHeardThere() {
+      return !!voiceClient?.hearsTurns;
+    },
+    /**
+     * Whether what's been said sounds finished, asked of the Mac it was said into: which stretch of what it sent, so no
+     * sound goes back. `length`: how much, in samples; `behind`: how much more had come since.
+     * @returns {Promise<{score:number, ms:number}|null>}  ms: the asking and all
+     */
+    hearTurn({ length, behind = 0 }) {
+      const client = voiceClient;
+      const to = client ? client.micSamples - Math.max(0, behind) : 0;
+      if (!client?.hearsTurns || !(to > 0)) return Promise.resolve(null);
+      const id = (makes += 1);
+      const from = performance.now();
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => finish(null), TURN_GIVE_UP_MS);
+        const finish = (score) => {
+          clearTimeout(timer);
+          turnsAsked.delete(id);
+          resolve(score === null ? null : { score, ms: Math.round(performance.now() - from) });
+        };
+        turnsAsked.set(id, { client, finish });
+        send(client, { t: 'turn', id, from: Math.max(0, to - length), to });
+      });
+    },
     /** Whether the client being talked to makes his voice itself: a Mac with Kokoro on it, or his iPhone app. */
     get voiceMadeThere() {
       return !!voiceClient?.makesVoice;
@@ -957,6 +995,32 @@ export function createRemoteVoicePage(gateway, { log = () => undefined } = {}) {
       if (Number.isFinite(report?.from)) playing.get(report.of)?.onFrom?.(report.from);
       if (report?.gone) finish();
       else if (report?.ended !== undefined && playing.has(report.ended)) finish(report.ended);
+    }
+  };
+}
+
+/** Whether they sound finished is no use this late: the turn's long been over (turn.js). */
+const TURN_GIVE_UP_MS = 1000;
+
+/**
+ * Whether they sound finished (turn.js createTurnSense, `local`), on his server: asked of the Mac they're talking into
+ * when it can say. The server's own takes 325 ms, too long to be any use (LATE_MS), and the Mac's 57 with the server
+ * 13 ms away (2026-12-25). Talked to through anything else, it's the server's own, for as long as it keeps up.
+ * @param {{on?:() => boolean}} [options]  the setting
+ */
+export function createRemoteTurns(gateway, local, { on = () => true } = {}) {
+  let wanted = false;
+  const settle = () => local.want(wanted && !gateway.turnsHeardThere);
+  return {
+    want(listening) {
+      wanted = listening === true;
+      settle();
+    },
+    /** The setting changed, the model's arrived, or they're talking through something else now. */
+    sync: settle,
+    ask(samples, { behind = 0 } = {}) {
+      if (!gateway.turnsHeardThere) return local.ask(samples);
+      return on() ? gateway.hearTurn({ length: samples.length, behind }) : Promise.resolve(null);
     }
   };
 }

@@ -90,6 +90,30 @@ export function startSpeech({ log = () => undefined } = {}) {
   /** That, for the utterance being heard: {startedAt, pause, said:Promise, score?, ms?, held}. */
   let sounded = null;
 
+  /** All the audio the service has been given since it started, in samples: as it counts them (`upTo`). */
+  let given = 0;
+  function giveAudio(samples) {
+    if (!service) return;
+    given += samples.length;
+    service.postMessage({ type: 'audio', samples });
+  }
+
+  /**
+   * How they sound at a short pause, told: unfinished, it's listened on for from here, before a word of it is read. His
+   * server takes 0.9 to 1.9 s to read what was said (its log, 2026-12-25), and by then the turn was over at 0.6 s. What's read
+   * then says whether it's to be let go again (atPause).
+   */
+  async function atSound(child, mine) {
+    const said = await mine.said;
+    if (!said || sounded !== mine || service !== child) return;
+    mine.score = said.score;
+    mine.ms = said.ms;
+    if (said.score > FINISHED || mine.ordinary === false) return;
+    mine.held += 1;
+    mine.holding = true;
+    child.postMessage({ type: 'hold', pause: mine.pause });
+  }
+
   /**
    * A short pause, read: whether that's the end of it. Finished, and nothing to be done (`ordinary`), it's over now;
    * unfinished, it's listened on for. A command, an answer he's waiting on, or no word in time: as it always was.
@@ -97,15 +121,16 @@ export function startSpeech({ log = () => undefined } = {}) {
   async function atPause(child, message) {
     const mine = sounded;
     if (!mine || mine.pause !== message.pause) return;
-    const [said, ordinary] = await Promise.all([mine.said, turns?.ordinary(message.text, message)]);
-    if (!said || sounded !== mine || service !== child) return;
-    mine.score = said.score;
-    mine.ms = said.ms;
-    if (!ordinary) return;
-    const finished = said.score > FINISHED;
-    if (!finished) mine.held += 1;
-    mine.over = finished;
-    child.postMessage({ type: finished ? 'over' : 'hold', pause: message.pause });
+    mine.ordinary = !!(await turns?.ordinary(message.text, message));
+    if (!mine.ordinary && mine.holding && sounded === mine && service === child) {
+      mine.holding = false;
+      mine.held -= 1;
+      child.postMessage({ type: 'release', pause: message.pause });
+    }
+    const said = await mine.said;
+    if (!said || !mine.ordinary || sounded !== mine || service !== child) return;
+    mine.over = said.score > FINISHED;
+    if (mine.over) child.postMessage({ type: 'over', pause: message.pause });
   }
 
   function send(message) {
@@ -142,6 +167,7 @@ export function startSpeech({ log = () => undefined } = {}) {
     if (service || quitting) return service;
     const child = utilityProcess.fork(SERVICE, [], { serviceName: 'Jester speech', stdio: 'pipe' });
     service = child;
+    given = 0;
     loadedModel = model;
     child.stderr?.on('data', (chunk) => log('speech:', String(chunk).trim()));
     child.on('message', (message) => {
@@ -155,8 +181,8 @@ export function startSpeech({ log = () => undefined } = {}) {
         (message.startedAt === undefined || message.startedAt === soundStartedAt)) soundAt = 0;
       if (message?.type === 'turn') {
         const held = sounded?.startedAt === message.startedAt ? sounded.held : 0;
-        sounded = { startedAt: message.startedAt, pause: message.pause, held, said: Promise.resolve(turns?.ask(message.samples)).catch(() => null) };
-        return;
+        sounded = { startedAt: message.startedAt, pause: message.pause, held, said: Promise.resolve(turns?.ask(message.samples, { behind: given - (message.upTo ?? given) })).catch(() => null) };
+        return void atSound(child, sounded);
       }
       if (message?.type === 'heard') {
         if (sounded && sounded.startedAt === message.startedAt && Number.isFinite(sounded.score)) message.sounded = { score: sounded.score, ms: sounded.ms, held: sounded.held, ...(sounded.over ? { over: true } : {}) };
@@ -256,7 +282,7 @@ export function startSpeech({ log = () => undefined } = {}) {
     if (!current || current.session !== session || current.contents !== event.sender) return;
     if (op === 'audio' && payload?.length) {
       current.samples += payload.length;
-      service?.postMessage({ type: 'audio', samples: payload });
+      giveAudio(payload);
     } else if (op === 'end') service?.postMessage({ type: 'end' });
     else if (op === 'abort') {
       current = null;
@@ -275,7 +301,7 @@ export function startSpeech({ log = () => undefined } = {}) {
     }
     // Using him in the cloud: the server's recognizer hears it (cloud-link.js), not this one.
     if (diverted) return void (samples?.length && diverted(samples));
-    if (listener && !current && samples?.length) service?.postMessage({ type: 'audio', samples });
+    if (listener && !current && samples?.length) giveAudio(samples);
   });
 
   // What the voice page says of its mic (voice.js status `mic`): its input's name, or why it wouldn't open.
@@ -303,7 +329,7 @@ export function startSpeech({ log = () => undefined } = {}) {
      * web gateway), or the Mac using him in the cloud. 16 kHz mono, as the voice page sends it.
      */
     feed(samples) {
-      if (listener && !current && samples?.length) service?.postMessage({ type: 'audio', samples });
+      if (listener && !current && samples?.length) giveAudio(samples);
     },
     /** 'ready' | 'off' (voice commands switched off) | 'missing' (no model downloaded) */
     get state() {
@@ -359,7 +385,7 @@ export function startSpeech({ log = () => undefined } = {}) {
      * answer, which end as they always did.
      */
     useTurns(sense, ordinary) {
-      turns = sense ? { want: (on) => sense.want(on), ask: (samples) => sense.ask(samples), ordinary } : null;
+      turns = sense ? { want: (on) => sense.want(on), ask: (samples, where) => sense.ask(samples, where), ordinary } : null;
       service?.postMessage({ type: 'turns', on: !!turns });
       turns?.want(!!listener);
     },

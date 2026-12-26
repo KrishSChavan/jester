@@ -266,6 +266,54 @@ test('a word begun just as the long pause runs out isn’t cut off from the rest
   assert.ok(s.all('heard')[0].seconds > 3);
 });
 
+test('held as unfinished, and then it’s a command or there was nothing in it: over when it always was, or at once if that’s gone by', async () => {
+  for (const after of [0, 0.5]) {
+    const s = service();
+    await s.begin();
+    await s.feed(2);
+    await s.feed(0.35, 0);
+    const { pause } = s.all('turn')[0];
+    await s.post({ type: 'hold', pause });
+    await s.feed(after, 0);
+    assert.equal(s.all('heard').length, 0);
+    // Another pause's word is nothing to this one.
+    await s.post({ type: 'release', pause: pause + 1 });
+    await flush();
+    assert.equal(s.all('heard').length, 0);
+    await s.post({ type: 'release', pause });
+    await flush();
+    assert.equal(s.all('heard').length, after ? 1 : 0);
+    await s.feed(0.3, 0);
+    assert.equal(s.all('heard').length, 1);
+    assert.ok(s.all('heard')[0].afterMs < (after ? 900 : 640), `${s.all('heard')[0].afterMs}`);
+  }
+  const empty = service({ text: () => '' });
+  await empty.begin();
+  await empty.feed(2);
+  await empty.feed(0.35, 0);
+  await empty.post({ type: 'hold', pause: empty.all('turn')[0].pause });
+  await empty.feed(0.3, 0);
+  assert.equal(empty.all('early').length, 0);
+});
+
+test('where the pause was, in all the audio it’s been given: whatever the size it comes in', async () => {
+  const s = service();
+  await s.begin();
+  await s.feed(2);
+  await s.feed(0.35, 0);
+  const [turn] = s.all('turn');
+  const all = Math.round((2 * RATE) / WINDOW) + Math.round((0.35 * RATE) / WINDOW);
+  assert.ok(turn.upTo <= all * WINDOW && turn.upTo > all * WINDOW - 0.1 * RATE);
+  assert.equal(turn.upTo % WINDOW, 0);
+  // The same, brought in one lot: what's after the pause in it isn't counted in.
+  const lump = service();
+  await lump.begin();
+  await lump.feed(2);
+  await lump.post({ type: 'audio', samples: new Float32Array(Math.round((0.35 * RATE) / WINDOW) * WINDOW + 1124) });
+  await flush();
+  assert.equal(lump.all('turn')[0].upTo, turn.upTo);
+});
+
 test('talking again after it, they’re still in the same turn, which is judged again whole', async () => {
   const s = service();
   await s.begin();
@@ -330,8 +378,9 @@ test('speech.js: finished talk ends it, unfinished holds it, and a command or a 
   const speech = startSpeech();
   let score = 0.9;
   let talk = true;
+  let where;
   const wanted = [];
-  speech.useTurns({ want: (on) => wanted.push(on), ask: async () => (score === null ? null : { score, ms: 40 }) }, async () => talk);
+  speech.useTurns({ want: (on) => wanted.push(on), ask: async (_samples, at) => ((where = at), score === null ? null : { score, ms: 40 }) }, async () => talk);
   const heard = [];
   speech.listen((text, message) => heard.push(message));
   assert.ok(child.sent.some((message) => message.type === 'turns' && message.on === true));
@@ -356,6 +405,28 @@ test('speech.js: finished talk ends it, unfinished holds it, and a command or a 
   assert.deepEqual(await said(), ['over 4']);
   child.emit('message', { type: 'heard', text: 'I was thinking', startedAt: 5, score: null });
   assert.deepEqual(heard[0].sounded, { score: 0.9, ms: 40, held: 2, over: true });
+  // His server's a second or two reading what was said: unfinished, it's held from when it's told, and let go again
+  // when what was read is a command.
+  score = 0.2;
+  for (const [ordinary, then] of [[true, []], [false, ['release']]]) {
+    pause += 1;
+    talk = ordinary;
+    const from = child.sent.length;
+    child.emit('message', { type: 'turn', pause, startedAt: 6, samples: new Float32Array(1) });
+    await wait(5);
+    assert.deepEqual(child.sent.slice(from).map((message) => message.type), ['hold']);
+    child.emit('message', { type: 'early', pause, startedAt: 6, text: 'Jester, open' });
+    await wait(5);
+    assert.deepEqual(child.sent.slice(from + 1).map((message) => message.type), then);
+  }
+  child.emit('message', { type: 'heard', text: 'Jester, open', startedAt: 6, score: null });
+  assert.deepEqual(heard[1].sounded, { score: 0.2, ms: 40, held: 1 }, 'one pause waited on past, not the one let go');
+  // How much has come since the pause goes with the asking.
+  speech.feed(new Float32Array(700));
+  speech.feed(new Float32Array(300));
+  child.emit('message', { type: 'turn', pause: 99, startedAt: 7, samples: new Float32Array(1), upTo: 600 });
+  assert.deepEqual(where, { behind: 400 });
+  talk = true;
   score = null;
   assert.deepEqual(await said(), []);
   speech.stopListening();

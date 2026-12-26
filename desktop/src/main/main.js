@@ -61,7 +61,7 @@ import { createResearchPresentation } from './research-presentation.js';
 import { sourceAddress, sourcesOf } from './research-sources.js';
 import { addRemotePage, fromRemote, installBridge, onMessage, onStorageChanged, post, postRemote, postTo, remoteStorage, storage } from './chrome-bridge.js';
 import { createFileSealer } from './file-sealer.js';
-import { createRemoteVoice, createRemoteVoicePage, createWebGateway, landingAddress, makeKey } from './web-gateway.js';
+import { createRemoteTurns, createRemoteVoice, createRemoteVoicePage, createWebGateway, landingAddress, makeKey } from './web-gateway.js';
 import { createRemoteHands } from './remote-hands.js';
 import { cloudKeyFor, createCloudLink, parseCloudLink, serverOrigin } from './cloud-link.js';
 import { buildFrame, checkoutVersions, cleanBuild, compareVersions, extensionChangedAt, linkGap, ownStamp, REPO_DIR, stampWords, versionLines } from './build-stamp.js';
@@ -331,6 +331,8 @@ let speech = null;
 let modelFetcher = null;
 /** Whether they sound finished, at each short pause (turn.js). */
 let turnSense = null;
+/** The same, for his server, of what's said into this Mac's mic (cloud-link.js hearTurn): loaded while it's listening here. */
+let cloudTurns = null;
 let voiceRunner = null;
 /** The computer's own settings, done directly (system-settings.js). */
 let machine = null;
@@ -974,6 +976,7 @@ async function refresh() {
   // Waiting for them to finish, by how they sound (Settings › Assistant and voice): wherever they're heard.
   if (before && before.smartTurn === false && settings.smartTurn !== false) fetchTurnModel();
   turnSense?.sync();
+  cloudTurns?.sync();
   if (before && before.jesterVoice !== settings.jesterVoice) fetchPhonon();
   askForWhatsOn(before);
   updateListening();
@@ -6217,6 +6220,7 @@ function startWebGateway() {
     onAudio: (samples) => speech?.feed(samples),
     onVoiceStatus: (report) => voicePage?.status?.(report),
     onVoiceClient: () => {
+      turnSense?.sync();
       webActiveAt = Date.now();
       presence?.seen('typed');
     }
@@ -6228,6 +6232,16 @@ function startWebGateway() {
     (port) => console.log(`Jester's window: listening on 127.0.0.1:${port}; its link, with the key, is in ${path.join(app.getPath('userData'), 'web-key')}`),
     (err) => console.error('Jester’s window couldn’t start:', err.message)
   );
+}
+
+/** Whether they sound finished, by this computer's own Smart Turn (turn.js). */
+function newTurnSense() {
+  return createTurnSense({
+    fork: () => utilityProcess.fork(TURN_SERVICE, [], { serviceName: 'Jester turns', stdio: 'pipe' }),
+    model: () => (modelFetcher?.has('turn') ? modelPath('turn', MODELS_DIR) : ''),
+    on: () => settings?.smartTurn !== false,
+    log
+  });
 }
 
 /**
@@ -6365,6 +6379,7 @@ function startCloudLink() {
     log
   });
   let voiceOpen = false;
+  cloudTurns = newTurnSense();
   cloudLink = createCloudLink({
     link: cloudTarget,
     // Which Jester each is (build-stamp.js): the server newer than this Mac brings its look for an update forward.
@@ -6391,8 +6406,10 @@ function startCloudLink() {
       if (open) {
         // Not while a verification code is being said here (tellCodeAloud): his server never hears one.
         speech.divert((samples) => (Date.now() < micHeldUntil ? undefined : cloudLink.audio(samples)));
+        cloudTurns.want(true);
         voicePage.open();
       } else {
+        cloudTurns.want(false);
         speech.divert(null);
         voicePage.close();
       }
@@ -6409,6 +6426,7 @@ function startCloudLink() {
     voiceState: () => (env.JESTER_FAKE_MEDIA ? 'missing' : hisVoice?.state || 'missing'),
     voiceLoaded: () => !!hisVoice?.loaded,
     onWarm: (voice) => hisVoice?.warm(voice),
+    hearTurn: (samples) => cloudTurns.ask(samples),
     // What its hands are doing, and its own switches: his website shows them, and throws them (the phone as a remote).
     onRefused: () => cloudRefused().catch((err) => log('cloud: couldn’t ask to sign in again:', err.message)),
     // The server's answer to this Mac's Jester moving in: taken, or it has one already. Either way, not sent again.
@@ -6803,12 +6821,8 @@ async function start() {
     onDone: (action, plan) => voiceRunner?.quickDone(action, plan) });
   // Switched on by refresh(), from the settings.
   speech = startSpeech({ log });
-  turnSense = createTurnSense({
-    fork: () => utilityProcess.fork(TURN_SERVICE, [], { serviceName: 'Jester turns', stdio: 'pipe' }),
-    model: () => (modelFetcher?.has('turn') ? modelPath('turn', MODELS_DIR) : ''),
-    on: () => settings?.smartTurn !== false,
-    log
-  });
+  turnSense = newTurnSense();
+  if (webGateway) turnSense = createRemoteTurns(webGateway, turnSense, { on: () => settings?.smartTurn !== false });
   speech.useTurns(turnSense, (text, early) => !teaching && !!conversation && conversation.ordinary(text, early));
   // Whether the always-on mic is really hearing anything: told on the screen and to their phone when it isn't.
   if (!SERVER) {

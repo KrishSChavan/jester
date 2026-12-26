@@ -43,6 +43,8 @@ const SERVER_QUIET_MS = 70_000;
 const KEEP_MS = 2 * 60 * 1000;
 const KEEP_MOST = 32;
 const PLAYED_MOST = 3;
+/** How much of the mic's audio is kept to be asked about: the eight seconds Smart Turn hears, and the asking's time. */
+const RECENT_SAMPLES = 12 * 16000;
 /** A task's steps go up at most this often (the phone's card of it shows the newest): the last one's never dropped. */
 const STEP_MS = 500;
 
@@ -104,6 +106,8 @@ export async function cloudKeyFor(server, password, { fetchImpl = globalThis.fet
  * @param {() => string} [deps.voiceState]   kokoro.js state: 'missing' means the server makes it
  * @param {() => boolean} [deps.claims]   whether the user is at this Mac as its line opens: only then is it the one talked to
  * @param {() => boolean} [deps.voiceLoaded]   whether it's loaded here: until it is, the server makes his voice
+ * @param {(samples:Float32Array) => Promise<{score:number}|null>} [deps.hearTurn]   whether what was said into this Mac's
+ *   mic sounds finished (turn.js): his server asks at each short pause, as it's too slow to tell in time itself
  * @param {(voice?:string) => void} [deps.onWarm]   someone's started talking to him: his voice loads meanwhile
  * @param {(request:object) => Promise<any>} deps.onHands   do what the server asks; the result goes back
  * @param {() => object} deps.handsState   { running, asking, abilities }: sent when it changes
@@ -117,7 +121,7 @@ export async function cloudKeyFor(server, password, { fetchImpl = globalThis.fet
  * @param {(build:object|null) => void} [deps.onWelcome]   which Jester the server is, from its welcome (null: one from
  *   before 2026-12-17, which says nothing)
  */
-export function createCloudLink({ link: given, device = null, build = null, onWelcome = () => undefined, onVoice, onPlay, onHands, handsState, idleSeconds, makeVoice = null, voiceState = () => 'missing', voiceLoaded = () => true, onWarm = () => undefined, onChange = () => undefined, onFrame = () => undefined, onRefused = () => undefined, scripts = () => null, log = () => undefined, now = Date.now, WebSocketImpl = WebSocket, claims = () => true, quietMs = SERVER_QUIET_MS, presenceMs = PRESENCE_MS }) {
+export function createCloudLink({ link: given, device = null, build = null, onWelcome = () => undefined, onVoice, onPlay, onHands, handsState, idleSeconds, makeVoice = null, voiceState = () => 'missing', voiceLoaded = () => true, hearTurn = null, onWarm = () => undefined, onChange = () => undefined, onFrame = () => undefined, onRefused = () => undefined, scripts = () => null, log = () => undefined, now = Date.now, WebSocketImpl = WebSocket, claims = () => true, quietMs = SERVER_QUIET_MS, presenceMs = PRESENCE_MS }) {
   /** Where it connects, and with what key: changed when the user signs in again (`use`). */
   let link = given;
   /** The server said the key isn't its own (it was replaced): told once, and tried again more slowly. */
@@ -146,6 +150,29 @@ export function createCloudLink({ link: given, device = null, build = null, onWe
   const kept = new Map();
   /** The last few played, for one he was stopped in the middle of: the server may ask for it again (speaker.js). */
   const played = new Map();
+  /** The mic's audio this line has taken, in samples, as the server counts it too, and the last of it: [{end, samples}]. */
+  let sentSamples = 0;
+  let recent = [];
+
+  /** The mic's audio from one count to another, or null when that's not here any more (or isn't sent yet). */
+  function sentBetween(from, to) {
+    if (!(from >= 0) || !(to > from) || to > sentSamples || !recent.length || from < recent[0].end - recent[0].samples.length) return null;
+    const out = new Float32Array(to - from);
+    for (const { end, samples } of recent) {
+      const start = end - samples.length;
+      if (end <= from || start >= to) continue;
+      out.set(samples.subarray(Math.max(0, from - start), Math.min(samples.length, to - start)), Math.max(0, start - from));
+    }
+    return out;
+  }
+
+  /** The server's at a short pause in what's being said here: whether it sounds finished, told while it still matters. */
+  async function soundsFinished(frame) {
+    const samples = hearTurn ? sentBetween(Number(frame.from), Number(frame.to)) : null;
+    const said = samples ? await Promise.resolve(hearTurn(samples)).catch(() => null) : null;
+    send({ t: 'turn-said', id: frame.id, ...(Number.isFinite(said?.score) ? { score: said.score } : {}) });
+  }
+
   /** A step of the assistant's task waiting to go up (`step`), when one went less than STEP_MS ago. */
   let stepWaiting = null;
   let stepTimer = null;
@@ -234,8 +261,10 @@ export function createCloudLink({ link: given, device = null, build = null, onWe
       refused = false;
       tries = 0;
       lastState = '';
+      sentSamples = 0;
+      recent = [];
       log('cloud: connected to', link.origin);
-      send({ t: 'hello', role: 'mac', device, zone: zoneName(), ...(makesVoice() ? { makesVoice: true } : {}), keepsPlayed: true, ...(build ? { build } : {}) });
+      send({ t: 'hello', role: 'mac', device, zone: zoneName(), ...(makesVoice() ? { makesVoice: true } : {}), keepsPlayed: true, ...(hearTurn ? { hearsTurns: true } : {}), ...(build ? { build } : {}) });
       // The one being talked to, when it's this Mac's to say so (`claims`: they're at it). Not on every line opened:
       // until 2026-12-10 a Mac that came back after the server restarted, or after a blip in its Wi-Fi, took him
       // from the phone they were talking through, which went deaf until its page was tapped. Back at the Mac, it's
@@ -285,6 +314,7 @@ export function createCloudLink({ link: given, device = null, build = null, onWe
       } else if (frame.t === 'play') onPlay(frame.stop ? { stop: true } : { id: frame.id, type: String(frame.type || 'audio/wav'), bytes: Buffer.from(String(frame.bytes || ''), 'base64'), queued: frame.queued === true });
       else if (frame.t === 'make') makesVoice() ? make(frame) : send({ t: 'made', id: frame.id, ok: false, missing: true });
       else if (frame.t === 'unmake') unmake(frame.id);
+      else if (frame.t === 'turn') void soundsFinished(frame);
       else if (frame.t === 'warm') {
         if (makesVoice()) onWarm(typeof frame.voice === 'string' ? frame.voice : undefined);
       } else if (frame.t === 'hands') {
@@ -402,7 +432,12 @@ export function createCloudLink({ link: given, device = null, build = null, onWe
     },
     /** The mic's audio, 16 kHz mono floats. */
     audio(samples) {
-      if (connected && samples?.length) socket.send(Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength));
+      if (!connected || !samples?.length) return;
+      socket.send(Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength));
+      sentSamples += samples.length;
+      if (!hearTurn) return;
+      recent.push({ end: sentSamples, samples: Float32Array.from(samples) });
+      while (recent[0].end < sentSamples - RECENT_SAMPLES) recent.shift();
     },
     /** A sound he was playing here ended, or the mic opened (or didn't). */
     status(report) {

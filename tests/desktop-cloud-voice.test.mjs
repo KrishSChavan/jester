@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCloudLink, parseCloudLink } from '../desktop/src/main/cloud-link.js';
 import { createSpeaker } from '../desktop/src/main/speaker.js';
-import { createRemoteVoice, createRemoteVoicePage, createWebGateway } from '../desktop/src/main/web-gateway.js';
+import { createRemoteTurns, createRemoteVoice, createRemoteVoicePage, createWebGateway } from '../desktop/src/main/web-gateway.js';
 
 const KEY = 'cloud-voice-test-key-0123';
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -20,7 +20,7 @@ const said = (bytes) => Buffer.from(bytes).toString();
  * His brain on a server (gateway, voice page, speaker) and a Mac (cloud link) being talked to, over a real socket.
  * `mac`: how the Mac makes his voice (null: it has none); `server`: the server's own voice.
  */
-async function rig(t, { mac = null, state = 'ready', voiceState = () => state, voiceLoaded = () => true, serverVoice = 'george', playMs = 5 } = {}) {
+async function rig(t, { mac = null, state = 'ready', voiceState = () => state, voiceLoaded = () => true, serverVoice = 'george', playMs = 5, hearTurn = null } = {}) {
   let page;
   const gateway = createWebGateway({ key: KEY, port: 0, onMessage: async () => null, onStorage: async () => null, onVoiceStatus: (report) => page.status(report) });
   page = createRemoteVoicePage(gateway);
@@ -55,6 +55,7 @@ async function rig(t, { mac = null, state = 'ready', voiceState = () => state, v
     handsState: () => ({ running: false, asking: false, abilities: {} }),
     idleSeconds: () => 0,
     onHands: async () => null,
+    hearTurn,
     ...(mac
       ? {
           makeVoice: async (text, options) => {
@@ -267,4 +268,65 @@ test('a page from before it kept what it had played is asked to make the piece a
   await saying;
   assert.deepEqual(played.slice(2), ['mac:Good evening.', 'mac:Your wrap-up is ready.', 'mac:Want me to read it?']);
   assert.deepEqual(asked.map(({ text }) => text).slice(3), ['Good evening.', 'Your wrap-up is ready.']);
+});
+
+// ——— whether they sound finished, told by the Mac they're talking into ———
+
+test('the Mac judges the very stretch of what it sent that the server means, with none of it sent back', async (t) => {
+  const judged = [];
+  const { gateway, link } = await rig(t, { hearTurn: async (samples) => (judged.push(samples), { score: 0.2, ms: 50 }) });
+  const asked = [];
+  const local = { wanted: null, want(on) { this.wanted = on; }, ask: async () => (asked.push(1), { score: 0.9, ms: 1 }) };
+  const turns = createRemoteTurns(gateway, local);
+  turns.want(true);
+  assert.equal(local.wanted, false, 'the server’s own isn’t loaded for nothing');
+  // Counted from the start, taken by the server or not (it isn't listening for the first of it).
+  let n = 0;
+  const say = (length) => link.audio(Float32Array.from({ length }, () => n++));
+  for (let i = 0; i < 20; i += 1) say(1000);
+  gateway.openVoice();
+  for (let i = 0; i < 20; i += 1) say(1000);
+  await until(() => gateway.voiceClient.micSamples === 40000);
+  const said = await turns.ask(new Float32Array(5000), { behind: 1500 });
+  assert.equal(said.score, 0.2);
+  assert.ok(Number.isFinite(said.ms));
+  assert.equal(judged[0].length, 5000);
+  assert.equal(judged[0][0], 40000 - 1500 - 5000);
+  assert.equal(judged[0].at(-1), 40000 - 1500 - 1);
+  assert.deepEqual(asked, []);
+  // Long gone, or never sent: it says nothing, at once.
+  for (let i = 0; i < 300; i += 1) say(1000);
+  await until(() => gateway.voiceClient.micSamples === 340000);
+  assert.equal(await turns.ask(new Float32Array(5000), { behind: 330000 }), null);
+  assert.equal(judged.length, 1);
+});
+
+test('a Mac that can’t say, or is too slow, or goes: nothing’s said of it; and one from before is never asked', async (t) => {
+  let answer = async () => null;
+  const { gateway, link } = await rig(t, { hearTurn: (samples) => answer(samples) });
+  let on = true;
+  const turns = createRemoteTurns(gateway, { want: () => undefined, ask: async () => 'here' }, { on: () => on });
+  link.audio(new Float32Array(16000));
+  await until(() => gateway.voiceClient.micSamples === 16000);
+  assert.equal(await turns.ask(new Float32Array(8000)), null, 'not loaded yet');
+  answer = async () => {
+    throw new Error('gone');
+  };
+  assert.equal(await turns.ask(new Float32Array(8000)), null);
+  answer = () => new Promise(() => undefined);
+  const from = Date.now();
+  assert.equal(await turns.ask(new Float32Array(8000)), null);
+  assert.ok(Date.now() - from < 1500);
+  on = false;
+  assert.equal(await turns.ask(new Float32Array(8000)), null, 'switched off');
+  on = true;
+  const lost = turns.ask(new Float32Array(8000));
+  link.close();
+  assert.equal(await lost, null);
+  const older = await rig(t);
+  let wanted = null;
+  const own = createRemoteTurns(older.gateway, { want: (value) => (wanted = value), ask: async () => 'here' });
+  own.want(true);
+  assert.equal(wanted, true);
+  assert.equal(await own.ask(new Float32Array(1)), 'here');
 });

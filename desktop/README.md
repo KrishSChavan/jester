@@ -1287,11 +1287,27 @@ v3.2 listens to the whole turn so far, on this computer (`turn.js`): it goes by 
   version's own output on four clips.
 - The log's `turn:` line has it: `sounded unfinished (0.12, read in 51 ms), waited on past 1 pause`.
 
-`npm run hear-check -- turns` says lines to the real speech service in made-up voices (macOS `say`): 15 of 18 whole
-lines sounded finished, and 12 of 18 stopped part-way sounded unfinished; an answer took a median 57 ms, 65 at most. A
+`npm run hear-check -- turns` says lines to the real speech service in his own made-up voices (Kokoro's): 15 of 18
+whole lines sounded finished, and 12 of 18 stopped part-way sounded unfinished; an answer took a median 57 ms, 65 at most. A
 finished line was heard 372 ms after its last sound, a sentence with a 1 s pause in it came as one, and one left
 part-way was over at 1,507 ms. When it's wrong about a line that isn't finished, he takes it at the pause, sooner than
 he used to. What it makes of a real voice isn't measured.
+
+**With his server hearing you, your Mac does the telling.** An Oracle server's four cores take 325 ms over an answer on
+two threads, and on all four 195, but about 350 with the recognizer at work on the same pause: too late.
+
+- The server says which stretch of the mic's audio it means, by how much the Mac has sent (`createRemoteTurns`,
+  web-gateway.js), and the Mac, which still has it (the last twelve seconds, in memory), says how it sounds
+  (`cloud-link.js`). No sound goes back.
+- Reading the words takes the server longer than the pause does, so **not finished** holds the turn open as soon as it's
+  told, before they're read. When they're read and are a command or an answer after all, or there are none, it's let go
+  again (`release`, speech/service.js), and it's over when it would have been.
+- Measured between an M4 Pro and the server (13 ms there and back), eight pauses in George's voice: told 77 to 115 ms after
+  being asked, 379 to 424 ms after the last sound at a line's first pause; the words were read at about 700 ms. Left part-way, a line was
+  over at about 1,505 ms. With a 1 s pause in it, one was a single turn, and one was cut there, taken for finished (0.64). A
+  finished line is no sooner than before there: it's the reading that's waited for.
+- Talked to through an iPhone or a browser, it's still the server's own, which gives up after three late answers: a turn
+  ends on 0.6 s, as it did.
 
 #### "Mm-hmm" over him (2026-12-25)
 
@@ -4503,7 +4519,7 @@ None tried with your Messages.
 312. **Cut off, and back.** Interrupt a story with a question of your own, then "go on": he picks up near where he was.
 313. **Phonon.** Settings › Assistant and voice › Jester's voice: pick one of Phonon's, wait for the 64 MB, Hear it,
      then talk to him, on speakers and headphones. Any click between its parts? "Mm-hmm" and "stop" as with George.
-314. **On his website and the iPhone app**: 307, 309 and 310 again, where you're heard by the server.
+314. **On his website and the iPhone app**: 309 and 310 again, where you're heard by the server.
 
 
 ### Hermes, for big jobs (2026-12-10)
