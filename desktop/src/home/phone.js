@@ -16,7 +16,8 @@
  */
 
 import { cardElement, hasCompose, mediaTick, refreshCards, refreshMedia, tookAsking, updateCard, watchCards } from './cards.js';
-import { lineCards } from './chats.js';
+import { lineCards, lineSources } from './chats.js';
+import { closeGallery, galleryUp } from './gallery.js';
 import { dismiss, haptic, isUp, onPhone, toast } from './toasts.js';
 import { suggestionsFor } from './suggest.js';
 
@@ -74,14 +75,18 @@ export function latestExchange(lines = []) {
   return last >= 0 ? { start: last, you: null, replies: [list[last]] } : { start: list.length, you: null, replies: [] };
 }
 
-/** The cards a reply brought: its `card`, then `cards[]`, then the web's results from its `sources`. */
+/**
+ * The cards a reply brought: the pictures or videos he found first, as they're what was asked for, then its `card`,
+ * the rest of `cards[]`, and the web's results from its `sources` (less the pages those pictures are from).
+ */
 export function replyCards(line) {
   if (!line || line.hidden) return [];
   const cards = [];
   if (line.card && typeof line.card === 'object') cards.push(line.card);
   cards.push(...lineCards(line));
-  if (Array.isArray(line.sources) && line.sources.length) cards.push({ kind: 'search', sources: line.sources });
-  return cards;
+  const sources = lineSources(line);
+  if (sources.length) cards.push({ kind: 'search', sources });
+  return [...cards.filter((card) => card.kind === 'gallery'), ...cards.filter((card) => card.kind !== 'gallery')];
 }
 
 /** A card's place in the row, so the same thing is there once: its kind and id, or where it came from. */
@@ -1432,20 +1437,25 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
       // Raised while this request's answered: its card's in the row for it, and not for the next.
       if (askingNow && askingNow.id !== was?.id) askingScope = requestScope(chat);
       if (was?.id && was.id !== askingNow?.id) dismiss(`ask-${was.id}`);
-      // Asked while they're on another screen: the question, and its first two answers, where they are.
-      if (askingNow && current() !== 'main') {
+      // Asked while they're on another screen, or with a video or a picture over this one: the question, and its first
+      // two answers, where they are.
+      if (askingNow && (current() !== 'main' || galleryUp())) {
+        const toMain = () => {
+          closeGallery({ byHand: true });
+          go('main');
+        };
         const prompt = askingToast(askingNow, !!(askingNow.compose || hasCompose(askingNow.id)));
         const answer = (text) => () => chrome.runtime.sendMessage({ type: 'jester/talk-type', text }).catch(() => undefined);
         // To the email, scrolled to, not answered from here (the user, 2026-12-17: they should "see how the email will
         // be formatted ... before it is sent"): its own Send and Cancel are the answer.
         const review = () => {
-          go('main');
+          toMain();
           reviewing = askingNow?.id || '';
           setTimeout(() => alignCompose({ smooth: true }), 60);
         };
         // In the tap: the box out and focused while it lasts, so iOS raises the keyboard.
         const write = () => {
-          go('main');
+          toMain();
           openBox();
         };
         const act = (button) => (button.do === 'review' ? review : answer(button.title));
@@ -1457,7 +1467,7 @@ export function createPhone({ orb, go, current, state = () => ({}), onRender = (
           ms: null,
           ...(prompt.buttons[0] ? { button: { title: prompt.buttons[0].title, onClick: act(prompt.buttons[0]) } } : {}),
           ...(prompt.buttons[1] ? { secondary: { title: prompt.buttons[1].title, onClick: act(prompt.buttons[1]) } } : {}),
-          onTap: prompt.tap === 'review' ? review : prompt.tap === 'write' ? write : () => go('main')
+          onTap: prompt.tap === 'review' ? review : prompt.tap === 'write' ? write : toMain
         });
       }
       drawRow();

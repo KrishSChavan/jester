@@ -20,6 +20,7 @@
  */
 
 import { cleanView, composeBox, captureFocus, disposeBox, forgetCompose, isEditing, restoreFocus, takeCompose, update as updateComposeBox } from './compose-box.js';
+import { galleryElement, httpsUrl, icon, make, openGallery, outLink, pageUrl, picture } from './gallery.js';
 
 /** "3:20", "1:05:09": what's left of a timer. */
 export function countdown(ms) {
@@ -48,6 +49,8 @@ export function cardView(card, state = {}) {
   // weather asked about, what he did with his tools, a question waiting on their OK, a calendar event.
   if (card?.kind === 'search') return searchView(card.sources);
   if (card?.kind === 'weather') return weatherView(card);
+  // Pictures or videos he found, to look at large or play over the page (gallery.js).
+  if (card?.kind === 'gallery') return { label: card.of === 'videos' ? 'Videos' : 'Pictures', title: plain(card.query, 120), detail: '', icon: card.of === 'videos' ? 'i-play' : 'i-picture', tick: null, tone: '', actions: [], gallery: true };
   // By the clock it's played by (`clock`: fill's, the page's less its skew), not when the list was last asked.
   if (card?.kind === 'media') return mediaView(card, Number.isFinite(state.clock) ? state.clock : Date.now());
   // A task at work on one of their Macs, step by step, with its Stop (phone.js makes it from `jester/work`).
@@ -145,26 +148,6 @@ const plain = (value, most) =>
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, most);
-
-/** An address a picture can come from: https, no one's password in it, not absurdly long. '' for any other. */
-function httpsUrl(value) {
-  try {
-    const url = new URL(String(value ?? ''));
-    return url.protocol === 'https:' && !url.username && !url.password && url.href.length <= 2048 ? url.href : '';
-  } catch {
-    return '';
-  }
-}
-
-/** An address a link can go to: a web page, http or https. */
-function pageUrl(value) {
-  try {
-    const url = new URL(String(value ?? ''));
-    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && url.href.length <= 4096 ? url.href : '';
-  } catch {
-    return '';
-  }
-}
 
 /**
  * The web's results behind his answer, as a card: the sites, the first result's picture and words, and the first
@@ -546,15 +529,6 @@ const composedBy = new Map();
 
 const ask = (message) => chrome.runtime.sendMessage({ type: 'jester/tasks', ...message }).catch(() => null);
 
-const icon = (name) => {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('class', 'icon-svg');
-  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-  use.setAttribute('href', `#${name}`);
-  svg.append(use);
-  return svg;
-};
-
 function tick() {
   const now = Date.now() + skew;
   for (const count of document.querySelectorAll('.card .count')) {
@@ -572,7 +546,9 @@ function took(list) {
   skew = list.now - Date.now();
   for (const el of document.querySelectorAll('.card')) {
     // Not one whose volume their finger's on: it's drawn again when they let go.
-    if (!el.card || el.sliding) continue;
+    // Nor pictures or videos, which have nothing of the list's on them: made again each minute, the phone's row of
+    // them went back to the first under their finger.
+    if (!el.card || el.sliding || el.card.kind === 'gallery') continue;
     // The list has been asked since this card was made: what it doesn't hold is gone, not merely not here yet.
     el.settled = true;
     fill(el);
@@ -990,38 +966,7 @@ function briefingDetails(el, view) {
   return details;
 }
 
-// ——— Drawing the new kinds: words as text, pictures from https only, links to the system's browser ———
-
-const make = (tag, className = '', text = '') => {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text) node.textContent = text;
-  return node;
-};
-
-/** A picture from the web: lazy, sent nowhere it came from, and gone if it doesn't load. */
-function picture(src, className, hide = null) {
-  const img = make('img', className);
-  img.src = src;
-  img.alt = '';
-  img.loading = 'lazy';
-  img.decoding = 'async';
-  img.referrerPolicy = 'no-referrer';
-  img.addEventListener('error', () => {
-    img.hidden = true;
-    if (hide) hide.hidden = true;
-  });
-  return img;
-}
-
-/** A link out: a page of the web, opened by the system (the iPhone app sends other sites to Safari). */
-function outLink(url, className) {
-  const link = make('a', className);
-  link.href = url;
-  link.target = '_blank';
-  link.rel = 'noopener noreferrer';
-  return link;
-}
+// ——— Drawing the new kinds (gallery.js make, picture, outLink: words as text, pictures from https only) ———
 
 function searchBody(search) {
   const body = make('div', 'search-body');
@@ -1625,6 +1570,7 @@ function fill(el) {
   }
   // Its player's buttons and volume, across the card under the song.
   if (view.media) parts.push(mediaBody(el, view));
+  if (view.gallery) parts.push(galleryElement(card, { onOpen: (n) => (feel('selection'), openGallery(card, n)) }));
   const acts = document.createElement('div');
   acts.className = 'acts';
   if (view.live?.stop && el.onStop) acts.append(stopButton(el, view));

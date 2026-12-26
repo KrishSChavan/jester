@@ -410,6 +410,18 @@ test('on his website in a browser, what’s opened is opened in the tap, and the
   site.answer({ ok: false, error: 'There is no original page available for this item.' });
   await none;
   assert.equal(site.opened[1].closed, true);
+  // An old page with no https: a clip's, on a card of videos he found. Nothing but a web page, though.
+  for (const [url, to] of [['http://old.example/clip', 'http://old.example/clip'], ['javascript:alert(1)', '']]) {
+    const old = site.context.chrome.runtime.sendMessage({ type: 'jester/research', op: 'open', url });
+    site.answer({ ok: true, url, sent: false });
+    await old;
+    assert.equal(site.opened.pop().location.href, to);
+  }
+  const before = site.opened.length;
+  site.socket.onmessage({ data: JSON.stringify({ t: 'msg', message: { type: 'jester/open-url', url: 'http://old.example/clip' } }) });
+  site.socket.onmessage({ data: JSON.stringify({ t: 'msg', message: { type: 'jester/open-url', url: 'file:///etc/passwd' } }) });
+  assert.equal(site.opened.length, before + 1);
+  site.opened.pop();
   // Anything else goes as it did: a note (Obsidian's), a briefing's task or event (shown here), a list.
   site.context.chrome.runtime.sendMessage({ type: 'jester/notes', op: 'open', rel: 'x.md' });
   site.context.chrome.runtime.sendMessage({ type: 'jester/briefings', op: 'open', id: 'b', itemId: 'event' });

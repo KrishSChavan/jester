@@ -21,7 +21,7 @@ const AWAY = { computer: false, web: true, notes: true, tasks: true, macAway: { 
 test('every tool but asking and keeping quiet is one card’s, and each card says what it’s for and not for', () => {
   const tools = CONNECTIONS.flatMap((card) => card.tools);
   assert.equal(new Set(tools).size, tools.length, 'no tool is two cards’');
-  for (const name of ['send_message', 'use_computer', 'use_browser', 'search_web', 'run_scripts', 'computer_settings', 'set_task', 'find_files']) assert.ok(connectionOf(name), name);
+  for (const name of ['send_message', 'use_computer', 'use_browser', 'search_web', 'find_videos', 'find_pictures', 'run_scripts', 'computer_settings', 'set_task', 'find_files']) assert.ok(connectionOf(name), name);
   assert.equal(connectionOf('ask_user'), null);
   assert.equal(connectionOf('send_message').id, 'messages');
   for (const card of CONNECTIONS) {
@@ -86,7 +86,7 @@ test('how they stand goes in the brackets, only what isn’t simply there, the M
 test('with Chrome away, web search is named instead; with the Mac’s apps away, there’s nothing else to name', () => {
   const stands = standing(AWAY, { now: NOW });
   const chrome = CONNECTIONS.find((card) => card.id === 'chrome');
-  assert.match(insteadLine(chrome, stands.get('chrome'), stands), /What’s there instead: Web search \(search_web or read_page\), which is for /);
+  assert.match(insteadLine(chrome, stands.get('chrome'), stands), /What’s there instead: Web search \(search_web or read_page or find_videos or find_pictures\), which is for /);
   assert.match(insteadLine(chrome, stands.get('chrome'), stands), /don’t offer it yourself.*call this same tool again, just as you did/);
   assert.equal(insteadLine(chrome, stands.get('chrome'), standing({ ...AWAY, web: false }, { now: NOW })), '', 'nothing to name when search is off too');
   const apps = CONNECTIONS.find((card) => card.id === 'apps');

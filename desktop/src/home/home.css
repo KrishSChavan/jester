@@ -1235,6 +1235,371 @@ body.opening .hint {
   margin-top: 9px;
 }
 
+/* ——— Pictures and videos he found (gallery.js): small on their card, one of them large over the page ——— */
+
+.line:has(> .card[data-kind='gallery']) {
+  width: 100%;
+  max-width: 100%;
+}
+
+.line.carded .card[data-kind='gallery'] {
+  width: 100%;
+}
+
+.card[data-kind='gallery'] {
+  flex-wrap: wrap;
+  padding: 11px 13px 13px;
+}
+
+.gallery-items {
+  flex: 1 0 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gallery-items.pictures {
+  grid-template-columns: repeat(auto-fill, minmax(125px, 1fr));
+}
+
+.gallery-items > li {
+  min-width: 0;
+}
+
+.gallery-item {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.35;
+  text-align: left;
+  text-decoration: none;
+  white-space: normal;
+}
+
+.gallery-thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 11px;
+  background: var(--raised-hi);
+  color: var(--edge-hi);
+}
+
+.pictures .gallery-thumb {
+  aspect-ratio: 4 / 3;
+}
+
+/* A line round it, over the picture: a dark one would have no edge on a dark card. */
+.gallery-thumb::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+}
+
+.gallery-thumb > .icon-svg {
+  width: 26px;
+  height: 26px;
+}
+
+.gallery-thumb img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.25s var(--ease);
+}
+
+.gallery-item:hover .gallery-thumb img {
+  transform: scale(1.03);
+}
+
+.gallery-over {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(8, 6, 12, 0.66);
+  color: #fff;
+}
+
+.gallery-over .icon-svg {
+  width: 18px;
+  height: 18px;
+}
+
+.gallery-item:hover .gallery-over {
+  background: var(--ring-fill);
+}
+
+.gallery-n,
+.gallery-length {
+  position: absolute;
+  padding: 1px 6px;
+  border-radius: 7px;
+  background: rgba(8, 6, 12, 0.78);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gallery-n {
+  top: 6px;
+  left: 6px;
+  min-width: 20px;
+  text-align: center;
+}
+
+.gallery-length {
+  right: 6px;
+  bottom: 6px;
+}
+
+.gallery-length.on-air {
+  background: #b3263d;
+}
+
+.gallery-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  margin-top: 6px;
+  overflow: hidden;
+}
+
+.pictures .gallery-title {
+  -webkit-line-clamp: 1;
+  color: var(--dim);
+}
+
+.gallery-under {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 11.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Over the page's screens, and under what's to be seen over a video: a phone's notes at the top (2000) and the
+   website's own boxes (1000). gallery.js openGallery says why it isn't a modal dialog. */
+.gallery-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: #08060cd9;
+}
+
+.gallery-dialog {
+  position: relative;
+  margin: 0;
+  width: min(1080px, calc(100vw - 48px), calc((100vh - 150px) * 16 / 9));
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--edge-hi);
+  border-radius: 18px;
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: 0 20px 70px #0008;
+  /* Over the window's top edge, which drags it: here a press is a press. */
+  -webkit-app-region: no-drag;
+}
+
+.gallery-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+.gallery-view {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+
+.gallery-view > img,
+.gallery-player {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  object-fit: contain;
+}
+
+.gallery-still {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.gallery-still > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.28;
+}
+
+.gallery-why {
+  position: relative;
+  padding: 0 20px;
+  text-align: center;
+}
+
+.gallery-why p {
+  margin: 0 0 14px;
+  font-size: 15px;
+}
+
+.gallery-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px 12px 18px;
+}
+
+/* Over what it's about in his window, with its ×: on a player, it'd be on the player's own buttons. */
+.gallery-dialog .gallery-bar {
+  order: -1;
+  padding: 8px 8px 8px 18px;
+}
+
+.gallery-about {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.gallery-words {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gallery-words strong {
+  overflow: hidden;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.gallery-words span {
+  color: var(--faint);
+  font-size: 12.5px;
+}
+
+.gallery-link {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  color: var(--dim);
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.gallery-link:hover {
+  color: var(--text);
+}
+
+.gallery-link .icon-svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.gallery-link.wide {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: var(--ring-fill);
+  color: #fff;
+}
+
+.gallery-step,
+.gallery-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--dim);
+}
+
+.gallery-step:hover,
+.gallery-close:hover {
+  color: var(--text);
+  background: var(--raised-hi);
+}
+
+.gallery-step .icon-svg {
+  width: 20px;
+  height: 20px;
+}
+
+.gallery-close .icon-svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* "Make it bigger": the whole window, clear of the window's own buttons. */
+.gallery-dialog:has(.bigger) {
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+}
+
+.gallery-stage.bigger .gallery-view {
+  aspect-ratio: auto;
+}
+
+.gallery-dialog .bigger .gallery-bar {
+  padding: 6px var(--inset-r) 6px var(--inset-l);
+}
+
 /* Research stays in the window when its desktop pill is out of view. */
 .research-progress {
   position: fixed;

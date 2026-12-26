@@ -315,7 +315,7 @@ html.phone .card-row::-webkit-scrollbar {
 html.phone .card[data-kind] {
   --card-edge: var(--edge-hi);
 }
-html.phone .card[data-kind='search'] {
+html.phone .card:is([data-kind='search'], [data-kind='gallery']) {
   --card-edge: var(--kind-search);
 }
 html.phone .card[data-kind='tool'] {
@@ -1785,6 +1785,112 @@ html.phone #chat-lines .line.carded {
 
 html.phone #chat-lines .line.carded .card {
   width: 100%;
+}
+
+/* ——— Pictures and videos he found (gallery.js) ———
+   In the row, a strip of wide ones across the card's whole width, swiped along by itself: at its end it stops there
+   rather than taking the row with it. The rest of the card swipes the row, as every card does. */
+
+html.phone .card-row > .card[data-kind='gallery'] {
+  grid-template-areas:
+    'glyph words'
+    'gallery gallery';
+}
+
+html.phone .card-row .gallery-items {
+  grid-area: gallery;
+  display: flex;
+  gap: 10px;
+  margin: 0 -14px;
+  padding: 0 14px 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: 14px;
+  scrollbar-width: none;
+}
+
+html.phone .card-row .gallery-items::-webkit-scrollbar {
+  display: none;
+}
+
+html.phone .card-row .gallery-items > li {
+  flex: 0 0 min(68%, 250px);
+  scroll-snap-align: start;
+}
+
+html.phone .card-row .gallery-items.pictures > li {
+  flex-basis: min(54%, 200px);
+}
+
+html.phone .card-row .gallery-items > li:only-child {
+  flex-basis: 100%;
+}
+
+html.phone .gallery-item {
+  font-size: 13.5px;
+}
+
+html.phone .gallery-item:active .gallery-thumb {
+  opacity: 0.8;
+}
+
+/* Large, it's the whole screen: the picture or the player in the middle, what it is and the arrows in reach at the
+   foot, clear of the island and the home indicator. */
+html.phone .gallery-dialog {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  border: 0;
+  border-radius: 0;
+  background: var(--ground);
+}
+
+html.phone .gallery-stage {
+  padding: calc(56px + var(--safe-top)) 0 var(--safe-bottom);
+}
+
+html.phone .gallery-view {
+  aspect-ratio: auto;
+  background: transparent;
+}
+
+html.phone .gallery-stage.videos .gallery-view {
+  flex: none;
+  aspect-ratio: 16 / 9;
+  max-height: calc(100% - 132px);
+  margin-block: auto;
+}
+
+html.phone .gallery-close {
+  position: absolute;
+  top: calc(6px + var(--safe-top));
+  right: 10px;
+  color: var(--text);
+}
+
+html.phone .gallery-dialog .gallery-bar {
+  order: 0;
+  padding: 12px 10px 12px 18px;
+}
+
+html.phone .gallery-about {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+
+html.phone .gallery-words strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+
+html.phone .gallery-link:not(.wide) {
+  align-self: flex-start;
+  min-height: 44px;
 }
 
 /* The box to type in on the Chats and Tasks screens: its field the whole 44. */

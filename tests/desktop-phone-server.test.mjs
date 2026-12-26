@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pictureAddress, sourcesOf } from '../desktop/src/main/research-sources.js';
-import { googleText, iconOf, siteOf, createWebSearch, ANTHROPIC_MESSAGES } from '../desktop/src/main/web-search.js';
+import { iconOf, siteOf, createWebSearch, ANTHROPIC_MESSAGES, BRAVE } from '../desktop/src/main/web-search.js';
 import { cardOf, cardsOf, checkedChat, createChatArchive, MOST_CARDS } from '../desktop/src/main/chat-archive.js';
 import { createConversationLog } from '../desktop/src/main/conversation-log.js';
 import { askingOptions, askingQuestion, showsWork, toolCard, toolItem, weatherAsked, workLabel } from '../desktop/src/main/work-cards.js';
@@ -33,12 +33,12 @@ const AT = '2026-12-07T15:00:00.000Z';
 
 test('a source keeps its snippet, picture, icon and site for the card: https only, plain text, cut short', () => {
   const [kept] = sourcesOf([{ url: 'https://en.wikipedia.org/wiki/Moon', title: 'Moon', kind: 'search result', fetchedAt: AT,
-    snippet: `The Moon\u0000 is Earth’s‮ only natural satellite. ${'x'.repeat(400)}`, image: 'https://serpapi.com/images/moon.jpg', icon: 'https://serpapi.com/icons/w.png', site: 'Wikipedia' }]);
+    snippet: `The Moon\u0000 is Earth’s‮ only natural satellite. ${'x'.repeat(400)}`, image: 'https://pictures.example.com/images/moon.jpg', icon: 'https://pictures.example.com/icons/w.png', site: 'Wikipedia' }]);
   assert.equal(kept.url, 'https://en.wikipedia.org/wiki/Moon');
   assert.match(kept.snippet, /^The Moon is Earth’s only natural satellite\. x+$/);
   assert.equal(kept.snippet.length, 240);
-  assert.equal(kept.image, 'https://serpapi.com/images/moon.jpg');
-  assert.equal(kept.icon, 'https://serpapi.com/icons/w.png');
+  assert.equal(kept.image, 'https://pictures.example.com/images/moon.jpg');
+  assert.equal(kept.icon, 'https://pictures.example.com/icons/w.png');
   assert.equal(kept.site, 'Wikipedia');
   // A picture that isn't https, is a data: address, has a password, is too long or is on a private host is left out.
   for (const image of ['http://example.com/a.png', 'data:image/png;base64,AAAA', 'javascript:alert(1)', 'https://user:pw@example.com/a.png', `https://example.com/${'a'.repeat(600)}`, 'https://127.0.0.1/a.png', 'https://printer.local/a.png', 'https://exa mple.com/a.png']) {
@@ -50,26 +50,25 @@ test('a source keeps its snippet, picture, icon and site for the card: https onl
   assert.deepEqual(sourcesOf([{ url: 'https://example.com/', title: 'Example' }]), [{ url: 'https://example.com/', title: 'Example' }]);
 });
 
-test('Google’s results keep their thumbnails, icons, sites and snippets for the card, and never in his model’s words', () => {
-  const found = googleText({
-    inline_images: [{ thumbnail: 'https://serpapi.com/inline/1.jpg' }],
-    top_stories: [{ title: 'Moon landing anniversary', link: 'https://news.example.com/moon', source: { name: 'Example News', icon: 'https://serpapi.com/icon/news.png' }, thumbnail: 'data:image/jpeg;base64,AAAA' }],
-    organic_results: [
-      { title: 'Moon - Wikipedia', link: 'https://en.wikipedia.org/wiki/Moon', snippet: 'The Moon is Earth’s only natural satellite.', favicon: 'https://serpapi.com/fav/w.png', thumbnail: 'https://serpapi.com/thumb/moon.jpg', source: 'Wikipedia' },
-      { title: 'NASA Moon', link: 'https://www.nasa.gov/moon/', snippet: 'Facts about the Moon.' }
-    ]
-  }, { fetchedAt: AT });
-  const [story, wiki, nasa] = found.sources;
-  // A data: thumbnail is dropped, and Google's own picture takes the first source's place.
-  assert.equal(story.image, 'https://serpapi.com/inline/1.jpg');
-  assert.equal(story.icon, 'https://serpapi.com/icon/news.png');
-  assert.equal(story.site, 'Example News');
-  assert.deepEqual([wiki.snippet, wiki.image, wiki.icon, wiki.site], ['The Moon is Earth’s only natural satellite.', 'https://serpapi.com/thumb/moon.jpg', 'https://serpapi.com/fav/w.png', 'Wikipedia']);
-  assert.equal(nasa.site, 'nasa.gov', 'with no name given, the site is its address’s');
+test('Brave’s results keep their pictures, icons, sites and snippets for the card, and never in his model’s words', async () => {
+  const answer = {
+    news: { results: [{ title: 'Moon landing anniversary', url: 'https://news.example.com/moon', description: 'Fifty-seven years on.', meta_url: { favicon: 'https://imgs.search.brave.com/icon/news' }, thumbnail: { src: 'data:image/jpeg;base64,AAAA' } }] },
+    web: { results: [
+      { title: 'Moon - <strong>Wikipedia</strong>', url: 'https://en.wikipedia.org/wiki/Moon', description: 'The Moon is Earth’s only natural satellite.', meta_url: { favicon: 'https://imgs.search.brave.com/icon/wiki' }, thumbnail: { src: 'https://imgs.search.brave.com/thumb/moon' } },
+      { title: 'NASA Moon', url: 'https://www.nasa.gov/moon/', description: 'Facts about the Moon.' }
+    ] }
+  };
+  const fetchImpl = async (url) => (String(url).startsWith(BRAVE) ? { ok: true, status: 200, json: async () => answer } : Promise.reject(new TypeError('no')));
+  const found = await createWebSearch({ key: () => 'BSA-key', fetchImpl, now: () => Date.parse(AT) }).find('the Moon');
+  const [wiki, nasa, story] = found.sources;
+  assert.deepEqual([wiki.title, wiki.snippet, wiki.image, wiki.icon, wiki.site], ['Moon - Wikipedia', 'The Moon is Earth’s only natural satellite.', 'https://imgs.search.brave.com/thumb/moon', 'https://imgs.search.brave.com/icon/wiki', 'en.wikipedia.org']);
+  assert.equal(nasa.icon, 'https://www.nasa.gov/favicon.ico', 'with no icon given, the site’s own');
   assert.equal('image' in nasa, false);
-  assert.doesNotMatch(found.text, /serpapi\.com\/(?:thumb|fav|inline|icon)/, 'his model is never given the pictures');
+  assert.equal('image' in story, false, 'a data: picture is dropped');
+  assert.equal(story.icon, 'https://imgs.search.brave.com/icon/news');
+  assert.doesNotMatch(found.text, /imgs\.search\.brave\.com/, 'his model is never given the pictures');
   // Kept with the line as research-sources.js keeps them.
-  assert.equal(sourcesOf(found.sources)[1].image, 'https://serpapi.com/thumb/moon.jpg');
+  assert.equal(sourcesOf(found.sources)[0].image, 'https://imgs.search.brave.com/thumb/moon');
   assert.equal(siteOf('https://www.espn.com/nfl'), 'espn.com');
   assert.equal(iconOf('https://www.espn.com/nfl'), 'https://www.espn.com/favicon.ico');
   assert.equal(iconOf('http://example.com/'), '');

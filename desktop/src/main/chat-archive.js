@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto';
 import { secretIn } from './vault-memory.js';
 import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
 import { pictureAddress, sourceAddress, sourcesOf } from './research-sources.js';
+import { galleryCardOf } from './gallery.js';
 
 /** Kept until deleted, unless Settings › Memory says otherwise (keptMsOf). */
 export const CHATS_KEPT_MS = Infinity;
@@ -180,6 +181,7 @@ export function cardOf(card) {
   if (card.kind === 'ok') return okCardOf(card);
   if (card.kind === 'event') return eventCardOf(card);
   if (card.kind === 'media') return mediaCardOf(card);
+  if (card.kind === 'gallery') return galleryCardOf(card);
   if (!['task', 'note', 'remembered', 'brief', 'mail', 'messages', 'offers'].includes(card.kind)) return null;
   // Work he offered (offers.js): only which ones, by id. What they are, and how each went, is main's to say.
   const ids = (value) => (Array.isArray(value) ? value.filter((id) => typeof id === 'string' && id && id.length <= 80).slice(0, 3) : []);

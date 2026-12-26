@@ -288,7 +288,7 @@
     }
     const done = (reply) => {
       const url = String(reply?.url || '');
-      if (reply?.ok !== false && /^https:\/\//i.test(url)) {
+      if (reply?.ok !== false && /^https?:\/\//i.test(url)) {
         if (tab && !tab.closed) tab.location.href = url;
         else offerOpen(url);
       } else if (tab && !tab.closed) tab.close();
@@ -1043,7 +1043,7 @@
   }
 
   function openUrl({ url, landing, opened }) {
-    if (!/^https:\/\//.test(String(url))) return;
+    if (!/^https?:\/\//i.test(String(url))) return;
     // Opened already, in the tap that asked for it (openAsked): only where to paste the address it ends on.
     if (opened) return void (landing && askForLanding(url, false));
     const tab = window.open(url, '_blank', 'noopener');

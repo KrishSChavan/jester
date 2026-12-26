@@ -1,0 +1,90 @@
+/* The Mac's small viewer: a dark rounded window with a slim bar. What's in it looks as in his window (home.css). */
+
+html {
+  background: transparent;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--edge-hi);
+  border-radius: 14px;
+  background: var(--raised);
+}
+
+/* Dragged by its top edge. */
+#bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 38px;
+  padding: 0 5px 0 14px;
+  -webkit-app-region: drag;
+}
+
+#bar .icon {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  -webkit-app-region: no-drag;
+}
+
+#bar .icon:hover {
+  color: var(--text);
+  background: var(--raised-hi);
+}
+
+#bar .icon-svg {
+  width: 17px;
+  height: 17px;
+}
+
+#all {
+  margin-left: -8px;
+}
+
+#title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dim);
+  font-size: 13px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+#view {
+  flex: 1;
+  min-height: 0;
+}
+
+[data-mode='grid'] #view {
+  overflow-y: auto;
+}
+
+/* As wide as the window will be for it, so its height can be told before the window is that wide. */
+#view > .gallery-items {
+  width: 458px;
+  padding: 4px 14px 14px;
+}
+
+#view .gallery-view {
+  aspect-ratio: auto;
+}
+
+#view .gallery-bar {
+  gap: 2px;
+  padding: 3px 8px 3px 16px;
+}
+
+#view .gallery-step {
+  width: 36px;
+  height: 36px;
+}
+
+/* The window's own × is there, and its way back to the small ones. */
+#view .gallery-close {
+  display: none;
+}

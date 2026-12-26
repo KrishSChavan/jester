@@ -44,6 +44,11 @@ export function createEngineWindow(log) {
   return win;
 }
 
+/** A link in his window or his website's, in the browser. Plain http too: an old page's, on a card of his. */
+function openOutside(url) {
+  if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+}
+
 let home = null;
 /** What the window shows: 'main' (the orb), 'chats', 'chat', 'settings' or 'settings/<page>' (home/screens.js). */
 let homeScreen = 'main';
@@ -74,6 +79,16 @@ export function tellCloudWindow(lines) {
 function sendMacLines() {
   if (!cloud || cloud.isDestroyed() || !macLinesJson) return;
   cloud.webContents.executeJavaScript(`dispatchEvent(new CustomEvent('jester-mac', { detail: ${macLinesJson} }))`).catch(() => undefined);
+}
+
+/**
+ * The website's window out of the way, for this Mac's own settings in its place. Hidden, not closed, so its page is
+ * told: a video open in it would play on with no window to stop it in (home/gallery.js).
+ */
+function hideCloud() {
+  if (!cloud || cloud.isDestroyed()) return;
+  cloud.webContents.executeJavaScript("dispatchEvent(new CustomEvent('jester-away'))").catch(() => undefined);
+  cloud.hide();
 }
 
 /**
@@ -121,7 +136,7 @@ export function showHome({ screen = 'main', quiet = false, from = '', back = 'se
       home.show();
       home.focus();
     }
-    if (spot) cloud.hide();
+    if (spot) hideCloud();
     return home;
   }
   homeScreen = goTo;
@@ -143,6 +158,11 @@ export function showHome({ screen = 'main', quiet = false, from = '', back = 'se
     ...(ICON ? { icon: path.join(here, ICON) } : {}),
     webPreferences: pageDefaults
   });
+  // A link on a card, or a video's "Watch on YouTube", opens in the browser, never in a bare window of Jester's.
+  home.webContents.setWindowOpenHandler(({ url }) => {
+    openOutside(url);
+    return { action: 'deny' };
+  });
   home.once('ready-to-show', () => {
     if (quiet) home.showInactive();
     else {
@@ -151,7 +171,7 @@ export function showHome({ screen = 'main', quiet = false, from = '', back = 'se
       home.focus();
     }
     // In the website's place: it steps aside once this is there to see, not before, so nothing flashes between.
-    if (spot && cloud && !cloud.isDestroyed()) cloud.hide();
+    if (spot) hideCloud();
     // On screen: the orb's intro can play now, and be seen from its first frame.
     postTo(home.webContents, { type: 'jester/home-shown' });
   });
@@ -302,7 +322,7 @@ function showCloud({ quiet = false, screen = '', bounds = null } = {}) {
   });
   // Links in it open in the browser, never in a window of Jester's that has his session.
   cloud.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https:\/\//.test(url)) shell.openExternal(url);
+    openOutside(url);
     return { action: 'deny' };
   });
   cloud.webContents.on('will-navigate', (event, url) => {

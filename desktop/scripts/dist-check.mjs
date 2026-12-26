@@ -86,6 +86,8 @@ const env = {
   JESTER_FAKE_MEDIA: '1',
   JESTER_DRIVER_DRY: '1',
   JESTER_NO_LINK: '1',
+  // His own browser for the web (70 MB from GitHub) isn't what's checked here: none, and never fetched (obscura.js).
+  JESTER_OBSCURA: path.join(scratch, 'no-obscura'),
   ...(given ? { JESTER_MODELS_DIR: given, JESTER_NO_MODEL_FETCH: '1' } : { JESTER_FETCH_MODELS: '1' }),
   ...(served ? { JESTER_MODELS_URL: served.url } : {})
 };

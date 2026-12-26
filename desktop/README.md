@@ -82,6 +82,9 @@ front window fills its display.
 | `src/main/glow.js`, `native/jester-glow/` | The thin purple border round the screen while he has the pointer and keys (Mac only): a Swift helper with a clear, click-through window over each display. It goes by who has the turn (`acting-lock.js`). |
 | `src/main/restart.js`, `src/home/restart-row.js` | Started again when he's asked to: his server, his app on a Mac, or his page in the iPhone app. Everything that asks comes here: Settings › General's buttons, the Mac's menu, the words themselves (with no model in it) and his own `restart_jester`. It knows what a restart would interrupt, says so and asks first ("Still want me to restart?", or, with a question of his already waiting, only the words "restart anyway", so a yes is never taken for the wrong one), can be called off until he goes, and says he's back after. |
 | `src/main/server-watchdog.js` | On his server, a small process beside him that ends him when he's frozen (nothing at all from him for a minute and a half), so systemd starts him again: a button can't reach a process that's stuck. |
+| `src/main/web-search.js`, `bing.js`, `obscura.js` | Searching the web with no Mac needed: Brave, then Bing, then Claude's search; pictures and videos; and Obscura, his own browser with no window, which he fetches once and which opens and reads the pages found. |
+| `src/main/gallery.js`, `gallery-screens.js`, `src/home/gallery.js` | The pictures and videos he found: the card, what "the second one" and "close that" mean, which screen they're up on, and the player in his window and on the website. |
+| `src/main/viewer.js`, `src/overlay/viewer.*` | The small window they come up in on the Mac when his own isn't in view. It never takes the keyboard from the app in front. |
 | `src/main/window-shot.js` | A picture of the window the assistant is working in, for a model that reads pictures. |
 | `src/main/driver.js`, `native/jester-driver/` | Rust helper for OS input and the accessibility tree, JSON lines over stdio. Also Chrome's native-messaging relay. |
 | `src/main/watch.js`, `watch-status.js`, `native/jester-watch/` | The Apple Watch: its app, the Mac's Swift Bluetooth helper, and steering the cursor with them (Mac only). |
@@ -159,8 +162,9 @@ own things (“find my keys in Finder”), the weather and your calendar go wher
 they always went. Other live questions (“what's bitcoin at?”) reach it through
 the talking model, as “search the web for…”. Open tabs, with their sign-ins,
 are read only when your own words ask about Canvas or open pages; everything
-else is read anonymously. Without the helper below set up or Chrome linked,
-a search opens in the browser, as before. A model then
+else is read anonymously, by the helper below or by his own browser
+("Searching the web"). With neither, and no Chrome linked, a search opens in
+the browser, as before. A model then
 chooses a strategy and gives background scraping a confidence score from 0 to
 100. At 70 or above, Jester can try background reading. Below 70, or when the
 model recommends interaction, Jester asks before using browser or desktop
@@ -2516,9 +2520,56 @@ days) and how they write (a month). Lines that held their Google data are marked
 (`chatArchive.forgetGoogle`), and at once when an account signs out, with all else kept of it (`forgetGoogleData`).
 A fact from an email goes into his memory only when they tell him to remember it.
 
-**YouTube** (`web-search.js` `videos`, tool `find_videos`). Videos for what they need, with no one's YouTube
-account: SerpApi's YouTube search with their key, else Claude's web search kept to youtube.com, each video named by
-YouTube's own oEmbed. Shown as a card of results with their pictures; never YouTube's pages scraped.
+**YouTube** (tool `find_videos`). Videos for what they need, with no one's YouTube account: under "Searching the web",
+below.
+
+## Searching the web
+
+The user asked for Obscura on 2026-12-25, "so that Jester can search the internet fully" and "can pull images and find
+me videos", in place of the paid Google search he'd had. Obscura is a browser, so something still has to say which pages to open. Tried that day through it:
+Google, DuckDuckGo and Brave's own site asked for proof of a person; Bing answered, but with junk for anything
+particular ("best ramen in Chicago" got Best Buy and the dictionary's "best"). Asked, the user chose Brave's Search API
+to find things, and Obscura to open and read them.
+
+**A question** (`web-search.js` `find`, tool `search_web`), each way only when the one before it couldn't:
+
+1. *Brave's Search API*, on the user's key (Settings › Models › Web search): $5 for a thousand searches, with $5 of
+   them free a month, so about 1,000. "Near me" is given the town the phone or Mac is in.
+2. *Bing*, read through Obscura: no key and no charge, and used only when what it gives is plainly about the question.
+3. *Claude's web search*, on their Claude key (about 1¢ a search), unless its switch there is off.
+
+The best few pages Brave or Bing found are then opened in Obscura at once and read: up to seven seconds for something
+going on now, since a live score is on ESPN's page and not in a search's words about it, and four and a half at most for
+the rest, which goes on as soon as two are read. A page that says nothing of the question isn't used.
+What bears on the question is taken from each (`excerpt`), and the answer's sources list the pages read first. A way
+that fails is left alone for a while, longest for a refused key or no searches left; a new key clears that.
+
+**Pictures** (`pictures`, tool `find_pictures`): Brave's, nothing explicit, else Bing's when they're of the thing, else
+Wikimedia Commons'. A few come up unasked beside an answer about something with a look of its own: an animal, a place, a
+food. **Videos** (`videos`, tool `find_videos`): YouTube's own search and Bing's of every site, read
+through Obscura and free; then Brave's, then Claude's search kept to youtube.com. Both are shown as a card of six he can
+open, play, pause and close when told to ("play the second one"), and one asked for by voice with no window of his in
+view comes up in a small viewer of its own. "Pause" and "next" are the open video's only while one is open; with none, or
+only its row up, they're the music's, as before, and so they are once music has been asked for since.
+Pictures he adds unasked are only meant by name ("the second picture"), never by "the second one". YouTube, Vimeo and TikTok play inside him; anything else opens on its
+own page.
+
+Checked with `npm run live-check -- gallery` (the real app and the real web, so only when it's named: videos and pictures
+found, played, paused and closed by typing and aloud, 17 of 17), `npm run live-check -- search` (a pretend Brave and
+browser, 6 of 6) and `npm run brain-check -- --match gallery` (what Claude picks by itself: pictures for a pangolin, words
+for a score). Brave itself has never been asked with a real key.
+
+**Obscura** (`obscura.js`, github.com/h4ckf0r0day/obscura, Apache-2.0, 0.2.9). One program with no window that fetches a
+page, runs its scripts and gives back its words. He fetches it himself, about 70 MB, on a Mac, a PC or his server,
+checked against its sha256, into `obscura/0.2.9/` in his settings folder; a new version is a new number and sums in
+`OBSCURA_FILES`. Each page is a run of its own, stopped at its time limit, with none of his environment (where his keys
+are), an empty home folder, and only http and https addresses. It refuses addresses on this computer and its network by
+itself. Its "stealth" build, which disguises it, isn't used, and a page that asks for proof of a person is taken as a
+no. It also reads a page when Scrapling isn't set up or can't, before Chrome is asked (`readWeb` in `main.js`).
+
+The key is kept sealed as `webSearch: { brave }`, and the server sends it to his Macs as `{t:'search', brave}`
+(`settings-sync.js`). A test's Jester never fetches Obscura; `JESTER_OBSCURA` puts another program in its place
+(`scripts/live-check.mjs`'s small pretend one), and `JESTER_OBSCURA_DIR` keeps it somewhere else.
 
 ## Their texts: Messages
 
@@ -3727,13 +3778,9 @@ Settings' old "Controls" page (Jester on, gestures, cursor, camera, voice comman
     puts it away and goes on.
 61. **Searching with the Mac shut** (2026-12-06: "nfl games going on today" got "your Mac isn't connected"). With
     Jester quit on the Mac, ask on your phone "what NFL games are on right now?": he should say "Let me look that
-    up" and answer with games and scores, with sources under his answer. Without a SerpApi key that's Claude's
-    search (Settings › Models › Web search says so); with one, Google's. Then try "what's the latest news about
-    …" and "is Target open now?". Checked by me on scratch servers only (no real search was run there); your
-    server has your Claude key, so Claude's search should answer even before SerpApi is set up. Never asked by voice.
-62. **Google through SerpApi.** Once the key is in Settings › Models › Web search, the row should say how many of
-    250 searches are left this month, and "Try it" should come back "Google answered, with … sources". Turn "Claude's
-    search when Google can't" off and on to see it switch.
+    up" and answer with games and scores, with sources under his answer. Then try "what's the latest news about
+    …" and "is Target open now?". What he searches with changed on 2026-12-25: see 319.
+62. **Web search's own page.** Replaced by 319 (2026-12-25: Brave finds, his own browser reads).
 63. **One chat everywhere.** Say something to him on the phone, then open Jester on the Mac: the same conversation
     should be on his screen there, and at the top of Chats under "Now". Once it's been quiet five minutes it moves
     under today's date, saying which devices it was on ("iPhone, Krish's MacBook Pro"). Your separate per-device
@@ -4552,6 +4599,23 @@ None tried with your Messages.
      it. After he opens something in the wrong place, "no, in the app" still teaches him one.
 318. **Your words, better heard.** Ask long things beginning with his name; the server's log says `his name kept from
      here` where Groq missed it, and what he answers is what you said.
+319. **Searching with Brave** (319–325 built 2026-12-25). On his website, Settings › Models › Web search: His own browser
+     says Ready (it's fetched the first time he starts with it, about 70 MB). Make a key at
+     api-dashboard.search.brave.com on the plan called Search, set a monthly usage limit of $5 there, paste it and Save:
+     it says On. "Try it" comes back "Brave answered, with … sources". Then quit Jester on the Mac and ask on your phone
+     what NFL games are on: games and scores, with sources under them.
+320. **Somewhere real.** "What's the best ramen near me?": places in your town by name, not a list of articles about
+     ramen.
+321. **Pictures.** "Show me pictures of the Northern Lights", in his window and in the iPhone app: a card of them, tap one
+     for a big one, and close it.
+322. **Videos.** "Find me videos of how to tie a bow tie": a card of them. Tap one and it plays there, with its sound.
+     Then, by voice: "play the second one", "pause", "next", "close that". Then "find me … on Vimeo".
+323. **The small viewer.** With his window closed and another app in front, ask for a video by voice: a small window comes
+     up with it, the app you were in stays in front and keeps your typing, and "close that" takes it away.
+324. **Turned down while he talks.** With a video playing, ask him something: it dips while he answers and comes back
+     after. Once on the Mac and once on the iPhone.
+325. **Bigger, and stopped.** With a video playing: "make it bigger", then "stop the video". Its sound must end too, and
+     not come back once he's done talking.
 
 
 ### Hermes, for big jobs (2026-12-10)

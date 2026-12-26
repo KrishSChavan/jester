@@ -57,6 +57,12 @@
  *   research background searches show progress in his window, source cards open only on a click, more than three
  *            collapse, and progress moves to the pill only while his window is hidden or minimized. The worker
  *            serves this script's fixtures: no page is fetched and no browser is opened.
+ *   search   web search's page in Settings with a pretend Brave and a pretend Obscura: a key that isn't one refused, a
+ *            good one kept, a question answered from the page read, and Bing standing in once the key's removed.
+ *   gallery  only when named: it uses the real internet, with nothing of the user's sent. The real Obscura (fetched into
+ *            the scratch folder, or JESTER_CHECK_OBSCURA's folder) finds videos and pictures; they're a card on his line;
+ *            "play the second one", "pause", "next" and "close that" are done in his window, and with it out of the way
+ *            in the small viewer, with no model asked. Muted. The Claude that asks for them is pretended.
  *   scripts  a folder of pretend lamps added in Controls through + and its review; its block's state read, a button,
  *            a chip, a slider dragged and a colour run from the page; "turn off the desk lamp" run with no model; a
  *            model's "run" said back as how it went; a run kept with a task and done when it's due; and a scene, made
@@ -106,6 +112,8 @@ if (!process.versions.electron) {
   Object.assign(process.env, { JESTER_DATA_DIR: scratch, JESTER_FAKE_MEDIA: '1', JESTER_DRIVER_DRY: '1', JESTER_LOG: '1', JESTER_NO_LINK: '1', JESTER_OPEN_SETTINGS: '1', JESTER_TICK_MS: '250', JESTER_RING_MS: '3000', JESTER_SETTLE_MS: '500', JESTER_MORNING_ENDS: '24', JESTER_ANY_HOUR: '1' });
   // A calendar this script serves, at an address nothing else answers: read through the app's own fetch.
   const feed = { url: 'https://calendar.jester.test/feed.ics', text: '' };
+  const BRAVE_KEY = 'BSApretend-key_0123456789';
+  const TOWER = 'https://research.jester.test/tower';
   const realFetch = globalThis.fetch;
   const gmail = { historyId: 100, added: [], messages: {}, tokenAsks: [], revoked: false };
   /** Google's Gmail server for AI assistants, pretended (mail): its inbox, the calls made to it, and what it sent. */
@@ -166,6 +174,11 @@ if (!process.versions.electron) {
     if (url.startsWith(ntfy.url)) {
       if (ntfy.status === 200) ntfy.got.push(JSON.parse(init.body));
       return new Response(JSON.stringify({ id: 'x', event: 'message' }), { status: ntfy.status });
+    }
+    // Brave's Search API, pretended (the `search` scenario): one key it knows, one page it finds.
+    if (url.startsWith('https://api.search.brave.com/')) {
+      if (init.headers?.['x-subscription-token'] !== BRAVE_KEY) return new Response(JSON.stringify({ error: { code: 'SUBSCRIPTION_TOKEN_INVALID', detail: 'The provided subscription token is invalid.' } }), { status: 422 });
+      return new Response(JSON.stringify({ web: { results: [{ url: TOWER, title: 'Kepler Tower', description: 'All about the Kepler Tower.' }] } }), { status: 200 });
     }
     // A Claude model, pretended (the `tools` scenario): what it's asked is kept, and it answers as scripted.
     if (url.startsWith('https://api.anthropic.com/v1/messages')) {
@@ -243,6 +256,22 @@ send();
 `, { mode: 0o700 });
     process.env.JESTER_SCRAPLING_PYTHON = worker;
   }
+  // His own browser (obscura.js), pretended: never fetched, and nothing on the internet asked for. It knows one page and
+  // Bing's results for it, and gives an empty page for the rest. A shell script, as he's given none of this one's PATH.
+  const browserFiles = { program: path.join(scratch, 'obscura.sh'), bing: path.join(scratch, 'obscura-bing.html'), page: path.join(scratch, 'obscura-page.json') };
+  fs.writeFileSync(browserFiles.bing, `<li class="b_algo"><h2><a href="${TOWER}">Kepler Tower: how tall it is</a></h2><div class="b_caption"><p class="b_lineclamp2">The Kepler Tower and its height.</p></div></li>`);
+  fs.writeFileSync(browserFiles.page, JSON.stringify({ title: 'Kepler Tower', url: TOWER, text: `The Kepler Tower is 412 metres tall. ${'It stands by the river and is open every day of the week. '.repeat(4)}`, links: [] }));
+  fs.writeFileSync(browserFiles.program, `#!/bin/sh
+case "$2" in
+  https://www.bing.com/search*Kepler*) cat '${browserFiles.bing}' ;;
+  ${TOWER}) cat '${browserFiles.page}' ;;
+  *) echo '<html><body></body></html>' ;;
+esac
+`, { mode: 0o700 });
+  if (wanted.includes('gallery')) {
+    app.commandLine.appendSwitch('mute-audio');
+    Object.assign(process.env, { JESTER_FETCH_MODELS: '1', JESTER_OBSCURA_DIR: process.env.JESTER_CHECK_OBSCURA || path.join(scratch, 'obscura') });
+  } else process.env.JESTER_OBSCURA = browserFiles.program;
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const results = [];
   const check = (name, ok, detail = '') => {
@@ -606,7 +635,7 @@ if (process.argv[2] === 'serve') {
       // Cards: what he made, to look at and act on, on his line in the chat, on the shelf, and in the Tasks screen.
       await inPage(`window.jesterHome.go('main', { instant: true });`);
       await type('set a pasta timer for 8 minutes');
-      const cardsIn = (where) => inPage(`return [...document.querySelectorAll('${where} .card')].map((el) => [el.querySelector('.label').textContent, el.querySelector('.title').textContent, el.querySelector('.detail')?.textContent || '', [...el.querySelectorAll('.act')].map((b) => b.title).join('+')].join(' | '));`);
+      const cardsIn = (where) => inPage(`return [...document.querySelectorAll('${where} .card')].map((el) => [el.querySelector('.label')?.textContent, el.querySelector('.title')?.textContent, el.querySelector('.detail')?.textContent || '', [...el.querySelectorAll('.act')].map((b) => b.title).join('+')].join(' | '));`);
       const onLine = await until('a card on his line', async () => (await cardsIn('#live-lines li:last-child')).find((card) => /^Timer.*left/.test(card))).catch(async () => (await cardsIn('#live-lines li:last-child')).join(' / '));
       check('what he set is a card under his line, counting down, with a way to cancel it', /^Timer \| Pasta timer \| \d:\d\d left \| Cancel$/.test(onLine), onLine);
       const shelf = await until('the shelf', async () => (await cardsIn('#shelf')).find((card) => /Pasta/.test(card)));
@@ -621,7 +650,7 @@ if (process.argv[2] === 'serve') {
       check('a reminder told comes with its card: tick it, snooze it or remove it', ring === 'Reminder: stretch.' && /^Reminder \| Stretch \| At \d+:\d\d [AP]M · reminded \| Snooze 10 min\+Remove$/.test(given), `${ring} · ${given}`);
       await shot('main');
       check('told once, not twice', his().filter((line) => line === 'Reminder: stretch.').length === 1, his().slice(beforeRing).join(' | '));
-      await until('Snooze on its card', () => inPage(`const button = [...document.querySelectorAll('#live-lines .card')].filter((el) => el.querySelector('.title').textContent === 'Stretch').flatMap((el) => [...el.querySelectorAll('.act')]).find((b) => b.title === 'Snooze 10 min'); if (button) button.click(); return !!button;`));
+      await until('Snooze on its card', () => inPage(`const button = [...document.querySelectorAll('#live-lines .card')].filter((el) => el.querySelector('.title')?.textContent === 'Stretch').flatMap((el) => [...el.querySelectorAll('.act')]).find((b) => b.title === 'Snooze 10 min'); if (button) button.click(); return !!button;`));
       const snoozed = await until('the snooze kept', () => {
         const task = taskFile().find((item) => item.text === 'Stretch');
         return task && !task.told && task.due > Date.now() + 9 * 60000 ? task : null;
@@ -641,16 +670,16 @@ if (process.argv[2] === 'serve') {
       const badge = await inPage(`const b = document.getElementById('tasks-count'); return b.hidden ? '' : b.textContent;`);
       check('the button says how many are open', badge === '4', badge);
       await inPage(`window.jesterHome.go('tasks', { instant: true });`);
-      const rows = await until('the Tasks screen’s cards', () => inPage(`const rows = [...document.querySelectorAll('#task-list > *')].map((el) => el.tagName === 'H2' ? '# ' + el.textContent : el.querySelector('.title').textContent + (el.querySelector('.detail') ? ' | ' + el.querySelector('.detail').textContent : '')); return rows.length > 8 ? rows : null;`));
+      const rows = await until('the Tasks screen’s cards', () => inPage(`const rows = [...document.querySelectorAll('#task-list > *')].map((el) => el.tagName === 'H2' ? '# ' + el.textContent : el.querySelector('.title')?.textContent + (el.querySelector('.detail') ? ' | ' + el.querySelector('.detail').textContent : '')); return rows.length > 8 ? rows : null;`));
       check('the Tasks screen shows the timer counting down, what’s open by when, what’s ticked off, and the note', rows[0] === '# Timers' && /^Pasta timer \| \d:\d\d left$/.test(rows[1]) && rows.includes('# Today') && rows.some((row) => /^Stretch \| At /.test(row)) && rows.includes('# Later') && rows.some((row) => /^Submit homework 5 \| On \w+/.test(row)) && rows.includes('# No date') && rows.includes('Buy stamps') && rows.includes('# Ticked off') && rows.includes('Call your mom') && rows.at(-2) === '# Notes, lately' && rows.at(-1) === 'Trip ideas | the coast road in spring', JSON.stringify(rows));
       await shot('tasks');
       await inPage(`[...document.querySelectorAll('#task-list .card')].find((row) => row.querySelector('.title').textContent === 'Buy stamps').querySelector('.tick').click();`);
       await until('the tick kept', () => taskFile().find((task) => task.text === 'Buy stamps')?.done);
-      const after = await until('the card drawn again', () => inPage(`const row = [...document.querySelectorAll('#task-list .card')].find((el) => el.querySelector('.title').textContent === 'Buy stamps'); return row?.classList.contains('done') ? document.getElementById('tasks-count').textContent : null;`));
+      const after = await until('the card drawn again', () => inPage(`const row = [...document.querySelectorAll('#task-list .card')].find((el) => el.querySelector('.title')?.textContent === 'Buy stamps'); return row?.classList.contains('done') ? document.getElementById('tasks-count').textContent : null;`));
       check('a box ticked by a click is ticked, and the count drops', after === '3', after);
       // The timer's card in the chat, cancelled from there: every card of it says so.
       await inPage(`window.jesterHome.go('main', { instant: true });`);
-      await inPage(`[...document.querySelectorAll('#live-lines .card')].find((el) => el.querySelector('.title').textContent === 'Pasta timer').querySelector('.act').click();`);
+      await inPage(`[...document.querySelectorAll('#live-lines .card')].find((el) => el.querySelector('.title')?.textContent === 'Pasta timer').querySelector('.act').click();`);
       const gone = await until('the timer gone', async () => (taskFile().some((task) => task.timer) ? null : await cardsIn('#live-lines'))).catch((err) => [err.message]);
       check('Cancel on a timer’s card cancels it, and its cards say it’s over', gone.some((card) => /^Timer \| Pasta timer \| Finished \| $/.test(card)) && (await cardsIn('#shelf')).every((card) => !/Pasta/.test(card)), JSON.stringify(gone));
       paid.answer = () => ({ say: 'Hello from paid.', do: '', new: false });
@@ -1451,6 +1480,142 @@ if (process.argv[2] === 'serve') {
       check('the user’s words carry the date and time', /(?:^|\n)\[\w+day, \w+ \d+, \d{4} at \d+:\d\d.[AP]M\] what’s up\?$/.test(paid.requests.at(-1)?.messages?.at(-1)?.content || ''), paid.requests.at(-1)?.messages?.at(-1)?.content);
     },
 
+    /** Web search as Settings has it, and a question searched: Brave, then Bing, each page found read in his own browser. */
+    async search() {
+      const ask = (message) => inPage(`return chrome.runtime.sendMessage(${JSON.stringify({ type: 'jester/web-search', ...message })});`);
+      const words = (id) => inPage(`return document.getElementById(${JSON.stringify(id)}).textContent;`);
+      await inPage(`window.jesterHome.go('settings/models', { instant: true });`);
+      await until('how his own browser stands', async () => /^Ready: /.test(await words('search-browser-words')));
+      const start = await ask({ op: 'state' });
+      check('no Brave key yet, and his own browser is ready', start?.brave === false && start?.browser?.ready === true, JSON.stringify(start));
+      const save = async (key) => {
+        await inPage(`document.getElementById('search-key').value = ${JSON.stringify(key)}; document.getElementById('search-form').requestSubmit();`);
+        return until('the key taken or refused', () => inPage(`const field = document.getElementById('search-key'), wrong = document.getElementById('search-error'); return document.getElementById('search-save').disabled ? null : !wrong.hidden ? wrong.textContent : field.value === '' ? 'saved' : null;`));
+      };
+      check('a key that isn’t one is refused', /doesn’t look like a Brave Search key/.test(await save('hello')));
+      check('one Brave doesn’t know is refused in its words', /^Brave didn’t take that key: The provided subscription token is invalid\./.test(await save('BSAsomeone-elses-key-0123')));
+      check('a good one is kept, and the page says it’s on', (await save(BRAVE_KEY)) === 'saved' && /^On: /.test(await words('search-brave-words')), await words('search-brave-words'));
+      await inPage(`document.getElementById('search-heading').scrollIntoView();`);
+      await shot('search-settings');
+      const question = 'How tall is the Kepler Tower?';
+      const brave = await ask({ op: 'test', question });
+      check('a question is answered from the page Brave found, read in his own browser', brave?.ok && brave.by === 'brave' && /412 metres/.test(brave.text), JSON.stringify(brave));
+      await inPage(`document.getElementById('search-remove').click();`);
+      await until('the key removed', async () => (await ask({ op: 'state' }))?.brave === false);
+      const bing = await ask({ op: 'test', question });
+      check('with no key, Bing through his own browser stands in', bing?.ok && bing.by === 'bing' && /412 metres/.test(bing.text), JSON.stringify(bing));
+      await inPage(`window.jesterHome.go('main', { instant: true });`);
+    },
+
+    /** Videos and pictures found and shown, in his window and in the small viewer: the real program, sites and players. */
+    async gallery() {
+      if (!wanted.includes('gallery')) return;
+      const uses = (id, list) => inPage(`return chrome.runtime.sendMessage({ type: 'jester/desktop-connections', op: 'uses', id: ${JSON.stringify(id)}, uses: ${JSON.stringify(list)} });`);
+      await uses('paid', ['act']);
+      await uses('free', ['act']);
+      await uses('tooled', ['talk']);
+      const viewerWindow = () => BrowserWindow.getAllWindows().find((win) => !win.isDestroyed() && /overlay\/viewer\.html/.test(win.webContents.getURL()));
+      // Up, but where nobody's in its way, and a picture of it without its being seen.
+      const show = BrowserWindow.prototype.showInactive;
+      BrowserWindow.prototype.showInactive = function () {
+        if (this === viewerWindow()) (this.setOpacity(0.02), this.setIgnoreMouseEvents(true));
+        return show.call(this);
+      };
+      const picture = async (win, name) => {
+        if (!SHOTS) return;
+        fs.mkdirSync(SHOTS, { recursive: true });
+        await pause(900);
+        fs.writeFileSync(path.join(SHOTS, `${name}.png`), (await win.webContents.capturePage()).toPNG());
+      };
+      const focused = home.isFocused;
+      try {
+        await until('his own browser', async () => (await inPage(`return chrome.runtime.sendMessage({ type: 'jester/web-search', op: 'state' });`))?.browser?.ready === true, 120000);
+        let step = 0;
+        const finds = (name, query, after) => (asked) => {
+          step += 1;
+          const told = asked.messages.at(-1)?.content;
+          if (Array.isArray(told) && told.some((block) => block.type === 'tool_result')) return { content: [{ type: 'text', text: after }] };
+          return { content: [{ type: 'text', text: 'Let me look.' }, { type: 'tool_use', id: `toolu_g${step}`, name, input: { query } }] };
+        };
+        const lastTold = () => String(claude.requests.at(-1)?.messages?.at(-1)?.content?.[0]?.content || '');
+        home.isFocused = () => true;
+        await inPage(`window.jesterHome.go('main', { instant: true });`);
+        claude.requests.length = 0;
+        claude.answer = finds('find_videos', 'how to change a bike tire', 'Here are a few. The first is the clearest.');
+        await type('find me some videos on changing a bike tire');
+        await until('what he says of them', () => his().at(-1) === 'Here are a few. The first is the clearest.', 20000);
+        const names = (claude.requests[0]?.tools || []).map((tool) => tool.name);
+        check('his model has the tools for it', ['find_videos', 'find_pictures', 'show_found'].every((name) => names.includes(name)), names.join(', '));
+        const videos = await until('the videos on his line', () => inPage(`const all = [...document.querySelectorAll('.gallery-items.videos .gallery-item')]; return all.length ? all.map((one) => one.getAttribute('aria-label')) : null;`));
+        check('the videos are on his line, numbered', videos.length >= 4 && videos.every((label, i) => label.startsWith(`${i + 1}. `)), JSON.stringify(videos));
+        check('his model’s told they’re on the screen', /^\d+ are shown to the user now\./.test(lastTold()), lastTold().slice(0, 500));
+        await picture(home, 'gallery-videos');
+
+        const asks = claude.requests.length;
+        const large = () => inPage(`const it = document.querySelector('dialog.gallery-dialog'); return it && { player: it.querySelector('iframe')?.src || '', words: it.textContent.trim().slice(0, 200) };`);
+        const began = Date.now();
+        const played = await type('play the second one');
+        const up = await large();
+        check(`the second plays in his window (${Date.now() - began} ms)`, /youtube-nocookie\.com\/embed\//.test(up?.player || '') && !/couldn|won’t/.test(played), `${played} | ${JSON.stringify(up)} | viewer ${!!viewerWindow()} | ${JSON.stringify({ visible: home.isVisible(), small: home.isMinimized(), focused: home.isFocused() })}`);
+        await picture(home, 'gallery-playing');
+        check('“pause” pauses it', !/couldn|no video/i.test(await type('pause')), his().at(-1));
+        const next = await type('next one');
+        check('“next one” is the third', (await large())?.player !== up?.player && !/couldn/.test(next), `${next} | ${JSON.stringify(await large())}`);
+        await type('close that');
+        check('“close that” puts it away', (await large()) === null, his().at(-1));
+        check('all with no model asked', claude.requests.length === asks, `${claude.requests.length - asks} asked`);
+
+        // His window out of the way: the small viewer.
+        home.isFocused = () => false;
+        await type('play the first one');
+        const small = viewerWindow();
+        check('with his window out of the way, it plays in the small viewer', !!small?.isVisible() && /youtube-nocookie/.test(await small.webContents.executeJavaScript(`document.querySelector('iframe')?.src || ''`)), his().at(-1));
+        if (small) await picture(small, 'gallery-viewer');
+        await type('make it bigger');
+        check('“make it bigger” does', (small?.getBounds().width || 0) > 640, JSON.stringify(small?.getBounds()));
+        await type('close it');
+        check('“close it” puts it away, with its player', !viewerWindow(), his().at(-1));
+
+        home.isFocused = () => true;
+        claude.answer = finds('find_pictures', 'northern lights', 'There they are.');
+        await type('show me what the northern lights look like');
+        await until('what he says of the pictures', () => his().at(-1) === 'There they are.', 20000);
+        const loaded = await until('pictures drawn', () => inPage(`const all = [...document.querySelectorAll('.gallery-items.pictures img')].filter((img) => img.naturalWidth > 0); return all.length > 2 ? all.length : null;`), 15000);
+        check('the pictures are on his line, and load', loaded > 2, String(loaded));
+        await picture(home, 'gallery-pictures');
+        const seen = await type('show me the third picture');
+        check('one is shown large', await inPage(`const img = document.querySelector('dialog.gallery-dialog img'); return !!img && img.naturalWidth > 0;`), seen);
+        await picture(home, 'gallery-picture');
+        await type('close it');
+
+        // Asked aloud, with only the pill up: heard by the fake mic, and put in the small viewer by itself.
+        if (process.env.JESTER_FAKE_AUDIO) {
+          home.isFocused = () => false;
+          claude.answer = finds('find_videos', 'changing a bike tire', 'Here are a few.');
+          const setting = (patch) => inPage(`const { settings } = await chrome.storage.local.get('settings'); await chrome.storage.local.set({ settings: { ...settings, ...${JSON.stringify(patch)} } });`);
+          const inViewer = (code) => viewerWindow()?.webContents.executeJavaScript(code).catch(() => null);
+          try {
+            await setting({ enabled: true, gesturesEnabled: false, voiceEnabled: true, continuousAssistant: true });
+            const spoken = await until('the videos in the small viewer', async () => viewerWindow()?.isVisible() && inViewer(`document.querySelectorAll('.gallery-item').length`), 60000).catch(() => 0);
+            check('asked aloud with only the pill up, they come up in the small viewer', spoken >= 3, his().slice(-2).join(' | '));
+            if (viewerWindow()) await picture(viewerWindow(), 'gallery-spoken');
+            const playing = await until('the second playing', () => inViewer(`document.querySelector('iframe')?.src || ''`), 30000).catch(() => '');
+            check('“Jester, play the second one” plays it there', /youtube-nocookie/.test(playing || '') && /^2 of /m.test(await inViewer(`document.querySelector('.gallery-bar').innerText`) || ''), his().slice(-2).join(' | '));
+            check('“Jester, close that” puts it away', await until('it gone', () => !viewerWindow(), 30000).catch(() => false), his().slice(-2).join(' | '));
+          } finally {
+            await setting({ enabled: false, voiceEnabled: false, continuousAssistant: false });
+          }
+        }
+        const errors = logLines().split('\n').filter((line) => /gallery: couldn|viewer: its page|refused permission/.test(line));
+        check('nothing went wrong on the way', !errors.length, errors.join(' / '));
+      } finally {
+        home.isFocused = focused;
+        BrowserWindow.prototype.showInactive = show;
+        await uses('paid', ['talk', 'act']);
+        await uses('free', ['talk', 'act']);
+      }
+    },
+
     /** The real worker boundary, progress presenter, IPC and persisted source cards, without the live web. */
     async research({ paid }) {
       const { postTo } = await import(path.join(desktop, 'src/main/chrome-bridge.js'));
@@ -2234,9 +2399,11 @@ if (process.argv[2] === 'serve') {
     }
   };
 
+  /** What the gallery scenario asks aloud, each after long enough for the one before to be done. */
+  const SPOKEN_LINES = ['Jester, find me some videos on changing a bike tire.', 'Jester, play the second one.', 'Jester, close that.'];
   /** Lines a made-up voice says (macOS `say`), a second and a half apart, as one WAV at 16 kHz: what the fake mic plays. */
   const TRAINING_LINES = ['Yes, please.', 'Okay, that sounds good to me.', 'No thanks, not right now.', 'Can you turn the music down a little?', 'What is the weather like this afternoon?', 'Remind me to call my mom after class.', 'I think I will go for a walk later.', 'Sure, go ahead and do that.', 'How long does it take to boil an egg?', 'Write down milk and eggs on my list.', 'That works for me, thanks a lot.', 'Let me know when the timer is done.', 'I am going to make some tea now.', 'Read me the first line of the news.'];
-  function trainingWav() {
+  function trainingWav(lines = TRAINING_LINES, gap = () => 1.5) {
     const RATE = 16000;
     const pcm = (file) => {
       const data = fs.readFileSync(file);
@@ -2249,10 +2416,11 @@ if (process.argv[2] === 'serve') {
       return [];
     };
     const samples = [...new Array(RATE * 2).fill(0)];
-    TRAINING_LINES.forEach((line, i) => {
+    lines.forEach((line, i) => {
       const file = path.join(scratch, `line-${i}.wav`);
       execFileSync('say', ['-v', 'Daniel', '-o', file, `--data-format=LEI16@${RATE}`, line]);
-      samples.push(...pcm(file), ...new Array(Math.round(RATE * 1.5)).fill(0));
+      for (const value of pcm(file)) samples.push(value);
+      for (let quiet = Math.round(RATE * gap(i)); quiet > 0; quiet -= 1) samples.push(0);
     });
     const out = Buffer.alloc(44 + samples.length * 2);
     out.write('RIFF', 0);
@@ -2363,6 +2531,7 @@ if (process.argv[2] === 'serve') {
     }
     // Training: the fake mic plays a made-up voice once, from the moment it's first opened (only that scenario opens it).
     if ((!wanted.length || wanted.includes('training')) && process.platform === 'darwin') process.env.JESTER_FAKE_AUDIO = trainingWav();
+    if (wanted.length === 1 && wanted[0] === 'gallery' && process.platform === 'darwin') process.env.JESTER_FAKE_AUDIO = trainingWav(SPOKEN_LINES, (i) => [16, 12, 8][i]);
     // Hermes, only when named: with it set up his prompt and his connections have a line more, which the other
     // scenarios count without. A stand-in that speaks its Runs API, started before he is: he's told where it is.
     if (wanted.includes('hermes')) {

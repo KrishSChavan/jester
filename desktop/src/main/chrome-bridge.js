@@ -82,9 +82,10 @@ export function addRemotePage(remote) {
 
 /**
  * For the worker alone, never another page: the user's face as the camera reads it (offscreen.js tellFace), many
- * times a second while training mode's on or it's being scanned (face-witness.js), which no page needs or should hear.
+ * times a second while training mode's on or it's being scanned (face-witness.js), which no page needs or should hear;
+ * and a page's word about the pictures or videos up on it, which another page would answer as if asked it (gallery.js).
  */
-const WORKER_ONLY = new Set([MSG.FACE]);
+const WORKER_ONLY = new Set([MSG.FACE, 'jester/gallery']);
 
 /** What a page sent, wherever it is: to every other page, then to the worker's handlers, the first reply answering it. */
 async function deliver(message, sender, { exceptContents = null, exceptRemote = null } = {}) {

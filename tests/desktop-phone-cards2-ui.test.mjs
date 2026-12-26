@@ -182,7 +182,8 @@ test('a card given a close has an × that only calls it: nothing is sent, answer
     { kind: 'weather', place: 'Here', high: 50 },
     { kind: 'tool', id: 'mac-w', live: true, work: 'w', task: 'X', stoppable: true },
     { kind: 'media', app: 'spotify', title: 'Song', state: 'playing', at: Date.now() },
-    { kind: 'search', sources: [{ url: 'https://a.example/' }] }
+    { kind: 'search', sources: [{ url: 'https://a.example/' }] },
+    { kind: 'gallery', id: 'g-abc123', of: 'pictures', items: [{ n: 1, url: 'https://a.example/', title: 'One', thumb: 'https://a.example/1.jpg' }] }
   ]) {
     const el = cardElement(card, { close: (node) => closes.push(node.card.kind), stop: () => assert.fail('closing never stops') });
     const close = buttons(el).find((one) => one.className === 'card-close');
@@ -192,7 +193,7 @@ test('a card given a close has an × that only calls it: nothing is sent, answer
     close.listeners.click[0]({ stopPropagation() {} });
   }
   await tick();
-  assert.deepEqual(closes, ['ok', 'weather', 'tool', 'media', 'search']);
+  assert.deepEqual(closes, ['ok', 'weather', 'tool', 'media', 'search', 'gallery']);
   assert.deepEqual(sent, [], 'closing sends nothing anywhere');
   // Off the row (the Chats screen, the Mac's windows): no ×.
   assert.equal(buttons(cardElement({ kind: 'weather', place: 'Here' })).filter((one) => one.className === 'card-close').length, 0);
@@ -225,6 +226,23 @@ test('in the row, a timer’s Cancel says so, so it isn’t taken for the card�
 });
 
 // ——— What's playing ———
+
+test('the list asked again leaves his pictures and videos as they are: the strip stays where it was swiped to', async (t) => {
+  const document = dom();
+  const list = { ok: true, now: Date.now(), timers: [], open: [], done: [] };
+  globals(t, document, async () => list);
+  const found = cardElement({ kind: 'gallery', id: 'g-abc123', of: 'pictures', items: [{ n: 1, url: 'https://a.example/', title: 'One', thumb: 'https://a.example/1.jpg' }] });
+  const timer = cardElement({ kind: 'task', id: 't1', type: 'timer', text: 'Pasta' });
+  // Both `.card`, as on the page.
+  document.roots.push(found, timer);
+  await tick();
+  const strip = found.querySelector('.gallery-items');
+  const words = timer.children[0];
+  assert.ok(strip && words);
+  await refreshCards();
+  assert.equal(found.querySelector('.gallery-items'), strip);
+  assert.notEqual(timer.children[0], words, 'the others are drawn again');
+});
 
 test('what’s playing: its player, the song, its art only from https, the volume kept to 0–100', () => {
   const now = 1_000_000;

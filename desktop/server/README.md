@@ -251,12 +251,17 @@ does the same; `JESTER_NO_SELF_UPDATE=1` in `~/jester.env` turns it off.
 
 ## Searching the web
 
-He searches on the server itself, so a question from your phone is answered with the Mac shut. Put a SerpApi key in
-Settings › Models › Web search (serpapi.com, 250 free searches a month) and his searches are Google's own results,
-live game scores and Google's answers included. When those run out, or SerpApi isn't answering, he uses Claude's web
-search on your Claude key (about 1¢ a search; the switch is on the same page). The setup line installs his page
-reader (`npm run scraping:setup -- --browser`), so he can read a result's page too. Searching from a cloud server
-without one of those doesn't work: DuckDuckGo answers a bot check there, and Google asks for JavaScript.
+He searches on the server itself, so a question from your phone is answered with the Mac shut. Put a Brave Search key in
+Settings › Models › Web search and it finds his web pages and pictures: make one at api-dashboard.search.brave.com, on
+the plan called Search. About 1,000 searches a month are free, then about half a cent each; it asks for a card, and a
+monthly usage limit of $5 there keeps it free. When Brave can't, he tries Bing, then Claude's web search on your Claude
+key (about 1¢ a search; the switch is on the same page).
+
+The pages found are opened and read in his own browser, Obscura, a program with no window, which also searches YouTube
+and Bing for videos. There's nothing to install: he fetches it himself (about 70 MB, checked against its sha256) the
+first time he starts with it, into `obscura/` in his settings folder, and Settings › Models › Web search says how it's
+going. It needs glibc 2.35 or newer, which Ubuntu 24.04 has. The setup line also installs his page reader
+(`npm run scraping:setup -- --browser`), for reading a whole page.
 
 ## What doesn't work on the server (yet)
 

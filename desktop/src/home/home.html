@@ -46,6 +46,7 @@
       <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1" /><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" /></symbol>
       <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4" /></symbol>
       <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></symbol>
+      <symbol id="i-picture" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5" /><circle cx="8.5" cy="9.8" r="1.5" /><path d="M4 16.5l4.5-4 3.5 3 3-2.5 5 4.2" /></symbol>
       <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.5 18.5h9.5a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 7 9.5a4.5 4.5 0 0 0 .5 9z" /></symbol>
       <symbol id="i-rain" viewBox="0 0 24 24"><path d="M7.5 14.5h9.5a3.6 3.6 0 0 0 .5-7.15A5 5 0 0 0 7.8 6.2 4.2 4.2 0 0 0 7.5 14.5z" /><path d="M8.5 17.5l-1 2.5M12.5 17.5l-1 2.5M16.5 17.5l-1 2.5" /></symbol>
       <symbol id="i-snow" viewBox="0 0 24 24"><path d="M7.5 14.5h9.5a3.6 3.6 0 0 0 .5-7.15A5 5 0 0 0 7.8 6.2 4.2 4.2 0 0 0 7.5 14.5z" /><path d="M8.5 18.5v.1M12 20.5v.1M15.5 18.5v.1" /></symbol>
@@ -744,20 +745,23 @@
           <h2 class="group" id="search-heading">Web search</h2>
           <div class="cards" id="web-search" aria-labelledby="search-heading">
             <div class="row">
-              <span><strong>Google, through SerpApi</strong><small id="search-google-words">Google’s own results for him (its answers, live game scores, news), on his server too, so he can look things up with no computer on. SerpApi’s free plan is 250 searches a month: make a key at serpapi.com and paste it here.</small></span>
+              <span><strong>Brave Search</strong><small id="search-brave-words">Finds web pages and pictures for him, on his server too, so he can look things up with no computer on. About 1,000 searches a month are free, then about half a cent each.</small></span>
               <span class="controls">
                 <button id="search-remove" type="button" hidden>Remove</button>
               </span>
             </div>
             <form class="row" id="search-form">
-              <span><strong>SerpApi key</strong><small>Stored encrypted, and never shown again.</small></span>
+              <span><strong>Brave Search key</strong><small>Make one at <a href="https://api-dashboard.search.brave.com" target="_blank" rel="noopener">api-dashboard.search.brave.com</a>, on the plan called Search. It asks for a card: setting a monthly usage limit of $5 there keeps it free. Your key is stored encrypted, and never shown again.</small></span>
               <span class="controls">
-                <input id="search-key" type="password" spellcheck="false" autocomplete="off" aria-label="SerpApi key" placeholder="Paste your key" />
+                <input id="search-key" type="password" spellcheck="false" autocomplete="off" aria-label="Brave Search key" placeholder="Paste your key" />
                 <button id="search-save" type="submit">Save</button>
               </span>
             </form>
+            <div class="row">
+              <span><strong>His own browser (Obscura)</strong><small id="search-browser-words">Opens the pages found and reads them, and searches YouTube, with nothing on your screen.</small></span>
+            </div>
             <label class="row">
-              <span><strong>Claude’s search when Google can’t</strong><small id="search-claude-words">When SerpApi’s searches run out or it isn’t answering, he searches with your Claude key instead: about 1¢ a search.</small></span>
+              <span><strong>Claude’s search when Brave can’t</strong><small id="search-claude-words">When Brave’s searches run out or it isn’t answering, he searches with your Claude key instead: about 1¢ a search.</small></span>
               <input type="checkbox" id="webSearchClaude" />
             </label>
             <div class="row">

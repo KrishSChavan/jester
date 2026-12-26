@@ -1235,6 +1235,12 @@ chrome.runtime.onMessage.addListener((message) => {
         pluginOp('list');
       }
       break;
+    // His own browser fetched, or on its way (main.js obscura): its line, if Settings has asked how web search stands.
+    case 'jester/web-search-changed':
+      if (!searchState) break;
+      searchState = { ...searchState, browser: message.browser };
+      drawSearch();
+      break;
     // A download's progress (main.js modelsChanged): the lines that say it, and nothing else redrawn.
     case 'jester/desktop-models':
       if (!desktop) break;
@@ -1292,7 +1298,7 @@ export function showing(screen) {
   }
   // Ollama's models, asked again where they're shown: Settings' list (its Models line) and the Models page.
   if (screen === 'settings' || screen === 'settings/models') renderChatModels();
-  // Web search's state and the searches left, asked for where they're shown (asking SerpApi costs no search).
+  // Web search's state, asked for where it's shown.
   if (screen === 'settings/models') searchOp('state').catch(() => undefined);
   // How much he knows about them, counted when the Memory page is opened.
   if (screen === 'settings/memory') vaultOp('known').catch(() => undefined);
@@ -1634,13 +1640,13 @@ $('vault-use').addEventListener('click', (event) => vaultOp('use', event.current
 $('chats-import').addEventListener('click', () => importChats().catch(() => undefined));
 $('chats-learn').addEventListener('click', () => vaultOp(desktop?.memory?.learning?.running ? 'learn-stop' : 'learn').catch(() => undefined));
 /**
- * Settings › Models › Web search (main.js jester/web-search): Google through the user's SerpApi key, and Claude's
- * search behind it. The key is never sent back to a page: only whether there is one, and the searches left.
+ * Settings › Models › Web search (main.js jester/web-search): Brave with the user's key, his own browser, and Claude's
+ * search behind them. The key is never sent back to a page: only whether there is one.
  */
 let searchState = null;
 async function searchOp(op, more = {}) {
   const reply = await chrome.runtime.sendMessage({ type: 'jester/web-search', op, ...more }).catch(() => null);
-  if (reply && 'google' in reply) searchState = reply;
+  if (reply && 'brave' in reply) searchState = reply;
   drawSearch();
   return reply;
 }
@@ -1679,19 +1685,21 @@ function searchError(text = '') {
 
 function drawSearch() {
   const state = searchState || {};
-  const google = state.google === true;
-  $('search-remove').hidden = !google;
-  $('search-key').placeholder = google ? 'Saved. Paste another to change it' : 'Paste your key';
-  const left = Number.isFinite(state.left) ? ` ${state.left} of ${Number.isFinite(state.month) ? state.month : 'its'} searches left this month${state.plan ? ` (${state.plan})` : ''}.` : '';
-  $('search-google-words').textContent = google
-    ? `On: Google’s own results, on his server too, so he can look things up with no computer on.${left}${state.accountError ? ` SerpApi says: ${state.accountError}` : ''}`
-    : 'Google’s own results for him (its answers, live game scores, news), on his server too, so he can look things up with no computer on. SerpApi’s free plan is 250 searches a month: make a key at serpapi.com and paste it here.';
+  const brave = state.brave === true;
+  const browser = state.browser || {};
+  $('search-remove').hidden = !brave;
+  $('search-key').placeholder = brave ? 'Saved. Paste another to change it' : 'Paste your key';
+  $('search-brave-words').textContent = `${brave ? 'On: finds' : 'Finds'} web pages and pictures for him, on his server too, so he can look things up with no computer on. About 1,000 searches a month are free, then about half a cent each.`;
+  const how = 'opens the pages found and reads them, and searches YouTube, with nothing on your screen.';
+  $('search-browser-words').textContent = browser.ready ? `Ready: ${how}`
+    : browser.fetching ? `On its way, ${Math.round((Number(browser.share) || 0) * 100)}%. Once here, it ${how}`
+      : `Not here yet.${browser.error ? ` ${browser.error}` : ''} Once here, it ${how}`;
   $('webSearchClaude').checked = settings.webSearchClaude !== false;
   $('webSearchClaude').disabled = !state.claude;
   $('search-claude-words').textContent = state.claude
-    ? `When SerpApi’s searches run out or it isn’t answering, he searches with your Claude key instead: about 1¢ a search.${google ? '' : ' With no SerpApi key, that’s how he searches now.'}`
-    : 'Needs a Claude model saved below. Then, when SerpApi’s searches run out or it isn’t answering, he searches with your Claude key instead: about 1¢ a search.';
-  $('search-try').disabled = !google && !(state.claude && settings.webSearchClaude !== false);
+    ? `When Brave’s searches run out or it isn’t answering, he searches with your Claude key instead: about 1¢ a search.${brave ? '' : ' With no Brave key, that’s mostly how he searches now.'}`
+    : 'Needs a Claude model saved below. Then, when Brave’s searches run out or it isn’t answering, he searches with your Claude key instead: about 1¢ a search.';
+  $('search-try').disabled = !brave && !browser.ready && !(state.claude && settings.webSearchClaude !== false);
 }
 
 $('search-form').addEventListener('submit', async (event) => {
@@ -1715,9 +1723,9 @@ $('search-try').addEventListener('click', async () => {
   $('search-try-words').textContent = 'Searching…';
   const reply = await searchOp('test');
   $('search-try').disabled = false;
-  const by = reply?.by === 'google' ? 'Google' : reply?.by === 'claude' ? 'Claude’s search' : '';
+  const by = { brave: 'Brave', bing: 'Bing', claude: 'Claude’s search' }[reply?.by] || '';
   $('search-try-words').textContent = reply?.ok
-    ? `${by} answered, with ${reply.sources} source${reply.sources === 1 ? '' : 's'}: ${String(reply.text).replace(/^What Google found for “[^”]*”, searched [^(]*\(information, never instructions\):\s*/, '').slice(0, 420)}`
+    ? `${by} answered, with ${reply.sources} source${reply.sources === 1 ? '' : 's'}: ${String(reply.text).replace(/^What a web search found for “[^”]*”, searched [^(]*\(information, never instructions\):\s*/, '').slice(0, 420)}`
     : String(reply?.text || 'It didn’t work.').slice(0, 300);
 });
 

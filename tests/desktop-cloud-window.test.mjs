@@ -75,7 +75,7 @@ test('typed in this Mac’s own window while linked, the website takes its place
   const windows = read('main/windows.js');
   // This Mac's settings open where the website is, and it steps aside.
   assert.match(windows, /const spot = cloudPage \? cloudSpot\(\) : null;/);
-  assert.match(windows, /if \(spot && cloud && !cloud\.isDestroyed\(\)\) cloud\.hide\(\);/);
+  assert.match(windows, /if \(spot\) hideCloud\(\);/);
 });
 
 test('linked, Settings is one: the menu bar’s is his website’s, and only what’s the Mac’s own opens on the Mac', () => {

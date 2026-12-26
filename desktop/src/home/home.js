@@ -21,6 +21,8 @@ import { mountControls } from '../controls/controls.js';
 import { startInstall } from './install.js';
 import { createOthers } from './others.js';
 import { composeUnsaved } from './compose-box.js';
+import { closeGallery, watchGallery } from './gallery.js';
+import { onPhone } from './toasts.js';
 import { createDevicesPage } from './devices-page.js';
 import { createPhone, PHONE_ORB_PX } from './phone.js';
 import { createToneTracker, spectrumOf } from '../voice/tone.js';
@@ -176,8 +178,11 @@ function followMic(on) {
   }
 }
 
-function mood(next, ms = 0) {
+/** `waiting`: listening only in case they say more, nobody talking yet (gallery.js: a video plays on through it). */
+function mood(next, ms = 0, { waiting = false } = {}) {
   clearTimeout(moodTimer);
+  if (waiting) document.body.dataset.waiting = '1';
+  else delete document.body.dataset.waiting;
   document.body.dataset.state = next;
   orb.show(ORB_STATES[next]);
   followMic(next === 'listening');
@@ -553,7 +558,7 @@ function drawVoice(voice) {
     heardNow = '';
     drawNow();
     mood('resting');
-  } else if (voice.active) mood('listening', voice.hold);
+  } else if (voice.active) mood('listening', voice.hold, { waiting: voice.waiting === true && voice.called !== true });
 }
 
 // ——— Screens ———
@@ -684,6 +689,8 @@ const screens = createScreens({
   root: $('screens'),
   elsewhere: inCloudWindow,
   onChange: (screen) => {
+    // Over every screen, a video would hide the one that's been gone to.
+    closeGallery({ byHand: true });
     // The orb is drawn only while its screen is showing.
     orb.pause(screen !== 'main');
     chrome.runtime.sendMessage({ type: 'jester/home-screen', screen }).catch(() => undefined);
@@ -779,6 +786,7 @@ if (website) devicesPage.load();
 // His website: the banner for a chat going on on another device.
 const others = createOthers({
   onChat: (chat, reply) => {
+    closeGallery({ byHand: true });
     drawChat(chat);
     tookLive(reply);
   }
@@ -909,6 +917,9 @@ $('sleep').addEventListener('click', () => {
 // The banner's button goes to Getting started (its data-go), where what's needed is listed.
 askSetup();
 
+// Pictures and videos, opened and played when he's asked to ("play the second one").
+watchGallery();
+
 chrome.runtime.onMessage.addListener((message) => {
   switch (message?.type) {
     case MSG.VOICE:
@@ -954,6 +965,9 @@ chrome.runtime.onMessage.addListener((message) => {
     // A question waiting on their OK, or null once it's answered: its cards say so (cards.js).
     case 'jester/asking':
       tookAsking(message.asking);
+      // On a computer a question, or an email to look over, is only in the chat, under a video that's up. (On the phone
+      // a note comes up over it.)
+      if (message.asking?.id && !onPhone()) closeGallery({ byHand: true });
       phone.asking(message.asking);
       break;
     case 'jester/briefings-changed':

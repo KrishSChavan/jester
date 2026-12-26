@@ -13,16 +13,16 @@ import { didLines } from '../../../jester-extension/src/common/done-so-far.js';
 import { useLabel, useWork } from './phone-uses.js';
 
 /** Tools that aren't work to show: a question (it has its own card), staying quiet, a choice kept or forgotten, and starting again. */
-export const QUIET_TOOLS = new Set(['ask_user', 'stay_quiet', 'remember_choice', 'forget_choice', 'use_connection', 'restart_jester']);
+export const QUIET_TOOLS = new Set(['ask_user', 'stay_quiet', 'remember_choice', 'forget_choice', 'use_connection', 'restart_jester', 'show_found']);
 
 /** Tools whose rows don't go on a tool card: the list has its own card, a search its sources, a code nothing at all. */
-const NOT_ON_CARD = new Set([...QUIET_TOOLS, 'set_task', 'search_web', 'find_videos', 'read_page', 'search_notes', 'say_code']);
+const NOT_ON_CARD = new Set([...QUIET_TOOLS, 'set_task', 'search_web', 'find_videos', 'find_pictures', 'read_page', 'search_notes', 'say_code']);
 
 /**
  * Tools whose reports hold other people's words, or the computer's file names: their rows say only how it went. The
  * iPhone's (use_phone) among them: a contact's numbers, what's on their calendar.
  */
-const PRIVATE_REPORTS = new Set(['read_messages', 'find_contact', 'find_files', 'say_code', 'search_notes', 'read_page', 'search_web', 'find_videos', 'use_phone']);
+const PRIVATE_REPORTS = new Set(['read_messages', 'find_contact', 'find_files', 'say_code', 'search_notes', 'read_page', 'search_web', 'find_videos', 'find_pictures', 'use_phone']);
 
 /** The longest a row's words, and a label, may be. */
 const TEXT_CHARS = 140;
@@ -70,6 +70,7 @@ export function workLabel(name, input = {}, { scriptLabel = '', computer = 'Mac'
   switch (name) {
     case 'search_web': return 'Searching the web';
     case 'find_videos': return 'Finding videos';
+    case 'find_pictures': return 'Finding pictures';
     case 'read_page': return 'Reading a page';
     // The task itself, in its own plain words, when there is one (the user, 2026-12-07: "your Mac is doing X", with a
     // Stop): "Play Gunna on Spotify", under "On Krish’s MacBook Pro" on the phone's card.

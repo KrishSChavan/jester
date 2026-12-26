@@ -71,7 +71,7 @@ sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
 # His ears (VAD, Parakeet), knowing your voice, and his own voice (Kokoro): about 700 MB.
 npm run models
 # His page reader (Scrapling, in its own Python), so he reads web pages here with no Mac: plain pages, and with its
-# own browser for pages that need JavaScript. His search itself is Google's, through SerpApi (Settings › Models).
+# own browser for pages that need JavaScript. What he searches with (Obscura) he fetches himself once he's started.
 npm run scraping:setup -- --browser || npm run scraping:setup
 
 say "Ollama (memory search, and a small fallback model)"

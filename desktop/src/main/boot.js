@@ -11,6 +11,7 @@
  *   Resources/bin/               jester-driver, and on a Mac jester-watch-bridge, jester-location.node and jester-messages.node
  *   <userData>/models/           what he hears and speaks with, which he fetches himself (speech/model-fetch.js)
  *   <userData>/scrapling/        the page-reading helper's Python, if it's ever set up
+ *   <userData>/obscura/          his own browser for the web, which he fetches himself, from a checkout too (obscura.js)
  *
  * The folders reach the modules that use them, and the speech and voice services, which inherit this environment,
  * as environment variables: they're read where a module is loaded, before main.js's own code runs.

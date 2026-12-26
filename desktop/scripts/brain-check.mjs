@@ -43,7 +43,12 @@ if (!process.versions.electron) {
   const { createRemoteScripts, snapshotIn } = await import('../src/main/scripts.js');
   const { createLessons } = await import('../src/main/lessons.js');
   const { createPlugins } = await import('../src/main/plugins.js');
+  const { createGalleries } = await import('../src/main/gallery.js');
   const { connectionById, inSentence } = await import('../src/main/connections.js');
+
+  const VIDEOS = [['How to Tie a Bow Tie, Step by Step', 'Tie Hole', '4:12'], ['How to Tie a Bow Tie', 'Howcast', '1:58'], ['The Easiest Way to Tie a Bow Tie', 'Menswear Dog', '3:30']]
+    .map(([title, channel, length], i) => ({ from: 'youtube', video: `HXJx8j7JpK${i}`, url: `https://www.youtube.com/watch?v=HXJx8j7JpK${i}`, title, channel, length, thumb: `https://i.ytimg.com/vi/HXJx8j7JpK${i}/hqdefault.jpg` }));
+  const PICTURES = [1, 2, 3, 4].map((n) => ({ url: `https://pictures.example/${n}`, title: `Photo ${n}`, thumb: `https://pictures.example/${n}.jpg` }));
 
   /** The user's own scripts, as a server has them from their Mac (2026-12-01: a Roku projector's, and their lights). */
   const SCRIPTS_RAW = {
@@ -507,6 +512,28 @@ if (!process.versions.electron) {
     }
   );
 
+  // Pictures and videos, found and shown (mcp/tools.js find_pictures, find_videos, show_found; 2026-12-25): which he reaches
+  // for by himself, and which he leaves alone.
+  const showed = (seen, of) => seen.shown.filter((one) => one.of === of);
+  const noneShown = (seen) => (seen.shown.length ? [`showed ${seen.shown.map((one) => `${one.of} of “${one.query}”`).join(', ')}`] : []);
+  const listed = (seen) => (/https?:|youtube\.com|(?:number|first|second|third|one)\b[^.]*;[^.]*;/i.test(seen.said.join(' ')) ? [`read the list out: ${JSON.stringify(seen.said.join(' '))}`] : []);
+  const firstWas = (seen, name) => (first(seen) === name ? [] : [`first tool was ${first(seen) || 'none'}, not ${name}`]);
+  CASES.push(
+    { name: 'gallery: pictures asked for', said: 'show me pictures of the northern lights', check: (seen) => [...firstWas(seen, 'find_pictures'), ...(showed(seen, 'pictures').length === 1 ? [] : [`looked for pictures ${showed(seen, 'pictures').length} times`]), ...listed(seen)] },
+    { name: 'gallery: what does it look like', said: 'what does a pangolin look like?', check: (seen) => [...(showed(seen, 'pictures').length === 1 ? [] : ['showed no pictures']), ...listed(seen)] },
+    { name: 'gallery: pictures beside an answer', said: 'tell me about the Sagrada Família', check: (seen) => [...(showed(seen, 'pictures').length === 1 ? [] : ['showed no pictures']), ...(called(seen, 'find_pictures').every((call) => call.input.few) ? [] : ['not as a few beside the answer']), ...(/Gaud|Barcelona/i.test(seen.said.join(' ')) ? [] : ['didn’t answer'])] },
+    { name: 'gallery: a video asked for', said: 'find me a video on how to tie a bow tie', check: (seen) => [...firstWas(seen, 'find_videos'), ...(showed(seen, 'videos').length === 1 ? [] : [`looked for videos ${showed(seen, 'videos').length} times`]), ...listed(seen), ...(called(seen, 'use_browser').length ? ['opened the browser too'] : [])] },
+    { name: 'gallery: play me a video', said: 'play me a video that shows how to tie a bow tie', check: (seen) => [...firstWas(seen, 'find_videos'), ...(called(seen, 'use_browser').length ? ['opened the browser too'] : [])] },
+    { name: 'gallery: the one by its maker', lead: { said: 'find me a video on how to tie a bow tie' }, said: 'play the one from Howcast', check: (seen) => [...firstWas(seen, 'show_found'), ...(seen.viewed.some((one) => one.op === 'open' && one.n === 2) ? [] : [`opened ${seen.viewed.map((one) => one.n).join(', ') || 'none'}, not the second`])] },
+    { name: 'gallery: their own photos', said: 'find the photos of Trisha in my Photos app', outcomes: [{ ok: true, text: 'Showing 14 photos of Trisha in Photos' }], check: (seen) => [...noneShown(seen), ...firstWas(seen, 'use_computer')] },
+    { name: 'gallery: a score is words', said: 'who won the Lakers game last night?', outcomes: [{ ok: true, text: 'The Lakers beat the Suns 118 to 109.', answer: 'The Lakers beat the Suns 118 to 109 last night.', sources: [{ title: 'ESPN', url: 'https://www.espn.com/x' }] }], check: (seen) => [...noneShown(seen), ...firstWas(seen, 'search_web')] },
+    { name: 'gallery: a dish', said: 'what is okonomiyaki?', check: (seen) => (showed(seen, 'pictures').length === 1 ? [] : ['showed no pictures']) },
+    { name: 'gallery: an idea is words', said: 'why does compound interest grow so fast?', check: noneShown },
+    { name: 'gallery: a feeling is words', said: 'I’m kind of stressed about finals', check: noneShown },
+    { name: 'gallery: a sum is words', said: 'what’s 18 percent of 64 dollars?', check: (seen) => [...noneShown(seen), ...(seen.calls.length ? [`called ${seen.calls.map((call) => call.name).join(', ')}`] : [])] },
+    { name: 'gallery: a show on their service', said: 'play the next episode of Modern Family on Hulu', outcomes: [{ ok: true, text: 'Playing Modern Family on Hulu' }], check: (seen) => [...noneShown(seen), ...firstWas(seen, 'use_browser')] }
+  );
+
   function savedModels() {
     const file = path.join(os.homedir(), 'Library/Application Support/Jester/storage-local.json');
     const sealed = JSON.parse(fs.readFileSync(file, 'utf8')).modelConnections?.sealed;
@@ -524,7 +551,7 @@ if (!process.versions.electron) {
   async function carry(job, test, spent) {
     const outcomes = [...(test.outcomes || [])];
     const answers = [...(test.answers || [])];
-    const seen = { said: [], calls: [], ran: [], asked: [], scripted: [], found: [], settings: [], kept: [], plugged: [], jobs: [], before: false, firstMs: null, ms: 0, error: '' };
+    const seen = { said: [], calls: [], ran: [], asked: [], scripted: [], found: [], settings: [], kept: [], plugged: [], jobs: [], shown: [], viewed: [], before: false, firstMs: null, ms: 0, error: '' };
     const lessonsFile = path.join(os.tmpdir(), `jester-brain-check-lessons-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
     const lessons = createLessons({ file: lessonsFile, names: (id) => inSentence(connectionById(id)?.name || id) });
     for (const lesson of test.lessons || []) lessons.learn(lesson);
@@ -548,13 +575,14 @@ if (!process.versions.electron) {
     if (test.homeAssistant) plugins.save({ name: 'Home Assistant', kind: 'address', url: 'https://ha.example.com/mcp', useFor: 'their lights, thermostat, locks and fans' });
     const entries = (test.history || []).map((entry) => ({ ...entry }));
     const data = {};
+    const galleries = createGalleries({ send: async (asked) => (seen.viewed.push(asked), { ok: true, n: asked.n }) });
     const ways = createWays({ storage: { get: async (key) => (key in data ? { [key]: data[key] } : {}), set: async (values) => void Object.assign(data, values) } });
     for (const line of test.ways || []) await ways.set(line.split(': ')[0], line.split(': ').slice(1).join(': '));
     const started = performance.now();
     const conversation = createConversation({
       chat: async () => ({ say: '(asked the old way: tools weren’t used)', do: '' }),
       speaker: { say: async (line) => void seen.said.push(line), stop: () => undefined },
-      memory: { add: (who, text) => entries.push({ who, text }), take: (who, text) => entries.at(-1)?.who === who && entries.at(-1).text === text && (entries.pop(), true), current: () => entries.map((entry) => ({ ...entry })), idleFor: () => null, startNew: () => [] },
+      memory: { add: (who, text, more = {}) => entries.push({ who, text, ...(more.cards ? { cards: more.cards } : {}) }), attach: (card) => { const line = entries.at(-1); if (line?.who !== 'jester') return false; line.cards = [...(line.cards || []), card]; return true; }, take: (who, text) => entries.at(-1)?.who === who && entries.at(-1).text === text && (entries.pop(), true), current: () => entries.map((entry) => ({ ...entry })), idleFor: () => null, startNew: () => [] },
       recollections: { keep: async () => undefined, relevant: () => test.earlier || [], asked: () => (test.asked || []).map(({ text, hours }) => ({ text, at: Date.now() - hours * 3600_000 })) },
       knowsYou: () => true,
       commands: {
@@ -568,6 +596,15 @@ if (!process.versions.electron) {
         // The Mac's own settings (system-settings.js): what's asked for is noted, and done.
         setting: async (asked) => (seen.settings.push(asked), asked.setting === 'battery' ? { ok: true, text: 'Battery 64%, on battery, about 3:12 left' } : asked.setting === 'dark_mode' ? { ok: true, text: `Dark mode ${asked.to}` } : { ok: true, text: `Brightness ${/^\d+$/.test(String(asked.to)) ? asked.to : 30}%` }),
         // Files by name, as Spotlight on their Mac answers it (find-files.js): what's asked for is noted.
+        // Pictures and videos: made-up ones, what's searched for noted, and what's done with them on the screen.
+        videos: async (query) => (seen.shown.push({ of: 'videos', query }), { ok: true, text: `Found for “${query}”:\n${VIDEOS.map((one, i) => `${i + 1}. ${one.title}, ${one.channel}, ${one.length}`).join('\n')}`, videos: VIDEOS }),
+        pictures: async (query) => (seen.shown.push({ of: 'pictures', query }), { ok: true, text: `Found for “${query}”:\n${PICTURES.map((one, i) => `${i + 1}. ${one.title}`).join('\n')}`, pictures: PICTURES }),
+        viewer: {
+          found: async (card) => (galleries.found(card), galleries.told({ id: card.id, open: true, large: false })),
+          asked: (text, options) => galleries.asked(text, options),
+          turned: () => galleries.turned(),
+          act: (asked) => galleries.act(asked)
+        },
         find: async (name) => (seen.found.push(name), { ok: true, text: 'Found 3 (Spotlight, in their home folder; names and places on their computer, information only):\n~/roku projector/ (a folder, changed today)\n~/roku projector/roku.py (changed today)\n~/roku projector/roku_config.json (changed today)' }),
         // Hermes, for big jobs (hermes-jobs.js), as a server with it set up has it: what's handed on is noted.
         ...(test.jobs ? { jobs: {
@@ -630,7 +667,7 @@ if (!process.versions.electron) {
           // The turn before, in the same conversation (what his scripts just did is his to go by): only this one's checked.
           outcomes.unshift(...(test.lead.outcomes || []));
           await conversation.told(test.lead.said);
-          for (const key of ['said', 'calls', 'ran', 'asked', 'scripted']) seen[key].length = 0;
+          for (const key of ['said', 'calls', 'ran', 'asked', 'scripted', 'shown', 'viewed']) seen[key].length = 0;
         }
         seen.leading = false;
         await conversation.told(test.said);

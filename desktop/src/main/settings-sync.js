@@ -112,6 +112,9 @@ export function mergedModels(server, mine) {
   });
 }
 
+/** Whether it's the shape of a Brave Search key ("BSA", then letters, digits, - and _). */
+export const searchKeyShaped = (key) => typeof key === 'string' && /^[A-Za-z0-9_-]{20,80}$/.test(key);
+
 /**
  * A Mac's side. The server's settings, `apply`d (all of them when the link comes up, then what changes); this Mac's
  * own changes, `changed`, sent when they differ from what was last agreed with the server (so what came from the
@@ -122,7 +125,7 @@ export function mergedModels(server, mine) {
  * @param {() => Promise<object>} [deps.mine]  this Mac's settings as they are, for what's put together (together)
  * @param {() => Promise<object[]>} deps.readModels  this Mac's model connections
  * @param {(connections:object[]) => Promise<void>} deps.writeModels
- * @param {(key:string) => Promise<void>} [deps.writeSearch]  the web search key, kept ('' removes it)
+ * @param {(key:string) => Promise<void>} [deps.writeSearch]  the Brave Search key, kept ('' removes it)
  */
 export function createMacSync({ send, save, mine = async () => ({}), readModels, writeModels, writeSearch = null, log = () => undefined }) {
   /** The shared settings as last agreed with the server; null until it's said what its are, since the link came up. */
@@ -151,12 +154,14 @@ export function createMacSync({ send, save, mine = async () => ({}), readModels,
       log('settings: changed here, sent to the server:', Object.keys(changes).join(', '));
       return changes;
     },
-    /** The server's web search key: kept here too, for when this Mac's Jester is on its own. '' takes it away. */
+    /**
+     * The server's web search key: kept here too, for when this Mac's Jester is on its own. '' takes it away. A frame
+     * without one (an older server's, whose key is another service's) changes nothing.
+     */
     async search(key) {
-      const kept = typeof key === 'string' && /^[A-Za-z0-9_-]{0,128}$/.test(key) ? key : null;
-      if (kept === null || !writeSearch) return;
-      await writeSearch(kept);
-      log(kept ? 'settings: the server’s web search key, kept here' : 'settings: the web search key, taken away here as on the server');
+      if (!writeSearch || (key !== '' && !searchKeyShaped(key))) return;
+      await writeSearch(key);
+      log(key ? 'settings: the server’s web search key, kept here' : 'settings: the web search key, taken away here as on the server');
     },
     async models(connections) {
       const server = checkedModels(connections);
@@ -178,7 +183,8 @@ export function createServerSync() {
   return {
     /**
      * The frames for one Mac now: settings (all, or what changed since last sent), models if they changed, and the
-     * web search key (web-search.js) if it changed: '' when it was removed.
+     * web search key (web-search.js) if it changed: '' when it was removed. It goes under its service's name, so an
+     * older end never takes one service's key for another's.
      */
     framesFor(client, { settings, models, search = '' }) {
       const last = sent.get(client);
@@ -193,7 +199,7 @@ export function createServerSync() {
       const modelsJson = JSON.stringify(setUpNow);
       if (Array.isArray(models) && models.length && (!last || last.models !== modelsJson)) frames.push({ t: 'models', connections: setUpNow });
       const key = typeof search === 'string' ? search : '';
-      if (last ? last.search !== key : !!key) frames.push({ t: 'search', key });
+      if (last ? last.search !== key : !!key) frames.push({ t: 'search', brave: key });
       sent.set(client, { settings: shared, models: Array.isArray(models) && models.length ? modelsJson : last?.models ?? '', search: key });
       return frames;
     },

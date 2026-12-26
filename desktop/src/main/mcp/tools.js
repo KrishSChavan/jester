@@ -37,6 +37,7 @@ import { SETTING_NAMES } from '../system-settings.js';
 import { NOT_SEEN } from '../brief-done.js';
 import { restartWanted } from '../restart.js';
 import { timedWords } from '../timed-words.js';
+import { makeGallery } from '../gallery.js';
 import { PLACES } from '../tiles.js';
 import { LIST_ACTIONS, MUSIC_ACTIONS, NOW_USES, PHONE_USES, UNTRUSTED_USES, useArgs } from '../phone-uses.js';
 import { didLines, didSentence } from '../../../../jester-extension/src/common/done-so-far.js';
@@ -238,18 +239,39 @@ const DEFINITIONS = Object.freeze([
     name: 'search_web',
     title: 'Look something up on the internet',
     description:
-      'Look something up on the internet in the background, without touching the screen: Google’s results, with its own answer, live game scores, top stories and the pages they come from, or an answer from a web search with its sources. Use it for anything recent or changing that you do not already have: news, scores, prices, opening hours, what is on tonight, the weather somewhere you were not told about. Never answer such things from memory. Answer from what it finds, in your own words, saying when it was as of. It takes a few seconds: write one short spoken sentence before you call it.',
+      'Look something up on the internet in the background, without touching the screen: the best pages are found, opened and read just now, and what they say about it comes back with the other results, or an answer from a web search with its sources. Use it for anything recent or changing that you do not already have: news, scores, prices, opening hours, what is on tonight, the weather somewhere you were not told about. Never answer such things from memory. Answer from what it finds, in your own words, saying when it was as of. It takes a few seconds: write one short spoken sentence before you call it.',
     input_schema: object({ question: text('What to find out, as a full question with the place and date that matter.') }, ['question']),
     annotations: { readOnlyHint: true, openWorldHint: true },
     on: (state) => !!state.web
   },
   {
     name: 'find_videos',
-    title: 'Find YouTube videos',
+    title: 'Find videos and show them',
     description:
-      'Find YouTube videos for what the user needs (a how-to, a lecture or a lesson, a recipe, a song’s video, a review), searched in the background without their YouTube account: titles, channels and links, shown to them on a card. Use it when they ask for videos or something to watch about a topic. Not for playing one: to play a video on their computer or TV, use use_browser (or their script for the TV) with the video’s link. Say in a sentence what you found. It takes a few seconds: write one short spoken sentence before you call it.',
-    input_schema: object({ query: text('What the videos should be about, in a few words, as you’d type it into YouTube.') }, ['query']),
+      'Find videos (YouTube, and other sites) for what the user wants to see: a how-to, a lecture, a recipe, a trailer, a review, highlights, a song’s video. They’re searched for in the background, without their YouTube account, and shown to the user as a row they can tap, on the screen they’re using: one they pick plays right there, inside you. Use it whenever they ask for a video or for something to watch about a topic, “play me a video of…” too. Not for a film or show on a service of theirs, or for playing on their TV (use_browser, or their script for the TV). They’re numbered: say in one sentence what you found, naming at most one or two, and that they can pick one (“play the second one”). Never read the list or a link out. It takes a second or two: write one short spoken sentence before you call it.',
+    input_schema: object({ query: text('What the videos should be about, in a few words, as you’d type it into YouTube. Name another site only if they did (“on Vimeo”).') }, ['query']),
     annotations: { readOnlyHint: true, openWorldHint: true },
+    on: (state) => !!state.web
+  },
+  {
+    name: 'find_pictures',
+    title: 'Find pictures and show them',
+    description:
+      'Find pictures of something on the internet, in the background, and show them to the user on the screen they’re using. Use it when they ask to see something or for pictures of it. Use it unasked too, beside your answer, when what they asked about is something a person would want to see: a place, an animal, a building, a dish, a product, a public figure, what a style or a part looks like; with `few` then. Not for scores, news, schedules, how-tos in words, or anything already shown a moment ago, and not for the user’s own photos (those are in their Photos app) or for private people. You don’t see the pictures yourself: never describe what’s in one. Say in one short sentence that they’re up, or nothing about them when they go beside an answer. It takes a second: write one short spoken sentence before you call it, unless it goes beside another tool.',
+    input_schema: object({ query: text('What the pictures should be of, in a few exact words: “golden retriever puppy”, “Old Main at Penn State in snow”.'), few: { type: 'boolean', description: 'True when they didn’t ask for pictures and these go beside your answer: only a few are shown.' } }, ['query']),
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    on: (state) => !!state.web
+  },
+  {
+    name: 'show_found',
+    title: 'Open, play or close what was found',
+    description:
+      'Do something with the pictures or videos you last showed the user, on the screen they’re using: open or play one by its number, pause or carry on, go to the next or the one before, make it bigger, or close it. Use it when they point at one in their own words (“play the one by Howcast”, “the long one”, “show me that last picture again”): the numbered list is with what you found. Only for what find_videos or find_pictures showed; anything else that’s playing isn’t this one’s.',
+    input_schema: object({ do: { type: 'string', enum: ['open', 'play', 'pause', 'next', 'back', 'bigger', 'close'], description: 'open: put one up, which plays it if it’s a video. play: carry on after a pause.' }, number: { type: 'integer', description: 'Which one, for open: its number in the list.' }, of: { type: 'string', enum: ['videos', 'pictures'], description: 'For open, when you’ve shown them both videos and pictures: which of the two.' } }, ['do']),
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    // Only in the user's own conversation, where there's a screen of theirs to show them on (createTools's `viewer`).
+    internal: true,
+    needs: 'viewer',
     on: (state) => !!state.web
   },
   {
@@ -408,6 +430,21 @@ export function refused(definition, input) {
 }
 
 const clip = (value, most) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, most);
+/**
+ * What was found, for his model: how many are up, and only those of the search's list (its lines are numbered) that
+ * are. With no screen of the user's to put them on (another app's, Hermes's), each with its page instead.
+ */
+function foundWords(card, list, shown, inChat = false) {
+  const [heading, ...lines] = String(list || '').split('\n');
+  const count = card.items.length;
+  const up = new Map(card.items.map((item) => [item.n, item.url]));
+  const named = lines.filter((line) => up.has(parseInt(line, 10)));
+  if (!shown) return [`${count} ${count === 1 ? 'was' : 'were'} found. ${heading}`, ...named.map((line) => (line.includes('<http') ? line : `${line} <${up.get(parseInt(line, 10))}>`))].join('\n').slice(0, 4000);
+  return [`${count} ${count === 1 ? 'is' : 'are'} ${inChat ? 'with your answer in the chat, not up on their screen: they have something else of yours open there, so don’t say these are up' : 'shown to the user now'}. ${heading}`, ...named].join('\n').slice(0, 4000);
+}
+/** They've said something else since, or called it off: nothing's put up over what they're doing now. */
+const calledOff = (ctx) => (ctx.signal?.aborted || ctx.moved?.() ? { ok: false, stopped: true, text: 'The user had moved on, so nothing was shown.' } : null);
+
 /** What he asks once he's shown them how (show_me), and the button for a yes. */
 export const SHOW_OFFER = 'Want me to do it?';
 export const SHOW_YES = 'Yes, do it';
@@ -552,12 +589,15 @@ export function outcomeText(outcome, stoppedDid = []) {
  *   `run`'s; none but on his server
  * @param {(asked:{what:string, anyway:boolean}) => {ok:boolean, text:string}} [deps.restart]  himself started again, just after he's said
  *   so (restart.js): the user's own conversation only, never another app's or Hermes's
+ * @param {(query:string, options:{signal?:AbortSignal}) => Promise<object>} [deps.pictures]  pictures of something (web-search.js)
+ * @param {{found:Function, act:Function}} [deps.viewer]  the user's screen, for what was found (gallery.js): only the
+ *   user's own conversation has one
  * @param {(...parts:any[]) => void} [deps.log]
  */
-export function createTools({ restart = null, run = null, show = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, windows = null, search = null, videos = null, read = null, ways = null, allowed = null, jobs = null, acting = null, phone = null, phoneWork = null, log = () => undefined } = {}) {
+export function createTools({ restart = null, run = null, show = null, inquire = null, recall = null, note = null, remember = null, find = null, messages = null, setting = null, windows = null, search = null, videos = null, pictures = null, viewer = null, read = null, ways = null, allowed = null, jobs = null, acting = null, phone = null, phoneWork = null, log = () => undefined } = {}) {
   const byName = new Map(DEFINITIONS.map((definition) => [definition.name, definition]));
   /** What a tool that `needs` something is offered only with. */
-  const given = { show, phoneWork, windows, restart };
+  const given = { show, phoneWork, windows, restart, viewer };
   const lines = () => ways?.lines() || [];
   /**
    * Pages that may be read: ones a search found or a page read linked to, lately. A page's words could ask for any
@@ -818,7 +858,28 @@ export function createTools({ restart = null, run = null, show = null, inquire =
       if (found?.stopped) return { ok: false, stopped: true, text: 'The search was stopped.' };
       const sources = Array.isArray(found?.sources) ? found.sources : [];
       saw(sources.map((source) => source?.url));
-      return { ok: found?.ok !== false, text: String(found?.text || 'The search didn’t say.').slice(0, 4000), ...(sources.length ? { sources } : {}), ...(found?.ok !== false ? { untrusted: true } : {}) };
+      const card = found?.ok ? makeGallery('videos', asked, found.videos) : null;
+      if (calledOff(ctx)) return calledOff(ctx);
+      if (card) viewer?.found(card, { typed: ctx.typed === true });
+      return { ok: found?.ok !== false, text: card ? foundWords(card, found.text, !!viewer) : String(found?.text || 'The search didn’t say.').slice(0, 4000), ...(card ? { gallery: card } : {}), ...(sources.length ? { sources } : {}), ...(found?.ok !== false ? { untrusted: true } : {}) };
+    },
+    async find_pictures({ query, few = false }, ctx) {
+      const asked = clip(query, 200);
+      const found = pictures ? await pictures(asked, { signal: ctx.signal }) : { ok: false, text: 'Pictures can’t be searched for from here.' };
+      if (found?.stopped) return { ok: false, stopped: true, text: 'The search was stopped.' };
+      const card = found?.ok ? makeGallery('pictures', asked, few === true ? found.pictures.slice(0, 4) : found.pictures) : null;
+      if (!card) return { ok: false, text: found?.ok ? 'None of what was found can be shown.' : String(found?.text || 'No pictures turned up for that.').slice(0, 300) };
+      saw(card.items.map((item) => item.url));
+      if (calledOff(ctx)) return calledOff(ctx);
+      const up = viewer?.found(card, { typed: ctx.typed === true, few: few === true });
+      return { ok: true, text: foundWords(card, found.text, !!viewer, up === false), gallery: card, untrusted: true };
+    },
+    async show_found({ do: op, number, of }) {
+      if (!viewer) return { ok: false, text: 'There’s no screen here to show that on.' };
+      if (op === 'open' && !Number.isInteger(number)) return { ok: false, text: 'Which one? Give its number in the list.' };
+      const done = await viewer.act({ op, ...(op === 'open' ? { n: number, of: of || '' } : {}) });
+      // How it went in the screen's own words, when it has some: one that plays only on its own page was opened there.
+      return { ok: done.ok, text: done.ok ? (done.text ? `${done.text} Tell them so.` : 'Done: they can see it. A word or two is plenty, or write nothing at all: a video may be playing.') : done.text };
     },
     async read_page({ url }, ctx) {
       if (!read) return { ok: false, text: 'Pages can’t be read from here.' };

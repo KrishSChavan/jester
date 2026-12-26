@@ -64,8 +64,8 @@ export const CONNECTIONS = Object.freeze([
     id: 'web',
     name: 'Web search',
     place: 'brain',
-    tools: ['search_web', 'read_page'],
-    useFor: ['anything recent or changing: news, scores, prices, opening hours, what’s on tonight', 'the whole page behind a result, when the results don’t say enough'],
+    tools: ['search_web', 'read_page', 'find_videos', 'find_pictures'],
+    useFor: ['anything recent or changing: news, scores, prices, opening hours, what’s on tonight', 'the whole page behind a result, when the results don’t say enough', 'videos on something, from YouTube or elsewhere, and pictures of something, shown to them'],
     notFor: ['doing something on a website, like playing a show, signing in or filling a form: that’s Chrome', 'their own notes or life: that’s your own memory']
   },
   {
@@ -189,7 +189,7 @@ export function standing(can = {}, { now = Date.now() } = {}) {
     return out.set(id, { status: 'away', why: `${mac.name} isn’t connected right now${mac.since ? ` (last seen ${ago(now - mac.since)})` : ''}`, who: mac.name });
   };
   out.set('own', can.notes || can.tasks ? { status: 'ready', why: '' } : { status: 'off', why: 'no vault is chosen for notes (Settings › Memory)' });
-  out.set('web', can.web ? { status: 'ready', why: '' } : { status: 'off', why: 'there’s nothing to search with yet (Settings › Search)' });
+  out.set('web', can.web ? { status: 'ready', why: '' } : { status: 'off', why: 'there’s nothing to search with yet (Settings › Models › Web search)' });
   onMac('settings', true, () => ({ status: 'ready', why: '' }));
   onMac('apps', true, () => (can.blocked?.accessibility
     ? { status: 'limited', why: `macOS hasn’t allowed you Accessibility yet (${can.blocked.accessibility}): only opening and quitting apps and sites, the volume, and play or pause work` }

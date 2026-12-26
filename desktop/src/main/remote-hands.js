@@ -101,6 +101,8 @@ const SCRIPTS_RUN_MS = 10 * 60 * 1000;
 const FIND_MS = 20000;
 /** A setting on the computer: brightness takes a fifth of a second; the volume 2.5 s on the user's Mac; dark mode may wait ~20 s on macOS asking the user. */
 const SETTING_MS = 40000;
+/** Pictures or a video put up in a Mac's small viewer: its page and the player have to come. */
+const VIEWER_MS = 9000;
 /** Windows arranged: an app that isn't open may have to start, and one leave full screen. */
 const WINDOWS_MS = 60000;
 /** Texts on the Mac: a read is quick, but a send waits on the user's yes (and which Trisha), as long as a question does. */
@@ -167,7 +169,7 @@ export function namedIn(text, computers) {
  * @param {() => number} [deps.now]
  * @param {number} [deps.armMs]  how long a question asked here is up before a yes to it counts (answer-timing.js)
  */
-export function createRemoteHands({ onMic = () => undefined, onUpdate = () => undefined, onRestart = () => ({ ok: false, text: 'He can’t restart from here.' }), onGone = () => undefined, onAsk = () => undefined, onSettled = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onOrbTap = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, onStep = () => undefined, adopt = () => 'local', phones = null, log = () => undefined, now = Date.now, armMs = ARM_MS } = {}) {
+export function createRemoteHands({ onMic = () => undefined, onUpdate = () => undefined, onRestart = () => ({ ok: false, text: 'He can’t restart from here.' }), onGone = () => undefined, onAsk = () => undefined, onSettled = () => undefined, onTold = () => undefined, onNote = () => undefined, onPillHidden = () => undefined, onOrbTap = () => undefined, onViewer = () => undefined, onSettings = () => undefined, onJoin = () => undefined, onLeave = () => undefined, onChange = () => undefined, onScriptsChanged = () => undefined, onStep = () => undefined, adopt = () => 'local', phones = null, log = () => undefined, now = Date.now, armMs = ARM_MS } = {}) {
   /** The computers connected, by the gateway's client: { client, id, name, state, idle, joinedAt, owner }. */
   /**
    * The last computer that went, while none is connected: its name, when it went, what it could do and its scripts.
@@ -571,6 +573,19 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
       onChange();
       onScriptsChanged({ mac: macs.size > 0 });
     },
+    /**
+     * Pictures and videos in a Mac's small viewer (viewer.js), on the Mac he's talked to through: put up, or what's
+     * asked of the one that's up. `window`: his window's in front there, so its page is the one to ask. null: a Mac
+     * from before it had one (2026-12-25), or one that's gone.
+     */
+    async viewer(client, asked) {
+      try {
+        const done = await request(macs.get(client), 'viewer', { request: asked }, VIEWER_MS);
+        return done && typeof done === 'object' ? { ok: done.ok === true, ...(done.window === true ? { window: true } : {}), ...(done.grid === true ? { grid: true } : {}), ...(typeof done.text === 'string' && done.text ? { text: done.text.slice(0, 200) } : {}) } : { ok: false };
+      } catch (err) {
+        return /Not something the Mac does/.test(String(err.message)) || err.code === 'no_mac' ? null : { ok: false };
+      }
+    },
     /** A frame from a client the gateway didn't take itself. */
     frame(client, frame) {
       const mac = macs.get(client);
@@ -610,6 +625,8 @@ export function createRemoteHands({ onMic = () => undefined, onUpdate = () => un
         onNote(frame.text.trim().slice(0, 400), listed(mac));
       } else if (frame.t === 'pill-hidden') {
         onPillHidden(listed(mac));
+      } else if (frame.t === 'viewer') {
+        if (['opened', 'closed'].includes(frame.op)) onViewer({ op: frame.op, id: String(frame.id || '').slice(0, 40), card: frame.card }, client);
       } else if (frame.t === 'orb-tap') {
         onOrbTap(listed(mac));
       } else if (frame.t === 'restart') {

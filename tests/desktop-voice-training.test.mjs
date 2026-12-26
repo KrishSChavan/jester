@@ -405,6 +405,9 @@ test('the face readings go to the desktop alone, never to his other pages or a b
     await bridge.fromRemote(engine, { type: MSG.FACE, face: { at: 1, face: true, shape: [0.5], mouth: 0.2 } });
     assert.deepEqual(heard, [MSG.FACE], 'the worker hears it');
     assert.deepEqual([page, elsewhere], [[], []], 'nothing else does');
+    // Nor a page's word about the pictures up on it: another page would answer it, and be answered, for ever.
+    await bridge.fromRemote(website, { type: 'jester/gallery', op: 'did', ask: 'v1', ok: true });
+    assert.deepEqual([page, elsewhere], [[], []]);
     // Anything else a page says still reaches the rest, as in Chrome.
     await bridge.fromRemote(engine, { type: MSG.ENGINE_STATUS, state: 'running' });
     assert.deepEqual([page, elsewhere], [[MSG.ENGINE_STATUS], [MSG.ENGINE_STATUS]]);

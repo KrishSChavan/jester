@@ -56,7 +56,11 @@ import { createApprovalPrompt } from './approval.js';
 import { actingDriver, actingLock, WAITING_LINE } from './acting-lock.js';
 import { createAssistant } from './assistant.js';
 import { createWebScraper } from './web-scraper.js';
+import { createGalleries, galleryCardOf, makeGallery, seenCommand } from './gallery.js';
+import { createGalleryScreens } from './gallery-screens.js';
+import { createViewer, installPlayerReferrer } from './viewer.js';
 import { createWebSearch } from './web-search.js';
+import { createObscura } from './obscura.js';
 import { createResearchPresentation } from './research-presentation.js';
 import { sourceAddress, sourcesOf } from './research-sources.js';
 import { addRemotePage, fromRemote, installBridge, onMessage, onStorageChanged, post, postRemote, postTo, remoteStorage, storage } from './chrome-bridge.js';
@@ -169,7 +173,7 @@ import { createPush } from './push.js';
 import { createApns } from './apns.js';
 import { createWebLogin } from './web-login.js';
 import { apply as applyMove, collect as collectMove } from './move-in.js';
-import { checkedSettings, createMacSync, createServerSync, together } from './settings-sync.js';
+import { checkedSettings, createMacSync, createServerSync, searchKeyShaped, together } from './settings-sync.js';
 import { macSummaries } from '../home/places.js';
 import { createSessions, following, sessionFile, sessionKeyOf } from './sessions.js';
 import { trayModel } from './tray-menu.js';
@@ -500,16 +504,28 @@ let chromeLink = null;
 let doctor = null;
 let micWatch = null;
 const webScraper = createWebScraper();
-/** The user's SerpApi key (Settings › Models › Web search): kept sealed (chrome-bridge.js PRIVATE_KEYS webSearch), and here. */
+/**
+ * His own browser for the web, with no window (obscura.js): fetched once by itself, on his server too, but never by a
+ * test's Jester unless it's told to (as fetchFirstModels). JESTER_OBSCURA: another program in its place, never fetched.
+ */
+const obscura = createObscura({
+  dir: env.JESTER_OBSCURA_DIR || path.join(app.getPath('userData'), 'obscura'),
+  program: env.JESTER_OBSCURA || '',
+  fetches: !env.JESTER_NO_MODEL_FETCH && (!env.JESTER_DATA_DIR || !!env.JESTER_FETCH_MODELS),
+  onChange: () => post({ type: 'jester/web-search-changed', browser: obscura.state() }),
+  log: (...parts) => log(...parts)
+});
+/** The user's Brave Search key (Settings › Models › Web search): kept sealed (chrome-bridge.js PRIVATE_KEYS webSearch), and here. */
 let webSearchKey = '';
-/** A Claude key is saved (Settings › Models), for his search when Google can't: known without waiting on storage. */
+/** A Claude key is saved (Settings › Models), for his search when Brave can't: known without waiting on storage. */
 let claudeSaved = false;
 /**
- * His own web search, Google first (the user, 2026-12-06): on his server too, so a question from the phone is
- * answered with the Mac shut (web-search.js).
+ * His own web search, Brave first (the user, 2026-12-25), the pages it finds opened in his own browser: on his server
+ * too, so a question from the phone is answered with the Mac shut (web-search.js).
  */
 const webSearch = createWebSearch({
   key: () => webSearchKey,
+  browser: obscura,
   claude: async () => ((await loadConnections().catch(() => [])) || []).find((one) => one?.provider === 'anthropic' && one.key) || null,
   claudeReady: () => claudeSaved,
   claudeOn: () => settings?.webSearchClaude !== false,
@@ -521,7 +537,9 @@ const webSearch = createWebSearch({
 async function noteSearchKeys() {
   try {
     const { webSearch: kept, modelConnections } = await storage.local.get(['webSearch', 'modelConnections']);
-    const key = typeof kept?.serpapi === 'string' ? kept.serpapi.trim() : '';
+    const key = typeof kept?.brave === 'string' ? kept.brave.trim() : '';
+    // A key for the service he searched with before this one: nothing uses it now.
+    if (kept && !key) await storage.local.remove('webSearch');
     if (key !== webSearchKey) webSearch.reset();
     webSearchKey = key;
     claudeSaved = (Array.isArray(modelConnections) ? modelConnections : []).some((one) => one?.provider === 'anthropic' && !!one.key);
@@ -611,15 +629,19 @@ const locating = (url) => String(url || '').startsWith(LOCATE_PAGE) && settings?
 
 function installMediaPermissions() {
   const own = (url) => /^jester:\/\//.test(url || '');
+  // A video's own full-screen button, in his window: not in the small viewer, which can't fill the screen.
+  const watching = (contents, url) => !viewer?.owns(contents) && /^https:\/\/(?:www\.youtube-nocookie\.com|player\.vimeo\.com|www\.tiktok\.com)\//.test(url || '');
   // Full screen too: the calibration screen takes the whole display to know
   // exactly where each dot is, and waits on being allowed to.
   session.defaultSession.setPermissionCheckHandler((contents, permission, origin, details) =>
     (own(origin) && (permission === 'fullscreen' || (permission === 'media' && mediaAllowed(details.mediaType)))) ||
+    (permission === 'fullscreen' && watching(contents, `${origin}/`.replace(/\/+$/, '/'))) ||
     (permission === 'geolocation' && locating(contents?.getURL?.() || details.requestingUrl)));
-  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => {
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
     const types = details.mediaTypes?.length ? details.mediaTypes : ['unknown'];
     const allowed =
       (own(details.requestingUrl) && (permission === 'fullscreen' || (permission === 'media' && types.every(mediaAllowed)))) ||
+      (permission === 'fullscreen' && watching(contents, details.requestingUrl)) ||
       (permission === 'geolocation' && locating(details.requestingUrl));
     if (!allowed) log('refused permission', permission, 'for', details.requestingUrl);
     callback(allowed);
@@ -1364,6 +1386,10 @@ const DUCK_LISTEN_MS = 8000;
 /** A follow-up window's dip lasts no longer than this: the music isn't held down for the whole of it. */
 const DUCK_WAITING_MS = 6000;
 function duckFollows(voice, { cloud = false } = {}) {
+  // The viewer's video too: from his name, or words coming, till he's done. Not for the mic only being open after.
+  // For as long as other apps are, at most: his name said and then nothing has no frame that ends it.
+  if (voice) viewerDuck('turn', voice.active !== false && voice.done !== true && (voice.phase === 'thinking' || voice.phase === 'speaking' || voice.called === true || !!voice.transcript?.text),
+    voice.phase === 'speaking' ? 60000 : voice.phase === 'thinking' ? DUCK_THINKING_MS : Math.max(DUCK_LISTEN_MS, Number(voice.hold) || 0) + 1000);
   if (!ducker || !voice) return;
   const hold = Number(voice.hold) || 0;
   if (voice.phase === 'thinking' || voice.phase === 'speaking') {
@@ -1403,6 +1429,7 @@ function duckedMusicKeep(file) {
 
 /** His voice is playing, or has stopped: other apps down till it's done, and a moment after (ducker.js TAIL_MS). */
 function voiceBusy(on) {
+  viewerDuck('voice', on === true);
   if (!ducker) return;
   if (on) ducker.hold('voice', { gain: DUCK_LEVELS.speaking, ms: 120000 });
   else ducker.drop('voice');
@@ -2760,16 +2787,16 @@ function startChromeLink() {
   linkTransport.ready.catch((err) => log('chrome link: can’t listen:', err.message));
 }
 
-/** Pages can be read in the background: the Scrapling helper is set up, or the extension's linked. */
-const readReady = () => webScraper.ready() || !!chromeLink?.linked;
+/** Pages can be read in the background: the Scrapling helper is set up, his own browser's here, or the extension's linked. */
+const readReady = () => webScraper.ready() || obscura.ready() || !!chromeLink?.linked;
 /** Something can search or read the web: his own search (web-search.js), or a page reader. */
 const webReady = () => webSearch.ready() || readReady();
 
 /**
  * A page for research (web-research.js). Signed-in ones, only when the user asked about Canvas or open pages
  * (`signedIn`), through the open tab in Chrome: its cookies never leave it. Everything else anonymously, through
- * Scrapling, or through the extension's reader when Scrapling isn't set up (never after Scrapling refused one: a
- * private address).
+ * Scrapling, then his own browser (obscura.js) when Scrapling couldn't, or through the extension's reader when
+ * Scrapling isn't set up (never after Scrapling refused one: a private address).
  */
 async function readWeb(request, { signal } = {}) {
   if (request.op === 'tabs') {
@@ -2781,42 +2808,132 @@ async function readWeb(request, { signal } = {}) {
     if (signal?.aborted || (open && !['no_open_tab', 'browser_unavailable', 'timeout', 'disconnected'].includes(open.code))) return open;
   }
   const { signedIn, ...anonymous } = request;
-  // A search: Google's results through SerpApi when its key is set, for the research loop as for his tools.
-  if (anonymous.op === 'search' && webSearch.google) {
+  // A search: Brave's results, or Bing's through his own browser, for the research loop as for his tools.
+  if (anonymous.op === 'search' && (webSearch.brave || obscura.ready())) {
     const found = await webSearch.results(anonymous.query, { signal });
     if (found.ok || signal?.aborted) return found;
-    log('search: Google couldn’t, so the page reader searches:', found.detail);
+    log('search: his own couldn’t, so the page reader searches:', found.detail);
   }
   const result = await webScraper.request(anonymous, { signal });
-  if (!signal?.aborted && ['setup_required', 'worker_failed', 'busy'].includes(result.code) && chromeLink?.linked) {
-    return chromeLink.web(anonymous, { signal });
+  if (result.ok || signal?.aborted) return result;
+  let read = null;
+  if (anonymous.op === 'scrape' && obscura.ready() && ['setup_required', 'worker_failed', 'busy', 'needs_browser', 'browser_unavailable'].includes(result.code)) {
+    read = await obscura.read(anonymous.url, { signal });
+    if (read.ok || signal?.aborted) return read;
   }
-  return result;
+  if (['setup_required', 'worker_failed', 'busy'].includes(result.code) && chromeLink?.linked) return chromeLink.web(anonymous, { signal });
+  return read || result;
 }
 
-/**
- * Settings › Models › Web search: what's set up, never the key itself, and how many of SerpApi's searches are left
- * this month (its account page: asking costs no search).
- */
-async function webSearchState({ account = null, fresh = false } = {}) {
-  const left = account || (fresh && webSearch.google ? await webSearch.account().catch(() => null) : null);
+/** Settings › Models › Web search: what's set up, never the key itself. */
+function webSearchState() {
   return {
-    google: webSearch.google,
+    brave: webSearch.brave,
+    browser: obscura.state(),
     claude: claudeSaved,
     claudeOn: settings?.webSearchClaude !== false,
     pages: readReady(),
-    lastBy: webSearch.lastBy,
-    ...(left?.ok ? { left: left.left, month: left.month, plan: left.plan } : left ? { accountError: left.text } : {})
+    lastBy: webSearch.lastBy
   };
 }
 
-/** His own search and page reader, for a conversation's tools (mcp/tools.js search_web, read_page). */
+/** His own search and page reader, for a conversation's tools (mcp/tools.js search_web, find_videos, find_pictures, read_page). */
 function ownWeb() {
   return {
     search: (question, options) => webSearch.find(question, options),
     videos: (query, options) => webSearch.videos(query, options),
+    pictures: (query, options) => webSearch.pictures(query, options),
     read: (url, options) => readWeb({ op: 'scrape', url, mode: 'auto' }, options)
   };
+}
+
+/** The Mac's small viewer for pictures and videos, where only the pill is up (viewer.js): made with the pill's windows. */
+let viewer = null;
+/** Which screen what's found goes on, and what's asked of it ("play the second one"): gallery.js, gallery-screens.js. */
+const galleryScreens = createGalleryScreens({
+  server: SERVER,
+  pages: () => (webGateway?.clients || []).filter((client) => client.role === 'page').sort((a, b) => (b.activeAt || 0) - (a.activeAt || 0)),
+  voice: () => webGateway?.voiceClient || null,
+  typed: () => typedFrom,
+  deviceOf: (client) => devices?.idOf(client) || '',
+  askMac: (client, asked) => remoteHands?.viewer(client, asked) ?? null,
+  post: (page, message) => (SERVER ? postRemote(message, (remote) => remote === page) : postTo(page, message)),
+  home: () => talkWindow()?.webContents || null,
+  viewer: () => viewer
+});
+const galleries = createGalleries({ send: galleryScreens.send, log: (...parts) => log(...parts) });
+/** For a conversation's tools and its own ears (conversation.js commands.viewer). */
+const galleryViewer = {
+  /**
+   * `few`: put beside an answer, unasked. With something up already, they're only on his line: it isn't put away for them.
+   * @returns {boolean}  false: only on his line
+   */
+  found(card, { few = false, ...more } = {}) {
+    const kept = few && galleries.busy;
+    galleries.found(card, { aside: few });
+    if (kept) return false;
+    galleryScreens.found(card, more).then((done) => done?.ok && galleries.told({ id: card.id, open: true, large: false }), (err) => log('gallery: couldn’t be put up:', err.message));
+    return true;
+  },
+  asked: (text, options) => galleries.asked(text, options),
+  turned: (about) => galleries.turned(about),
+  act: (asked) => galleries.act(asked)
+};
+/** A page's word about what's up on it, or a small viewer's (`at`): that it did what it was asked, or that the user opened or closed one by hand. */
+function galleryTold(message, at) {
+  if (message.op === 'did') return { ok: galleryScreens.did(message, at.page) };
+  if ((message.op === 'opened' || message.op === 'closed') && galleryScreens.told(message.op, at)) galleries.told({ id: String(message.id || ''), open: message.op === 'opened', card: galleryCardOf(message.card) });
+  return { ok: true };
+}
+/**
+ * The viewer, for his brain on the server: his own window here is shown it instead when it's in front of the user
+ * (`window`: the server asks its page).
+ */
+async function viewerAskedFor({ op, card, n }) {
+  const shown = galleryCardOf(card);
+  if (!viewer || !shown) return { ok: false };
+  if (!viewer.visible && cloudWindow()) return { ok: false, window: true };
+  const done = await viewer.ask({ op: String(op || ''), card: shown, ...(Number.isInteger(n) ? { n } : {}) });
+  return { ok: done?.ok === true, ...(done?.grid ? { grid: true } : {}), ...(done?.text ? { text: String(done.text).slice(0, 200) } : {}) };
+}
+/**
+ * What's playing on this Mac: other apps (ducker.js), or a video in his window or the small viewer, which the mic hears
+ * just the same. With anything playing, the voice heard with his name is let through on a lower bar (speech/service.js).
+ */
+const playing = new Set();
+function sounding(what, on) {
+  if (on) playing.add(what);
+  else playing.delete(what);
+  speech?.setBackdrop(playing.size > 0);
+}
+/** A window's videos, as Chromium says they start and stop. His own voice isn't one: it's made in the voice page. */
+function videosHeard(contents) {
+  const what = `video ${contents.id}`;
+  // Any window of the user's own; not one with no window to see (the voice page).
+  contents.on('media-started-playing', () => BrowserWindow.fromWebContents(contents)?.isVisible() && sounding(what, true));
+  contents.on('media-paused', () => sounding(what, false));
+  contents.on('render-process-gone', () => sounding(what, false));
+  contents.once('destroyed', () => sounding(what, false));
+}
+
+/** What has the viewer's video turned down: his turn (listening, thinking, speaking), or his voice playing; each till it's over, or for `ms`. */
+const viewerDucks = new Map();
+function viewerDuck(why, on, ms = 120000) {
+  clearTimeout(viewerDucks.get(why));
+  if (on) viewerDucks.set(why, setTimeout(viewerDuck, ms, why, false));
+  else viewerDucks.delete(why);
+  viewer?.duck(viewerDucks.size > 0);
+}
+
+/** Found (gallery.js), for a model that hands on commands rather than calling tools; null when it isn't one. Put up by conversation.js act. */
+async function foundHere(text) {
+  const asked = webSearch.ready() ? seenCommand(text) : null;
+  if (!asked) return null;
+  const { of, query } = asked;
+  const found = await webSearch[of](query);
+  const card = found.ok ? makeGallery(of, query, found[of]) : null;
+  if (!card) return { outcome: { ok: false, text: found.stopped ? 'Okay, I stopped looking.' : `I couldn’t find any ${of} of that.` } };
+  return { outcome: { ok: true, text: `Here are some ${of}.${of === 'videos' ? ' Say which one to play.' : ''}`, gallery: card, untrusted: true } };
 }
 
 const SEARCH_COMMAND = /^\s*search the web for\s+(.+?)\s*$/is;
@@ -5171,30 +5288,32 @@ function listenToPages() {
       // (web/shim.js); his window on a Mac has the Mac's.
       case 'jester/talk-now':
         return orbTapped(sender);
-      // Settings › Models › Web search: Google through SerpApi (a key of the user's), and Claude's search behind it.
+      // Settings › Models › Web search: Brave (a key of the user's), his own browser, and Claude's search behind them.
       case 'jester/web-search': {
         if (message.op === 'save') {
           const key = String(message.key ?? '').trim();
-          if (!/^[A-Za-z0-9_-]{20,128}$/.test(key)) return { ok: false, error: 'That doesn’t look like a SerpApi key: it’s the long string on serpapi.com’s API key page.' };
-          const tried = await createWebSearch({ key: () => key }).account();
-          if (!tried.ok) return { ok: false, error: `SerpApi didn’t take that key: ${tried.text}` };
-          await storage.local.set({ webSearch: { serpapi: key } });
+          if (!searchKeyShaped(key)) return { ok: false, error: 'That doesn’t look like a Brave Search key: it starts with BSA, on the API Keys page at api-dashboard.search.brave.com.' };
+          const tried = await createWebSearch({ key: () => key }).tryKey();
+          if (!tried.ok) return { ok: false, error: `Brave didn’t take that key: ${tried.text}` };
+          await storage.local.set({ webSearch: { brave: key } });
           await noteSearchKeys();
-          log('search: a SerpApi key was saved');
-          return { ok: true, ...(await webSearchState({ account: tried })) };
+          // The same key again, its limit raised since: it works now, whatever it said before.
+          webSearch.reset();
+          log('search: a Brave Search key was saved');
+          return { ok: true, ...webSearchState() };
         }
         if (message.op === 'remove') {
           await storage.local.remove('webSearch');
           await noteSearchKeys();
-          log('search: the SerpApi key was removed');
-          return { ok: true, ...(await webSearchState()) };
+          log('search: the Brave Search key was removed');
+          return { ok: true, ...webSearchState() };
         }
         if (message.op === 'test') {
           const question = String(message.question ?? '').trim().slice(0, 300) || 'What NFL games are on today, and what are the scores?';
           const found = await webSearch.find(question);
-          return { ok: found.ok === true, by: found.by || '', text: String(found.answer || found.text || '').slice(0, 1500), sources: (found.sources || []).length, ...(await webSearchState()) };
+          return { ok: found.ok === true, by: found.by || '', text: String(found.answer || found.text || '').slice(0, 1500), sources: (found.sources || []).length, ...webSearchState() };
         }
-        return { ok: true, ...(await webSearchState({ fresh: message.op === 'state' })) };
+        return { ok: true, ...webSearchState() };
       }
       // His window's Chats: the chats going on, then what's over, newest first, a page at a time. One opened again is
       // carried on.
@@ -5285,9 +5404,17 @@ function listenToPages() {
         const asked = { op, value: Number(message.value), mac: typeof message.mac === 'string' ? message.mac.slice(0, 80) : '', app: ['spotify', 'music'].includes(message.app) ? message.app : '' };
         return mediaFor(asked, SERVER && sender?.remote ? viewingOf(sender.remote) : 'local').catch((err) => ({ ok: false, media: null, error: String(err?.message || err).slice(0, 200) }));
       }
+      // Pictures and videos on a page, or in the Mac's small viewer (gallery.js).
+      case 'jester/gallery':
+        if (viewer?.owns(sender?.contents)) {
+          viewer.message(message);
+          return { ok: true };
+        }
+        return galleryTold(message, { page: SERVER ? sender?.remote : sender?.contents });
       case 'jester/pill': {
         // Up, and where: its right end at its middle, with its size. No end: it's gone.
         const at = message.end && overlays.toScreen(message.display, message.end);
+        viewer?.anchor(at);
         stopButton.anchor(at ? { ...at, width: Number(message.end.width) || 0, height: Number(message.end.height) || 0 } : null);
         return { ok: true };
       }
@@ -5946,7 +6073,7 @@ function weekAhead() {
 
 async function openFor(sender, url, message = {}) {
   if (SERVER && sender?.remote) {
-    const send = /^https:\/\//i.test(String(url)) && message?.opens !== true;
+    const send = /^https?:\/\//i.test(String(url)) && message?.opens !== true;
     if (send) postRemote({ type: 'jester/open-url', url }, (remote) => remote === sender.remote);
     return { ok: true, url, sent: send };
   }
@@ -6027,8 +6154,7 @@ async function abilitiesNow() {
     // whether it's installed; none said while no page is.
     ...phoneAppsAbility(),
     web: webReady() || !!remoteHands.abilities?.web,
-    google: webSearch.google,
-    // Pages read here, on the server: its own Scrapling (setup.sh).
+    // Pages read here, on the server: its own Scrapling (setup.sh), or his own browser.
     read: readReady(),
     voice: !!voiceprint,
     phone: !!push?.ready,
@@ -6037,7 +6163,6 @@ async function abilitiesNow() {
   } : ({
     chrome: !!chromeLink?.linked,
     web: webReady(),
-    google: webSearch.google,
     read: readReady(),
     pictures: await assistant.canSee(),
     voice: !!voiceprint,
@@ -6136,6 +6261,8 @@ function startWebGateway() {
     // Its pill hidden with the ×: the conversation through it stops listening on (hidePill, on the Mac).
     onPillHidden: (computer) => dismissed(macSession(computer)?.conversation),
     // Its pill clicked: his orb tapped, for the chat it's in, and with the ears the server has (orbTapped).
+    // One opened or closed by hand in its small viewer: what "close that" and "next" mean from now on.
+    onViewer: (message, client) => void galleryTold(message, { mac: client }),
     onOrbTap: (computer) => {
       const session = macSession(computer);
       if (session) orbTapped(null, session);
@@ -6326,7 +6453,7 @@ async function settingsToMacs(only = null) {
   if (!SERVER || !remoteHands) return;
   const { settings: stored, modelConnections, webSearch: kept } = await storage.local.get(['settings', 'modelConnections', 'webSearch']);
   for (const client of only ? [only] : remoteHands.clients()) {
-    for (const frame of serverSync.framesFor(client, { settings: stored || {}, models: modelConnections || [], search: kept?.serpapi || '' })) client.send(frame);
+    for (const frame of serverSync.framesFor(client, { settings: stored || {}, models: modelConnections || [], search: kept?.brave || '' })) client.send(frame);
   }
 }
 
@@ -6350,7 +6477,7 @@ async function fromServer(frame, { moved = false } = {}) {
     return;
   }
   if (frame.t === 'models') await macSync.models(frame.connections);
-  else if (frame.t === 'search') await macSync.search(frame.key);
+  else if (frame.t === 'search') await macSync.search(frame.brave);
   else await macSync.apply(frame.values, { all: frame.all === true });
 }
 
@@ -6375,7 +6502,7 @@ function startCloudLink() {
     mine: async () => (await storage.local.get('settings')).settings || {},
     readModels: async () => (await storage.local.get('modelConnections')).modelConnections || [],
     writeModels: (connections) => storage.local.set({ modelConnections: connections }),
-    writeSearch: (key) => (key ? storage.local.set({ webSearch: { serpapi: key } }) : storage.local.remove('webSearch')),
+    writeSearch: (key) => (key ? storage.local.set({ webSearch: { brave: key } }) : storage.local.remove('webSearch')),
     log
   });
   let voiceOpen = false;
@@ -6657,6 +6784,9 @@ async function handsAsked(frame) {
     // Windows on this Mac put side by side or in the corners, for his brain on the server (voice-runner.js arrange).
     case 'windows':
       return voiceRunner ? voiceRunner.arrange(frame.request && typeof frame.request === 'object' ? frame.request : {}) : { ok: false, text: 'Jester is still starting on your Mac.' };
+    // Pictures and videos his brain on the server found, or what's asked of the one that's up (viewer.js).
+    case 'viewer':
+      return viewerAskedFor(frame.request && typeof frame.request === 'object' ? frame.request : {});
     // What's playing in Spotify or Music here, and the phone's music card's buttons, for his server (now-playing.js).
     case 'media-now':
       return nowPlaying ? nowPlaying.now() : null;
@@ -6743,6 +6873,8 @@ async function start() {
   plugins = createPlugins({ file: path.join(app.getPath('userData'), 'plugins.json'), sealer, version: app.getVersion(), log, onChange: () => post({ type: 'jester/connections-changed' }) });
   await seedSettings();
   installMediaPermissions();
+  // YouTube's player won't run for a page with no web address, as his windows here are.
+  if (!SERVER) installPlayerReferrer(session.defaultSession);
   // A server asks no OS for a camera or a mic: browsers ask for their own.
   permissions = SERVER ? [] : readPermissions(process.platform, otherStatuses());
   startRestarts();
@@ -6863,6 +6995,16 @@ async function start() {
   // A dry run describes `open`, `osascript` and `shortcuts` too, rather than running them.
   const runTool = env.JESTER_DRIVER_DRY ? async (file, args) => (log('dry run: would run', file, JSON.stringify(args)), '') : runFile;
   stopButton = createStopButton({ onStop: stopAutomation, onHide: hidePill, onOrb: pillTapped, onAim: pillAimed });
+  if (!SERVER && !env.JESTER_NO_OVERLAY) {
+    // Linked, the conversation is the server's: it's told what's opened and closed here.
+    const tell = (message) => (cloudLink?.connected ? void cloudLink.send({ t: 'viewer', ...message }) : void galleryTold(message, { viewer: true }));
+    viewer = createViewer({
+      openExternal: (url) => shell.openExternal(url),
+      onOpened: ({ id, n, card }) => tell({ op: 'opened', id, n, card }),
+      onClosed: ({ id }) => tell({ op: 'closed', id }),
+      log
+    });
+  }
   spend = createSpend({ storage: storage.local, log });
   // A dry run describes what it would do, and watches nobody's screen.
   if (!SERVER && process.platform === 'darwin' && !env.JESTER_DRIVER_DRY) {
@@ -7029,7 +7171,7 @@ async function start() {
       keep: duckedMusicKeep(path.join(app.getPath('userData'), 'ducked-music.json')),
       restoreSync: (which, volume) => execFileSync('osascript', ['-l', 'JavaScript', '-e', NOW_PLAYING_JXA, 'volume', which, String(volume)], { timeout: 3000, stdio: 'ignore' }),
       // With something else playing, the voice heard with his name is let through on a lower bar (speech/service.js).
-      onPlaying: (on) => speech?.setBackdrop(on),
+      onPlaying: (on) => sounding('apps', on),
       onChange: () => post(desktopState()),
       log
     });
@@ -7104,9 +7246,10 @@ async function start() {
       // Another app has none of the user's words to Jester: what it keeps is said to be its.
       remember: ({ text }) => vaultMemory.remember({ text, by: 'an app using Jester’s tools' }),
       setting: (request) => machine.change(request),
-      // His own web search and page reader (web-search.js, readWeb): Google first.
+      // His own web search and page reader (web-search.js, readWeb): Brave first.
       search: (question, options) => webSearch.find(question, options),
       videos: (query, options) => webSearch.videos(query, options),
+      pictures: (query, options) => webSearch.pictures(query, options),
       read: (url, options) => readWeb({ op: 'scrape', url, mode: 'auto' }, options),
       ways,
       allowed: allowedBefore,
@@ -7393,8 +7536,11 @@ async function start() {
           ...ownWeb(),
           // The older way's "search the web for …" (a model without tools): searched here too, the rest the Mac's.
           // "Check everything": his checkup, run here on his server, which asks each Mac its part (doctor.js).
-          knows: async (text) => checkupAsked(text) || hands.commands.knows(text),
-          run: async (text, said, context, more = {}) => (checkupAsked(text) ? { outcome: await checkupOutcome() } : (await searchedHere(text)) || hands.commands.run(text, said, context, more)),
+          knows: async (text) => !!galleries.asked(text) || checkupAsked(text) || hands.commands.knows(text),
+          risky: async (text) => !galleries.asked(text) && hands.commands.risky(text),
+          run: async (text, said, context, { shows, ...more } = {}) => (checkupAsked(text) ? { outcome: await checkupOutcome() } : (shows && (await foundHere(text))) || (await searchedHere(text)) || hands.commands.run(text, said, context, more)),
+          // The screen being used, for the pictures and videos he finds.
+          viewer: galleryViewer,
           // Big jobs, handed to Hermes where it's set up beside him (hermes-jobs.js).
           ...(HERMES ? { jobs: jobsFor(key) } : {}),
           // The phone's own features (use_phone): on the phone being talked to, or typed from, first (phone-hands.js).
@@ -7406,8 +7552,9 @@ async function start() {
         }
       : {
           ...ownWeb(),
-          knows: async (text) => checkupAsked(text) || voiceRunner.knows(text),
-          risky: (text) => voiceRunner.risky(text),
+          viewer: galleryViewer,
+          knows: async (text) => !!galleries.asked(text) || checkupAsked(text) || voiceRunner.knows(text),
+          risky: (text) => !galleries.asked(text) && voiceRunner.risky(text),
           scriptsAsk: (text) => voiceRunner.scriptsAsk(text),
           // "Restart yourself" (restart.js): this app.
           restart: { read: (text, context) => restarts?.read(text, context), callsOff: (text, context) => !!restarts?.callsOff(text, context), cancel: () => restarts?.cancel(), ask: (asked) => restarts.ask(asked) },
@@ -7428,7 +7575,7 @@ async function start() {
           },
           // Windows side by side or in the corners (voice-runner.js arrange).
           windows: (request) => voiceRunner.arrange(request),
-          run: async (text, said, context, more = {}) => (checkupAsked(text) ? { outcome: await checkupOutcome() } : voiceRunner.run(text, { talking: true, said, context, ...more })),
+          run: async (text, said, context, { shows, ...more } = {}) => (checkupAsked(text) ? { outcome: await checkupOutcome() } : (shows && (await foundHere(text))) || voiceRunner.run(text, { talking: true, said, context, ...more })),
           ...(HERMES ? { jobs: jobsFor(key) } : {})
         },
     // What he remembers and the user's notes, for each turn; "remember this"; notes made and opened.
@@ -7818,6 +7965,8 @@ async function start() {
   syncTraining();
   listenToPages();
   await noteSearchKeys();
+  // Here, before a server's start is done below, so one that updated itself fetches it with nothing run by hand.
+  void obscura.ensure();
   onStorageChanged((changes, area) => {
     if (area === 'local' && changes.settings) refresh();
     if (area === 'local' && (changes.webSearch || changes.modelConnections)) noteSearchKeys();
@@ -7871,6 +8020,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   // Brought forward as it is: the Dock is clicked often to come back to it, mid-Settings, say.
+  if (!SERVER) app.on('browser-window-created', (_event, win) => videosHeard(win.webContents));
   app.on('second-instance', () => reopenHome());
   app.on('activate', () => reopenHome());
   app.whenReady().then(start);
@@ -7885,6 +8035,7 @@ if (!app.requestSingleInstanceLock()) {
     globalShortcut.unregisterAll();
     driver?.close();
     webScraper.close();
+    obscura.close();
     watch?.close();
     linkTransport?.close();
     // His tools' socket file goes with him: left behind, a client's bridge would wait on nobody.

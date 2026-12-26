@@ -358,7 +358,7 @@ test('his prompt sends "how do I" on the computer to show_me, and doing it to us
   const prompt = brainPrompt({ facts: '', known: '', live: '', bracketed: '', abilities: '' });
   assert.match(prompt, /how to do something on their computer.*show_me points it out on their screen/);
   assert.match(prompt, /When they ask you to do it, that's use_computer/);
-  assert.match(prompt, /use_computer, show_me, use_browser or search_web always begins/);
+  assert.match(prompt, /use_computer, show_me, use_browser, search_web, find_videos or find_pictures always begins/);
 });
 
 const KEY = 'show-me-test-key-0123456';

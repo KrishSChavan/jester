@@ -39,6 +39,15 @@ export const clock = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: 
 /** The cards a line has besides its one `card` (the server's `cards[]`, six at most): each a card's object. */
 export const lineCards = (line) => (Array.isArray(line?.cards) ? line.cards.filter((card) => card && typeof card === 'object' && typeof card.kind === 'string').slice(0, 6) : []);
 
+/**
+ * The pages behind a line, less those its pictures or videos are from: each of those is on the gallery's own card,
+ * with its link, and would only be there twice.
+ */
+export function lineSources(line) {
+  const shown = new Set([line?.card, ...lineCards(line)].flatMap((card) => (card?.kind === 'gallery' && Array.isArray(card.items) ? card.items.map((item) => item?.url) : [])));
+  return (Array.isArray(line?.sources) ? line.sources : []).filter((source) => !shown.has(source?.url));
+}
+
 /** A line of a chat: yours in a bubble, his as words. */
 export function lineElement(line) {
   const item = document.createElement('li');
@@ -48,10 +57,11 @@ export function lineElement(line) {
   // Only on a phone (phone.css, phone.js): the Mac's windows draw a line as they always have, its one card and its
   // sources, and ask their questions in their own window.
   const onPhone = !!globalThis.document?.documentElement?.classList?.contains('phone');
-  // An email waiting on their OK is the exception: its box (cards.js, compose-box.js) is drawn on the Mac's window and
-  // his website too, where they can read it and change it before it goes. Any other question's card stays out, as
-  // they have always been asked in their own window.
-  const more = onPhone ? lineCards(line) : lineCards(line).filter((card) => card.kind === 'ok' && hasCompose(card.id));
+  // Two are the exceptions, on the Mac's window and his website too: pictures and videos he found (gallery.js), which
+  // are for looking at wherever they are, and an email waiting on their OK, its box (cards.js, compose-box.js) where
+  // they can read it and change it before it goes. Any other question's card stays out, as they have always been
+  // asked in their own window.
+  const more = onPhone ? lineCards(line) : lineCards(line).filter((card) => card.kind === 'gallery' || (card.kind === 'ok' && hasCompose(card.id)));
   if (line.card || more.length) classes.push('carded');
   item.className = classes.join(' ');
   item.textContent = line.text;
@@ -61,7 +71,7 @@ export function lineElement(line) {
   if (line.card && !line.hidden) item.append(cardElement(line.card));
   if (!line.hidden) for (const card of more) item.append(cardElement(card));
   if (line.who === 'jester' && !line.hidden) {
-    const sources = sourceCardsElement(line.sources);
+    const sources = sourceCardsElement(lineSources(line));
     if (sources) item.append(sources);
   }
   return item;
